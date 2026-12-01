@@ -4,12 +4,12 @@ go 1.27.4
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/cplieger/go/filesafe v1.2.0-dev.4
+	github.com/cplieger/go/filesafe v1.2.0
 	github.com/cplieger/go/httpclient v1.2.0
 	github.com/cplieger/go/httpserver/v2 v2.0.0-dev.13
 	github.com/cplieger/go/keyenc v1.3.0
 	github.com/cplieger/go/pathinside v1.1.0
-	github.com/cplieger/go/scheduler/v2 v2.0.0-dev.2
+	github.com/cplieger/go/scheduler/v2 v2.0.0
 	github.com/cplieger/go/ssrf v1.1.0
 	github.com/cplieger/go/textsafe v1.1.0
 	github.com/expr-lang/expr v1.18.1
