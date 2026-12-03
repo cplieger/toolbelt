@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -1349,6 +1350,109 @@ func TestJobs_CancelQueued(t *testing.T) {
 	}
 	if e.CancelJob("tj-nope") {
 		t.Error("cancel unknown succeeded")
+	}
+}
+
+// groupLive lists the live (non-zombie) processes whose process group is pgid.
+func groupLive(t *testing.T, pgid int) []int {
+	t.Helper()
+	stats, err := filepath.Glob("/proc/[0-9]*/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live []int
+	for _, p := range stats {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue // exited since the glob
+		}
+		_, after, ok := strings.CutLast(string(b), ")")
+		if !ok {
+			continue
+		}
+		// After the comm field: state, ppid, pgrp (proc_pid_stat(5)).
+		f := strings.Fields(after)
+		if len(f) < 3 || f[0] == "Z" || f[2] != strconv.Itoa(pgid) {
+			continue
+		}
+		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(p)))
+		if err == nil {
+			live = append(live, pid)
+		}
+	}
+	return live
+}
+
+// awaitPids waits until the script has written n pids, one per line, to path.
+func awaitPids(t *testing.T, path string, n int) []int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil && strings.Count(string(b), "\n") >= n {
+			return pidsOf(t, string(b))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the install script never wrote %d pids to %s", n, path)
+	return nil
+}
+
+// TestManualInstall_BackgroundedChildEndsWithTheJob: an install script that
+// leaves `sleep 600` running finishes JobDone, and nothing of its session
+// outlives the job.
+func TestManualInstall_BackgroundedChildEndsWithTheJob(t *testing.T) {
+	e := newTestEngine(t, nil)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	script := fmt.Sprintf(`sleep 600 & echo $! > %q; echo $$ >> %q; `, pidFile, pidFile) + binStub("daemon")
+
+	job, err := e.Add(t.Context(), &AddRequest{Name: "daemon", Source: SourceManual, Version: "1", Install: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := waitJob(t, e, job.ID)
+
+	if final.State != JobDone {
+		t.Fatalf("install = %s (%s), want %s; output %q", final.State, final.Error, JobDone, final.OutputTail)
+	}
+	pids := awaitPids(t, pidFile, 2)
+	assertDead(t, pids...)
+	if live := groupLive(t, pids[1]); len(live) > 0 {
+		t.Errorf("processes %v of the install's group outlived the job", live)
+	}
+}
+
+// TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace: cancelling an
+// install script blocked in `sleep 600 & sleep 600` ends the job cancelled
+// on SIGTERM, long before stopGrace, with every process of its group gone.
+func TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace(t *testing.T) {
+	e := newTestEngine(t, nil)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	script := fmt.Sprintf(`sleep 600 & echo $! > %q; echo $$ >> %q; sleep 600`, pidFile, pidFile)
+
+	job, err := e.Add(t.Context(), &AddRequest{Name: "stuck", Source: SourceManual, Version: "1", Install: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := awaitPids(t, pidFile, 2)
+	start := time.Now()
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	final := waitJob(t, e, job.ID)
+	took := time.Since(start)
+
+	if final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if took > 10*time.Second {
+		t.Errorf("cancel took %s, want the job to end on SIGTERM, not after the %s grace", took, stopGrace)
+	}
+	assertDead(t, pids...)
+	if live := groupLive(t, pids[1]); len(live) > 0 {
+		t.Errorf("processes %v of the install's group outlived the cancel", live)
+		for _, pid := range live {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
 	}
 }
 
