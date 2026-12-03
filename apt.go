@@ -450,7 +450,7 @@ func aptEnv() []string {
 // runCombined runs a command, streams its output into the job as it
 // arrives, and returns that output as text.
 //
-// streamCmd keeps only a bounded tail for its error. apt needs the whole
+// runStreamed keeps only a bounded tail for its error. apt needs the whole
 // text, because deciding whether to retry means reading which lock apt
 // failed on, and that line can sit anywhere in the output.
 func (in *installer) runCombined(ctx context.Context, name string, args ...string) (string, error) {

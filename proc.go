@@ -20,6 +20,9 @@ import (
 )
 
 const (
+	// stopGrace is how long a stopped child's process group gets between
+	// SIGTERM and SIGKILL: long enough for a package manager to finish a write.
+	stopGrace = 2 * time.Minute
 	// outputDrain bounds the read of a child's output once its process group
 	// is gone, so a descendant outside the group holding the pipe cannot hold
 	// the run, and bounds the wait for a SIGKILLed group to go.

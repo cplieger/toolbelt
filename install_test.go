@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -962,7 +963,7 @@ func TestExtractAndSwap_restoresThePreviousTreeWhenTheCommitBarrierFails(t *test
 	}
 }
 
-func TestStreamCmd_FailureCarriesOutputTail(t *testing.T) {
+func TestRunStreamed_FailureCarriesOutputTail(t *testing.T) {
 	const cgoErr = "gcc_libinit.c:7:10: fatal error: pthread.h: No such file or directory"
 	cases := map[string]struct {
 		script       string
@@ -1006,47 +1007,74 @@ func TestStreamCmd_FailureCarriesOutputTail(t *testing.T) {
 			in := &installer{output: func(l string) { lines = append(lines, l) }}
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", tc.script)
 
-			err := in.streamCmd(cmd, "sh")
+			err := in.runStreamed(t.Context(), cmd, "sh")
 
 			if tc.wantNil {
 				if err != nil {
-					t.Errorf("streamCmd(%q) error = %q, want nil", tc.script, err)
+					t.Errorf("runStreamed(%q) error = %q, want nil", tc.script, err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("streamCmd(%q) error = nil, want a failure", tc.script)
+				t.Fatalf("runStreamed(%q) error = nil, want a failure", tc.script)
 			}
 			msg := err.Error()
 			if !errors.As(err, new(*exec.ExitError)) {
-				t.Errorf("streamCmd(%q) error = %q, want it to wrap *exec.ExitError", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want it to wrap *exec.ExitError", tc.script, msg)
 			}
 			if tc.wantExact != "" && msg != tc.wantExact {
-				t.Errorf("streamCmd(%q) error = %q, want %q", tc.script, msg, tc.wantExact)
+				t.Errorf("runStreamed(%q) error = %q, want %q", tc.script, msg, tc.wantExact)
 			}
 			for _, s := range tc.wantContains {
 				if !strings.Contains(msg, s) {
-					t.Errorf("streamCmd(%q) error = %q, want it to contain %q", tc.script, msg, s)
+					t.Errorf("runStreamed(%q) error = %q, want it to contain %q", tc.script, msg, s)
 				}
 			}
 			for _, s := range tc.wantAbsent {
 				if strings.Contains(msg, s) {
-					t.Errorf("streamCmd(%q) error = %q, want it without %q", tc.script, msg, s)
+					t.Errorf("runStreamed(%q) error = %q, want it without %q", tc.script, msg, s)
 				}
 			}
 			if strings.Contains(msg, "\n") {
-				t.Errorf("streamCmd(%q) error = %q, want a single line", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want a single line", tc.script, msg)
 			}
 			if !utf8.ValidString(msg) || strings.ContainsRune(msg, utf8.RuneError) {
-				t.Errorf("streamCmd(%q) error = %q, want valid UTF-8 with no replacement rune", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want valid UTF-8 with no replacement rune", tc.script, msg)
 			}
 			if tc.maxLen > 0 && len(msg) > tc.maxLen {
-				t.Errorf("streamCmd(%q) error is %d bytes, want at most %d", tc.script, len(msg), tc.maxLen)
+				t.Errorf("runStreamed(%q) error is %d bytes, want at most %d", tc.script, len(msg), tc.maxLen)
 			}
 			if tc.wantLine != "" && !slices.Contains(lines, tc.wantLine) {
-				t.Errorf("streamCmd(%q) streamed %q, want the line %q", tc.script, lines, tc.wantLine)
+				t.Errorf("runStreamed(%q) streamed %q, want the line %q", tc.script, lines, tc.wantLine)
 			}
 		})
+	}
+}
+
+func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var lines []string
+	in := &installer{output: func(l string) {
+		lines = append(lines, l)
+		cancel()
+	}}
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "echo started; sleep 600 & sleep 600")
+	start := time.Now()
+
+	err := in.runStreamed(ctx, cmd, "sh")
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("runStreamed(cancelled) error = %v, want it to wrap context.Canceled", err)
+	}
+	if err != nil && !strings.HasPrefix(err.Error(), "sh failed: ") {
+		t.Errorf("runStreamed(cancelled) error = %q, want the %q label", err, "sh")
+	}
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("runStreamed(cancelled) took %s, want it to end on SIGTERM well inside the grace", took)
+	}
+	if !slices.Contains(lines, "started") {
+		t.Errorf("runStreamed(cancelled) streamed %q, want the line %q", lines, "started")
 	}
 }
 
