@@ -287,7 +287,7 @@ func copyOut(dst io.Writer, r *os.File) error {
 }
 
 // lineSink is an io.Writer that splits a child's output into lines: emit
-// gets each non-empty line with its trailing \r dropped, match (optional)
+// gets each line trimmed of surrounding space, blank ones dropped, match (optional)
 // sees the same lines, and tail keeps the end of the raw output. A line over
 // outputLineCap is emitted cut, with a note, and the rest of it is dropped,
 // so output with no newline stays bounded. Write never fails: exec turns a
@@ -320,7 +320,7 @@ func (s *lineSink) Write(p []byte) (int, error) {
 			s.cutting = true
 		case ended:
 			s.partial = append(s.partial, chunk...)
-			s.line(string(bytes.TrimRight(s.partial, "\r")))
+			s.line(string(bytes.TrimSpace(s.partial)))
 		default:
 			s.partial = append(s.partial, chunk...)
 		}

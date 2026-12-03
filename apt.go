@@ -81,8 +81,8 @@ func (in *installer) syncAptHold(ctx context.Context, pkg string, hold bool) err
 		return err
 	}
 	cmd.Env = aptEnv()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return commandFailed("apt-mark "+action+" "+pkg, err, string(out))
+	if err := runTail(ctx, cmd, "apt-mark "+action+" "+pkg); err != nil {
+		return err
 	}
 	in.logf("apt-mark %s %s", action, pkg)
 	return nil
@@ -401,12 +401,15 @@ func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...s
 	var lastErr error
 	for attempt := 1; attempt <= aptArchivesLockRetries; attempt++ {
 		args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-		out, err := in.runCombined(ctx, "apt-get", args...)
+		out, err := in.runApt(ctx, "apt-get", args...)
 		if err == nil {
 			return nil
 		}
+		if out.dpkgInterrupted {
+			return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
+		}
 		lastErr = err
-		if !aptArchivesLockBusy(out) {
+		if !out.archivesLock {
 			return err
 		}
 		in.output(fmt.Sprintf("apt: the archives lock is held, attempt %d of %d, waiting %s",
@@ -420,12 +423,21 @@ func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...s
 	return lastErr
 }
 
-// aptArchivesLockBusy reports whether apt-get failed on the archives
-// lock specifically. DPkg::Lock::Timeout does not cover it, so this is
-// the one failure worth retrying rather than reporting.
-func aptArchivesLockBusy(output string) bool {
-	return strings.Contains(output, "/var/cache/apt/archives/lock") ||
-		strings.Contains(output, "Unable to lock the download directory")
+// aptArchivesLockBusy reports whether an apt-get output line names the
+// archives lock. DPkg::Lock::Timeout does not cover it, so this is the one
+// failure worth retrying rather than reporting.
+func aptArchivesLockBusy(line string) bool {
+	return strings.Contains(line, "/var/cache/apt/archives/lock") ||
+		strings.Contains(line, "Unable to lock the download directory")
+}
+
+// aptDpkgInterrupted reports whether an apt-get output line is libapt-pkg's
+// refusal to run over an interrupted dpkg transaction ("E: dpkg was
+// interrupted, you must manually run 'dpkg --configure -a' to correct the
+// problem.", untranslated under aptEnv's C locale). The engine never repairs
+// it: dpkg --configure -a runs every pending maintainer script.
+func aptDpkgInterrupted(line string) bool {
+	return strings.Contains(line, "dpkg was interrupted, you must manually run")
 }
 
 // aptEnv is the environment every apt-family spawn runs under: the inherited
@@ -447,41 +459,24 @@ func aptEnv() []string {
 	))
 }
 
-// runCombined runs a command, streams its output into the job as it
-// arrives, and returns that output as text.
-//
-// runStreamed keeps only a bounded tail for its error. apt needs the whole
-// text, because deciding whether to retry means reading which lock apt
-// failed on, and that line can sit anywhere in the output.
-func (in *installer) runCombined(ctx context.Context, name string, args ...string) (string, error) {
+// aptOutcome is what an apt-get run's output said, read line by line.
+type aptOutcome struct {
+	archivesLock    bool // aptArchivesLockBusy
+	dpkgInterrupted bool // aptDpkgInterrupted
+}
+
+// runApt runs an apt-family command through runStreamed, reading each output
+// line for the failures aptGetInstall acts on.
+func (in *installer) runApt(ctx context.Context, name string, args ...string) (aptOutcome, error) {
 	cmd, err := systemCommand(ctx, name, args...)
 	if err != nil {
-		return "", err
+		return aptOutcome{}, err
 	}
 	cmd.Env = aptEnv()
-	pipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", err
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return "", err
-	}
-	var all strings.Builder
-	sc := bufio.NewScanner(pipe)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		line := sc.Text()
-		all.WriteString(line)
-		all.WriteByte('\n')
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			in.output(trimmed)
-		}
-	}
-	werr := cmd.Wait()
-	out := all.String()
-	if werr != nil {
-		return out, commandFailed(name, werr, out)
-	}
-	return out, nil
+	var out aptOutcome
+	err = in.runStreamed(ctx, cmd, name, func(line string) {
+		out.archivesLock = out.archivesLock || aptArchivesLockBusy(line)
+		out.dpkgInterrupted = out.dpkgInterrupted || aptDpkgInterrupted(line)
+	})
+	return out, err
 }

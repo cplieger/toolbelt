@@ -901,17 +901,27 @@ func (in *installer) runPM(ctx context.Context, name string, args ...string) err
 	}
 	cmd := exec.CommandContext(ctx, prog, args...)
 	cmd.Env = in.pmEnv()
-	return in.runStreamed(ctx, cmd, name)
+	return in.runStreamed(ctx, cmd, name, nil)
 }
 
 // runStreamed runs cmd under runOwned with stopGrace, streaming its combined
-// output into the job log line by line; a failure's error carries the
-// output's end (commandFailed).
-func (in *installer) runStreamed(ctx context.Context, cmd *exec.Cmd, label string) error {
-	sink := &lineSink{emit: in.output}
+// output into the job log line by line and to match (nil for none); a
+// failure's error carries the output's end (commandFailed).
+func (in *installer) runStreamed(ctx context.Context, cmd *exec.Cmd, label string, match func(string)) error {
+	sink := &lineSink{emit: in.output, match: match}
 	err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace})
 	sink.Flush()
 	if err != nil {
+		return commandFailed(label, err, sink.tail())
+	}
+	return nil
+}
+
+// runTail is runStreamed for a command whose output only a failure's error
+// carries.
+func runTail(ctx context.Context, cmd *exec.Cmd, label string) error {
+	sink := &lineSink{}
+	if err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace}); err != nil {
 		return commandFailed(label, err, sink.tail())
 	}
 	return nil
@@ -1165,7 +1175,7 @@ func (in *installer) runShell(ctx context.Context, command, version, optDir stri
 		"ARCH_X64_OR_AARCH64="+pick("x64", "aarch64"),
 		"ARCH_X86_64_OR_ARM64="+pick("x86_64", goarchARM64),
 	)
-	return in.runStreamed(ctx, cmd, "install command")
+	return in.runStreamed(ctx, cmd, "install command", nil)
 }
 
 // --- uninstall ---
