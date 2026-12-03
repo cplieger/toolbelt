@@ -1124,6 +1124,7 @@ func orDefault(s, def string) string {
 // a legacy unmanaged binary satisfying the probe would otherwise leave
 // a sparse entry source-less and wedge the update path).
 func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) error {
+	ctx = withProcScope(ctx, procScope{nonce: e.procNonce, job: j.id})
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
 	switch j.kind {
