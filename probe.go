@@ -26,8 +26,8 @@ import (
 // JVM-class tool's cold start on a loaded volume (the verdict is cached
 // per binary, so this is paid once per install, not per read), short
 // enough that a wedged tool cannot stall an inventory read.
-// probeWaitDelay bounds the wait for a killed process's output pipes, so
-// a child that outlives its parent cannot hang the probe either.
+// probeWaitDelay is the probe's stop grace (runOwned's SIGTERM to
+// SIGKILL), kept short because a version probe writes nothing.
 const (
 	probeTimeout   = 10 * time.Second
 	probeWaitDelay = 2 * time.Second
@@ -491,9 +491,9 @@ func (e *Engine) runProbe(target string, args []string, want string, declared bo
 	return probeVerdict{OK: true, Mode: probeModeVersion}
 }
 
-// execProbe runs the probe command with the engine's PATH (so a
-// launcher's `#!/usr/bin/env node` shebang resolves against the engine's
-// own bin dir), no stdin, bounded output and a bounded lifetime. A
+// execProbe runs the probe command through runOwned with the engine's PATH
+// (so a launcher's `#!/usr/bin/env node` shebang resolves against the
+// engine's own bin dir), bounded output and a bounded lifetime. A
 // non-zero exit is an answer, not an error; only a failure to execute or
 // to finish in time is.
 func (e *Engine) execProbe(target string, args []string) (string, error) {
@@ -501,11 +501,8 @@ func (e *Engine) execProbe(target string, args []string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, target, args...)
 	cmd.Env = e.inst.pmEnv()
-	cmd.WaitDelay = probeWaitDelay
 	var out cappedBuffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
+	err := runOwned(ctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeWaitDelay})
 	if ctx.Err() != nil {
 		return out.String(), fmt.Errorf("probe did not answer within %s", probeTimeout)
 	}
