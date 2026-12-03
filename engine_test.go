@@ -3556,7 +3556,9 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"[ -e " + d + "mark-fail ] && { echo 'E: apt-mark failed' >&2; exit 1; }\n" +
 			"case \"$1\" in hold) touch " + d + "held;; unhold) rm -f " + d + "held;; esac\n" +
 			"echo \"mark-end $1\" >> " + s.log + "\n",
-		"apt-get": "echo \"apt-get $*\" >> " + s.log + "\n" + wait +
+		"apt-get": "trap 'echo apt-get-term >> " + s.log + "; exit 143' TERM\n" +
+			"echo \"apt-get $*\" >> " + s.log + "\n" + wait +
+			"[ -e " + d + "dpkg-interrupted ] && { echo \"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.\" >&2; exit 100; }\n" +
 			"if [ -e " + d + "held ] || [ -e " + d + "foreign-conflicts ]; then case \" $* \" in *' --allow-change-held-packages '*) ;; *)\n" +
 			"echo 'E: Held packages were changed and -y was used without --allow-change-held-packages.' >&2; exit 100;; esac; fi\n" +
 			"[ -e " + d + "get-fail ] && { echo 'E: install failed' >&2; exit 100; }\n" +
@@ -3595,8 +3597,10 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 }
 
 // set creates the named state files: installed and held, mark-fail and
-// get-fail to fail apt-mark and apt-get, get-noop for an apt-get that
-// installs nothing, ignore-pin, foreign-held and foreign-conflicts.
+// get-fail to fail apt-mark and apt-get, dpkg-interrupted for apt-get's
+// refusal over an interrupted dpkg, get-noop for an apt-get that installs
+// nothing, ignore-pin, foreign-held and foreign-conflicts. apt-get logs
+// apt-get-term when SIGTERM ends it.
 func (s *aptStub) set(t *testing.T, names ...string) {
 	t.Helper()
 	for _, n := range names {
@@ -4055,6 +4059,95 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 			t.Errorf("calls = %q, want no hold for a removed row", s.lines(t))
 		}
 	})
+}
+
+// TestAptInstall_DpkgInterruptedFailsWithItsCode: apt-get's refusal over an
+// interrupted dpkg fails the job with ErrDpkgInterrupted and its wire code,
+// and the engine runs nothing to repair dpkg.
+func TestAptInstall_DpkgInterruptedFailsWithItsCode(t *testing.T) {
+	fakeRoot(t)
+	s := stubApt(t)
+	s.set(t, "dpkg-interrupted")
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, false, false)
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	got := waitJob(t, e, jv.ID)
+
+	if got.State != JobFailed {
+		t.Errorf("job = %s (%s), want %s", got.State, got.Error, JobFailed)
+	}
+	if got.ErrorCode != ErrorCodeDpkgInterrupted {
+		t.Errorf("ErrorCode = %q, want %q", got.ErrorCode, ErrorCodeDpkgInterrupted)
+	}
+	if !errors.Is(got.Err(), ErrDpkgInterrupted) {
+		t.Errorf("Err() = %v, want it to wrap ErrDpkgInterrupted", got.Err())
+	}
+	if n := strings.Count(strings.Join(s.lines(t), "\n"), "apt-get -o"); n != 1 {
+		t.Errorf("apt-get ran %d times, want once: the refusal is not retried; calls %q", n, s.lines(t))
+	}
+}
+
+// TestAptInstall_RootlessRefusesWithoutApt: where apt cannot write (a
+// non-root server), an apt: install fails with ErrAptUnavailable and starts
+// no apt-family process.
+func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
+	fakeAptHost(t, 1000, func(string) error { return nil })
+	s := stubApt(t)
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, false, false)
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	got := waitJob(t, e, jv.ID)
+
+	if got.State != JobFailed || !errors.Is(got.Err(), ErrAptUnavailable) {
+		t.Errorf("job = %s (%v), want %s wrapping ErrAptUnavailable", got.State, got.Err(), JobFailed)
+	}
+	if calls := s.lines(t); calls != nil {
+		t.Errorf("apt calls = %q, want none", calls)
+	}
+}
+
+// TestAptInstall_CancelSignalsAptGetAndTheNextJobRuns: cancelling a running
+// apt install SIGTERMs apt-get, the job ends cancelled, and the worker runs
+// the next install to completion.
+func TestAptInstall_CancelSignalsAptGetAndTheNextJobRuns(t *testing.T) {
+	fakeRoot(t)
+	s := stubApt(t, "-o")
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, true, false)
+	pinnedInstall := aptGetInstallLine("--", "jq=1.6-1")
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	if !s.await(t, pinnedInstall, 5*time.Second) {
+		t.Fatalf("Setup: the install never ran apt-get: %q", s.lines(t))
+	}
+	if !e.CancelJob(jv.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	wantJobState(t, e, jv, JobCancelled)
+	if !s.ran(t, "apt-get-term") {
+		t.Errorf("calls = %q, want apt-get to have seen SIGTERM", s.lines(t))
+	}
+
+	s.open(t, "-o")
+	next, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) after the cancel = %v", err)
+	}
+	wantJobState(t, e, next, JobDone)
+	if got := s.installedVersion(t); got != "1.6-1" {
+		t.Errorf("dpkg reports jq %q after the next install, want 1.6-1", got)
+	}
 }
 
 // TestAptInstall_PinnedRowInstallsTheExactVersion: a pin means this version,

@@ -46,6 +46,11 @@ var (
 	ErrQueueFull = errors.New("too many queued tool jobs")
 	// ErrShuttingDown marks a job refused because Close has begun.
 	ErrShuttingDown = errors.New("engine shutting down")
+	// ErrDpkgInterrupted marks an apt job apt-get refused because an earlier
+	// dpkg run was interrupted. The engine never repairs dpkg: an operator
+	// runs dpkg --configure -a where the engine runs, then retries the job.
+	// Job.ErrorCode is ErrorCodeDpkgInterrupted.
+	ErrDpkgInterrupted = errors.New("dpkg was interrupted: an operator must run dpkg --configure -a")
 )
 
 // DependentsError is the ErrHasDependents shape that names the enabled

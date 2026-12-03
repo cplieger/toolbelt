@@ -123,6 +123,8 @@ func (j *job) view(withTail bool) *Job {
 	if rl, ok := errors.AsType[*GitHubRateLimitError](j.failure); ok {
 		w := rl.Wire()
 		v.ErrorCode, v.RateLimit = ErrorCodeGitHubRateLimited, &w
+	} else if errors.Is(j.failure, ErrDpkgInterrupted) {
+		v.ErrorCode = ErrorCodeDpkgInterrupted
 	}
 	if !j.started.IsZero() {
 		v.StartedAt = j.started.UnixMilli()

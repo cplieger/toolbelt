@@ -255,6 +255,22 @@ func TestAptArchivesLockBusy(t *testing.T) {
 	}
 }
 
+// TestAptDpkgInterrupted covers the refusal aptGetInstall reports as
+// ErrDpkgInterrupted (libapt-pkg's text under the C locale).
+func TestAptDpkgInterrupted(t *testing.T) {
+	cases := map[string]bool{
+		"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.": true,
+		"E: Unable to locate package nosuchthing":                                                      false,
+		"Setting up dpkg (1.22.11) ...":                                                                false,
+		"":                                                                                             false,
+	}
+	for line, want := range cases {
+		if got := aptDpkgInterrupted(line); got != want {
+			t.Errorf("aptDpkgInterrupted(%q) = %v, want %v", line, got, want)
+		}
+	}
+}
+
 // TestAptGetInstall_RetriesOnlyTheArchivesLock pins the retry the lock
 // timeout option cannot provide (see aptGetArgs): an archives-lock failure is
 // retried with a wait between attempts up to the bound, any other failure is
@@ -269,6 +285,7 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 		script      string
 		wantLine    string
 		wantErrText string
+		wantIs      error
 		minWait     time.Duration
 		wantRuns    int
 		wantErr     bool
@@ -284,6 +301,11 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 		"any other failure is reported at once": {
 			script: "echo 'E: Unable to locate package jq'\nexit 100\n", wantErr: true, wantRuns: 1,
 			wantLine: "E: Unable to locate package jq", wantErrText: "E: Unable to locate package jq",
+		},
+		"an interrupted dpkg is reported at once as its reason": {
+			script:  "echo \"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.\"\nexit 100\n",
+			wantErr: true, wantRuns: 1, wantIs: ErrDpkgInterrupted,
+			wantLine: "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.", wantErrText: "dpkg --configure -a",
 		},
 		"a success runs once": {
 			script: "echo\necho '  Setting up jq (1.7.1-3) ...'\n", wantRuns: 1,
@@ -307,6 +329,9 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 				}
 				if tc.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErrText)) {
 					t.Errorf("aptGetInstall error = %v, want it to carry %q", err, tc.wantErrText)
+				}
+				if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+					t.Errorf("aptGetInstall error = %v, want it to wrap %v", err, tc.wantIs)
 				}
 				if waited < tc.minWait {
 					t.Errorf("aptGetInstall waited %s across its attempts, want at least %s", waited, tc.minWait)
