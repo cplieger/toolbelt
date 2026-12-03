@@ -58,6 +58,7 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		log:       slog.Default(),
 		configDir: dir,
 		toolsDir:  toolsDir,
+		procNonce: newProcNonce(),
 	}
 	e.catalog.Store(cat)
 	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}

@@ -102,9 +102,9 @@ The other types are `Tool` and `Manifest` for the manifest, `ToolStatus` and `St
 
 ## Jobs
 
-Every change runs as a job on one queue, one job at a time. The queue holds up to 8 waiting jobs and refuses more, so a bulk install sends one job, waits for it, then sends the next. A job may run for 30 minutes, keeps its last 500 output lines, and the queue remembers the last 10 finished jobs.
+Every change runs as a job on one queue, one job at a time. The queue holds up to 8 waiting jobs and refuses more, so a bulk install sends one job, waits for it, then sends the next. A job may run for 30 minutes, keeps its last 500 output lines within 256 KiB, and the queue remembers the last 10 finished jobs.
 
-`Config.OnJobChanged` receives every state change, and `Config.OnJobOutput` receives output lines in batches about every 150 ms. Neither callback may block.
+`Config.OnJobChanged` receives every state change, and `Config.OnJobOutput` receives output lines in batches about every 150 ms. A batch carries at most 256 KiB of lines; when a job prints faster than that, the batch ends with a line counting the lines it dropped, which the job's retained output still keeps. Neither callback may block.
 
 A failed job carries its message in `error`, and `Job.Err()` returns the error behind it for `errors.As`. When a command fails, the error carries up to the last 500 bytes of the command's output. The job output of an install command keeps every line. When a GitHub rate limit failed the job, `error_code` is `github_rate_limited`. Its `rate_limit` field says whether the request carried a token, when the limit resets and what hourly limit GitHub reported. Your app decides what to tell the user, for example to set a token when `authenticated` is false.
 

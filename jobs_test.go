@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -57,6 +58,105 @@ func TestJobOutput_KeepsTheMostRecentWindow(t *testing.T) {
 	if got := tail[len(tail)-1]; got != fmt.Sprintf("line-%d", emitted) {
 		t.Errorf("OutputTail[last] = %q, want line-%d", got, emitted)
 	}
+}
+
+// TestJobOutput_RingKeepsItsByteCap pins the byte bound on a job's retained
+// output: long lines evict the oldest ones before the line cap is reached,
+// and the window stays in order with the newest line kept.
+func TestJobOutput_RingKeepsItsByteCap(t *testing.T) {
+	line := strings.Repeat("x", 4<<10)
+	const emitted = 2 * jobRingBytes / (4 << 10)
+	q := newLineQueue(t, func(_ *job, output func(string)) error {
+		for i := range emitted {
+			output(fmt.Sprintf("%04d%s", i, line))
+		}
+		return nil
+	})
+
+	jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	final, err := q.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	tail := final.OutputTail
+	total := 0
+	for _, l := range tail {
+		total += len(l)
+	}
+	if total > jobRingBytes {
+		t.Errorf("OutputTail holds %d bytes, want at most %d", total, jobRingBytes)
+	}
+	if want := jobRingBytes / (len(line) + 4); len(tail) != want {
+		t.Errorf("OutputTail = %d lines, want the %d that fit", len(tail), want)
+	}
+	if got, want := tail[len(tail)-1][:4], fmt.Sprintf("%04d", emitted-1); got != want {
+		t.Errorf("OutputTail[last] starts %q, want %q (the newest line)", got, want)
+	}
+	for i := 1; i < len(tail); i++ {
+		if tail[i-1][:4] >= tail[i][:4] {
+			t.Errorf("OutputTail out of order at %d: %q then %q", i, tail[i-1][:4], tail[i][:4])
+			break
+		}
+	}
+}
+
+// TestJobOutput_BatchKeepsItsByteCap pins the bound on one OnJobOutput
+// batch: output that outruns a flush window is cut at outputBatchBytes and
+// the batch says how many lines it dropped, so every line is accounted for.
+func TestJobOutput_BatchKeepsItsByteCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		line := strings.Repeat("y", 4<<10)
+		const emitted = 3 * outputBatchBytes / (4 << 10)
+		var mu sync.Mutex
+		var batches [][]string
+		q := newJobQueue(nil, func(_ string, lines []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			batches = append(batches, lines)
+		}, slog.New(&logCapture{}), func(_ context.Context, _ *job, output func(string)) error {
+			// No tick fires inside the bubble while this runs, so every line
+			// lands in one flush window.
+			for range emitted {
+				output(line)
+			}
+			return nil
+		})
+		t.Cleanup(q.Close)
+
+		jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+		if err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		if _, err := q.Wait(t.Context(), jv.ID); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(batches) != 1 {
+			t.Fatalf("got %d batches, want 1 (one flush window)", len(batches))
+		}
+		b := batches[0]
+		kept := outputBatchBytes / len(line)
+		if len(b) != kept+1 {
+			t.Fatalf("batch = %d lines, want %d kept plus the drop note", len(b), kept)
+		}
+		bytes := 0
+		for _, l := range b[:kept] {
+			bytes += len(l)
+		}
+		if bytes > outputBatchBytes {
+			t.Errorf("batch carries %d bytes of output, want at most %d", bytes, outputBatchBytes)
+		}
+		want := fmt.Sprintf("[%d output lines dropped: output outran the stream]", emitted-kept)
+		if b[kept] != want {
+			t.Errorf("batch ends %q, want %q", b[kept], want)
+		}
+	})
 }
 
 // TestInstallingSet_ReportsAJobBeforeItHasResolvedAPlan pins the per-row

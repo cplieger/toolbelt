@@ -11,8 +11,13 @@ import (
 )
 
 const (
-	// jobRingLines caps each job's retained output for reload-resume.
+	// jobRingLines and jobRingBytes cap each job's retained output for
+	// reload-resume; the oldest lines go first.
 	jobRingLines = 500
+	jobRingBytes = 256 << 10
+	// outputBatchBytes caps one OnJobOutput batch; the lines past it are
+	// dropped from the stream (the ring still keeps them) and counted.
+	outputBatchBytes = 256 << 10
 	// jobQueueCap bounds queued (not yet running) jobs; a reconcile is
 	// exempt because enqueue coalesces it to one.
 	jobQueueCap = 8
@@ -67,34 +72,39 @@ type job struct {
 
 	cancel context.CancelFunc
 
-	// ring is the output buffer: a fixed-size window of the most
-	// recent lines.
-	ring  []string
-	start int // ring read index
-	count int
+	// ring is a circular buffer of the most recent output lines: ringLen
+	// of them from ringStart, ringBytes long in all.
+	ring      []string
+	ringStart int
+	ringLen   int
+	ringBytes int
 
 	// reserved marks a job holding its place in pending before publish:
 	// it is not runnable, and no view, Wait or cancel can see it.
 	reserved bool
 }
 
+// appendLine adds line, evicting the oldest lines past jobRingLines or
+// jobRingBytes. The newest line is always kept.
 func (j *job) appendLine(line string) {
-	if len(j.ring) < jobRingLines {
-		j.ring = append(j.ring, line)
-		j.count++
-		return
+	if j.ring == nil {
+		j.ring = make([]string, jobRingLines)
 	}
-	j.ring[j.start] = line
-	j.start = (j.start + 1) % jobRingLines
+	for j.ringLen > 0 && (j.ringLen == jobRingLines || j.ringBytes+len(line) > jobRingBytes) {
+		j.ringBytes -= len(j.ring[j.ringStart])
+		j.ring[j.ringStart] = ""
+		j.ringStart = (j.ringStart + 1) % jobRingLines
+		j.ringLen--
+	}
+	j.ring[(j.ringStart+j.ringLen)%jobRingLines] = line
+	j.ringLen++
+	j.ringBytes += len(line)
 }
 
 func (j *job) tail() []string {
-	if j.count <= len(j.ring) && j.start == 0 {
-		return append([]string{}, j.ring...)
-	}
-	out := make([]string, 0, len(j.ring))
-	for i := range j.ring {
-		out = append(out, j.ring[(j.start+i)%len(j.ring)])
+	out := make([]string, j.ringLen)
+	for i := range out {
+		out[i] = j.ring[(j.ringStart+i)%jobRingLines]
 	}
 	return out
 }
@@ -492,14 +502,20 @@ func (q *jobQueue) worker() {
 	}
 }
 
-// runOne executes a job, coalescing output lines into callback batches.
+// runOne executes a job, coalescing output lines into callback batches of
+// at most outputBatchBytes. A batch that dropped lines ends with a note
+// counting them.
 func (q *jobQueue) runOne(ctx context.Context, j *job) {
 	var outMu sync.Mutex
 	var batch []string
+	var batchBytes, dropped int
 	flush := func() {
 		outMu.Lock()
 		lines := batch
-		batch = nil
+		if dropped > 0 {
+			lines = append(lines, fmt.Sprintf("[%d output lines dropped: output outran the stream]", dropped))
+		}
+		batch, batchBytes, dropped = nil, 0, 0
 		outMu.Unlock()
 		if len(lines) == 0 || q.onOutput == nil {
 			return
@@ -533,7 +549,12 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 		j.appendLine(line)
 		q.mu.Unlock()
 		outMu.Lock()
-		batch = append(batch, line)
+		if batchBytes+len(line) > outputBatchBytes {
+			dropped++
+		} else {
+			batch = append(batch, line)
+			batchBytes += len(line)
+		}
 		outMu.Unlock()
 	}
 
