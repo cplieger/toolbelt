@@ -115,15 +115,15 @@ func aptInstalledPackages(ctx context.Context) ([]AptPackage, error) {
 		return nil, err
 	}
 	cmd.Env = aptEnv()
-	out, err := cmd.Output()
+	out, stderr, err := runCaptured(ctx, cmd)
 	if err != nil {
-		return nil, commandFailed("dpkg-query", err, "")
+		return nil, commandFailed("dpkg-query", err, stderr)
 	}
 	// A missing or unreadable states file means no package reads as a
 	// dependency. That is the honest degradation: apt's own default for a
 	// package it has no record of is manual, and showing too much is
 	// recoverable by reading the list while showing nothing is not.
-	return parseDpkgPackages(out, aptAutoInstalled(aptExtendedStatesPath)), nil
+	return parseDpkgPackages([]byte(out), aptAutoInstalled(aptExtendedStatesPath)), nil
 }
 
 // parseDpkgPackages turns the dpkg dump into the discovered set.

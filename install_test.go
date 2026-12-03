@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -1078,23 +1079,41 @@ func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
 	}
 }
 
-func TestCommandFailed_UsesExitErrorStderr(t *testing.T) {
-	_, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo out; echo 'E: boom' >&2; exit 1").Output()
-	if err == nil {
-		t.Fatal("Setup: the probe command succeeded, want exit 1")
-	}
-
-	got := commandFailed("probe", err, "")
-
-	if !strings.Contains(got.Error(), "E: boom") {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want the captured stderr %q", err, got, "E: boom")
-	}
-	if strings.Contains(got.Error(), "out") {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want no stdout text", err, got)
-	}
-	if !errors.As(got, new(*exec.ExitError)) {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want it to wrap *exec.ExitError", err, got)
-	}
+// TestRunCaptured: stdout comes back whole and apart from stderr, whose end a
+// failure keeps; a stdout past captureCap fails the run.
+func TestRunCaptured(t *testing.T) {
+	t.Run("separate streams", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo out; echo 'E: boom' >&2; exit 1")
+		out, stderr, err := runCaptured(t.Context(), cmd)
+		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 1 {
+			t.Errorf("runCaptured error = %v, want exit status 1", err)
+		}
+		if out != "out\n" {
+			t.Errorf("runCaptured stdout = %q, want %q", out, "out\n")
+		}
+		if stderr != "E: boom\n" {
+			t.Errorf("runCaptured stderr = %q, want %q", stderr, "E: boom\n")
+		}
+	})
+	t.Run("stdout past the cap", func(t *testing.T) {
+		script := fmt.Sprintf("head -c %d /dev/zero", captureCap+1)
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		out, _, err := runCaptured(t.Context(), cmd)
+		if !errors.Is(err, errCaptureOverflow) {
+			t.Errorf("runCaptured error = %v, want errCaptureOverflow", err)
+		}
+		if out != "" {
+			t.Errorf("runCaptured stdout = %d bytes, want none past the cap", len(out))
+		}
+	})
+	t.Run("stdout at the cap", func(t *testing.T) {
+		script := fmt.Sprintf("head -c %d /dev/zero", captureCap)
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		out, _, err := runCaptured(t.Context(), cmd)
+		if err != nil || len(out) != captureCap {
+			t.Errorf("runCaptured = %d bytes, %v; want %d bytes and no error", len(out), err, captureCap)
+		}
+	})
 }
 
 // TestPMEnv_PinsUvToTheEngineManagedInterpreters pins which interpreter a
