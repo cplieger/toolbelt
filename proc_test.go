@@ -1,0 +1,403 @@
+package toolbelt
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// lineRecorder collects emitted lines and signals each one, for a test that
+// reads a child's output while it still runs.
+type lineRecorder struct {
+	mu    sync.Mutex
+	lines []string
+	ch    chan string
+}
+
+func newLineRecorder() *lineRecorder { return &lineRecorder{ch: make(chan string, 64)} }
+
+func (r *lineRecorder) emit(l string) {
+	r.mu.Lock()
+	r.lines = append(r.lines, l)
+	r.mu.Unlock()
+	select {
+	case r.ch <- l:
+	default:
+	}
+}
+
+func (r *lineRecorder) all() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.lines...)
+}
+
+// next waits for the next emitted line.
+func (r *lineRecorder) next(t *testing.T) string {
+	t.Helper()
+	select {
+	case l := <-r.ch:
+		return l
+	case <-time.After(10 * time.Second):
+		t.Fatal("no output line within 10s")
+		return ""
+	}
+}
+
+// pidsOf parses a line of space-separated pids.
+func pidsOf(t *testing.T, line string) []int {
+	t.Helper()
+	var pids []int
+	for f := range strings.FieldsSeq(line) {
+		pid, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatalf("pid line %q: %v", line, err)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+// procDead reports whether pid is gone or a zombie (testing-go.md).
+func procDead(pid int) bool {
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return true
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	return i < 0 || strings.HasPrefix(strings.TrimSpace(s[i+1:]), "Z")
+}
+
+func assertDead(t *testing.T, pids ...int) {
+	t.Helper()
+	for _, pid := range pids {
+		if !procDead(pid) {
+			t.Errorf("pid %d still alive", pid)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+func shCmd(ctx context.Context, script string) *exec.Cmd {
+	return exec.CommandContext(ctx, "sh", "-c", script)
+}
+
+func TestRunOwned_NormalExitEndsBackgroundedChild(t *testing.T) {
+	t.Parallel()
+	rec := newLineRecorder()
+	sink := &lineSink{emit: rec.emit}
+	cmd := shCmd(t.Context(), `sleep 600 >/dev/null 2>&1 & echo $!`)
+	start := time.Now()
+	if err := runOwned(t.Context(), cmd, procIO{stdout: sink, stderr: sink, grace: time.Second}); err != nil {
+		t.Fatalf("runOwned: %v", err)
+	}
+	sink.Flush()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("run took %v", d)
+	}
+	lines := rec.all()
+	if len(lines) != 1 {
+		t.Fatalf("lines = %q, want one pid", lines)
+	}
+	assertDead(t, pidsOf(t, lines[0])...)
+}
+
+func TestRunOwned_PipeHoldingGroupMemberEnded(t *testing.T) {
+	t.Parallel()
+	rec := newLineRecorder()
+	sink := &lineSink{emit: rec.emit}
+	cmd := shCmd(t.Context(), `sleep 600 & echo $!`)
+	start := time.Now()
+	if err := runOwned(t.Context(), cmd, procIO{stdout: sink, stderr: sink, grace: time.Second}); err != nil {
+		t.Fatalf("runOwned: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("run took %v with a group member holding the pipe", d)
+	}
+	lines := rec.all()
+	if len(lines) != 1 {
+		t.Fatalf("lines = %q, want one pid", lines)
+	}
+	assertDead(t, pidsOf(t, lines[0])...)
+}
+
+func TestRunOwned_CancelEndsGroupWithinGrace(t *testing.T) {
+	t.Parallel()
+	const grace = 3 * time.Second
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rec := newLineRecorder()
+	cmd := shCmd(ctx, `sleep 600 & echo $$ $!; sleep 600`)
+	done := make(chan error, 1)
+	go func() { done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: grace}) }()
+	pids := pidsOf(t, rec.next(t))
+	cancelled := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(grace + 5*time.Second):
+		t.Fatal("run did not end after cancel")
+	}
+	// Both sleeps die on SIGTERM, so nothing waits for the grace.
+	if d := time.Since(cancelled); d >= grace {
+		t.Errorf("cancel took %v, want under the %v grace", d, grace)
+	}
+	assertDead(t, pids...)
+}
+
+func TestRunOwned_TermIgnoredKilledAfterGrace(t *testing.T) {
+	t.Parallel()
+	const grace = 300 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rec := newLineRecorder()
+	cmd := shCmd(ctx, `trap '' TERM; sleep 600 & echo $$ $!; wait`)
+	done := make(chan error, 1)
+	go func() { done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: grace}) }()
+	pids := pidsOf(t, rec.next(t))
+	cancelled := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not end after cancel")
+	}
+	d := time.Since(cancelled)
+	if d < grace {
+		t.Errorf("ended after %v, before the %v grace: TERM was not ignored", d, grace)
+	}
+	if d > grace+outputDrain+2*time.Second {
+		t.Errorf("ended after %v, want about the %v grace", d, grace)
+	}
+	assertDead(t, pids...)
+}
+
+func TestRunOwned_SetsidDescendantDoesNotHoldRun(t *testing.T) {
+	t.Parallel()
+	rec := newLineRecorder()
+	cmd := shCmd(t.Context(), `setsid sleep 600 & echo $!`)
+	start := time.Now()
+	err := runOwned(t.Context(), cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second})
+	if err != nil {
+		t.Fatalf("runOwned: %v", err)
+	}
+	if d := time.Since(start); d > outputDrain+3*time.Second {
+		t.Errorf("run took %v, want about outputDrain", d)
+	}
+	lines := rec.all()
+	if len(lines) != 1 {
+		t.Fatalf("lines = %q, want one pid", lines)
+	}
+	for _, pid := range pidsOf(t, lines[0]) {
+		_ = syscall.Kill(pid, syscall.SIGKILL) // left its session: out of the group's reach
+	}
+}
+
+// markerScript prints every MarkerEnv entry of the shell's real environment.
+const markerScript = `tr '\0' '\n' </proc/$$/environ | grep '^TOOLBELT_JOB='`
+
+func TestRunOwned_Marker(t *testing.T) {
+	t.Setenv(MarkerEnv, "inherited")
+	t.Run("job_scope_replaces_inherited", func(t *testing.T) {
+		rec := newLineRecorder()
+		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
+		if err := runOwned(ctx, shCmd(ctx, markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
+			t.Fatalf("runOwned: %v", err)
+		}
+		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-1" {
+			t.Errorf("marker entries = %q", got)
+		}
+	})
+	t.Run("explicit_env_replaced", func(t *testing.T) {
+		rec := newLineRecorder()
+		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-2"})
+		cmd := shCmd(ctx, markerScript)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), MarkerEnv + "=stale"}
+		if err := runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
+			t.Fatalf("runOwned: %v", err)
+		}
+		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-2" {
+			t.Errorf("marker entries = %q", got)
+		}
+	})
+	t.Run("no_scope_is_a_fresh_run_marker", func(t *testing.T) {
+		rec := newLineRecorder()
+		for range 2 {
+			if err := runOwned(t.Context(), shCmd(t.Context(), markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
+				t.Fatalf("runOwned: %v", err)
+			}
+		}
+		got := rec.all()
+		re := regexp.MustCompile(`^` + MarkerEnv + `=` + fallbackNonce + `-r\d+$`)
+		if len(got) != 2 || !re.MatchString(got[0]) || !re.MatchString(got[1]) || got[0] == got[1] {
+			t.Errorf("marker entries = %q, want two distinct %s", got, re)
+		}
+	})
+}
+
+func TestRunOwned_DoneContextSpawnsNothing(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	marker := filepath.Join(t.TempDir(), "ran")
+	cmd := exec.CommandContext(ctx, "touch", marker)
+	if err := runOwned(ctx, cmd, procIO{grace: time.Second}); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	if cmd.Process != nil {
+		t.Error("a process was started")
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat %s: %v, want not exist", marker, err)
+	}
+}
+
+func TestRunOwned_SeparateStreams(t *testing.T) {
+	t.Parallel()
+	out, errOut := newLineRecorder(), newLineRecorder()
+	cmd := shCmd(t.Context(), `echo out; echo err >&2; exit 3`)
+	err := runOwned(t.Context(), cmd, procIO{stdout: &lineSink{emit: out.emit}, stderr: &lineSink{emit: errOut.emit}, grace: time.Second})
+	if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 3 {
+		t.Errorf("err = %v, want exit status 3", err)
+	}
+	if got := out.all(); len(got) != 1 || got[0] != "out" {
+		t.Errorf("stdout = %q", got)
+	}
+	if got := errOut.all(); len(got) != 1 || got[0] != "err" {
+		t.Errorf("stderr = %q", got)
+	}
+}
+
+func TestRunOwned_DiscardsNilStreams(t *testing.T) {
+	t.Parallel()
+	if err := runOwned(t.Context(), shCmd(t.Context(), `echo out; echo err >&2`), procIO{grace: time.Second}); err != nil {
+		t.Errorf("runOwned: %v", err)
+	}
+}
+
+func TestRunOwned_StartFailure(t *testing.T) {
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), filepath.Join(t.TempDir(), "missing"))
+	if err := runOwned(t.Context(), cmd, procIO{stdout: &lineSink{}, grace: time.Second}); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("err = %v, want not exist", err)
+	}
+}
+
+func TestLineSink(t *testing.T) {
+	t.Parallel()
+	collect := func(writes ...string) ([]string, *lineSink) {
+		var got []string
+		s := &lineSink{emit: func(l string) { got = append(got, l) }}
+		for _, w := range writes {
+			if n, err := s.Write([]byte(w)); n != len(w) || err != nil {
+				t.Errorf("Write(%d bytes) = %d, %v", len(w), n, err)
+			}
+		}
+		s.Flush()
+		return got, s
+	}
+	t.Run("lines_split_across_writes", func(t *testing.T) {
+		got, _ := collect("one\r\ntw", "o\n\n\r\nthr", "ee  ")
+		if want := []string{"one", "two", "three"}; !slices.Equal(got, want) {
+			t.Errorf("lines = %q, want %q", got, want)
+		}
+	})
+	t.Run("long_line_cut_then_next_line_kept", func(t *testing.T) {
+		got, _ := collect(strings.Repeat("a", 3000), strings.Repeat("b", 3000), strings.Repeat("c", 3000)+"\nnext\n")
+		if len(got) != 2 || got[1] != "next" {
+			t.Fatalf("lines = %d, want the cut line and next", len(got))
+		}
+		if want := strings.Repeat("a", 3000) + strings.Repeat("b", outputLineCap-3000) + lineCutNote; got[0] != want {
+			t.Errorf("cut line has %d bytes, want %d", len(got[0]), len(want))
+		}
+	})
+	t.Run("one_mib_without_newline_bounded", func(t *testing.T) {
+		got, s := collect(strings.Repeat("x", 1<<20))
+		if len(got) != 1 || len(got[0]) != outputLineCap+len(lineCutNote) {
+			t.Errorf("got %d lines, first %d bytes", len(got), len(got[0]))
+		}
+		if len(s.tail()) > 2*maxCommandOutput || len(s.partial) > outputLineCap {
+			t.Errorf("tail %d bytes, partial %d bytes", len(s.tail()), len(s.partial))
+		}
+	})
+	t.Run("cut_on_rune_boundary", func(t *testing.T) {
+		got, _ := collect(strings.Repeat("a", outputLineCap-1) + "é" + "\n")
+		if want := strings.Repeat("a", outputLineCap-1) + lineCutNote; len(got) != 1 || got[0] != want {
+			t.Errorf("lines = %q", got)
+		}
+	})
+	t.Run("exact_cap_not_cut", func(t *testing.T) {
+		line := strings.Repeat("a", outputLineCap)
+		got, _ := collect(line + "\n")
+		if len(got) != 1 || got[0] != line {
+			t.Errorf("got %d lines", len(got))
+		}
+	})
+	t.Run("match_sees_lines_without_emit", func(t *testing.T) {
+		var seen []string
+		s := &lineSink{match: func(l string) { seen = append(seen, l) }}
+		_, _ = s.Write([]byte("a\nb"))
+		s.Flush()
+		if !slices.Equal(seen, []string{"a", "b"}) {
+			t.Errorf("seen = %q", seen)
+		}
+		if s.tail() != "a\nb" {
+			t.Errorf("tail = %q", s.tail())
+		}
+	})
+}
+
+func TestLineSink_RealChildNoNewlineBounded(t *testing.T) {
+	t.Parallel()
+	var lines, bytesOut int
+	sink := &lineSink{emit: func(l string) { lines++; bytesOut += len(l) }}
+	cmd := shCmd(t.Context(), `head -c 67108864 /dev/zero | tr '\0' a`)
+	if err := runOwned(t.Context(), cmd, procIO{stdout: sink, grace: time.Second}); err != nil {
+		t.Fatalf("runOwned: %v", err)
+	}
+	sink.Flush()
+	if lines != 1 || bytesOut != outputLineCap+len(lineCutNote) {
+		t.Errorf("emitted %d lines, %d bytes", lines, bytesOut)
+	}
+}
+
+func TestWithMarker(t *testing.T) {
+	t.Parallel()
+	env := []string{"A=1", MarkerEnv + "=x", "B=2", MarkerEnv + "=y"}
+	got := withMarker(env, "v")
+	if want := []string{"A=1", "B=2", MarkerEnv + "=v"}; !slices.Equal(got, want) {
+		t.Errorf("withMarker = %q, want %q", got, want)
+	}
+	if env[1] != MarkerEnv+"=x" {
+		t.Error("withMarker changed its input")
+	}
+}
+
+func TestSignalGroup_GoneIsProcessDone(t *testing.T) {
+	t.Parallel()
+	cmd := exec.CommandContext(t.Context(), "true")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("signalGroup on a gone group = %v, want os.ErrProcessDone", err)
+	}
+}
