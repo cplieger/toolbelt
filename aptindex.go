@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"os"
 	"slices"
@@ -93,11 +94,7 @@ func (a *aptIndex) ensureLists(ctx context.Context) error {
 			return
 		}
 		cmd.Env = aptEnv()
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			a.updateErr = commandFailed("apt-get update", err, string(out))
-			return
-		}
+		a.updateErr = runTail(uctx, cmd, "apt-get update")
 	})
 	return a.updateErr
 }
@@ -385,18 +382,15 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	cmd.Env = aptEnv()
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	pipe, err := cmd.StdoutPipe()
+	pr, pw := io.Pipe()
+	parsed := make(chan map[string]string, 1)
+	go func() { parsed <- parseAptAvailable(pr) }()
+	errSink := &lineSink{}
+	err = runOwned(ctx, cmd, procIO{stdout: pw, stderr: errSink, grace: readStopGrace})
+	_ = pw.CloseWithError(err) // nil reads as EOF
+	names := <-parsed
 	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	names := parseAptAvailable(pipe)
-	if err := cmd.Wait(); err != nil {
-		return nil, commandFailed("apt-cache dumpavail", err, stderr.String())
+		return nil, commandFailed("apt-cache dumpavail", err, errSink.tail())
 	}
 	if len(names) == 0 {
 		return nil, errors.New("apt-cache dumpavail produced no packages")
@@ -410,13 +404,12 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 // It deliberately keeps only those two fields. The full stanza set is
 // ~200 MB of text; names and short descriptions are 4.6 MB, which is
 // everything a search result needs.
+// A line longer than aptLineCap is skipped and the parse goes on; it reads r
+// to its end or first error, so the writer never blocks on it.
 func parseAptAvailable(r io.Reader) map[string]string {
 	names := make(map[string]string, 70000)
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var pkg string
-	for sc.Scan() {
-		line := sc.Text()
+	for line := range aptLines(r) {
 		switch {
 		case line == "":
 			pkg = ""
@@ -437,3 +430,28 @@ func parseAptAvailable(r io.Reader) map[string]string {
 	}
 	return names
 }
+
+// aptLines yields r's lines without their newline, skipping each one longer
+// than aptLineCap, until r's end or first error.
+func aptLines(r io.Reader) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		br := bufio.NewReaderSize(r, aptLineCap)
+		for {
+			raw, err := br.ReadSlice('\n')
+			long := errors.Is(err, bufio.ErrBufferFull)
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
+			if !long && (len(raw) > 0 || err == nil) && !yield(strings.TrimSuffix(string(raw), "\n")) {
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
+// aptLineCap is the longest dumpavail line parseAptAvailable reads; the
+// Package and Description lines it keeps are far shorter.
+const aptLineCap = 64 << 10

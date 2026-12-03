@@ -927,6 +927,22 @@ func runTail(ctx context.Context, cmd *exec.Cmd, label string) error {
 	return nil
 }
 
+// errCaptureOverflow is runCaptured's error for a stdout past captureCap.
+var errCaptureOverflow = fmt.Errorf("output over %d bytes", captureCap)
+
+// runCaptured runs cmd, a query that changes no state, under runOwned with
+// readStopGrace and returns its whole stdout and the end of its stderr. A stdout past captureCap fails the run with
+// errCaptureOverflow and returns no stdout.
+func runCaptured(ctx context.Context, cmd *exec.Cmd) (stdout, stderr string, err error) {
+	var out captureBuffer
+	errSink := &lineSink{}
+	err = runOwned(ctx, cmd, procIO{stdout: &out, stderr: errSink, grace: readStopGrace})
+	if err == nil && out.over {
+		err = errCaptureOverflow
+	}
+	return string(out.buf), errSink.tail(), err
+}
+
 // keepTail's kept suffix never exceeds n bytes nor starts mid-rune, the
 // textsafe.CapBytesTail rule applied in place to reuse b.
 func keepTail(b []byte, n int) []byte {
@@ -945,12 +961,8 @@ func keepTail(b []byte, n int) []byte {
 const maxCommandOutput = 500
 
 // commandFailed is the error for a failed command: label, the wrapped err, and
-// the END of output joined onto one rune-safe line. An empty output falls back
-// to the stderr an *exec.ExitError captured (cmd.Output).
+// the END of output joined onto one rune-safe line.
 func commandFailed(label string, err error, output string) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && output == "" {
-		output = string(exitErr.Stderr)
-	}
 	var lines []string
 	for line := range strings.Lines(output) {
 		if line = strings.TrimSpace(line); line != "" {

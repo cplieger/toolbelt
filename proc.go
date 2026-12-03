@@ -23,12 +23,18 @@ const (
 	// stopGrace is how long a stopped child's process group gets between
 	// SIGTERM and SIGKILL: long enough for a package manager to finish a write.
 	stopGrace = 2 * time.Minute
+	// readStopGrace is the grace of a query that changes no state, so a stop
+	// never turns a short query budget into a stopGrace stall.
+	readStopGrace = 2 * time.Second
 	// outputDrain bounds the read of a child's output once its process group
 	// is gone, so a descendant outside the group holding the pipe cannot hold
 	// the run, and bounds the wait for a SIGKILLed group to go.
 	outputDrain = 2 * time.Second
 	// outputLineCap caps one output line; the rest of that line is dropped.
 	outputLineCap = 4 << 10
+	// captureCap caps a captured stdout; dpkg-query over every installed
+	// package prints about 300 KiB.
+	captureCap = 32 << 20
 	// groupPoll is how often endGroup checks whether a signalled group is gone.
 	groupPoll = 50 * time.Millisecond
 )
@@ -365,4 +371,23 @@ func runeSafeHead(b []byte) []byte {
 		}
 	}
 	return b
+}
+
+// captureBuffer keeps a child's stdout up to captureCap; past it, it keeps
+// nothing more and records the overflow. Write never fails (see lineSink).
+type captureBuffer struct {
+	buf  []byte
+	over bool
+}
+
+var _ io.Writer = (*captureBuffer)(nil)
+
+func (c *captureBuffer) Write(p []byte) (int, error) {
+	if !c.over && len(c.buf)+len(p) > captureCap {
+		c.over, c.buf = true, nil
+	}
+	if !c.over {
+		c.buf = append(c.buf, p...)
+	}
+	return len(p), nil
 }

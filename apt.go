@@ -127,15 +127,15 @@ func aptQuery(ctx context.Context, pkg string) (aptStatus, error) {
 		return aptStatus{}, err
 	}
 	cmd.Env = aptEnv()
-	out, err := cmd.Output()
+	out, stderr, err := runCaptured(ctx, cmd)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok &&
-		exitErr.ExitCode() == 1 && strings.Contains(string(exitErr.Stderr), aptUnknownPackage) {
+		exitErr.ExitCode() == 1 && strings.Contains(stderr, aptUnknownPackage) {
 		return aptStatus{}, nil
 	}
 	if err != nil {
-		return aptStatus{}, commandFailed("dpkg-query "+pkg, err, "")
+		return aptStatus{}, commandFailed("dpkg-query "+pkg, err, stderr)
 	}
-	st, err := aptStatusFrom(string(out), func() (string, error) { return dpkgNativeArch(ctx) })
+	st, err := aptStatusFrom(out, func() (string, error) { return dpkgNativeArch(ctx) })
 	if err != nil {
 		return aptStatus{}, fmt.Errorf("dpkg-query %s: %w", pkg, err)
 	}
@@ -218,11 +218,11 @@ func dpkgNativeArch(ctx context.Context) (string, error) {
 		return "", err
 	}
 	cmd.Env = aptEnv()
-	out, err := cmd.Output()
+	out, stderr, err := runCaptured(ctx, cmd)
 	if err != nil {
-		return "", commandFailed("dpkg --print-architecture", err, "")
+		return "", commandFailed("dpkg --print-architecture", err, stderr)
 	}
-	arch := strings.TrimSpace(string(out))
+	arch := strings.TrimSpace(out)
 	if arch == "" {
 		return "", errors.New("dpkg printed no native architecture")
 	}
@@ -250,11 +250,11 @@ func aptPolicyCandidate(ctx context.Context, idx *aptIndex, pkg string) (string,
 		return "", err
 	}
 	cmd.Env = aptEnv()
-	out, err := cmd.Output()
+	out, stderr, err := runCaptured(ctx, cmd)
 	if err != nil {
-		return "", commandFailed("apt-cache policy "+pkg, err, "")
+		return "", commandFailed("apt-cache policy "+pkg, err, stderr)
 	}
-	cand, err := aptCandidateFrom(string(out))
+	cand, err := aptCandidateFrom(out)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", pkg, err)
 	}

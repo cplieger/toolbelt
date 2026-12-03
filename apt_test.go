@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -399,6 +400,36 @@ func TestAptFallbackAllows(t *testing.T) {
 		if err := aptFallbackAllows(refused); err == nil {
 			t.Errorf("aptFallbackAllows(%q) = nil; apt would expand it as a regex", refused)
 		}
+	}
+}
+
+// TestAptIndexLoad_SkipsAnOverlongLine: dumpavail lines past aptLineCap are
+// skipped, the packages after them are still read, and apt-cache finishes, so
+// the load returns at once.
+func TestAptIndexLoad_SkipsAnOverlongLine(t *testing.T) {
+	s := stubApt(t)
+	script := "#!/bin/sh\nprintf 'Package: jq\\nDescription: JSON processor\\n\\n'\n" +
+		"head -c 2000000 /dev/zero | tr '\\0' a\necho\n" +
+		"head -c 4000000 /dev/zero\nprintf '\\nPackage: later\\n'\n"
+	if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte(script), 0o755); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	fakeAptHost(t, 1000, func(string) error { return nil })
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	names, err := newAptIndex(slog.New(slog.DiscardHandler)).load(ctx)
+	if err != nil {
+		t.Fatalf("load() error = %v, want the packages around the long lines", err)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("load() returned only at its deadline, want apt-cache to finish")
+	}
+	if names["jq"] != "JSON processor" {
+		t.Errorf("load() jq = %q, want %q", names["jq"], "JSON processor")
+	}
+	if _, ok := names["later"]; !ok || len(names) != 2 {
+		t.Errorf("load() = %d names, want jq and later, the package after the long lines", len(names))
 	}
 }
 
