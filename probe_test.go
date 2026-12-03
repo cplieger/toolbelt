@@ -1008,3 +1008,20 @@ func TestProbeApt_PinnedVersionIsTheInstallCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestExecProbe_EndsWhatTheToolLeftBehind: a probe target that backgrounds
+// a child returns at once and leaves no process behind.
+func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", "sleep 600 >/dev/null 2>&1 & echo $!")
+	start := time.Now()
+	out, err := e.execProbe(filepath.Join(e.binDir(), "tool"), nil)
+	if err != nil {
+		t.Fatalf("execProbe: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("probe took %v", d)
+	}
+	assertDead(t, pidsOf(t, strings.TrimSpace(out))...)
+}
