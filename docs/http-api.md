@@ -29,7 +29,7 @@ The handler has no authentication and adds no middleware except its own cache po
 | `POST {prefix}/{name}/install` | `Install` | 409 `disabled` on a template |
 | `POST {prefix}/update` | `Update` | Optional `{"names": [...]}` body |
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `essential` whatever `force` says |
-| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A job a GitHub rate limit failed carries `error_code` and `rate_limit` |
+| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, or `dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
 | `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `not_configured` without `Config.Refresh` |
@@ -53,7 +53,7 @@ A change returns `202 {"job": ...}`, with a null job when nothing needed doing. 
 
 A job the queue cannot take gets a `503` reply: `queue_full` when 8 jobs already wait, which a client may retry once one finishes, and `shutting_down` once the engine is closing. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
 
-A request that a GitHub rate limit stops before any job starts gets a `503` reply with the code `github_rate_limited`. That happens, for example, when `POST {prefix}` looks up the latest version. A job that fails for the same reason carries `error_code: github_rate_limited`. Both carry a `rate_limit` object:
+A request that a GitHub rate limit stops before any job starts gets a `503` reply with the code `github_rate_limited`. That happens, for example, when `POST {prefix}` looks up the latest version. A job that fails for the same reason carries `error_code: github_rate_limited`. An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again. Both carry a `rate_limit` object:
 
 ```json
 {"reset_at": 1791192600000, "limit": 60, "authenticated": false}

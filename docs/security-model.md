@@ -38,6 +38,12 @@ Without a token, GitHub allows 60 API requests an hour per IP address, shared wi
 
 A `manual` entry runs a bash script by design. It is an escape hatch for a volume with one user, and it carries the same trust as editing the manifest.
 
+## Processes the engine starts
+
+Every command the engine starts runs in its own session and process group, with stdin on `/dev/null`, and carries `TOOLBELT_JOB` in its environment. When the command exits or its job is cancelled, the engine signals that whole group: SIGTERM, then SIGKILL once the grace runs out, 2 minutes for a command that changes the disk and 2 seconds for a query or an install check. A `manual` script or a package's install hook therefore cannot keep a process running inside the group after its job. A process that calls `setsid` leaves the group, and the engine does not end it. It cannot hold a job, because the engine stops reading the command's output 2 seconds after the group is gone. The engine signals only process groups it created, so it never needs more privilege than the account it runs as, and the same rules hold when your server runs as a non-root user.
+
+The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
+
 ## Binaries the engine runs
 
 The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself.
