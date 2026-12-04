@@ -45,9 +45,10 @@ const (
 	groupPoll = 50 * time.Millisecond
 )
 
-// MarkerEnv is the environment variable every process the engine starts
-// carries. Its value names the job (or the run, outside a job) and the
-// engine, and a value inherited from the server's environment is replaced.
+// MarkerEnv is the environment variable every command the engine runs
+// carries, except the xz and zstd decompressors. Its value names the job
+// (or the run, outside a job) and the engine, and a value inherited from
+// the server's environment is replaced.
 const MarkerEnv = "TOOLBELT_JOB"
 
 // procIO is where a child's output goes and how long a stop waits. A

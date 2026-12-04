@@ -12,7 +12,7 @@ mux.Handle("/api/tools", h)
 mux.Handle("/api/tools/", h)
 ```
 
-Every refusal is the standard error envelope, and this package's own codes carry their remediation. An app with an error catalog passes `httpapi.WithErrors(catalog.Responder())` to `Handler` or `Routes`, so the plain refusals go through it, and adds `httpapi.CodeSpecs()` to the catalog. The two refusals with extra fields, `has_dependents` and `github_rate_limited`, keep this package's writer.
+Every refusal a route writes is the standard error envelope, and this package's own codes carry their remediation. An app with an error catalog passes `httpapi.WithErrors(catalog.Responder())` to `Handler` or `Routes`, so the plain refusals go through it, and adds `httpapi.CodeSpecs()` to the catalog. The two refusals with extra fields, `has_dependents` and `github_rate_limited`, keep this package's writer.
 
 A host that binds every route itself, with its own types and access rule per route, calls `httpapi.Routes()` instead. Each `Route` carries its method, its path suffix under your prefix, the Go types of its path wildcards, body, query and reply, its success status, every error code it can answer with that code's status, and `Handler(engine)`, which serves it with the cache policy below. Bind each one at `Method + " " + prefix + Suffix`, so the handler can read its wildcards. `Handler` serves exactly these routes.
 
@@ -44,7 +44,7 @@ Search results leave out each entry's embedded install definition. In the reply,
 
 ## Replies and refusals
 
-A change returns `202 {"job": ...}`, with a null job when nothing needed doing. Every refusal body has `code`, `message`, `remediation` and `request_id`, and `request_id` is also the `X-Request-ID` header. A refusal is `409` with a coded error:
+A change returns `202 {"job": ...}`, with a null job when nothing needed doing. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`. `request_id` is the ID httpserver v2's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v2's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
 
 - `has_dependents` names the enabled tools that need this one, directly or through other tools, enabled, disabled or not yet added, in a `dependents` array.
 - `essential` marks a tool your product declares it needs.
