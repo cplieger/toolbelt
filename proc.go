@@ -32,7 +32,8 @@ const (
 	// is gone, so a descendant outside the group holding a pipe cannot hold
 	// the run, and bounds the wait for a SIGKILLed group to go.
 	outputDrain = 2 * time.Second
-	// outputLineCap caps one output line; the rest of that line is dropped.
+	// outputLineCap caps one job output line, its cut note included; the
+	// rest of that line is dropped.
 	outputLineCap = 4 << 10
 	// lineHeadCap is how much of each line lineSink's match sees: more than
 	// the longest diagnostic matched (aptDpkgInterrupted's, about 100 bytes).
@@ -510,8 +511,8 @@ func copyOut(dst io.Writer, r io.Reader) (cut bool, err error) {
 }
 
 // lineSink is an io.Writer that splits a child's output into lines: emit
-// gets each line trimmed, blank ones dropped, cut with a note past
-// outputLineCap (the rest dropped); tail keeps the end of the raw output.
+// gets each line trimmed, blank ones dropped, at most outputLineCap bytes
+// (cutLine past it, the rest dropped); tail keeps the end of the raw output.
 // match (optional) gets the first lineHeadCap bytes of every \n- or
 // \r-ended line, independent of emit's cut and the tail. Write never fails,
 // so copyOut never stops reading. Output the drain cuts ends with
@@ -532,6 +533,22 @@ var (
 
 var lineCutNote = fmt.Sprintf(" [line cut at %d bytes]", outputLineCap)
 
+// cutLine ends a line longer than outputLineCap: its head, on a rune
+// boundary, then lineCutNote, outputLineCap bytes in all. The result is a
+// copy, so it pins no larger buffer the line came from.
+func cutLine(b []byte) string {
+	return string(runeSafeHead(b[:min(len(b), outputLineCap-len(lineCutNote))])) + lineCutNote
+}
+
+// capLine is line, or cutLine's form of it when it is longer than
+// outputLineCap.
+func capLine(line string) string {
+	if len(line) <= outputLineCap {
+		return line
+	}
+	return cutLine([]byte(line[:outputLineCap]))
+}
+
 // outputCutNote ends a lineSink's output the drain cut short.
 var outputCutNote = fmt.Sprintf(" [output cut: the pipe was still open %s after the process group ended]", outputDrain)
 
@@ -550,7 +567,7 @@ func (s *lineSink) Write(p []byte) (int, error) {
 		case s.cutting:
 		case len(s.partial)+len(chunk) > outputLineCap:
 			s.partial = append(s.partial, chunk[:outputLineCap-len(s.partial)]...)
-			s.line(string(runeSafeHead(s.partial)) + lineCutNote)
+			s.line(cutLine(s.partial))
 			s.cutting = true
 		case ended:
 			s.partial = append(s.partial, chunk...)
@@ -566,11 +583,12 @@ func (s *lineSink) Write(p []byte) (int, error) {
 }
 
 // cut emits the pending partial line, which the drain left unfinished, with
-// outputCutNote, or the note alone, and adds the note to the tail.
+// outputCutNote, or the note alone, and adds the note to the tail. The line
+// stays within outputLineCap, the note included.
 func (s *lineSink) cut() error {
 	l := ""
 	if !s.cutting {
-		l = string(runeSafeHead(s.partial))
+		l = string(runeSafeHead(s.partial[:min(len(s.partial), outputLineCap-len(outputCutNote))]))
 	}
 	s.partial, s.cutting = s.partial[:0], false
 	s.endHead()

@@ -97,7 +97,7 @@ type Job struct {
 	// before — JobCancelled keeps its meaning and value.
 	CancelCause CancelCause `json:"cancel_cause,omitempty"`
 	// OutputTail carries the job's most recent output lines (at most 500
-	// lines and 256 KiB); populated
+	// lines and 256 KiB, each line at most 4 KiB); populated
 	// by Jobs() snapshots only (live output streams via the
 	// Config.OnJobOutput callback).
 	OutputTail []string `json:"output_tail,omitempty"`

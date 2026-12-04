@@ -58,8 +58,9 @@ type Config struct {
 	// never nil.
 	OnJobChanged func(*Job)
 	// OnJobOutput, when non-nil, receives coalesced batches of a running
-	// job's output lines (~150 ms cadence, at most 256 KiB of lines per
-	// batch; a batch that dropped lines ends with a line counting them).
+	// job's output lines (~150 ms cadence, each line at most 4 KiB, at most
+	// 256 KiB per batch; a batch that dropped lines ends with a line
+	// counting them, within the 256 KiB).
 	OnJobOutput func(jobID string, lines []string)
 	// GitHubToken, when non-nil, is called once per api.github.com request
 	// (version checks, release listings) and for no other host, so a rotated
