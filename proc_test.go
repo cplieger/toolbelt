@@ -9,10 +9,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/iotest"
@@ -532,6 +534,91 @@ func TestCheckSIGCHLD_RuntimeHandlerAllowed(t *testing.T) {
 	t.Parallel()
 	if err := checkSIGCHLD(); err != nil {
 		t.Errorf("checkSIGCHLD = %v, want nil under Go's own handler", err)
+	}
+}
+
+func TestChildExited(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[int32]bool{
+		cldExited: true, cldKilled: true, cldDumped: true,
+		0: false, 4 /* CLD_TRAPPED */ : false, 5 /* CLD_STOPPED */ : false, 6 /* CLD_CONTINUED */ : false,
+	} {
+		if got := childExited(code); got != want {
+			t.Errorf("childExited(%d) = %v, want %v", code, got, want)
+		}
+	}
+}
+
+func TestLeaderExit_StopReportKeepsLeaderOwned(t *testing.T) {
+	for name, code := range map[string]int32{"trapped": 4, "stopped": 5} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			ended := make(chan struct{})
+			prev := sysWaitid
+			sysWaitid = func(_ int, info *childInfo) syscall.Errno {
+				calls.Add(1)
+				select {
+				case <-ended:
+					info.code = cldExited
+				default:
+					info.code = code
+				}
+				return 0
+			}
+			exited := leaderExit(1)
+			sysWaitid = prev
+			window := 10 * groupPoll
+			select {
+			case err := <-exited:
+				t.Fatalf("leaderExit reported %v on a stop", err)
+			case <-time.After(window):
+			}
+			if n := calls.Load(); n > int32(window/groupPoll)+2 {
+				t.Errorf("%d waitid calls in %s, want at most one per %s", n, window, groupPoll)
+			}
+			close(ended)
+			select {
+			case err := <-exited:
+				if err != nil {
+					t.Errorf("leaderExit = %v after the exit report, want nil", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no report within 5s of the exit")
+			}
+		})
+	}
+}
+
+func TestLeaderExit_RealTracedLeaderStaysOwned(t *testing.T) {
+	t.Parallel()
+	// The tracer is the thread that forks; it must outlive the tracee.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cmd := exec.Command("sleep", "30")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Ptrace: true, Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start traced child: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	exited := leaderExit(cmd.Process.Pid)
+	select {
+	case err := <-exited:
+		t.Fatalf("leaderExit reported %v while the leader sat in its exec ptrace stop", err)
+	case <-time.After(5 * groupPoll):
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Errorf("leaderExit = %v after SIGKILL, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no exit report within 10s of SIGKILL")
 	}
 }
 

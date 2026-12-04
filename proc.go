@@ -162,27 +162,46 @@ func checkSIGCHLD() error {
 	return nil
 }
 
+// sysWaitid is waitid(P_PID, pid, info, WEXITED|WNOWAIT); a test replaces it
+// to script the reports.
+var sysWaitid = func(pid int, info *childInfo) syscall.Errno {
+	_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, 1 /* P_PID */, uintptr(pid),
+		uintptr(unsafe.Pointer(info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
+	return errno
+}
+
 // leaderExit reports when pid, a child of this process, exits, without
 // reaping it: until cmd.Wait collects the zombie, no new process or group
 // can take pid's number, so kill(-pid) reaches only the group pid led.
 func leaderExit(pid int) <-chan error {
 	ch := make(chan error, 1)
+	wait := sysWaitid
 	go func() {
-		var info [128]byte // siginfo_t
 		for {
-			_, _, errno := syscall.Syscall6(syscall.SYS_WAITID, 1 /* P_PID */, uintptr(pid),
-				uintptr(unsafe.Pointer(&info)), syscall.WEXITED|syscall.WNOWAIT, 0, 0)
-			if errno != syscall.EINTR {
-				if errno != 0 {
-					ch <- os.NewSyscallError("waitid", errno)
-				} else {
-					ch <- nil
-				}
+			var info childInfo
+			switch errno := wait(pid, &info); {
+			case errno == syscall.EINTR:
+			case errno != 0:
+				ch <- os.NewSyscallError("waitid", errno)
 				return
+			case childExited(info.code):
+				ch <- nil
+				return
+			default:
+				// A ptrace stop is reported to a tracer in this process even
+				// without WSTOPPED, and WNOWAIT leaves it pending, so waiting
+				// again at once would spin until the tracer resumes the leader:
+				// https://elixir.bootlin.com/linux/v6.12/source/kernel/exit.c#L1307
+				time.Sleep(groupPoll)
 			}
 		}
 	}()
 	return ch
+}
+
+// childExited reports whether a waitid si_code means the child has ended.
+func childExited(code int32) bool {
+	return code == cldExited || code == cldKilled || code == cldDumped
 }
 
 // errGroupOutlived is endGroup's error when a member outlives SIGKILL.
