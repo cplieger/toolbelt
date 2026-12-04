@@ -69,7 +69,8 @@ type stopMode uint8
 const (
 	// stopGroup sends the group SIGTERM.
 	stopGroup stopMode = iota
-	// stopLeader sends the leader alone SIGINT (aptStop says why).
+	// stopLeader sends the leader alone SIGINT, then the group SIGTERM once
+	// the leader has exited (aptStop says why).
 	stopLeader
 )
 
@@ -175,29 +176,28 @@ type ownedGroup struct {
 }
 
 // endGroup starts the group's shutdown once, when the leader exits or ctx
-// ends, whichever is first: group SIGTERM, or the leader's SIGINT when ctx
-// ended first under stopLeader, then group SIGKILL at grace after that start
-// whether or not the leader has exited, then outputDrain for the group to
-// go. It returns whether the leader exited, so cmd.Wait will not block, and
-// an error naming any process left, wrapping syscall.EPERM when this
-// process may not signal it.
+// ends, whichever is first: group SIGTERM, or under stopLeader with the
+// leader still running the leader's SIGINT and group SIGTERM once it exits;
+// then group SIGKILL at grace after that start whether or not the leader has
+// exited, then outputDrain for the group to go. It returns whether the
+// leader exited, so cmd.Wait will not block, and an error naming any process
+// left, wrapping syscall.EPERM when this process may not signal it.
 func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
-	select {
-	case err := <-g.exited:
-		if err != nil {
+	if err := g.awaitStart(ctx); err != nil {
+		return false, err
+	}
+	killAt := time.Now().Add(grace)
+	if stop == stopLeader && !g.leaderGone {
+		if err := g.interruptLeader(killAt); err != nil {
 			return false, err
 		}
-		g.leaderGone = true
-	case <-ctx.Done():
 	}
-	target, sig := -g.pgid, syscall.SIGTERM
-	if stop == stopLeader && !g.leaderGone {
-		target, sig = g.pgid, syscall.SIGINT
+	if stop == stopGroup || g.leaderGone {
+		if err := g.signal(-g.pgid, syscall.SIGTERM); err != nil {
+			return g.leaderGone, err
+		}
 	}
-	if err := g.signal(target, sig); err != nil {
-		return g.leaderGone, err
-	}
-	if gone, err := g.waitGone(time.Now().Add(grace)); gone || err != nil {
+	if gone, err := g.waitGone(killAt); gone || err != nil {
 		return g.leaderGone, err
 	}
 	if err := g.signal(-g.pgid, syscall.SIGKILL); err != nil {
@@ -221,6 +221,46 @@ func (g *ownedGroup) signal(target int, sig syscall.Signal) error {
 	return nil
 }
 
+// awaitStart waits until the leader exits or ctx ends.
+func (g *ownedGroup) awaitStart(ctx context.Context) error {
+	select {
+	case err := <-g.exited:
+		return g.exit(err)
+	case <-ctx.Done():
+	}
+	// An exit queued beside the cancel wins: SIGINT is for a live leader.
+	select {
+	case err := <-g.exited:
+		return g.exit(err)
+	default:
+		return nil
+	}
+}
+
+// interruptLeader sends the leader SIGINT and waits until it exits or
+// deadline.
+func (g *ownedGroup) interruptLeader(deadline time.Time) error {
+	if err := g.signal(g.pgid, syscall.SIGINT); err != nil {
+		return err
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case err := <-g.exited:
+		return g.exit(err)
+	case <-timer.C:
+		return nil
+	}
+}
+
+// exit records leaderExit's report: nil means the leader exited.
+func (g *ownedGroup) exit(err error) error {
+	if err == nil {
+		g.leaderGone = true
+	}
+	return err
+}
+
 // waitGone polls until the leader has exited and the group has no live
 // member (true), or deadline (false).
 func (g *ownedGroup) waitGone(deadline time.Time) (bool, error) {
@@ -237,10 +277,9 @@ func (g *ownedGroup) waitGone(deadline time.Time) (bool, error) {
 		}
 		select {
 		case err := <-g.exited:
-			if err != nil {
+			if g.exit(err) != nil {
 				return false, err
 			}
-			g.leaderGone = true
 		case <-tick.C:
 		case <-timer.C:
 			return false, nil

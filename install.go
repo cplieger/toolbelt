@@ -939,6 +939,7 @@ func runCaptured(ctx context.Context, cmd *exec.Cmd, match func(string)) (stdout
 	var out captureBuffer
 	errSink := &lineSink{match: match}
 	err = runOwned(ctx, cmd, procIO{stdout: &out, stderr: errSink, grace: readStopGrace})
+	errSink.Flush()
 	if err == nil && out.over {
 		err = errCaptureOverflow
 	}

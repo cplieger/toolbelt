@@ -1056,6 +1056,10 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if inManifest && !t.Disabled && e.closureConverged(ctx, m, name) {
 		return nil
 	}
+	// A probe cut by ctx reads as unconverged; that is no reason to install.
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
 	jv, err := e.ensureJob(ctx, name, &t, inManifest)
 	if err != nil {
 		return err

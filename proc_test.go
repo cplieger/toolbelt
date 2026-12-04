@@ -722,31 +722,38 @@ func recordSignals(t *testing.T) func() []sentSignal {
 }
 
 // TestRunOwned_StopLeader: under stopLeader a cancel sends the leader alone
-// SIGINT and the group nothing until SIGKILL at grace, which ends a member
-// left behind and a leader ignoring SIGINT; a leader that exits on its own
-// still ends its group with SIGTERM.
+// SIGINT; once the leader exits the group gets SIGTERM at once, and a leader
+// ignoring SIGINT gets nothing more until the group's SIGKILL at grace. A
+// leader that exits on its own still ends its group with SIGTERM.
 func TestRunOwned_StopLeader(t *testing.T) {
 	cases := []struct {
 		name   string
 		script string
+		grace  time.Duration
 		cancel bool
-		want   func(pid int) []sentSignal
+		// waits is whether the run may wait out its grace.
+		waits bool
+		want  func(pid int) []sentSignal
 	}{
 		{
 			name:   "leader_exits_on_sigint",
-			script: `sleep 600 & echo $!; trap 'exit 130' INT; wait`,
+			script: `trap 'exit 130' INT; sleep 600 & echo $!; wait`,
+			grace:  time.Minute,
 			cancel: true,
-			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}} },
+			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGTERM}} },
 		},
 		{
 			name:   "leader_ignores_sigint",
-			script: `sleep 600 & echo $!; trap '' INT; while :; do sleep 0.05; done`,
+			script: `trap '' INT; sleep 600 & echo $!; while :; do sleep 0.05; done`,
+			grace:  300 * time.Millisecond,
 			cancel: true,
+			waits:  true,
 			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}} },
 		},
 		{
 			name:   "leader_exits_itself",
 			script: `sleep 600 >/dev/null 2>&1 & echo $!`,
+			grace:  time.Minute,
 			want:   func(pid int) []sentSignal { return []sentSignal{{-pid, syscall.SIGTERM}} },
 		},
 	}
@@ -759,13 +766,17 @@ func TestRunOwned_StopLeader(t *testing.T) {
 			cmd := shCmd(ctx, tc.script)
 			done := make(chan error, 1)
 			go func() {
-				done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: 300 * time.Millisecond, stop: stopLeader})
+				done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: tc.grace, stop: stopLeader})
 			}()
 			member := pidsOf(t, rec.next(t))
 			if tc.cancel {
 				cancel()
 			}
+			start := time.Now()
 			err := <-done
+			if d := time.Since(start); !tc.waits && d > tc.grace/2 {
+				t.Errorf("run took %v after the cancel, over half its grace %v", d, tc.grace)
+			}
 			if tc.cancel != errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled %v", err, tc.cancel)
 			}
@@ -774,6 +785,61 @@ func TestRunOwned_StopLeader(t *testing.T) {
 			}
 			assertDead(t, member...)
 		})
+	}
+}
+
+// TestEndGroup_ExitedLeaderBeatsTheCancel: a leader that has exited when ctx
+// is also done is no longer there to take SIGINT, so its group gets SIGTERM
+// under stopLeader too. Both are ready before endGroup starts, so its choice
+// between them decides; the loop gives a random choice many draws.
+func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
+	sent := recordSignals(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for i := range 20 {
+		cmd := exec.Command("sh", "-c", `sleep 600 >/dev/null 2>&1 &`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		pid := cmd.Process.Pid
+		exited := make(chan error, 1)
+		awaitZombie(t, pid)
+		exited <- nil
+		members, err := groupMembers(pid)
+		if err != nil || len(members) != 1 {
+			t.Fatalf("Setup: group %d members = %v, %v; want the backgrounded sleep", pid, members, err)
+		}
+		before := len(sent())
+		g := &ownedGroup{pgid: pid, exited: exited}
+		gone, err := g.endGroup(ctx, time.Minute, stopLeader)
+		_ = cmd.Wait()
+		if !gone || err != nil {
+			t.Fatalf("draw %d: endGroup = %v, %v; want the leader gone and no error", i, gone, err)
+		}
+		if got, want := sent()[before:], []sentSignal{{-pid, syscall.SIGTERM}}; !slices.Equal(got, want) {
+			t.Fatalf("draw %d: signals = %+v, want %+v", i, got, want)
+		}
+		assertDead(t, members...)
+	}
+}
+
+// awaitZombie waits until pid, a child of this process, has exited unreaped.
+func awaitZombie(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		if err == nil {
+			st := string(b)
+			if f := strings.Fields(st[strings.LastIndexByte(st, ')')+1:]); len(f) > 0 && f[0] == "Z" {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d did not exit within 5s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

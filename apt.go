@@ -487,12 +487,13 @@ type aptOutcome struct {
 	refusal aptRefusal // the first one seen
 }
 
-// aptStop stops apt-get with SIGINT to it alone. apt 3.0.3 catches SIGINT
-// only while a dpkg run is in flight and starts no further unpack or removal
-// once it came (apt-pkg/deb/dpkgpm.cc:2000, :2003, :2235), so that dpkg run
-// finishes; elsewhere SIGINT ends apt-get (default disposition) with no dpkg
-// running. A group SIGTERM could cut an unpack and leave the journal the next
-// apt-get refuses (debsystem.cc:150, ErrDpkgInterrupted). Without
+// aptStop stops apt-get with SIGINT to it alone, then the group SIGTERM once
+// it exits. apt 3.0.3 catches SIGINT only while a dpkg run is in flight,
+// waits for that run and starts no further unpack or removal
+// (apt-pkg/deb/dpkgpm.cc:2000, :2003, :2081, :2235); elsewhere SIGINT ends
+// apt-get with no dpkg running. So no dpkg run is left once apt-get exits;
+// a group SIGTERM before that could cut an unpack and leave the journal the
+// next apt-get refuses (debsystem.cc:150, ErrDpkgInterrupted). Without
 // Dpkg::Use-Pty=0 dpkg leaves the group (dpkgpm.cc:1223, :1328).
 const aptStop = stopLeader
 
