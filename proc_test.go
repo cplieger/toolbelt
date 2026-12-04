@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -1104,4 +1105,162 @@ func unsignallableChecks(t *testing.T, groups string) {
 			t.Errorf("err = %v, want EPERM for the leader and context.Canceled", err)
 		}
 	})
+}
+
+// fakePgid is no process's number: above the kernel's largest pid_max.
+const fakePgid = 1 << 30
+
+// stubSignals makes sysKill record every signal and deliver none, for an
+// ownedGroup whose leader is scripted. onSend runs after each record. Not
+// parallel-safe.
+func stubSignals(t *testing.T, onSend func(sentSignal)) func() []sentSignal {
+	t.Helper()
+	var mu sync.Mutex
+	var sent []sentSignal
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig != 0 {
+			mu.Lock()
+			sent = append(sent, sentSignal{pid, sig})
+			mu.Unlock()
+			if onSend != nil {
+				onSend(sentSignal{pid, sig})
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { sysKill = prev })
+	return func() []sentSignal {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+}
+
+var errReapedReport = fmt.Errorf("process group %d: %w", fakePgid, errLeaderReaped)
+
+// TestEndGroup_QueuedReportOrdering: a leader report already queued when a
+// ctx or a timer wins endGroup's select decides the next signal: an exit
+// sends the group SIGTERM and never the leader SIGINT, and a reaped leader
+// gets no signal at all. Where both arms are ready the choice is random, so
+// those cases take many draws.
+func TestEndGroup_QueuedReportOrdering(t *testing.T) {
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	cases := []struct {
+		name   string
+		ctx    context.Context
+		stop   stopMode
+		grace  time.Duration
+		queued error // queued before endGroup; nil queues nothing
+		exit   bool  // queue an exit before endGroup
+		onSend func(chan<- error, sentSignal)
+		want   []sentSignal
+		gone   bool
+		reaped bool
+	}{
+		{
+			name: "exit_before_cancel", ctx: t.Context(), stop: stopLeader, grace: time.Minute, exit: true,
+			want: []sentSignal{{-fakePgid, syscall.SIGTERM}}, gone: true,
+		},
+		{
+			name: "exit_queued_with_cancel", ctx: done, stop: stopLeader, grace: time.Minute, exit: true,
+			want: []sentSignal{{-fakePgid, syscall.SIGTERM}}, gone: true,
+		},
+		{
+			name: "cancel_before_exit", ctx: done, stop: stopLeader, grace: time.Minute,
+			onSend: func(exited chan<- error, s sentSignal) {
+				if s.sig == syscall.SIGINT {
+					exited <- nil
+				}
+			},
+			want: []sentSignal{{fakePgid, syscall.SIGINT}, {-fakePgid, syscall.SIGTERM}}, gone: true,
+		},
+		{
+			name: "reaped_queued_with_cancel", ctx: done, stop: stopLeader, grace: time.Minute,
+			queued: errReapedReport, reaped: true,
+		},
+		{
+			name: "reaped_queued_with_cancel_group", ctx: done, stop: stopGroup, grace: time.Minute,
+			queued: errReapedReport, reaped: true,
+		},
+		{
+			name: "reaped_after_sigint", ctx: done, stop: stopLeader, grace: time.Minute,
+			onSend: func(exited chan<- error, s sentSignal) { exited <- errReapedReport },
+			want:   []sentSignal{{fakePgid, syscall.SIGINT}}, reaped: true,
+		},
+		{
+			// grace 0: the kill timer is ready as the reap report arrives.
+			name: "reaped_racing_kill_timer", ctx: done, stop: stopGroup,
+			onSend: func(exited chan<- error, s sentSignal) { exited <- errReapedReport },
+			want:   []sentSignal{{-fakePgid, syscall.SIGTERM}}, reaped: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range 40 {
+				exited := make(chan error, 1)
+				report := make(chan error, 1)
+				sent := stubSignals(t, func(s sentSignal) {
+					if tc.onSend != nil {
+						tc.onSend(report, s)
+					}
+					// A full channel already holds a report endGroup missed.
+					select {
+					case err := <-report:
+						select {
+						case exited <- err:
+						default:
+						}
+					default:
+					}
+				})
+				switch {
+				case tc.exit:
+					exited <- nil
+				case tc.queued != nil:
+					exited <- tc.queued
+				}
+				g := &ownedGroup{pgid: fakePgid, exited: exited}
+				gone, err := g.endGroup(tc.ctx, tc.grace, tc.stop)
+				if got := sent(); !slices.Equal(got, tc.want) {
+					t.Fatalf("draw %d: signals = %+v, want %+v", i, got, tc.want)
+				}
+				if gone != tc.gone {
+					t.Fatalf("draw %d: leader gone = %v, want %v", i, gone, tc.gone)
+				}
+				if errors.Is(err, errLeaderReaped) != tc.reaped || (!tc.reaped && err != nil) {
+					t.Fatalf("draw %d: err = %v, want errLeaderReaped %v", i, err, tc.reaped)
+				}
+			}
+		})
+	}
+}
+
+// TestLeaderExit_ReapedLeaderIsAKnownLoss: ECHILD, another waiter having
+// reaped the leader, is reported as errLeaderReaped; any other waitid
+// failure is not, since the leader may still be unreaped and its number ours.
+func TestLeaderExit_ReapedLeaderIsAKnownLoss(t *testing.T) {
+	for name, tc := range map[string]struct {
+		errno  syscall.Errno
+		reaped bool
+	}{
+		"echild": {syscall.ECHILD, true},
+		"eperm":  {syscall.EPERM, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prev := sysWaitid
+			sysWaitid = func(int, *childInfo) syscall.Errno { return tc.errno }
+			exited := leaderExit(fakePgid)
+			sysWaitid = prev
+			select {
+			case err := <-exited:
+				if !errors.Is(err, tc.errno) || errors.Is(err, errLeaderReaped) != tc.reaped {
+					t.Errorf("report = %v, want %v with errLeaderReaped %v", err, tc.errno, tc.reaped)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("no report within 5s")
+			}
+		})
+	}
 }
