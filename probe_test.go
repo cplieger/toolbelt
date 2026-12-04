@@ -1009,6 +1009,22 @@ func TestProbeApt_PinnedVersionIsTheInstallCheck(t *testing.T) {
 	}
 }
 
+// TestExecProbe_MarkerNamesTheEngine: a probe runs outside a job, so its
+// marker is the engine's nonce and a run number, never the fallback.
+func TestExecProbe_MarkerNamesTheEngine(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", markerScript)
+	out, err := e.execProbe(filepath.Join(e.binDir(), "tool"), nil)
+	if err != nil {
+		t.Fatalf("execProbe: %v", err)
+	}
+	want := MarkerEnv + "=" + e.procNonce + "-r"
+	if got := strings.TrimSpace(out); !strings.HasPrefix(got, want) || strings.Contains(got, "\n") {
+		t.Errorf("probe marker = %q, want one entry starting %q", got, want)
+	}
+}
+
 // TestExecProbe_EndsWhatTheToolLeftBehind: a probe target that backgrounds
 // a child returns at once and leaves no process behind.
 func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {

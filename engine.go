@@ -425,7 +425,7 @@ func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 	if len(hits) == 0 {
 		return hits
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), aptCandidateBudget)
+	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), aptCandidateBudget)
 	defer cancel()
 	for i := range hits {
 		// Validated with the same grammar the install path applies, so
@@ -507,6 +507,7 @@ type AddRequest struct {
 // it disabled, enqueues its install. Present-and-enabled is the default
 // intent: adding means "have this installed".
 func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
+	ctx = runScope(ctx, e.procNonce)
 	name := strings.TrimSpace(req.Name)
 	if !validToolName(name) {
 		return nil, errors.New("invalid tool name")
@@ -1064,6 +1065,7 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	ctx = runScope(ctx, e.procNonce)
 	// The fast path judges rows as the install job would, after hydration.
 	if err := e.hydrateStatic(); err != nil {
 		return err
@@ -2149,7 +2151,7 @@ func (e *Engine) converged(m *Manifest, name string, t *Tool, s *ToolStatus, bac
 	if !ok || !AptAvailable() {
 		return e.probeInstalled(name, t, s)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), probeTimeout)
 	defer cancel()
 	st, err := aptQuery(ctx, pkg)
 	want := aptRequest(t)
@@ -2336,7 +2338,7 @@ func (e *Engine) discoveredApt(m *Manifest) []AptPackage {
 	if e.aptSeen == nil {
 		return nil
 	}
-	all := e.aptSeen.List(context.Background())
+	all := e.aptSeen.List(runScope(context.Background(), e.procNonce))
 	if len(all) == 0 {
 		return nil
 	}

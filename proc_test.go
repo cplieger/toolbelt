@@ -252,6 +252,17 @@ func TestRunOwned_Marker(t *testing.T) {
 	})
 }
 
+func TestRunScope_KeepsAJobScope(t *testing.T) {
+	t.Parallel()
+	job := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
+	if got := procScopeFrom(runScope(job, "other")); got != (procScope{nonce: "abc123", job: "tj-1"}) {
+		t.Errorf("job ctx scope = %+v", got)
+	}
+	if got := procScopeFrom(runScope(t.Context(), "def456")); got != (procScope{nonce: "def456"}) {
+		t.Errorf("bare ctx scope = %+v", got)
+	}
+}
+
 func TestRunOwned_DoneContextSpawnsNothing(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
