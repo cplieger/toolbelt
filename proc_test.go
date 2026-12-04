@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,6 +261,76 @@ func TestRunScope_KeepsAJobScope(t *testing.T) {
 	}
 	if got := procScopeFrom(runScope(t.Context(), "def456")); got != (procScope{nonce: "def456"}) {
 		t.Errorf("bare ctx scope = %+v", got)
+	}
+}
+
+// stageMarkerStubs points the trusted set at stubs for names that each log
+// "<name> <MarkerEnv value>" to the returned file. Not parallel-safe
+// (stubSystemBin).
+func stageMarkerStubs(t *testing.T, names ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "markers.log")
+	for _, name := range names {
+		script := "#!/bin/sh\nprintf '%s %s\\n' \"${0##*/}\" \"$" + MarkerEnv + "\" >> " + log + "\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+			t.Fatalf("Setup: stage %s stub: %v", name, err)
+		}
+	}
+	prev := systemBinDirs
+	systemBinDirs = []string{dir}
+	t.Cleanup(func() { systemBinDirs = prev })
+	return log
+}
+
+// TestRunScope_EveryRunOutsideAJobNamesTheEngine: each engine path that
+// spawns outside a job carries the engine's nonce, never fallbackNonce.
+func TestRunScope_EveryRunOutsideAJobNamesTheEngine(t *testing.T) {
+	cases := []struct {
+		name string
+		want string // a command the path must have run
+		run  func(e *Engine)
+	}{
+		{"search candidates", "apt-cache", func(e *Engine) {
+			e.aptHitsWithCandidate([]AptHit{{Name: "jq"}})
+		}},
+		{"converged", "dpkg-query", func(e *Engine) {
+			tool := Tool{Source: "apt:jq"}
+			e.converged(&Manifest{Tools: map[string]Tool{"jq": tool}}, "jq", &tool, &ToolStatus{}, nil)
+		}},
+		{"inventory", "dpkg-query", func(e *Engine) {
+			e.aptSeen = &aptDiscovery{}
+			e.discoveredApt(&Manifest{Tools: map[string]Tool{}})
+		}},
+		{"index refresh", "apt-cache", func(e *Engine) {
+			idx := newAptIndex(slog.New(slog.DiscardHandler), e.procNonce)
+			idx.refresh()
+			idx.refreshing.Wait() // Close would cancel the refresh first
+			idx.Close()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRoot(t)
+			log := stageMarkerStubs(t, "apt-get", "apt-cache", "dpkg-query")
+			e := newTestEngine(t, nil)
+			tc.run(e)
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("no stub ran: %v", err)
+			}
+			ran := false
+			for line := range strings.Lines(strings.TrimSpace(string(data))) {
+				cmd, marker, _ := strings.Cut(strings.TrimSpace(line), " ")
+				ran = ran || cmd == tc.want
+				if !strings.HasPrefix(marker, e.procNonce+"-r") {
+					t.Errorf("%s marker = %q, want the engine nonce %q and a run number", cmd, marker, e.procNonce)
+				}
+			}
+			if !ran {
+				t.Errorf("%s never ran; stub log:\n%s", tc.want, data)
+			}
+		})
 	}
 }
 
