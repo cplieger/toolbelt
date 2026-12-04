@@ -141,14 +141,14 @@ func (e *Engine) binDir() string { return binDir(e.toolsDir) }
 // presence, at Warn; a file the OS refuses to start is not installed. An apt
 // package, and an npm package that ships no bin, are proven by their
 // package manager's record instead.
-func (e *Engine) probeInstalled(name string, t *Tool, s *ToolStatus) bool {
-	return e.probeTool(name, t, s).OK
+func (e *Engine) probeInstalled(ctx context.Context, name string, t *Tool, s *ToolStatus) bool {
+	return e.probeTool(ctx, name, t, s).OK
 }
 
-func (e *Engine) probeTool(name string, t *Tool, s *ToolStatus) probeVerdict {
+func (e *Engine) probeTool(ctx context.Context, name string, t *Tool, s *ToolStatus) probeVerdict {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	if kind == SourceApt {
-		return probeApt(runScope(context.Background(), e.procNonce), ref, aptRequest(t), s)
+		return probeApt(ctx, ref, aptRequest(t), s)
 	}
 	var pkgReason string
 	if kind == SourceNpm && len(s.Bins)+len(s.PMBins) == 0 {
@@ -158,7 +158,7 @@ func (e *Engine) probeTool(name string, t *Tool, s *ToolStatus) probeVerdict {
 		}
 		pkgReason = v.Reason
 	}
-	v := e.probeBins(name, t, s)
+	v := e.probeBins(ctx, name, t, s)
 	if !v.OK && pkgReason != "" {
 		v.Reason = pkgReason + "; " + v.Reason
 	}
@@ -166,8 +166,9 @@ func (e *Engine) probeTool(name string, t *Tool, s *ToolStatus) probeVerdict {
 }
 
 // probeBins executes the tool's probe bin, cached per tool and logged once
-// per fingerprint change.
-func (e *Engine) probeBins(name string, t *Tool, s *ToolStatus) probeVerdict {
+// per fingerprint change. A verdict reached after ctx ended says nothing
+// about the binary, so it is neither cached nor logged.
+func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolStatus) probeVerdict {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	bins := recordedBins(name, t, s)
 	for _, b := range bins {
@@ -199,7 +200,10 @@ func (e *Engine) probeBins(name string, t *Tool, s *ToolStatus) probeVerdict {
 	if v, ok := e.probes.lookup(name, fingerprint); ok {
 		return v
 	}
-	v := e.runProbe(target, args, want, len(t.VersionArgs) > 0)
+	v := e.runProbe(ctx, target, args, want, len(t.VersionArgs) > 0)
+	if ctx.Err() != nil {
+		return v
+	}
 	e.probes.store(name, fingerprint, v)
 	e.logVerdict(name, v)
 	return v
@@ -461,7 +465,7 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 // answer. Exit status is not part of the grade except exit 127 (see
 // exitCouldNotExecute). When the version shape is declared, the output
 // must carry the recorded version.
-func (e *Engine) runProbe(target string, args []string, want string, declared bool) probeVerdict {
+func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: "cannot resolve " + target}
@@ -475,7 +479,7 @@ func (e *Engine) runProbe(target string, args []string, want string, declared bo
 		// and the caller logs that the install is unverified.
 		return probeVerdict{OK: true, Mode: probeModePresence, Reason: resolved + " is not an executable file"}
 	}
-	out, runErr := e.execProbe(target, args)
+	out, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
 		return probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error()}
 	}
@@ -495,15 +499,19 @@ func (e *Engine) runProbe(target string, args []string, want string, declared bo
 // (so a launcher's `#!/usr/bin/env node` shebang resolves against the
 // engine's own bin dir), bounded output and a bounded lifetime. A
 // non-zero exit is an answer, not an error; a failure to execute, to finish
-// in time or to close its output (errOutputCut) is.
-func (e *Engine) execProbe(target string, args []string) (string, error) {
-	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), probeTimeout)
+// in time or to close its output (errOutputCut) is, and so is ctx ending,
+// reported as ctx's error.
+func (e *Engine) execProbe(ctx context.Context, target string, args []string) (string, error) {
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, target, args...)
+	cmd := exec.CommandContext(pctx, target, args...)
 	cmd.Env = e.inst.pmEnv()
 	var out cappedBuffer
-	err := runOwned(ctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeWaitDelay})
-	if ctx.Err() != nil {
+	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeWaitDelay})
+	if cerr := ctx.Err(); cerr != nil {
+		return out.String(), cerr
+	}
+	if pctx.Err() != nil {
 		return out.String(), fmt.Errorf("probe did not answer within %s", probeTimeout)
 	}
 	if errors.Is(err, errOutputCut) {

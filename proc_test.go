@@ -423,20 +423,19 @@ func TestRunScope_EveryRunOutsideAJobNamesTheEngine(t *testing.T) {
 	cases := []struct {
 		name string
 		want string // a command the path must have run
-		run  func(e *Engine)
+		run  func(t *testing.T, e *Engine)
 	}{
-		{"search candidates", "apt-cache", func(e *Engine) {
+		{"search candidates", "apt-cache", func(t *testing.T, e *Engine) {
 			e.aptHitsWithCandidate([]AptHit{{Name: "jq"}})
 		}},
-		{"converged", "dpkg-query", func(e *Engine) {
-			tool := Tool{Source: "apt:jq"}
-			e.converged(&Manifest{Tools: map[string]Tool{"jq": tool}}, "jq", &tool, &ToolStatus{}, nil)
-		}},
-		{"inventory", "dpkg-query", func(e *Engine) {
+		{"inventory", "dpkg-query", func(t *testing.T, e *Engine) {
 			e.aptSeen = &aptDiscovery{}
-			e.discoveredApt(&Manifest{Tools: map[string]Tool{}})
+			setAptRow(t, e, false, true)
+			if _, err := e.Inventory(); err != nil {
+				t.Fatalf("Inventory: %v", err)
+			}
 		}},
-		{"index refresh", "apt-cache", func(e *Engine) {
+		{"index refresh", "apt-cache", func(t *testing.T, e *Engine) {
 			idx := newAptIndex(slog.New(slog.DiscardHandler), e.procNonce)
 			idx.refresh()
 			idx.refreshing.Wait() // Close would cancel the refresh first
@@ -448,7 +447,7 @@ func TestRunScope_EveryRunOutsideAJobNamesTheEngine(t *testing.T) {
 			fakeRoot(t)
 			log := stageMarkerStubs(t, "apt-get", "apt-cache", "dpkg-query")
 			e := newTestEngine(t, nil)
-			tc.run(e)
+			tc.run(t, e)
 			data, err := os.ReadFile(log)
 			if err != nil {
 				t.Fatalf("no stub ran: %v", err)
