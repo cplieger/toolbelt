@@ -494,8 +494,8 @@ func (e *Engine) runProbe(target string, args []string, want string, declared bo
 // execProbe runs the probe command through runOwned with the engine's PATH
 // (so a launcher's `#!/usr/bin/env node` shebang resolves against the
 // engine's own bin dir), bounded output and a bounded lifetime. A
-// non-zero exit is an answer, not an error; only a failure to execute or
-// to finish in time is.
+// non-zero exit is an answer, not an error; a failure to execute, to finish
+// in time or to close its output (errOutputCut) is.
 func (e *Engine) execProbe(target string, args []string) (string, error) {
 	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), probeTimeout)
 	defer cancel()
@@ -505,6 +505,9 @@ func (e *Engine) execProbe(target string, args []string) (string, error) {
 	err := runOwned(ctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeWaitDelay})
 	if ctx.Err() != nil {
 		return out.String(), fmt.Errorf("probe did not answer within %s", probeTimeout)
+	}
+	if errors.Is(err, errOutputCut) {
+		return out.String(), errOutputCut
 	}
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	if err != nil && !isExit {
