@@ -732,7 +732,8 @@ func TestRunOwned_StopLeader(t *testing.T) {
 		script string
 		grace  time.Duration
 		cancel bool
-		// within bounds the run after the cancel; zero leaves it unbounded.
+		// within bounds the run from the cancel, or from the first line when
+		// there is none; zero leaves it unbounded.
 		within time.Duration
 		want   func(pid int) []sentSignal
 	}{
@@ -789,7 +790,7 @@ func TestRunOwned_StopLeader(t *testing.T) {
 			start := time.Now()
 			err := <-done
 			if d := time.Since(start); tc.within > 0 && d > tc.within {
-				t.Errorf("run took %v after the cancel, want within %v", d, tc.within)
+				t.Errorf("run took %v, want within %v", d, tc.within)
 			}
 			if tc.cancel != errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled %v", err, tc.cancel)
@@ -803,18 +804,18 @@ func TestRunOwned_StopLeader(t *testing.T) {
 }
 
 // TestRunOwned_StopLeaderLateShutdownStillKills: a shutdown that runs late,
-// here a SIGINT held past the grace, still ends a leader ignoring SIGINT by
-// the group's SIGKILL. exec's own SIGKILL of the leader must not come first,
-// or the leader reads as exited on SIGINT and the group gets SIGTERM. Once
-// both are due endGroup's choice between them is random, so the loop gives
-// it several draws.
+// here a SIGINT held past grace plus outputDrain, still ends a leader
+// ignoring SIGINT by the group's SIGKILL. exec must not kill the leader on its
+// own, or the leader reads as exited on SIGINT and the group gets SIGTERM.
+// Once such a kill and the SIGKILL deadline are both due, endGroup's choice
+// between them is random, so the loop gives it several draws.
 func TestRunOwned_StopLeaderLateShutdownStillKills(t *testing.T) {
 	const grace = 200 * time.Millisecond
 	sent := recordSignals(t)
 	prev := sysKill
 	sysKill = func(pid int, sig syscall.Signal) error {
 		if sig == syscall.SIGINT {
-			time.Sleep(grace + 300*time.Millisecond)
+			time.Sleep(grace + outputDrain + 500*time.Millisecond)
 		}
 		return prev(pid, sig)
 	}

@@ -352,10 +352,7 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 		return err
 	}
 	// endGroup signals the group; nil still makes cmd.Wait report ctx.Err().
-	// exec's leader SIGKILL comes outputDrain after endGroup's group SIGKILL,
-	// so it cannot pass for the leader exiting on SIGINT.
 	cmd.Cancel = func() error { return nil }
-	cmd.WaitDelay = pio.grace + outputDrain
 	err = cmd.Start()
 	pipes.closeChildEnds()
 	if err != nil {
@@ -419,8 +416,8 @@ var osPipe = os.Pipe
 type outPipes []*outPipe
 
 // attachOutput gives cmd one pipe per distinct non-nil writer of pio. The
-// child gets *os.File write ends, so exec starts no copy goroutine of its own
-// and WaitDelay never cuts output. A read end without deadline support is
+// child gets *os.File write ends, so exec starts no copy goroutine of its own.
+// A read end without deadline support is
 // refused before anything spawns, since the drain could not bound it.
 func attachOutput(cmd *exec.Cmd, pio procIO) (outPipes, error) {
 	var pipes outPipes
