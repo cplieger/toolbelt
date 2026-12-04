@@ -901,15 +901,15 @@ func (in *installer) runPM(ctx context.Context, name string, args ...string) err
 	}
 	cmd := exec.CommandContext(ctx, prog, args...)
 	cmd.Env = in.pmEnv()
-	return in.runStreamed(ctx, cmd, name, stopGroup, nil)
+	return in.runStreamed(ctx, cmd, name)
 }
 
-// runStreamed runs cmd under runOwned with stopGrace and stop, streaming its
-// combined output into the job log line by line and to match (nil for none);
-// a failure's error carries the output's end (commandFailed).
-func (in *installer) runStreamed(ctx context.Context, cmd *exec.Cmd, label string, stop stopMode, match func(string)) error {
-	sink := &lineSink{emit: in.output, match: match}
-	err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace, stop: stop})
+// runStreamed runs cmd under runOwned with stopGrace, streaming its combined
+// output into the job log line by line; a failure's error carries the
+// output's end (commandFailed).
+func (in *installer) runStreamed(ctx context.Context, cmd *exec.Cmd, label string) error {
+	sink := &lineSink{emit: in.output}
+	err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace})
 	sink.Flush()
 	if err != nil {
 		return commandFailed(label, err, sink.tail())
@@ -931,12 +931,13 @@ func runTail(ctx context.Context, cmd *exec.Cmd, label string) error {
 var errCaptureOverflow = fmt.Errorf("output over %d bytes", captureCap)
 
 // runCaptured runs cmd, a query that changes no state, under runOwned with
-// readStopGrace and returns its whole stdout and the end of its stderr. A
+// readStopGrace and returns its whole stdout and the end of its stderr;
+// match (nil for none) sees the head of every stderr line (lineSink). A
 // stdout past captureCap fails the run with errCaptureOverflow and returns no
 // stdout; a stdout the drain cut fails it with errOutputCut.
-func runCaptured(ctx context.Context, cmd *exec.Cmd) (stdout, stderr string, err error) {
+func runCaptured(ctx context.Context, cmd *exec.Cmd, match func(string)) (stdout, stderr string, err error) {
 	var out captureBuffer
-	errSink := &lineSink{}
+	errSink := &lineSink{match: match}
 	err = runOwned(ctx, cmd, procIO{stdout: &out, stderr: errSink, grace: readStopGrace})
 	if err == nil && out.over {
 		err = errCaptureOverflow
@@ -1188,7 +1189,7 @@ func (in *installer) runShell(ctx context.Context, command, version, optDir stri
 		"ARCH_X64_OR_AARCH64="+pick("x64", "aarch64"),
 		"ARCH_X86_64_OR_ARM64="+pick("x86_64", goarchARM64),
 	)
-	return in.runStreamed(ctx, cmd, "install command", stopGroup, nil)
+	return in.runStreamed(ctx, cmd, "install command")
 }
 
 // --- uninstall ---

@@ -1008,7 +1008,7 @@ func TestRunStreamed_FailureCarriesOutputTail(t *testing.T) {
 			in := &installer{output: func(l string) { lines = append(lines, l) }}
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", tc.script)
 
-			err := in.runStreamed(t.Context(), cmd, "sh", stopGroup, nil)
+			err := in.runStreamed(t.Context(), cmd, "sh")
 
 			if tc.wantNil {
 				if err != nil {
@@ -1063,7 +1063,7 @@ func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "echo started; sleep 600 & sleep 600")
 	start := time.Now()
 
-	err := in.runStreamed(ctx, cmd, "sh", stopGroup, nil)
+	err := in.runStreamed(ctx, cmd, "sh")
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("runStreamed(cancelled) error = %v, want it to wrap context.Canceled", err)
@@ -1084,7 +1084,7 @@ func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
 func TestRunCaptured(t *testing.T) {
 	t.Run("separate streams", func(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo out; echo 'E: boom' >&2; exit 1")
-		out, stderr, err := runCaptured(t.Context(), cmd)
+		out, stderr, err := runCaptured(t.Context(), cmd, nil)
 		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 1 {
 			t.Errorf("runCaptured error = %v, want exit status 1", err)
 		}
@@ -1098,7 +1098,7 @@ func TestRunCaptured(t *testing.T) {
 	t.Run("stdout past the cap", func(t *testing.T) {
 		script := fmt.Sprintf("head -c %d /dev/zero", captureCap+1)
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
-		out, _, err := runCaptured(t.Context(), cmd)
+		out, _, err := runCaptured(t.Context(), cmd, nil)
 		if !errors.Is(err, errCaptureOverflow) {
 			t.Errorf("runCaptured error = %v, want errCaptureOverflow", err)
 		}
@@ -1109,7 +1109,7 @@ func TestRunCaptured(t *testing.T) {
 	t.Run("stdout at the cap", func(t *testing.T) {
 		script := fmt.Sprintf("head -c %d /dev/zero", captureCap)
 		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
-		out, _, err := runCaptured(t.Context(), cmd)
+		out, _, err := runCaptured(t.Context(), cmd, nil)
 		if err != nil || len(out) != captureCap {
 			t.Errorf("runCaptured = %d bytes, %v; want %d bytes and no error", len(out), err, captureCap)
 		}

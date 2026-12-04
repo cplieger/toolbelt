@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -113,10 +113,10 @@ type aptStatus struct {
 	held        bool
 }
 
-// aptUnknownPackage is dpkg-query's untranslated message for a name it has no
-// record of. dpkg-query(1) documents only the exit status, 1, which other
-// failures share, and translates the text, so aptEnv pins the C locale.
-const aptUnknownPackage = "no packages found matching"
+// aptUnknownPackage starts dpkg-query's untranslated stderr line for a name it
+// has no record of. dpkg-query(1) documents only the exit status, 1, which
+// other failures share, and translates the text, so aptEnv pins the C locale.
+const aptUnknownPackage = "dpkg-query: no packages found matching "
 
 // aptQuery reads a package's dpkg record. A package dpkg has no record of
 // reads as the zero aptStatus; every other failure is an error, so a caller
@@ -127,9 +127,11 @@ func aptQuery(ctx context.Context, pkg string) (aptStatus, error) {
 		return aptStatus{}, err
 	}
 	cmd.Env = aptEnv()
-	out, stderr, err := runCaptured(ctx, cmd)
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok &&
-		exitErr.ExitCode() == 1 && strings.Contains(stderr, aptUnknownPackage) {
+	unknown := false
+	out, stderr, err := runCaptured(ctx, cmd, func(line string) {
+		unknown = unknown || strings.HasPrefix(line, aptUnknownPackage)
+	})
+	if code, ok := exitCode(err); ok && code == 1 && unknown {
 		return aptStatus{}, nil
 	}
 	if err != nil {
@@ -218,7 +220,7 @@ func dpkgNativeArch(ctx context.Context) (string, error) {
 		return "", err
 	}
 	cmd.Env = aptEnv()
-	out, stderr, err := runCaptured(ctx, cmd)
+	out, stderr, err := runCaptured(ctx, cmd, nil)
 	if err != nil {
 		return "", commandFailed("dpkg --print-architecture", err, stderr)
 	}
@@ -250,7 +252,7 @@ func aptPolicyCandidate(ctx context.Context, idx *aptIndex, pkg string) (string,
 		return "", err
 	}
 	cmd.Env = aptEnv()
-	out, stderr, err := runCaptured(ctx, cmd)
+	out, stderr, err := runCaptured(ctx, cmd, nil)
 	if err != nil {
 		return "", commandFailed("apt-cache policy "+pkg, err, stderr)
 	}
@@ -407,11 +409,11 @@ func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...s
 		if err == nil {
 			return nil
 		}
-		if out.dpkgInterrupted {
+		if out.refusal == aptDpkgInterrupted {
 			return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
 		}
 		lastErr = err
-		if !out.archivesLock {
+		if out.refusal != aptArchivesLock {
 			return err
 		}
 		in.output(fmt.Sprintf("apt: the archives lock is held, attempt %d of %d, waiting %s",
@@ -425,21 +427,41 @@ func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...s
 	return lastErr
 }
 
-// aptArchivesLockBusy reports whether an apt-get output line names the
-// archives lock. DPkg::Lock::Timeout does not cover it, so this is the one
-// failure worth retrying rather than reporting.
-func aptArchivesLockBusy(line string) bool {
-	return strings.Contains(line, "/var/cache/apt/archives/lock") ||
-		strings.Contains(line, "Unable to lock the download directory")
-}
+// aptRefusal is a refusal apt-get printed before giving up, read from the
+// head of a stderr line: apt 3.0.3 prints each error as "E: " and its text
+// on stderr (apt-pkg/contrib/error.cc:288, error.h:298) and exits 100
+// (apt-private/private-cmndline.cc:626), all untranslated under aptEnv.
+type aptRefusal uint8
 
-// aptDpkgInterrupted reports whether an apt-get output line is libapt-pkg's
-// refusal to run over an interrupted dpkg transaction ("E: dpkg was
-// interrupted, you must manually run 'dpkg --configure -a' to correct the
-// problem.", untranslated under aptEnv's C locale). The engine never repairs
-// it: dpkg --configure -a runs every pending maintainer script.
-func aptDpkgInterrupted(line string) bool {
-	return strings.Contains(line, "dpkg was interrupted, you must manually run")
+const (
+	aptNoRefusal aptRefusal = iota
+	// aptArchivesLock is the archives lock DPkg::Lock::Timeout does not
+	// cover (fileutl.cc:314, :319; acquire.cc:181; private-download.cc:381),
+	// the one failure worth retrying rather than reporting.
+	aptArchivesLock
+	// aptDpkgInterrupted is the refusal to run over an interrupted dpkg
+	// transaction (debsystem.cc:158-165, "sudo " before dpkg under sudo).
+	// The engine never repairs it: dpkg --configure -a runs every pending
+	// maintainer script.
+	aptDpkgInterrupted
+)
+
+// aptExitFailed is apt-get's exit status for any error.
+const aptExitFailed = 100
+
+// aptRefusalOf classifies one stderr line head.
+func aptRefusalOf(line string) aptRefusal {
+	line = strings.TrimRight(line, " ")
+	switch {
+	case strings.HasPrefix(line, "E: Could not get lock /var/cache/apt/archives/lock"),
+		strings.HasPrefix(line, "E: Unable to lock directory /var/cache/apt/archives/"),
+		line == "E: Unable to lock the download directory":
+		return aptArchivesLock
+	case line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.",
+		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.":
+		return aptDpkgInterrupted
+	}
+	return aptNoRefusal
 }
 
 // aptEnv is the environment every apt-family spawn runs under: the inherited
@@ -461,10 +483,11 @@ func aptEnv() []string {
 	))
 }
 
-// aptOutcome is what an apt-get run's output said, read line by line.
+// aptOutcome is what a failed apt-get run refused on stderr: the zero value
+// unless it exited aptExitFailed (exitCode), so a cancelled run, or a line
+// on stdout that quotes a refusal, never classifies.
 type aptOutcome struct {
-	archivesLock    bool // aptArchivesLockBusy
-	dpkgInterrupted bool // aptDpkgInterrupted
+	refusal aptRefusal // the first one seen
 }
 
 // aptStop stops apt-get with SIGINT to it alone. apt 3.0.3 catches SIGINT
@@ -476,18 +499,38 @@ type aptOutcome struct {
 // Dpkg::Use-Pty=0 dpkg leaves the group (dpkgpm.cc:1223, :1328).
 const aptStop = stopLeader
 
-// runApt runs an apt-family command through runStreamed, stopped by aptStop,
-// reading each output line for the failures aptGetInstall acts on.
+// runApt runs an apt-family command under runOwned with stopGrace, stopped by
+// aptStop, streaming stdout and stderr into the job log from their own pipes
+// so stderr's line heads classify the run (aptOutcome). A failure's error
+// carries the end of stdout, then of stderr (commandFailed).
 func (in *installer) runApt(ctx context.Context, name string, args ...string) (aptOutcome, error) {
 	cmd, err := systemCommand(ctx, name, args...)
 	if err != nil {
 		return aptOutcome{}, err
 	}
 	cmd.Env = aptEnv()
+	var mu sync.Mutex // the two pipes' copies emit concurrently
+	emit := func(l string) {
+		mu.Lock()
+		defer mu.Unlock()
+		in.output(l)
+	}
+	refusal := aptNoRefusal
+	stdout := &lineSink{emit: emit}
+	stderr := &lineSink{emit: emit, match: func(l string) {
+		if refusal == aptNoRefusal {
+			refusal = aptRefusalOf(l)
+		}
+	}}
+	err = runOwned(ctx, cmd, procIO{stdout: stdout, stderr: stderr, grace: stopGrace, stop: aptStop})
+	stdout.Flush()
+	stderr.Flush()
+	if err == nil {
+		return aptOutcome{}, nil
+	}
 	var out aptOutcome
-	err = in.runStreamed(ctx, cmd, name, aptStop, func(line string) {
-		out.archivesLock = out.archivesLock || aptArchivesLockBusy(line)
-		out.dpkgInterrupted = out.dpkgInterrupted || aptDpkgInterrupted(line)
-	})
-	return out, err
+	if code, ok := exitCode(err); ok && code == aptExitFailed {
+		out.refusal = refusal
+	}
+	return out, commandFailed(name, err, stdout.tail()+"\n"+stderr.tail())
 }

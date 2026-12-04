@@ -255,7 +255,7 @@ func TestRunOwned_DrainCutsHeldPipes(t *testing.T) {
 	})
 	t.Run("captured_stdout_fails", func(t *testing.T) {
 		t.Parallel()
-		stdout, stderr, err := runCaptured(t.Context(), shCmd(t.Context(), sessionHolder(t, heldSplitLine)))
+		stdout, stderr, err := runCaptured(t.Context(), shCmd(t.Context(), sessionHolder(t, heldSplitLine)), nil)
 		if !errors.Is(err, errOutputCut) {
 			t.Errorf("err = %v, want errOutputCut", err)
 		}
@@ -563,6 +563,18 @@ func TestLineSink(t *testing.T) {
 		got, _ := collect(line + "\n")
 		if len(got) != 1 || got[0] != line {
 			t.Errorf("got %d lines", len(got))
+		}
+	})
+	t.Run("match_sees_line_heads_past_the_cut", func(t *testing.T) {
+		var seen []string
+		s := &lineSink{emit: func(string) {}, match: func(l string) { seen = append(seen, l) }}
+		long := strings.Repeat("x", 2*outputLineCap)
+		_, _ = s.Write([]byte(long + "\rE: one\n" + long))
+		_, _ = s.Write([]byte("\nE: two"))
+		s.Flush()
+		head := long[:lineHeadCap]
+		if !slices.Equal(seen, []string{head, "E: one", head, "E: two"}) {
+			t.Errorf("seen = %.40q", seen)
 		}
 	})
 	t.Run("match_sees_lines_without_emit", func(t *testing.T) {
