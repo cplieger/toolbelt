@@ -13,6 +13,13 @@
 // catalog degrades to manual and ecosystem sources only. Install
 // sources: aqua-registry, npm, pip (via uv), cargo, go install, and a
 // manual bash escape hatch.
+//
+// The engine reaps every child it starts, and signals a command's process
+// group by number until it has, so the host must leave those children to
+// it: no wait4(-1) or other reaping of children the host did not start, and
+// SIGCHLD neither ignored nor set with SA_NOCLDWAIT. Each breaks os/exec's
+// own Cmd.Wait too. While SIGCHLD is ignored, an engine command starts
+// nothing and fails with ErrSIGCHLDIgnored.
 package toolbelt
 
 import (

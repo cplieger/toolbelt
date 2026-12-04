@@ -141,6 +141,27 @@ func withMarker(env []string, value string) []string {
 // sysKill is kill(2); a test replaces it to watch which signals are sent.
 var sysKill = syscall.Kill
 
+// ErrSIGCHLDIgnored is the error of every command the engine would run while
+// this process ignores SIGCHLD or sets SA_NOCLDWAIT on it. The kernel then
+// reaps each child as it exits, so its number could pass to a new process
+// before the engine signals it. Nothing is spawned.
+var ErrSIGCHLDIgnored = errors.New("SIGCHLD is ignored or has SA_NOCLDWAIT: the kernel reaps children before the engine waits for them")
+
+// checkSIGCHLD returns ErrSIGCHLDIgnored when SIGCHLD's disposition makes the
+// kernel reap children on exit.
+func checkSIGCHLD() error {
+	var old kernelSigaction
+	_, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(syscall.SIGCHLD),
+		0, uintptr(unsafe.Pointer(&old)), sigsetSize, 0, 0)
+	if errno != 0 {
+		return os.NewSyscallError("rt_sigaction", errno)
+	}
+	if old.handler == 1 /* SIG_IGN */ || old.flags&saNoCldWait != 0 {
+		return ErrSIGCHLDIgnored
+	}
+	return nil
+}
+
 // leaderExit reports when pid, a child of this process, exits, without
 // reaping it: until cmd.Wait collects the zombie, no new process or group
 // can take pid's number, so kill(-pid) reaches only the group pid led.
@@ -337,12 +358,15 @@ func groupMembers(pgid int) ([]int, error) {
 // and process group with stdin on /dev/null and MarkerEnv from ctx's
 // procScope. On every return the group is ended (ownedGroup.endGroup) and
 // output drained (outPipes.drain). A ctx already done spawns nothing and
-// returns ctx.Err(); a ctx ending before runOwned returns, cleanup and drain
+// returns ctx.Err(), as checkSIGCHLD's error does; a ctx ending before runOwned returns, cleanup and drain
 // included, makes the error wrap ctx.Err(). A process left in the group fails
 // the run, so does a leader that never exits: then runOwned returns without
 // reaping it and a goroutine reaps it later.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := checkSIGCHLD(); err != nil {
 		return err
 	}
 	cmd.Env = withMarker(cmd.Env, procScopeFrom(ctx).marker())

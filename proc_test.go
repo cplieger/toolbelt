@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
+	"unsafe"
 )
 
 // lineRecorder collects emitted lines and signals each one, for a test that
@@ -481,6 +482,56 @@ func TestRunOwned_DoneContextSpawnsNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("stat %s: %v, want not exist", marker, err)
+	}
+}
+
+// setSIGCHLD applies edit to this process's SIGCHLD disposition until the
+// test ends. Every child reaped meanwhile is lost to its waiter, so the test
+// must not run in parallel with one that spawns.
+func setSIGCHLD(t *testing.T, edit func(*kernelSigaction)) {
+	t.Helper()
+	var saved kernelSigaction
+	sigaction := func(act, old *kernelSigaction) {
+		t.Helper()
+		_, _, errno := syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(syscall.SIGCHLD),
+			uintptr(unsafe.Pointer(act)), uintptr(unsafe.Pointer(old)), sigsetSize, 0, 0)
+		if errno != 0 {
+			t.Fatalf("rt_sigaction: %v", errno)
+		}
+	}
+	sigaction(nil, &saved)
+	next := saved
+	edit(&next)
+	sigaction(&next, nil)
+	t.Cleanup(func() { sigaction(&saved, nil) })
+}
+
+func TestRunOwned_AutoReapingSIGCHLDRefused(t *testing.T) {
+	for name, edit := range map[string]func(*kernelSigaction){
+		"ignored":   func(a *kernelSigaction) { a.handler = 1 /* SIG_IGN */ },
+		"nocldwait": func(a *kernelSigaction) { a.flags |= saNoCldWait },
+	} {
+		t.Run(name, func(t *testing.T) {
+			setSIGCHLD(t, edit)
+			marker := filepath.Join(t.TempDir(), "ran")
+			cmd := exec.CommandContext(t.Context(), "touch", marker)
+			if err := runOwned(t.Context(), cmd, procIO{grace: time.Second}); !errors.Is(err, ErrSIGCHLDIgnored) {
+				t.Errorf("err = %v, want ErrSIGCHLDIgnored", err)
+			}
+			if cmd.Process != nil {
+				t.Error("a process was started")
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("stat %s: %v, want not exist", marker, err)
+			}
+		})
+	}
+}
+
+func TestCheckSIGCHLD_RuntimeHandlerAllowed(t *testing.T) {
+	t.Parallel()
+	if err := checkSIGCHLD(); err != nil {
+		t.Errorf("checkSIGCHLD = %v, want nil under Go's own handler", err)
 	}
 }
 
