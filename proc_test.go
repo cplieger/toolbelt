@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -190,25 +192,157 @@ func TestRunOwned_TermIgnoredKilledAfterGrace(t *testing.T) {
 	assertDead(t, pids...)
 }
 
-func TestRunOwned_SetsidDescendantDoesNotHoldRun(t *testing.T) {
+// sessionHolder returns a script fragment that starts body in a new session
+// holding the run's stdout and stderr, with LEADER set to the run's leader,
+// and goes on only once that descendant has acknowledged its own session,
+// so the leader's exit cannot beat the setsid. Cleanup kills it.
+func sessionHolder(t *testing.T, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	ack, holder := filepath.Join(dir, "ack"), filepath.Join(dir, "holder.sh")
+	script := `set -- $(cat /proc/$$/stat); echo "$1 $6" >"$ACK.tmp"; mv "$ACK.tmp" "$ACK"` + "\n" + body + "\n"
+	if err := os.WriteFile(holder, []byte(script), 0o644); err != nil {
+		t.Fatalf("Setup: write holder: %v", err)
+	}
+	t.Cleanup(func() {
+		b, err := os.ReadFile(ack)
+		if err != nil {
+			t.Errorf("holder never acknowledged its session: %v", err)
+			return
+		}
+		ids := pidsOf(t, string(b))
+		if len(ids) != 2 || ids[0] != ids[1] {
+			t.Errorf("holder pid and session = %v, want a session it leads", ids)
+		}
+		_ = syscall.Kill(ids[0], syscall.SIGKILL)
+	})
+	return `ACK=` + ack + ` LEADER=$$ setsid sh ` + holder + ` &
+		while [ ! -e ` + ack + ` ]; do sleep 0.01; done`
+}
+
+// heldSplitLine is a holder body that writes half a line to each stream,
+// and the rest only after the drain deadline.
+var heldSplitLine = `printf half; printf errhalf >&2; sleep ` + strconv.Itoa(int(2*outputDrain/time.Second)+1) +
+	`; echo " rest"; echo " errrest" >&2; exec sleep 600`
+
+// TestRunOwned_DrainCutsHeldPipes: a descendant in its own session holding
+// both pipes is cut at one shared deadline, and the cut is never passed off
+// as complete output.
+func TestRunOwned_DrainCutsHeldPipes(t *testing.T) {
 	t.Parallel()
-	rec := newLineRecorder()
-	cmd := shCmd(t.Context(), `setsid sleep 600 & echo $!`)
-	start := time.Now()
-	err := runOwned(t.Context(), cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second})
-	if err != nil {
-		t.Fatalf("runOwned: %v", err)
+	t.Run("streamed_note", func(t *testing.T) {
+		t.Parallel()
+		out, errOut := newLineRecorder(), newLineRecorder()
+		outSink, errSink := &lineSink{emit: out.emit}, &lineSink{emit: errOut.emit}
+		cmd := shCmd(t.Context(), sessionHolder(t, heldSplitLine))
+		start := time.Now()
+		err := runOwned(t.Context(), cmd, procIO{stdout: outSink, stderr: errSink, grace: time.Second})
+		d := time.Since(start)
+		outSink.Flush()
+		errSink.Flush()
+		if err != nil {
+			t.Errorf("runOwned: %v, want a streamed cut accepted", err)
+		}
+		if d >= 2*outputDrain {
+			t.Errorf("run took %v, want one shared %v deadline for both pipes", d, outputDrain)
+		}
+		if got, want := out.all(), []string{"half" + outputCutNote}; !slices.Equal(got, want) {
+			t.Errorf("stdout lines = %q, want %q", got, want)
+		}
+		if got, want := errOut.all(), []string{"errhalf" + outputCutNote}; !slices.Equal(got, want) {
+			t.Errorf("stderr lines = %q, want %q", got, want)
+		}
+	})
+	t.Run("captured_stdout_fails", func(t *testing.T) {
+		t.Parallel()
+		stdout, stderr, err := runCaptured(t.Context(), shCmd(t.Context(), sessionHolder(t, heldSplitLine)))
+		if !errors.Is(err, errOutputCut) {
+			t.Errorf("err = %v, want errOutputCut", err)
+		}
+		if stdout != "half" {
+			t.Errorf("stdout = %q, want the part read before the cut", stdout)
+		}
+		if want := "errhalf" + outputCutNote; stderr != want {
+			t.Errorf("stderr tail = %q, want %q", stderr, want)
+		}
+	})
+}
+
+// TestRunOwned_PipeWithoutDeadlineRefused: a pipe the drain could not bound
+// is refused before anything spawns.
+func TestRunOwned_PipeWithoutDeadlineRefused(t *testing.T) {
+	prev := osPipe
+	osPipe = func() (*os.File, *os.File, error) {
+		var fds [2]int
+		if err := syscall.Pipe2(fds[:], syscall.O_CLOEXEC); err != nil {
+			return nil, nil, err
+		}
+		// Blocking descriptors are never registered with the poller.
+		return os.NewFile(uintptr(fds[0]), "r"), os.NewFile(uintptr(fds[1]), "w"), nil
 	}
-	if d := time.Since(start); d > outputDrain+3*time.Second {
-		t.Errorf("run took %v, want about outputDrain", d)
+	t.Cleanup(func() { osPipe = prev })
+	marker := filepath.Join(t.TempDir(), "ran")
+	cmd := exec.CommandContext(t.Context(), "touch", marker)
+	if err := runOwned(t.Context(), cmd, procIO{stdout: &lineSink{}, grace: time.Second}); !errors.Is(err, os.ErrNoDeadline) {
+		t.Errorf("err = %v, want os.ErrNoDeadline", err)
 	}
-	lines := rec.all()
-	if len(lines) != 1 {
-		t.Fatalf("lines = %q, want one pid", lines)
+	if cmd.Process != nil {
+		t.Error("a process was started")
 	}
-	for _, pid := range pidsOf(t, lines[0]) {
-		_ = syscall.Kill(pid, syscall.SIGKILL) // left its session: out of the group's reach
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat %s: %v, want not exist", marker, err)
 	}
+}
+
+func TestCopyOut_ReadFailureReported(t *testing.T) {
+	t.Parallel()
+	errRead := errors.New("read failed")
+	var got strings.Builder
+	cut, err := copyOut(&got, io.MultiReader(strings.NewReader("part"), iotest.ErrReader(errRead)))
+	if cut || !errors.Is(err, errRead) {
+		t.Errorf("copyOut = cut %v, err %v; want an uncut read failure", cut, err)
+	}
+	if got.String() != "part" {
+		t.Errorf("copied %q, want the bytes read before the failure", got.String())
+	}
+}
+
+// TestRunOwned_CancelAfterLeaderExit: a cancel accepted while the run is
+// still cleaning up after a successful leader is the run's result.
+func TestRunOwned_CancelAfterLeaderExit(t *testing.T) {
+	t.Run("during_group_grace", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		prev := sysKill
+		sysKill = func(pid int, sig syscall.Signal) error {
+			if pid < 0 && sig == syscall.SIGTERM {
+				cancel() // the leader has exited: endGroup only then sends TERM
+			}
+			return prev(pid, sig)
+		}
+		t.Cleanup(func() { sysKill = prev })
+		ack := filepath.Join(t.TempDir(), "ack")
+		cmd := shCmd(ctx, `sh -c 'trap "" TERM; : >`+ack+`; exec sleep 600' >/dev/null 2>&1 &
+			while [ ! -e `+ack+` ]; do sleep 0.01; done`)
+		err := runOwned(ctx, cmd, procIO{grace: 300 * time.Millisecond})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	})
+	t.Run("during_drain", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		sink := &lineSink{emit: func(l string) {
+			if l == "reaped" {
+				cancel()
+			}
+		}}
+		body := `while [ -e /proc/$LEADER ]; do sleep 0.01; done; echo reaped; exec sleep 600`
+		err := runOwned(ctx, shCmd(ctx, sessionHolder(t, body)), procIO{stdout: sink, grace: time.Second})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+	})
 }
 
 // markerScript prints every MarkerEnv entry of the shell's real environment.

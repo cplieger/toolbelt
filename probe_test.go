@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1040,4 +1041,17 @@ func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {
 		t.Errorf("probe took %v", d)
 	}
 	assertDead(t, pidsOf(t, strings.TrimSpace(out))...)
+}
+
+// TestExecProbe_CutOutputIsNoAnswer: a probe whose descendant holds its
+// output past the drain gives no answer, and is not reported as a tool that
+// cannot execute.
+func TestExecProbe_CutOutputIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", sessionHolder(t, `printf 'tool 1.0'; exec sleep 600`))
+	_, err := e.execProbe(filepath.Join(e.binDir(), "tool"), nil)
+	if !errors.Is(err, errOutputCut) || strings.Contains(err.Error(), "cannot execute") {
+		t.Errorf("err = %v, want errOutputCut alone", err)
+	}
 }

@@ -931,8 +931,9 @@ func runTail(ctx context.Context, cmd *exec.Cmd, label string) error {
 var errCaptureOverflow = fmt.Errorf("output over %d bytes", captureCap)
 
 // runCaptured runs cmd, a query that changes no state, under runOwned with
-// readStopGrace and returns its whole stdout and the end of its stderr. A stdout past captureCap fails the run with
-// errCaptureOverflow and returns no stdout.
+// readStopGrace and returns its whole stdout and the end of its stderr. A
+// stdout past captureCap fails the run with errCaptureOverflow and returns no
+// stdout; a stdout the drain cut fails it with errOutputCut.
 func runCaptured(ctx context.Context, cmd *exec.Cmd) (stdout, stderr string, err error) {
 	var out captureBuffer
 	errSink := &lineSink{}

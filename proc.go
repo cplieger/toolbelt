@@ -28,7 +28,7 @@ const (
 	// never turns a short query budget into a stopGrace stall.
 	readStopGrace = 2 * time.Second
 	// outputDrain bounds the read of a child's output once its process group
-	// is gone, so a descendant outside the group holding the pipe cannot hold
+	// is gone, so a descendant outside the group holding a pipe cannot hold
 	// the run, and bounds the wait for a SIGKILLed group to go.
 	outputDrain = 2 * time.Second
 	// outputLineCap caps one output line; the rest of that line is dropped.
@@ -45,7 +45,9 @@ const (
 // engine, and a value inherited from the server's environment is replaced.
 const MarkerEnv = "TOOLBELT_JOB"
 
-// procIO is where a child's output goes and how long a stop waits.
+// procIO is where a child's output goes and how long a stop waits. A
+// writer must not block: the drain's deadline cannot release a copy stuck
+// in Write.
 type procIO struct {
 	stdout io.Writer // nil discards
 	// stderr nil discards; the same pointer as stdout shares stdout's pipe.
@@ -274,14 +276,14 @@ func groupMembers(pgid int) ([]int, error) {
 	return out, nil
 }
 
-// runOwned runs cmd, which must be built with ctx (exec.CommandContext), in
-// its own session and process group with stdin on /dev/null and MarkerEnv
-// set from ctx's procScope. On every return, normal exit included, the
-// group is ended (ownedGroup.endGroup) and output is read until the pipes
-// idle out (outputDrain). A ctx already done spawns nothing and returns
-// ctx.Err(); a run ctx ended returns an error wrapping ctx.Err(). A process
-// left in the group fails the run, so does a leader that never exits: then
-// runOwned returns without reaping it and a goroutine reaps it later.
+// runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
+// and process group with stdin on /dev/null and MarkerEnv from ctx's
+// procScope. On every return the group is ended (ownedGroup.endGroup) and
+// output drained (outPipes.drain). A ctx already done spawns nothing and
+// returns ctx.Err(); a ctx ending before runOwned returns, cleanup and drain
+// included, makes the error wrap ctx.Err(). A process left in the group fails
+// the run, so does a leader that never exits: then runOwned returns without
+// reaping it and a goroutine reaps it later.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -314,39 +316,56 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 		go func() { _ = cmd.Wait() }()
 	}
 	copyErr := pipes.drain()
-	if cerr := ctx.Err(); cerr != nil && werr != nil && !errors.Is(werr, cerr) {
-		werr = fmt.Errorf("%w: %w", cerr, werr)
+	if cerr := ctx.Err(); cerr != nil {
+		switch {
+		case werr == nil:
+			werr = cerr
+		case !errors.Is(werr, cerr):
+			werr = fmt.Errorf("%w: %w", cerr, werr)
+		}
 	}
-	if werr == nil && gerr == nil {
-		return copyErr
-	}
-	return errors.Join(werr, gerr)
+	return errors.Join(werr, gerr, copyErr)
 }
 
-// outPipe copies one pipe's read end into w.
+// outPipe copies one pipe's read end into dst.
 type outPipe struct {
 	r, w *os.File
 	dst  io.Writer
-	done chan error
+	done chan copyResult
 }
+
+// copyResult is how a copy ended: err is a read or write failure, cut that
+// the drain deadline stopped it before EOF.
+type copyResult struct {
+	err error
+	cut bool
+}
+
+// osPipe is os.Pipe; a test replaces it with a pipe that has no deadlines.
+var osPipe = os.Pipe
 
 type outPipes []*outPipe
 
 // attachOutput gives cmd one pipe per distinct non-nil writer of pio. The
 // child gets *os.File write ends, so exec starts no copy goroutine of its own
-// and WaitDelay never cuts output.
+// and WaitDelay never cuts output. A read end without deadline support is
+// refused before anything spawns, since the drain could not bound it.
 func attachOutput(cmd *exec.Cmd, pio procIO) (outPipes, error) {
 	var pipes outPipes
 	open := func(dst io.Writer) (*os.File, error) {
 		if dst == nil {
 			return nil, nil
 		}
-		r, w, err := os.Pipe()
+		r, w, err := osPipe()
 		if err != nil {
 			pipes.closeAll()
 			return nil, err
 		}
-		pipes = append(pipes, &outPipe{r: r, w: w, dst: dst, done: make(chan error, 1)})
+		pipes = append(pipes, &outPipe{r: r, w: w, dst: dst, done: make(chan copyResult, 1)})
+		if err := r.SetReadDeadline(time.Time{}); err != nil {
+			pipes.closeAll()
+			return nil, fmt.Errorf("output pipe: %w", err)
+		}
 		return w, nil
 	}
 	stdout, err := open(pio.stdout)
@@ -386,39 +405,69 @@ func (ps outPipes) closeAll() {
 
 func (ps outPipes) copy() {
 	for _, p := range ps {
-		go func() { p.done <- copyOut(p.dst, p.r) }()
+		go func() {
+			cut, err := copyOut(p.dst, p.r)
+			p.done <- copyResult{err: err, cut: cut}
+		}()
 	}
 }
 
-// drain lets each copy read for outputDrain more, joins it, and returns the
-// first write error.
+// drain arms every read end with one outputDrain deadline before joining any
+// copy, so the drain is bounded once however many pipes a descendant holds.
+// A cut copy fails the run unless its writer accepts the cut (cutter).
 func (ps outPipes) drain() error {
-	var first error
+	deadline := time.Now().Add(outputDrain)
 	for _, p := range ps {
-		_ = p.r.SetReadDeadline(time.Now().Add(outputDrain))
-		if err := <-p.done; err != nil && first == nil {
-			first = err
-		}
-		_ = p.r.Close()
+		_ = p.r.SetReadDeadline(deadline) // supported: attachOutput checked
 	}
-	return first
+	var errs []error
+	for _, p := range ps {
+		res := <-p.done
+		_ = p.r.Close()
+		errs = append(errs, res.err)
+		if res.cut {
+			errs = append(errs, cutOutput(p.dst))
+		}
+	}
+	return errors.Join(errs...)
 }
 
-// copyOut copies r into dst until EOF or the read deadline. After a write
-// error it keeps reading into nothing, so a child is never blocked on a full
-// pipe, and returns that error.
-func copyOut(dst io.Writer, r *os.File) error {
+// cutter is a writer that takes the end of output the drain cut short; cut
+// returns nil to accept the cut.
+type cutter interface{ cut() error }
+
+// errOutputCut fails a run whose output the drain cut, unless its writer
+// accepts the cut (cutter).
+var errOutputCut = fmt.Errorf("output cut: a pipe was still open %s after the process group ended", outputDrain)
+
+func cutOutput(w io.Writer) error {
+	if c, ok := w.(cutter); ok {
+		return c.cut()
+	}
+	return errOutputCut
+}
+
+// copyOut copies r into dst until EOF, the read deadline (cut) or a read
+// failure. After a write error it keeps reading into nothing, so a child is
+// never blocked on a full pipe, and returns that error.
+func copyOut(dst io.Writer, r io.Reader) (cut bool, err error) {
 	buf := make([]byte, 32<<10)
 	var werr error
 	for {
-		n, err := r.Read(buf)
+		n, rerr := r.Read(buf)
 		if n > 0 && werr == nil {
 			if _, werr = dst.Write(buf[:n]); werr != nil {
 				werr = fmt.Errorf("writing command output: %w", werr)
 			}
 		}
-		if err != nil {
-			return werr
+		switch {
+		case rerr == nil:
+		case errors.Is(rerr, io.EOF):
+			return false, werr
+		case errors.Is(rerr, os.ErrDeadlineExceeded):
+			return true, werr
+		default:
+			return false, errors.Join(werr, fmt.Errorf("reading command output: %w", rerr))
 		}
 	}
 }
@@ -428,7 +477,8 @@ func copyOut(dst io.Writer, r *os.File) error {
 // sees the same lines, and tail keeps the end of the raw output. A line over
 // outputLineCap is emitted cut, with a note, and the rest of it is dropped,
 // so output with no newline stays bounded. Write never fails, so copyOut
-// never stops reading the child's pipe. Call Flush once the run has returned.
+// never stops reading the child's pipe. Output the drain cuts ends with
+// outputCutNote, and the run goes on. Call Flush once the run has returned.
 type lineSink struct {
 	emit    func(string)
 	match   func(string)
@@ -437,15 +487,23 @@ type lineSink struct {
 	cutting bool // dropping the rest of a line already emitted cut
 }
 
-var _ io.Writer = (*lineSink)(nil)
+var (
+	_ io.Writer = (*lineSink)(nil)
+	_ cutter    = (*lineSink)(nil)
+)
 
 var lineCutNote = fmt.Sprintf(" [line cut at %d bytes]", outputLineCap)
 
+// outputCutNote ends a lineSink's output the drain cut short.
+var outputCutNote = fmt.Sprintf(" [output cut: the pipe was still open %s after the process group ended]", outputDrain)
+
+// sinkTailKeep is lineSink's raw tail: twice maxCommandOutput, headroom for
+// the blank lines trimming drops and the rune-safe cut.
+const sinkTailKeep = 2 * maxCommandOutput
+
 func (s *lineSink) Write(p []byte) (int, error) {
 	n := len(p)
-	// Twice the cap: headroom for the blank lines trimming drops and the rune-safe cut.
-	const keep = 2 * maxCommandOutput
-	s.raw = keepTail(append(s.raw, p[max(0, len(p)-keep-utf8.UTFMax):]...), keep)
+	s.raw = keepTail(append(s.raw, p[max(0, len(p)-sinkTailKeep-utf8.UTFMax):]...), sinkTailKeep)
 	for len(p) > 0 {
 		chunk, rest, ended := bytes.Cut(p, []byte{'\n'})
 		p = rest
@@ -466,6 +524,19 @@ func (s *lineSink) Write(p []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// cut emits the pending partial line, which the drain left unfinished, with
+// outputCutNote, or the note alone, and adds the note to the tail.
+func (s *lineSink) cut() error {
+	l := ""
+	if !s.cutting {
+		l = string(runeSafeHead(s.partial))
+	}
+	s.partial, s.cutting = s.partial[:0], false
+	s.raw = keepTail(append(s.raw, outputCutNote...), sinkTailKeep)
+	s.line(strings.TrimSpace(l + outputCutNote))
+	return nil
 }
 
 // Flush emits a final line that has no newline.
