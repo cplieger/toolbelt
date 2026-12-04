@@ -27,7 +27,7 @@ Steps:
 
 No API changes, but behaviour does:
 
-- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session. When the command exits, or its job is cancelled, the engine ends every process left in that session's process group, with SIGTERM and then SIGKILL. A `manual` install script can no longer leave a daemon running after its job. A script that needs a long-running service must leave it to your server or the container's init.
+- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session. When the command exits, or its job is cancelled, the engine ends every process left in that session's process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in its own process group is ended with its job. A process that calls `setsid` leaves the group and is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init.
 - A stopped install command gets 2 minutes between SIGTERM and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
 - Every process the engine starts carries the environment variable `TOOLBELT_JOB` (`toolbelt.MarkerEnv`), naming the engine and the job. A value inherited from your server's environment is replaced.
 - An output line longer than 4 KiB is cut and ends with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them.

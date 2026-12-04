@@ -148,7 +148,7 @@ func (e *Engine) probeInstalled(name string, t *Tool, s *ToolStatus) bool {
 func (e *Engine) probeTool(name string, t *Tool, s *ToolStatus) probeVerdict {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	if kind == SourceApt {
-		return probeApt(ref, aptRequest(t), s)
+		return probeApt(runScope(context.Background(), e.procNonce), ref, aptRequest(t), s)
 	}
 	var pkgReason string
 	if kind == SourceNpm && len(s.Bins)+len(s.PMBins) == 0 {
@@ -232,11 +232,11 @@ func (e *Engine) probePipInterpreter(ref string) (identity string, failed probeV
 // The verdict is deliberately NOT cached: unlike the other sources, an
 // apt package can be removed from under the process by anyone with a
 // container shell, and dpkg-query is a cheap local read.
-func probeApt(pkg, want string, s *ToolStatus) probeVerdict {
+func probeApt(ctx context.Context, pkg, want string, s *ToolStatus) probeVerdict {
 	if r := AptUnavailableReason(); r != "" {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: r}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	st, err := aptQuery(ctx, pkg)
 	if err != nil {
@@ -497,7 +497,7 @@ func (e *Engine) runProbe(target string, args []string, want string, declared bo
 // non-zero exit is an answer, not an error; only a failure to execute or
 // to finish in time is.
 func (e *Engine) execProbe(target string, args []string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), probeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, target, args...)
 	cmd.Env = e.inst.pmEnv()

@@ -60,7 +60,8 @@ type procScope struct {
 
 type procScopeKey struct{}
 
-// fallbackNonce scopes a run whose context carries no procScope.
+// fallbackNonce scopes a run whose context carries no procScope: a unit
+// test calling the installer directly. Every engine path sets one.
 var fallbackNonce = newProcNonce()
 
 // runSeq numbers the runs outside a job.
@@ -76,6 +77,15 @@ func newProcNonce() string {
 
 func withProcScope(ctx context.Context, s procScope) context.Context {
 	return context.WithValue(ctx, procScopeKey{}, s)
+}
+
+// runScope gives ctx the engine scope nonce for the runs it starts outside
+// a job; a ctx that already carries a scope (a job's) keeps it.
+func runScope(ctx context.Context, nonce string) context.Context {
+	if _, ok := ctx.Value(procScopeKey{}).(procScope); ok {
+		return ctx
+	}
+	return withProcScope(ctx, procScope{nonce: nonce})
 }
 
 func procScopeFrom(ctx context.Context) procScope {
@@ -296,8 +306,8 @@ func copyOut(dst io.Writer, r *os.File) error {
 // gets each line trimmed of surrounding space, blank ones dropped, match (optional)
 // sees the same lines, and tail keeps the end of the raw output. A line over
 // outputLineCap is emitted cut, with a note, and the rest of it is dropped,
-// so output with no newline stays bounded. Write never fails: exec turns a
-// short count into Wait's error. Call Flush once the run has returned.
+// so output with no newline stays bounded. Write never fails, so copyOut
+// never stops reading the child's pipe. Call Flush once the run has returned.
 type lineSink struct {
 	emit    func(string)
 	match   func(string)

@@ -308,7 +308,7 @@ func New(cfg *Config) (*Engine, error) {
 	// search corpus, the installer's literal-name oracle, and the version
 	// resolver's apt-cache read. Constructed before both so neither can
 	// hold a nil one.
-	e.aptIdx = newAptIndex(log)
+	e.aptIdx = newAptIndex(log, e.procNonce)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
 	e.versions = newVersionResolver(client, e.aptIdx)
