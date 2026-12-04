@@ -6,13 +6,24 @@ This page lists each change that needs something from your code or your operator
 
 ### From v3.16.0-dev.8: refusal bodies are the v2 error envelope
 
-The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal body the REST handler sends now carries `code`, `message`, `remediation` and `request_id`, and `request_id` matches the `X-Request-ID` response header. The refusal text moved from `error` to `message`. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields.
+The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal a route of the REST handler writes now carries `code`, `message`, `remediation` and `request_id`. The router's own 404 and 405, for a path or a method no route matches, stay Go's plain-text replies. The refusal text moved from `error` to `message`. A failed job still carries its own reason in the job's `error` field, which did not change. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields, and their `Code` is an `httpserver.ErrorCode` instead of a `string`.
+
+`request_id` is the request ID that httpserver v2's `WithRequestID` stored in the request's context, or a fresh one when the context has none ([`NewErrorResponse`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L127)). The handler sets `X-Request-ID` to it only when the response has no `X-Request-ID` yet ([`WriteErrorBody`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L151)). A middleware that sets the header but stores its ID where v2 cannot read it, such as httpserver v1's `Logging`, therefore gets a body whose `request_id` differs from the header.
 
 Steps:
 
-1. Show a refusal from `message` instead of `error`.
-2. Branch on `code`, which is unchanged.
-3. Code that builds or reads `DependentsResponse` or `RateLimitResponse` in Go reads `Message` and `Code` through the embedded `httpserver.ErrorResponse`.
+1. Show a refusal from `message` instead of `error`. Keep reading a failed job's reason from the job's `error`.
+2. Branch on `code`, whose values are unchanged.
+3. Code that reads `DependentsResponse` or `RateLimitResponse` in Go reads `Message` and `Code` through the embedded `httpserver.ErrorResponse`, and converts the code where it needs a string: `string(resp.Code)`. A composite literal cannot name a promoted field, so it names the embedded envelope:
+
+   ```go
+   httpapi.DependentsResponse{
+       ErrorResponse: httpserver.ErrorResponse{Code: "has_dependents", Message: msg},
+       Dependents:    names,
+   }
+   ```
+
+4. Give the handler one request ID in both places: serve it behind httpserver v2's `Logging`, which stores the ID in the context and sets the header, or store the ID your own middleware puts in `X-Request-ID` with v2's `httpserver.WithRequestID` before the handler runs.
 
 ### From v3.16.0-dev.13: `Handler` and `Routes` take options
 
@@ -27,10 +38,12 @@ Steps:
 
 No API changes, but behaviour does:
 
-- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session. When the command exits, or its job is cancelled, the engine ends every process left in that session's process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in its own process group is ended with its job. A process that calls `setsid` leaves the group and is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init.
-- A stopped install command gets 2 minutes between SIGTERM and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
-- Every process the engine starts carries the environment variable `TOOLBELT_JOB` (`toolbelt.MarkerEnv`), naming the engine and the job. A value inherited from your server's environment is replaced.
-- An output line longer than 4 KiB, whether a command printed it or the engine wrote it, is cut to 4 KiB ending with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them, within the 256 KiB.
+- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init. The `xz` and `zstd` processes that decompress a download are the exception: they stay in your server's process group and do not carry `TOOLBELT_JOB`.
+- A cancelled `apt-get install` gets SIGINT, to `apt-get` alone, and SIGKILL to its whole group 2 minutes later. apt-get runs with `-o Dpkg::Use-Pty=0`, so dpkg stays in that group. On SIGINT apt-get lets the dpkg run in progress finish and starts no further unpack or removal. The SIGKILL can still interrupt an unpack, and the next apt install then fails with `ErrDpkgInterrupted`.
+- A process in the group that switched to another user ID cannot be signalled. Its command then fails, once the grace runs out, with an error naming it.
+- A stopped install command gets 2 minutes between its stop signal and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
+- Every command the engine runs this way carries the environment variable `TOOLBELT_JOB` (`toolbelt.MarkerEnv`), naming the engine and the job. A value inherited from your server's environment is replaced.
+- An output line longer than 4 KiB, whether a command printed it or the engine wrote it, is cut to 4 KiB ending with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. Output a descendant outside the group still writes 2 seconds after the group is gone is cut: the job's log marks it with the note `[output cut: the pipe was still open 2s after the process group ended]`, and a query whose output was cut fails. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them, within the 256 KiB.
 - An apt job that apt refused because an earlier dpkg run was interrupted fails with `ErrDpkgInterrupted` and carries `error_code: dpkg_interrupted`. The engine never repairs dpkg itself.
 
 Steps:
