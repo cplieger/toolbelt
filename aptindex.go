@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"os"
 	"slices"
@@ -14,23 +15,13 @@ import (
 	"time"
 )
 
-// aptIndex is the searchable Debian package list, and it is also the
-// name oracle the install gate consults (see installer.aptKnownName).
-//
-// Built from apt's OWN index (apt-cache dumpavail, 68,799 packages on
-// Debian trixie, 4.6 MB parsed) rather than a shipped artifact, since a
-// baked list would still need a build+refresh+staleness story to match
-// what apt already maintains. Per-keystroke apt-cache search measured
-// 0.48-0.53s, so the list is parsed once and searched in memory instead.
-//
-// The refresh is LAZY: nothing fetches until something asks for apt
-// results, since the headless consumer may never search at all. The
-// install path is unaffected — apt-get runs its own update regardless.
-//
-// Deliberately NO Section-based filtering: an earlier design filtering to
-// "tool-shaped" sections dropped python3 and libc6-dev along with most of
-// the database/php/ruby/java/rust packages. Ranking plus a result cap
-// keeps the list usable instead; see rankAptNames.
+// aptIndex is the searchable Debian package list and the name oracle the
+// install gate consults (installer.aptKnownName). It is parsed once from
+// apt's own index (apt-cache dumpavail, 68,799 packages on trixie) and
+// searched in memory, since a per-keystroke apt-cache search measured
+// about 0.5s. The refresh is lazy, so a consumer that never searches never
+// fetches it. No Section filter: one dropped python3 and libc6-dev, so
+// ranking plus a result cap keeps the list usable (rankAptNames).
 type aptIndex struct {
 	log   *slog.Logger
 	names map[string]string // package name -> short description
@@ -38,8 +29,10 @@ type aptIndex struct {
 	cancelRefresh context.CancelFunc
 	// updateErr is the outcome of the one refresh updateOnce guards.
 	updateErr error
+	fetched   time.Time
+	// nonce scopes the background refresh's runs to the owning engine.
+	nonce string
 
-	fetched    time.Time
 	mu         sync.RWMutex
 	refreshing sync.WaitGroup
 	// updateOnce guards the one `apt-get update` this process runs. Both
@@ -93,11 +86,7 @@ func (a *aptIndex) ensureLists(ctx context.Context) error {
 			return
 		}
 		cmd.Env = aptEnv()
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			a.updateErr = commandFailed("apt-get update", err, string(out))
-			return
-		}
+		a.updateErr = runTail(uctx, cmd, "apt-get update")
 	})
 	return a.updateErr
 }
@@ -118,11 +107,11 @@ func aptListsOnDisk() bool {
 	return false
 }
 
-func newAptIndex(log *slog.Logger) *aptIndex {
+func newAptIndex(log *slog.Logger, nonce string) *aptIndex {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &aptIndex{log: log}
+	return &aptIndex{log: log, nonce: nonce}
 }
 
 // ready reports whether a parsed index is available to consult. The
@@ -156,17 +145,11 @@ func (a *aptIndex) stale() bool {
 	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL
 }
 
-// Search ranks the package list against a query.
-//
-// It returns (nil, 0, false) when no index is available, which a consumer
-// must render as "apt search is unavailable" rather than as an empty
-// result: those two answers look identical and mean opposite things, and
-// conflating them is how the original catalog bug hid for as long as it
-// did.
-//
-// A query shorter than aptMinQuery returns nothing. With 68,799 names, a
-// single character matches tens of thousands of them and every one of
-// those results is noise.
+// Search ranks the package list against a query. It returns (nil, 0,
+// false) when no index is available, which a consumer must render as "apt
+// search is unavailable", not as an empty result. A query shorter than
+// aptMinQuery returns nothing: one character matches tens of thousands of
+// names.
 func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if a == nil || len(q) < aptMinQuery {
@@ -235,15 +218,11 @@ func rankAptNames(names map[string]string, q string) (hits []AptHit, matched int
 	return hits, len(ranked)
 }
 
-// ensure makes the index usable as an oracle, synchronously: the lists
-// on disk, and the names parsed into memory.
-//
-// The install path calls this rather than the lazy refresh, because its
-// correctness depends on the answer. Without a parsed index,
-// installer.aptKnownName falls back to refusing any name containing an
-// apt expansion character, so a legitimate `docker.io` or `g++` would be
-// rejected until somebody happened to run a search first. The parse costs
-// one pass over ~68,800 stanzas and is well under a second.
+// ensure makes the index usable as an oracle, synchronously: the lists on
+// disk and the names parsed into memory. The install path calls it rather
+// than the lazy refresh because, without a parsed index,
+// installer.aptKnownName refuses any name holding an apt expansion
+// character, so `docker.io` or `g++` would fail until a search ran first.
 func (a *aptIndex) ensure(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -267,15 +246,11 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 }
 
 // knownName reports whether pkg is a literal package name apt knows,
-// ensuring the index first. Must run BEFORE anything else asks apt about
-// the name: a token matching no literal package is retried by apt as an
-// UNANCHORED REGEX (measured, apt 3.0.3: `apt-get install -s -- 'jq.'`
-// plans 1366 packages from 126 matched names, no flag disables it).
-// `apt-cache policy` expands the same way — asked about `jq.` it answers
-// with whichever matched package's version, which measured live pinned a
-// `jq.` entry at jq's own 2.1.2-3 — so a version resolver needs this gate
-// too. When no index can be loaded, the fallback refuses any name
-// containing an expansion character: false NEGATIVES only.
+// ensuring the index first. It must run before anything else asks apt
+// about the name: apt retries an unmatched token as an unanchored regex
+// (apt 3.0.3, measured: `apt-get install -s -- 'jq.'` plans 1366 packages)
+// and `apt-cache policy` expands the same way. With no index the fallback
+// refuses any name holding an expansion character: false negatives only.
 func (a *aptIndex) knownName(ctx context.Context, pkg string) error {
 	if !aptValidName(pkg) {
 		return fmt.Errorf("invalid package name %q", pkg)
@@ -325,7 +300,7 @@ func (a *aptIndex) refresh() {
 		return
 	}
 	a.diskRead = a.diskRead || !update
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(runScope(context.Background(), a.nonce))
 	a.loading = true
 	a.cancelRefresh = cancel
 	a.refreshing.Go(func() {
@@ -385,18 +360,15 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	cmd.Env = aptEnv()
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	pipe, err := cmd.StdoutPipe()
+	pr, pw := io.Pipe()
+	parsed := make(chan map[string]string, 1)
+	go func() { parsed <- parseAptAvailable(pr) }()
+	errSink := &lineSink{}
+	err = runOwned(ctx, cmd, procIO{stdout: pw, stderr: errSink, grace: readStopGrace})
+	_ = pw.CloseWithError(err) // nil reads as EOF
+	names := <-parsed
 	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	names := parseAptAvailable(pipe)
-	if err := cmd.Wait(); err != nil {
-		return nil, commandFailed("apt-cache dumpavail", err, stderr.String())
+		return nil, commandFailed("apt-cache dumpavail", err, errSink.tail())
 	}
 	if len(names) == 0 {
 		return nil, errors.New("apt-cache dumpavail produced no packages")
@@ -410,13 +382,12 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 // It deliberately keeps only those two fields. The full stanza set is
 // ~200 MB of text; names and short descriptions are 4.6 MB, which is
 // everything a search result needs.
+// A line longer than aptLineCap is skipped and the parse goes on; it reads r
+// to its end or first error, so the writer never blocks on it.
 func parseAptAvailable(r io.Reader) map[string]string {
 	names := make(map[string]string, 70000)
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	var pkg string
-	for sc.Scan() {
-		line := sc.Text()
+	for line := range aptLines(r) {
 		switch {
 		case line == "":
 			pkg = ""
@@ -437,3 +408,28 @@ func parseAptAvailable(r io.Reader) map[string]string {
 	}
 	return names
 }
+
+// aptLines yields r's lines without their newline, skipping each one longer
+// than aptLineCap, until r's end or first error.
+func aptLines(r io.Reader) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		br := bufio.NewReaderSize(r, aptLineCap)
+		for {
+			raw, err := br.ReadSlice('\n')
+			long := errors.Is(err, bufio.ErrBufferFull)
+			for errors.Is(err, bufio.ErrBufferFull) {
+				_, err = br.ReadSlice('\n')
+			}
+			if !long && (len(raw) > 0 || err == nil) && !yield(strings.TrimSuffix(string(raw), "\n")) {
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
+// aptLineCap is the longest dumpavail line parseAptAvailable reads; the
+// Package and Description lines it keeps are far shorter.
+const aptLineCap = 64 << 10

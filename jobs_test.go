@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 )
 
 // newLineQueue builds a queue whose jobs run the given body. The body
@@ -56,6 +59,156 @@ func TestJobOutput_KeepsTheMostRecentWindow(t *testing.T) {
 	}
 	if got := tail[len(tail)-1]; got != fmt.Sprintf("line-%d", emitted) {
 		t.Errorf("OutputTail[last] = %q, want line-%d", got, emitted)
+	}
+}
+
+// TestJobOutput_RingKeepsItsByteCap pins the byte bound on a job's retained
+// output: long lines evict the oldest ones before the line cap is reached,
+// and the window stays in order with the newest line kept.
+func TestJobOutput_RingKeepsItsByteCap(t *testing.T) {
+	// Under outputLineCap with the 4-byte index, so no line is cut.
+	line := strings.Repeat("x", 3<<10)
+	const emitted = 2 * jobRingBytes / (3 << 10)
+	q := newLineQueue(t, func(_ *job, output func(string)) error {
+		for i := range emitted {
+			output(fmt.Sprintf("%04d%s", i, line))
+		}
+		return nil
+	})
+
+	jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	final, err := q.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+
+	tail := final.OutputTail
+	total := 0
+	for _, l := range tail {
+		total += len(l)
+	}
+	if total > jobRingBytes {
+		t.Errorf("OutputTail holds %d bytes, want at most %d", total, jobRingBytes)
+	}
+	if want := jobRingBytes / (len(line) + 4); len(tail) != want {
+		t.Errorf("OutputTail = %d lines, want the %d that fit", len(tail), want)
+	}
+	if got, want := tail[len(tail)-1][:4], fmt.Sprintf("%04d", emitted-1); got != want {
+		t.Errorf("OutputTail[last] starts %q, want %q (the newest line)", got, want)
+	}
+	for i := 1; i < len(tail); i++ {
+		if tail[i-1][:4] >= tail[i][:4] {
+			t.Errorf("OutputTail out of order at %d: %q then %q", i, tail[i-1][:4], tail[i][:4])
+			break
+		}
+	}
+}
+
+// TestJobOutput_BatchKeepsItsByteCap pins the bound on one OnJobOutput
+// batch: output that outruns a flush window is cut so the whole batch, the
+// drop note included, fits outputBatchBytes, and the note counts every line
+// dropped, the ones displaced to fit it among them.
+func TestJobOutput_BatchKeepsItsByteCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		line := strings.Repeat("y", 4<<10)
+		const emitted = 3 * outputBatchBytes / (4 << 10)
+		var mu sync.Mutex
+		var batches [][]string
+		q := newJobQueue(nil, func(_ string, lines []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			batches = append(batches, lines)
+		}, slog.New(&logCapture{}), func(_ context.Context, _ *job, output func(string)) error {
+			// No tick fires inside the bubble while this runs, so every line
+			// lands in one flush window.
+			for range emitted {
+				output(line)
+			}
+			return nil
+		})
+		t.Cleanup(q.Close)
+
+		jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+		if err != nil {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		if _, err := q.Wait(t.Context(), jv.ID); err != nil {
+			t.Fatalf("Wait: %v", err)
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(batches) != 1 {
+			t.Fatalf("got %d batches, want 1 (one flush window)", len(batches))
+		}
+		b := batches[0]
+		// 64 lines fill the batch exactly, so the note displaces one.
+		kept := outputBatchBytes/len(line) - 1
+		if len(b) != kept+1 {
+			t.Fatalf("batch = %d lines, want %d kept plus the drop note", len(b), kept)
+		}
+		bytes := 0
+		for _, l := range b {
+			bytes += len(l)
+		}
+		if bytes > outputBatchBytes {
+			t.Errorf("batch carries %d bytes, want at most %d", bytes, outputBatchBytes)
+		}
+		want := fmt.Sprintf("[%d output lines dropped: output outran the stream]", emitted-kept)
+		if b[kept] != want {
+			t.Errorf("batch ends %q, want %q", b[kept], want)
+		}
+	})
+}
+
+// TestJobOutput_LineCappedBeforeRetention pins the common job-output line
+// boundary: a line the engine itself builds (a catalog URL over 256 KiB) is
+// cut to outputLineCap, its note included, before the ring or a batch keeps
+// it, so it evicts no older line and pins no copy of the original.
+func TestJobOutput_LineCappedBeforeRetention(t *testing.T) {
+	huge := "fetching https://example.invalid/" + strings.Repeat("é", 1<<18)
+	var mu sync.Mutex
+	var streamed []string
+	q := newJobQueue(nil, func(_ string, lines []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		streamed = append(streamed, lines...)
+	}, slog.New(&logCapture{}), func(_ context.Context, _ *job, output func(string)) error {
+		output("older")
+		output(huge)
+		return nil
+	})
+	t.Cleanup(q.Close)
+
+	jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	final, err := q.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for name, got := range map[string][]string{"OutputTail": final.OutputTail, "streamed": streamed} {
+		if len(got) != 2 || got[0] != "older" {
+			t.Fatalf("%s = %d lines, want older and the cut line", name, len(got))
+		}
+		l := got[1]
+		if len(l) > outputLineCap || !strings.HasSuffix(l, lineCutNote) || !utf8.ValidString(l) {
+			t.Errorf("%s line = %d bytes ending %q, want at most %d, valid UTF-8, ending %q",
+				name, len(l), l[max(0, len(l)-40):], outputLineCap, lineCutNote)
+		}
+		if head := strings.TrimSuffix(l, lineCutNote); !strings.HasPrefix(huge, head) {
+			t.Errorf("%s line is not a prefix of the original", name)
+		}
+		p, start := uintptr(unsafe.Pointer(unsafe.StringData(l))), uintptr(unsafe.Pointer(unsafe.StringData(huge)))
+		if p >= start && p < start+uintptr(len(huge)) {
+			t.Errorf("%s line shares the original's backing array", name)
+		}
 	}
 }
 

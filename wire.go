@@ -60,6 +60,10 @@ const (
 // limit failed; Job.RateLimit then carries the detail.
 const ErrorCodeGitHubRateLimited = "github_rate_limited"
 
+// ErrorCodeDpkgInterrupted is Job.ErrorCode for an apt job failed with
+// [ErrDpkgInterrupted].
+const ErrorCodeDpkgInterrupted = "dpkg_interrupted"
+
 // GitHubRateLimit is the wire form of a [GitHubRateLimitError].
 type GitHubRateLimit struct {
 	// ResetAt is when GitHub allows the next request, in Unix
@@ -83,7 +87,8 @@ type Job struct {
 	State     string           `json:"state"`
 	Error     string           `json:"error,omitempty"`
 	// ErrorCode classifies Error for a client; empty when the failure has
-	// no code (ErrorCodeGitHubRateLimited is the one defined).
+	// no code (ErrorCodeGitHubRateLimited and ErrorCodeDpkgInterrupted are
+	// the ones defined).
 	ErrorCode string   `json:"error_code,omitempty"`
 	Names     []string `json:"names,omitempty"`
 	// CancelCause names who cancelled the job (State JobCancelled only).
@@ -91,7 +96,8 @@ type Job struct {
 	// consumer that ignores the field sees exactly the payload it saw
 	// before — JobCancelled keeps its meaning and value.
 	CancelCause CancelCause `json:"cancel_cause,omitempty"`
-	// OutputTail carries the job's most recent output lines; populated
+	// OutputTail carries the job's most recent output lines (at most 500
+	// lines and 256 KiB, each line at most 4 KiB); populated
 	// by Jobs() snapshots only (live output streams via the
 	// Config.OnJobOutput callback).
 	OutputTail []string `json:"output_tail,omitempty"`
@@ -103,7 +109,7 @@ type Job struct {
 
 // Err returns the error that failed the job: nil unless State is JobFailed,
 // and nil for a timeout, which Error alone describes. errors.As reaches a
-// [*GitHubRateLimitError] through it. Err is not on the wire; a client reads
+// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }
 

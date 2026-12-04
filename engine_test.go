@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -58,6 +59,7 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		log:       slog.Default(),
 		configDir: dir,
 		toolsDir:  toolsDir,
+		procNonce: newProcNonce(),
 	}
 	e.catalog.Store(cat)
 	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}
@@ -1348,6 +1350,188 @@ func TestJobs_CancelQueued(t *testing.T) {
 	}
 	if e.CancelJob("tj-nope") {
 		t.Error("cancel unknown succeeded")
+	}
+}
+
+// groupLive lists the live (non-zombie) processes whose process group is pgid.
+func groupLive(t *testing.T, pgid int) []int {
+	t.Helper()
+	stats, err := filepath.Glob("/proc/[0-9]*/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var live []int
+	for _, p := range stats {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue // exited since the glob
+		}
+		_, after, ok := strings.CutLast(string(b), ")")
+		if !ok {
+			continue
+		}
+		// After the comm field: state, ppid, pgrp (proc_pid_stat(5)).
+		f := strings.Fields(after)
+		if len(f) < 3 || f[0] == "Z" || f[2] != strconv.Itoa(pgid) {
+			continue
+		}
+		pid, err := strconv.Atoi(filepath.Base(filepath.Dir(p)))
+		if err == nil {
+			live = append(live, pid)
+		}
+	}
+	return live
+}
+
+// awaitPids waits until the script has written n pids, one per line, to path.
+func awaitPids(t *testing.T, path string, n int) []int {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil && strings.Count(string(b), "\n") >= n {
+			return pidsOf(t, string(b))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the install script never wrote %d pids to %s", n, path)
+	return nil
+}
+
+// TestManualInstall_BackgroundedChildEndsWithTheJob: an install script that
+// leaves `sleep 600` running finishes JobDone, and nothing of its session
+// outlives the job.
+func TestManualInstall_BackgroundedChildEndsWithTheJob(t *testing.T) {
+	e := newTestEngine(t, nil)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	script := fmt.Sprintf(`sleep 600 & echo $! > %q; echo $$ >> %q; `, pidFile, pidFile) + binStub("daemon")
+
+	job, err := e.Add(t.Context(), &AddRequest{Name: "daemon", Source: SourceManual, Version: "1", Install: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := waitJob(t, e, job.ID)
+
+	if final.State != JobDone {
+		t.Fatalf("install = %s (%s), want %s; output %q", final.State, final.Error, JobDone, final.OutputTail)
+	}
+	pids := awaitPids(t, pidFile, 2)
+	assertDead(t, pids...)
+	if live := groupLive(t, pids[1]); len(live) > 0 {
+		t.Errorf("processes %v of the install's group outlived the job", live)
+	}
+}
+
+// TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace: cancelling an
+// install script blocked in `sleep 600 & sleep 600` ends the job cancelled
+// on SIGTERM, long before stopGrace, with every process of its group gone.
+func TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace(t *testing.T) {
+	e := newTestEngine(t, nil)
+	pidFile := filepath.Join(t.TempDir(), "pids")
+	script := fmt.Sprintf(`sleep 600 & echo $! > %q; echo $$ >> %q; sleep 600`, pidFile, pidFile)
+
+	job, err := e.Add(t.Context(), &AddRequest{Name: "stuck", Source: SourceManual, Version: "1", Install: script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := awaitPids(t, pidFile, 2)
+	start := time.Now()
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	final := waitJob(t, e, job.ID)
+	took := time.Since(start)
+
+	if final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if took > 10*time.Second {
+		t.Errorf("cancel took %s, want the job to end on SIGTERM, not after the %s grace", took, stopGrace)
+	}
+	assertDead(t, pids...)
+	if live := groupLive(t, pids[1]); len(live) > 0 {
+		t.Errorf("processes %v of the install's group outlived the cancel", live)
+		for _, pid := range live {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
+}
+
+// stageProbedTool writes a bin that appends its MarkerEnv value to the
+// returned log, then runs body, and an Add request installing it from a
+// manual script whose probe executes it with --version.
+func stageProbedTool(t *testing.T, name, body string) (log string, req *AddRequest) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "markers.log")
+	src := filepath.Join(dir, name)
+	script := "#!/bin/sh\necho \"$" + MarkerEnv + "\" >> " + log + "\n" + body + "\n"
+	if err := os.WriteFile(src, []byte(script), 0o755); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	return log, &AddRequest{
+		Name: name, Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
+		Install: fmt.Sprintf(`cp %q "$BIN/%s"`, src, name),
+	}
+}
+
+// TestInstall_VerificationProbeCarriesTheJobMarker: the probe that verifies
+// a fresh install runs inside the install job, so it carries that job's
+// marker.
+func TestInstall_VerificationProbeCarriesTheJobMarker(t *testing.T) {
+	e := newTestEngine(t, nil)
+	log, req := stageProbedTool(t, "probed", "echo probed 1.0.0")
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("install = %s (%s), want %s", final.State, final.Error, JobDone)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the probe never ran: %v", err)
+	}
+	want := e.procNonce + "-" + job.ID
+	for line := range strings.Lines(string(data)) {
+		if got := strings.TrimSpace(line); got != want {
+			t.Errorf("probe marker = %q, want the job's %q", got, want)
+		}
+	}
+}
+
+// TestCancelJob_EndsTheVerificationProbe: cancelling an install while its
+// verification probe hangs ends the job cancelled at once, not after
+// probeTimeout, and records no probe failure against the row.
+func TestCancelJob_EndsTheVerificationProbe(t *testing.T) {
+	e := newTestEngine(t, nil)
+	log, req := stageProbedTool(t, "hangs", "exec sleep 600")
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(log); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the verification probe never started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	start := time.Now()
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	final := waitJob(t, e, job.ID)
+	if took := time.Since(start); took > probeTimeout/2 {
+		t.Errorf("cancel took %s, want the probe ended with the job, not at its %s timeout", took, probeTimeout)
+	}
+	if final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if got := e.store.State().Tools["hangs"].LastError; strings.Contains(got, "install check failed") {
+		t.Errorf("last_error = %q, want no probe verdict recorded for a cancel", got)
 	}
 }
 
@@ -3533,7 +3717,7 @@ const aptStubCandidate = "1.7.1-1"
 // aptGetInstallLine is the apt-get call the stub logs for an install whose
 // arguments after the install verb are args.
 func aptGetInstallLine(args ...string) string {
-	return "apt-get -o DPkg::Lock::Timeout=60 -y --no-install-recommends install " + strings.Join(args, " ")
+	return "apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Use-Pty=0 -y --no-install-recommends install " + strings.Join(args, " ")
 }
 
 // stubApt puts the stubs ahead of the real trusted dirs rather than
@@ -3555,7 +3739,12 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"[ -e " + d + "mark-fail ] && { echo 'E: apt-mark failed' >&2; exit 1; }\n" +
 			"case \"$1\" in hold) touch " + d + "held;; unhold) rm -f " + d + "held;; esac\n" +
 			"echo \"mark-end $1\" >> " + s.log + "\n",
-		"apt-get": "echo \"apt-get $*\" >> " + s.log + "\n" + wait +
+		"apt-get": "trap 'echo apt-get-term >> " + s.log + "; exit 143' TERM\n" +
+			"trap 'echo apt-get-int >> " + s.log + "; exit 130' INT\n" +
+			"echo \"apt-get $*\" >> " + s.log + "\n" +
+			"case \" $* \" in *' install '*) pty=setsid; case \" $* \" in *' Dpkg::Use-Pty=0 '*) pty=;; esac\n" +
+			"$pty " + d + "dpkg --unpack;; esac\n" + wait +
+			"[ -e " + d + "dpkg-interrupted ] && { echo \"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.\" >&2; exit 100; }\n" +
 			"if [ -e " + d + "held ] || [ -e " + d + "foreign-conflicts ]; then case \" $* \" in *' --allow-change-held-packages '*) ;; *)\n" +
 			"echo 'E: Held packages were changed and -y was used without --allow-change-held-packages.' >&2; exit 100;; esac; fi\n" +
 			"[ -e " + d + "get-fail ] && { echo 'E: install failed' >&2; exit 100; }\n" +
@@ -3580,7 +3769,8 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"if [ -n \"$native\" ]; then printf 'amd64\\t%s\\t%s\\t%s\\n' $want $status \"$version\"; fi;;\n" +
 			"*) echo \"$status $version\";; esac\n",
 		"apt-cache": "[ \"$1\" = policy ] || exit 1\nprintf 'jq:\\n  Installed: 1.6-1\\n  Candidate: " + aptStubCandidate + "\\n'\n",
-		"dpkg":      "[ \"$1\" = --print-architecture ] && echo amd64\n",
+		"dpkg": "case \"$1\" in --print-architecture) echo amd64;;\n" +
+			"--unpack) echo \"dpkg-unpack pgid=$(cut -d' ' -f5 /proc/$$/stat) apt-get=$PPID\" >> " + s.log + ";; esac\n",
 	}
 	for name, body := range scripts {
 		if err := os.WriteFile(filepath.Join(s.dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
@@ -3594,8 +3784,13 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 }
 
 // set creates the named state files: installed and held, mark-fail and
-// get-fail to fail apt-mark and apt-get, get-noop for an apt-get that
-// installs nothing, ignore-pin, foreign-held and foreign-conflicts.
+// get-fail to fail apt-mark and apt-get, dpkg-interrupted for apt-get's
+// refusal over an interrupted dpkg, get-noop for an apt-get that installs
+// nothing, ignore-pin, foreign-held and foreign-conflicts. apt-get logs
+// apt-get-int or apt-get-term when SIGINT or SIGTERM ends it. Each install
+// first runs dpkg --unpack, which logs its process group and apt-get's pid;
+// without Dpkg::Use-Pty=0 it leaves apt-get's session first, as apt 3.0.3's
+// dpkg child does (apt-pkg/deb/dpkgpm.cc:1328).
 func (s *aptStub) set(t *testing.T, names ...string) {
 	t.Helper()
 	for _, n := range names {
@@ -4054,6 +4249,105 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 			t.Errorf("calls = %q, want no hold for a removed row", s.lines(t))
 		}
 	})
+}
+
+// TestAptInstall_DpkgInterruptedFailsWithItsCode: apt-get's refusal over an
+// interrupted dpkg fails the job with ErrDpkgInterrupted and its wire code,
+// and the engine runs nothing to repair dpkg.
+func TestAptInstall_DpkgInterruptedFailsWithItsCode(t *testing.T) {
+	fakeRoot(t)
+	s := stubApt(t)
+	s.set(t, "dpkg-interrupted")
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, false, false)
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	got := waitJob(t, e, jv.ID)
+
+	if got.State != JobFailed {
+		t.Errorf("job = %s (%s), want %s", got.State, got.Error, JobFailed)
+	}
+	if got.ErrorCode != ErrorCodeDpkgInterrupted {
+		t.Errorf("ErrorCode = %q, want %q", got.ErrorCode, ErrorCodeDpkgInterrupted)
+	}
+	if !errors.Is(got.Err(), ErrDpkgInterrupted) {
+		t.Errorf("Err() = %v, want it to wrap ErrDpkgInterrupted", got.Err())
+	}
+	if n := strings.Count(strings.Join(s.lines(t), "\n"), "apt-get -o"); n != 1 {
+		t.Errorf("apt-get ran %d times, want once: the refusal is not retried; calls %q", n, s.lines(t))
+	}
+}
+
+// TestAptInstall_RootlessRefusesWithoutApt: where apt cannot write (a
+// non-root server), an apt: install fails with ErrAptUnavailable and starts
+// no apt-family process.
+func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
+	fakeAptHost(t, 1000, func(string) error { return nil })
+	s := stubApt(t)
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, false, false)
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	got := waitJob(t, e, jv.ID)
+
+	if got.State != JobFailed || !errors.Is(got.Err(), ErrAptUnavailable) {
+		t.Errorf("job = %s (%v), want %s wrapping ErrAptUnavailable", got.State, got.Err(), JobFailed)
+	}
+	if calls := s.lines(t); calls != nil {
+		t.Errorf("apt calls = %q, want none", calls)
+	}
+}
+
+// TestAptInstall_CancelInterruptsAptGetAndTheNextJobRuns: cancelling a
+// running apt install sends apt-get alone SIGINT (aptStop), its dpkg child ran
+// in apt-get's process group, the job ends cancelled, and the worker runs the
+// next install to completion.
+func TestAptInstall_CancelInterruptsAptGetAndTheNextJobRuns(t *testing.T) {
+	fakeRoot(t)
+	s := stubApt(t, "-o")
+	e := newTestEngine(t, nil)
+	setAptRow(t, e, true, false)
+	pinnedInstall := aptGetInstallLine("--", "jq=1.6-1")
+
+	jv, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) = %v", err)
+	}
+	if !s.await(t, pinnedInstall, 5*time.Second) {
+		t.Fatalf("Setup: the install never ran apt-get: %q", s.lines(t))
+	}
+	if !e.CancelJob(jv.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	wantJobState(t, e, jv, JobCancelled)
+	if !s.ran(t, "apt-get-int") || s.ran(t, "apt-get-term") {
+		t.Errorf("calls = %q, want apt-get to have seen SIGINT and no SIGTERM", s.lines(t))
+	}
+	for _, l := range s.lines(t) {
+		var pgid, apt int
+		if _, err := fmt.Sscanf(l, "dpkg-unpack pgid=%d apt-get=%d", &pgid, &apt); err == nil && pgid != apt {
+			t.Errorf("dpkg ran in process group %d, want apt-get's %d", pgid, apt)
+		}
+	}
+	if !s.ran(t, "dpkg-unpack") {
+		t.Errorf("calls = %q, want apt-get to have run dpkg", s.lines(t))
+	}
+
+	s.open(t, "-o")
+	next, err := e.Install("jq")
+	if err != nil {
+		t.Fatalf("Install(jq) after the cancel = %v", err)
+	}
+	wantJobState(t, e, next, JobDone)
+	if got := s.installedVersion(t); got != "1.6-1" {
+		t.Errorf("dpkg reports jq %q after the next install, want 1.6-1", got)
+	}
 }
 
 // TestAptInstall_PinnedRowInstallsTheExactVersion: a pin means this version,

@@ -58,7 +58,9 @@ type Config struct {
 	// never nil.
 	OnJobChanged func(*Job)
 	// OnJobOutput, when non-nil, receives coalesced batches of a running
-	// job's output lines (~150 ms cadence).
+	// job's output lines (~150 ms cadence, each line at most 4 KiB, at most
+	// 256 KiB per batch; a batch that dropped lines ends with a line
+	// counting them, within the 256 KiB).
 	OnJobOutput func(jobID string, lines []string)
 	// GitHubToken, when non-nil, is called once per api.github.com request
 	// (version checks, release listings) and for no other host, so a rotated
@@ -154,6 +156,8 @@ type Engine struct {
 	system          []string
 	configDir       string
 	toolsDir        string
+	// procNonce is this engine's part of every MarkerEnv value it sets.
+	procNonce string
 	// probes memoizes install probes: presence is always re-checked, the
 	// execution verdict is cached per binary fingerprint.
 	probes    probeCache
@@ -297,6 +301,7 @@ func New(cfg *Config) (*Engine, error) {
 		toolsDir:        cfg.ToolsDir,
 		system:          cfg.System,
 		keepVersions:    cfg.KeepVersions,
+		procNonce:       newProcNonce(),
 	}
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
@@ -304,7 +309,7 @@ func New(cfg *Config) (*Engine, error) {
 	// search corpus, the installer's literal-name oracle, and the version
 	// resolver's apt-cache read. Constructed before both so neither can
 	// hold a nil one.
-	e.aptIdx = newAptIndex(log)
+	e.aptIdx = newAptIndex(log, e.procNonce)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
 	e.versions = newVersionResolver(client, e.aptIdx)

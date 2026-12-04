@@ -11,18 +11,12 @@ import (
 	"time"
 )
 
-// Discovery of apt packages this engine did not install.
-//
-// The manifest is intent, so a package installed outside it has no row and
-// is invisible — right for MANAGED tools, wrong for "what is on this box".
-// Discovery is therefore a THIRD read-only group beside Tools and System,
-// and it never writes to the manifest: that would make intent
-// indistinguishable from fact.
-//
-// Provenance is never guessed. An earlier design snapshotted the package set
-// at boot to diff against later, needing a baseline file and a policy for a
-// missing one — still only a guess. The manifest already answers exactly:
-// a row means this engine owns the package, no row means it does not.
+// Discovery of apt packages this engine did not install. The manifest is
+// intent, so a package installed outside it has no row; discovery is a
+// third read-only group beside Tools and System and never writes to the
+// manifest, which would make intent indistinguishable from fact.
+// Provenance is the manifest itself: a row means this engine owns the
+// package, no row means it does not, so no boot-time baseline is kept.
 
 // aptExtendedStatesPath is apt's own record of which packages arrived as
 // dependencies rather than being asked for.
@@ -39,19 +33,12 @@ const aptExtendedStatesPath = "/var/lib/apt/extended_states"
 const aptDiscoverTimeout = 20 * time.Second
 
 // aptBasePriorities are the Debian priority levels that mean "part of the
-// base system" — the line between a package the IMAGE chose and one the OS
-// came with. Neither exclusion alone suffices: apt's auto-installed record
-// removes dependencies (measured, 438 of 536 packages here), and this
-// removes the rest of the base system, debootstrap-marked manual.
-//
-// Priority, not a timestamp: apt state lives in the container layer and
-// survives a restart while PID 1 does not, and BuildKit can normalise a
-// binary's mtime to epoch — every timestamp anchor is wrong here, while
-// priority is a fact about the package no build or restart moves.
-//
-// `standard` is deliberately excluded: in a slim image it is what a
-// Dockerfile pulled in (ca-certificates, openssh-client, xz-utils, measured),
-// so including it would hide installs the reader asked for.
+// base system", the line between a package the image chose and one the OS
+// came with. apt's auto-installed record removes dependencies (438 of 536
+// packages, measured) and this removes the rest of the debootstrap-marked
+// base. A priority, unlike a timestamp, survives restarts and BuildKit's
+// mtime normalisation. `standard` is excluded: in a slim image it is what
+// a Dockerfile pulled in (ca-certificates, openssh-client, xz-utils).
 var aptBasePriorities = map[string]bool{
 	"required":  true,
 	"important": true,
@@ -115,15 +102,15 @@ func aptInstalledPackages(ctx context.Context) ([]AptPackage, error) {
 		return nil, err
 	}
 	cmd.Env = aptEnv()
-	out, err := cmd.Output()
+	out, stderr, err := runCaptured(ctx, cmd, nil)
 	if err != nil {
-		return nil, commandFailed("dpkg-query", err, "")
+		return nil, commandFailed("dpkg-query", err, stderr)
 	}
 	// A missing or unreadable states file means no package reads as a
 	// dependency. That is the honest degradation: apt's own default for a
 	// package it has no record of is manual, and showing too much is
 	// recoverable by reading the list while showing nothing is not.
-	return parseDpkgPackages(out, aptAutoInstalled(aptExtendedStatesPath)), nil
+	return parseDpkgPackages([]byte(out), aptAutoInstalled(aptExtendedStatesPath)), nil
 }
 
 // parseDpkgPackages turns the dpkg dump into the discovered set.

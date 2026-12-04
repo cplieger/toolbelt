@@ -46,6 +46,11 @@ var (
 	ErrQueueFull = errors.New("too many queued tool jobs")
 	// ErrShuttingDown marks a job refused because Close has begun.
 	ErrShuttingDown = errors.New("engine shutting down")
+	// ErrDpkgInterrupted marks an apt job apt-get refused because an earlier
+	// dpkg run was interrupted. The engine never repairs dpkg: an operator
+	// runs dpkg --configure -a where the engine runs, then retries the job.
+	// Job.ErrorCode is ErrorCodeDpkgInterrupted.
+	ErrDpkgInterrupted = errors.New("dpkg was interrupted: an operator must run dpkg --configure -a")
 )
 
 // DependentsError is the ErrHasDependents shape that names the enabled
@@ -93,13 +98,9 @@ func backendFor(backends map[string]string, kind string) (string, bool) {
 
 // DefaultBackends returns the source-kind-to-backend-tool map a compiled
 // catalog should carry: npm needs node, pip needs uv, cargo needs rust,
-// go needs go.
-//
-// Exported for the catalog compiler, which stamps it into every artifact
-// so the answer travels as DATA rather than living only in this package's
-// source. A consumer that provides a different backend edits the field
-// in its own bundled-tools file; nothing has to reach a Go map.
-// Returns a fresh copy on every call.
+// go needs go. Exported for the catalog compiler, which stamps it into
+// every artifact, so a consumer with another backend edits its own
+// bundled-tools file rather than a Go map. Returns a fresh copy each call.
 func DefaultBackends() map[string]string {
 	return maps.Clone(defaultBackends)
 }
@@ -109,6 +110,7 @@ func DefaultBackends() map[string]string {
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job.
 func (e *Engine) Inventory() (*Inventory, error) {
+	ctx := runScope(context.Background(), e.procNonce)
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -121,7 +123,7 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	// source: a name in Tools is already rendered there, and a package that
 	// appeared in both groups would offer a delete control in one and not the
 	// other for the same thing.
-	res.AptPackages = e.discoveredApt(m)
+	res.AptPackages = e.discoveredApt(ctx, m)
 	dependents := dependentsIndex(m, e.cat())
 	names := make([]string, 0, len(m.Tools))
 	for n := range m.Tools {
@@ -131,13 +133,13 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	for _, n := range names {
 		t := m.Tools[n]
 		s := st.Tools[n]
-		res.Tools = append(res.Tools, e.toolInfo(n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
+		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
 	}
 	return res, nil
 }
 
 // toolInfo builds one inventory row.
-func (e *Engine) toolInfo(name string, t *Tool, s *ToolStatus, installing bool, dependents []string) ToolInfo {
+func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStatus, installing bool, dependents []string) ToolInfo {
 	v := ToolInfo{
 		Name:             name,
 		Source:           t.Source,
@@ -148,7 +150,7 @@ func (e *Engine) toolInfo(name string, t *Tool, s *ToolStatus, installing bool, 
 		Dependents:       dependents,
 		Description:      t.Description,
 		Origin:           t.Origin,
-		Installed:        e.installedFor(name, t, s),
+		Installed:        e.installedFor(ctx, name, t, s),
 		InstalledVersion: s.InstalledVersion,
 		Installing:       installing,
 		LastError:        s.LastError,
@@ -189,11 +191,11 @@ func (e *Engine) rowCommands(t *Tool, s *ToolStatus) []string {
 // pre-seeded volumes read as installed); disabled templates count as
 // installed only while the engine still owns a footprint (an unmanaged
 // same-name binary must not make a template look installed).
-func (e *Engine) installedFor(name string, t *Tool, s *ToolStatus) bool {
+func (e *Engine) installedFor(ctx context.Context, name string, t *Tool, s *ToolStatus) bool {
 	if t.Disabled {
 		return s.owned()
 	}
-	return e.probeInstalled(name, t, s)
+	return e.probeInstalled(ctx, name, t, s)
 }
 
 // probeInstalled lives in probe.go: presence plus a bounded execution
@@ -336,18 +338,11 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 
 // SearchApt ranks Debian packages against a query.
 //
-// ok=false means no package list is available. A consumer must render
-// that differently from an empty result, because "apt search is
-// unavailable" and "no package matches" look identical and mean opposite
-// things. Which of the two reasons it was is [AptState], on
-// [SearchCounts]; a consumer that tells a reader anything about apt wants
-// that rather than this bool.
-//
-// The first call triggers a background refresh and returns whatever is
-// loaded, which on a cold engine is nothing. That is deliberate: a search
-// request must not block on a network round trip, and the refresh is
-// lazy precisely so a headless consumer that never searches never pays
-// for the index at all.
+// ok=false means no package list is available, which a consumer must
+// render differently from an empty result; [AptState] on [SearchCounts]
+// says why. The first call starts a background refresh and returns what
+// is loaded, nothing on a cold engine, so a search never blocks on the
+// network and a consumer that never searches never fetches the index.
 func (e *Engine) SearchApt(query string) ([]AptHit, bool) {
 	hits, _, state := e.searchApt(query)
 	return hits, state == AptStateAvailable
@@ -407,20 +402,16 @@ func (e *Engine) searchAptUnavailable(query string) (hits []AptHit, matched int)
 	return hits, matched
 }
 
-// aptHitsWithCandidate fills in the version apt would install, for the
-// capped result set only.
-//
-// It is resolved here rather than in the index because it costs one
-// apt-cache invocation per package: over 68,799 packages that would be
-// absurd, over the eight a search returns it is what lets a user see that
-// the catalog offers 14.1.1 while Debian offers 14.1.0-1 and choose
-// knowingly. A package whose candidate cannot be read keeps an empty
-// version rather than dropping out of the results.
+// aptHitsWithCandidate fills in the version apt would install for the
+// capped result set only: it costs one apt-cache run per package, cheap
+// for a search's eight hits and absurd for the whole index. A package
+// whose candidate cannot be read keeps an empty version rather than
+// dropping out of the results.
 func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 	if len(hits) == 0 {
 		return hits
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), aptCandidateBudget)
+	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), aptCandidateBudget)
 	defer cancel()
 	for i := range hits {
 		// Validated with the same grammar the install path applies, so
@@ -502,6 +493,7 @@ type AddRequest struct {
 // it disabled, enqueues its install. Present-and-enabled is the default
 // intent: adding means "have this installed".
 func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
+	ctx = runScope(ctx, e.procNonce)
 	name := strings.TrimSpace(req.Name)
 	if !validToolName(name) {
 		return nil, errors.New("invalid tool name")
@@ -598,14 +590,11 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 }
 
 // noSourceError explains an add for which neither the caller nor the
-// catalog supplied a source.
-//
-// The catalog may KNOW this tool and have no way to install it (mise
-// core:/vfox:/conda: backends). Saying "unknown tool" there is false and
-// sends the user looking for a typo, so name the reason instead. A caller
-// who supplies its own source never reaches this: it is only asked when
-// the catalog was the only available knowledge, which is what keeps a
-// hand-authored manual entry for one of these names working.
+// catalog supplied a source. The catalog may know the tool and have no
+// way to install it (mise core:/vfox:/conda: backends), where "unknown
+// tool" would send the user looking for a typo, so it names the reason.
+// It is asked only when the catalog was the only knowledge, so a
+// hand-authored manual entry for one of these names keeps working.
 func (e *Engine) noSourceError(name string) error {
 	u, ok := e.cat().Unavailable[name]
 	switch {
@@ -924,17 +913,12 @@ func (e *Engine) Update(names ...string) (*Job, error) {
 }
 
 // Remove uninstalls a tool and deletes its template. A tool that enabled
-// entries require is REFUSED with *DependentsError, and the dependents
-// are returned so a caller can name them; RemoveWithDependents is the
-// cascading sibling that removes them too. The removed manifest entries
-// travel on the uninstall job so source-specific cleanup (npm/pip
-// uninstalls, manual uninstall commands) still knows the sources after
-// the manifest rows are gone.
-//
-// Two methods rather than one force flag, on the os.Remove /
-// os.RemoveAll precedent: at a call site `Remove(name, true)` said
-// nothing about what the second argument widened, and the wider
-// operation deletes OTHER tools the caller never named.
+// entries require is refused with *DependentsError, and the dependents
+// are returned so a caller can name them; RemoveWithDependents removes
+// them too. The removed manifest entries travel on the uninstall job, so
+// source-specific cleanup still knows the sources once the rows are gone.
+// Two methods rather than a force flag, as os.Remove and os.RemoveAll:
+// the wider operation deletes tools the caller never named.
 func (e *Engine) Remove(name string) (*Job, []string, error) {
 	return e.remove(name, false)
 }
@@ -1059,6 +1043,7 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	ctx = runScope(ctx, e.procNonce)
 	// The fast path judges rows as the install job would, after hydration.
 	if err := e.hydrateStatic(); err != nil {
 		return err
@@ -1068,8 +1053,12 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 		return err
 	}
 	t, inManifest := m.Tools[name]
-	if inManifest && !t.Disabled && e.closureConverged(m, name) {
+	if inManifest && !t.Disabled && e.closureConverged(ctx, m, name) {
 		return nil
+	}
+	// A probe cut by ctx reads as unconverged; that is no reason to install.
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
 	}
 	jv, err := e.ensureJob(ctx, name, &t, inManifest)
 	if err != nil {
@@ -1124,6 +1113,7 @@ func orDefault(s, def string) string {
 // a legacy unmanaged binary satisfying the probe would otherwise leave
 // a sparse entry source-less and wedge the update path).
 func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) error {
+	ctx = withProcScope(ctx, procScope{nonce: e.procNonce, job: j.id})
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
 	switch j.kind {
@@ -1658,7 +1648,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
 	st := e.store.State().Tools[name]
-	if st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(name, t, &st) {
+	if st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st) {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
 		return e.clearRecordedFailure(name, &st)
 	}
@@ -1673,7 +1663,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
-	if verr := e.verifyInstalled(name, t, output); verr != nil {
+	if verr := e.verifyInstalled(ctx, name, t, output); verr != nil {
 		return verr
 	}
 	if res.version != "" && res.version != t.Version {
@@ -1828,10 +1818,14 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // verifyInstalled fails the install unless the inventory's probe reads what
 // it published as installed, so a done job never leaves a row Reconcile
 // would install again. It runs after the status write and before pruning,
-// so a failed check keeps the predecessor on disk.
-func (e *Engine) verifyInstalled(name string, t *Tool, output func(string)) error {
+// so a failed check keeps the predecessor on disk. A check ctx cut short
+// returns ctx's error and records nothing against the row.
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, output func(string)) error {
 	st := e.store.State().Tools[name]
-	if v := e.probeTool(name, t, &st); !v.OK {
+	if v := e.probeTool(ctx, name, t, &st); !v.OK {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		err := fmt.Errorf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason)
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
 		if serr := e.recordFailure(name, err); serr != nil {
@@ -2036,16 +2030,12 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 }
 
 // candidateUninstallable reports why a newer version must not be written
-// into the manifest, or "" when it may be. Both checks run BEFORE the
-// bump is persisted, because a manifest pinned to an uninstallable
-// version is a persistent failed job until an image rebuild or a hand
-// edit, while skipping keeps the working version installed.
-//
-// The aqua half covers registry drift between the upstream tag list and
-// the baked definition. The release half covers an upstream that renames
-// its assets between releases, and it is not optional either: the new tag
-// would be written and then fail to install on every run afterwards, with
-// the working version already overwritten. It costs one asset listing.
+// into the manifest, or "" when it may be. It runs before the bump is
+// persisted: a manifest pinned to an uninstallable version fails every
+// job until a rebuild or hand edit, while skipping keeps the working
+// version. The aqua check covers registry drift against the baked
+// definition; the release check (one asset listing) covers an upstream
+// that renamed its assets between releases.
 func (e *Engine) candidateUninstallable(ctx context.Context, n string, t *Tool, latest string) string {
 	if aq := e.aquaDef(t.Source); aq != nil {
 		if _, err := aq.ResolveSpec(latest); err != nil {
@@ -2071,7 +2061,10 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 	if err != nil {
 		return err
 	}
-	missing, extras, orphans := e.reconcilePlan(m)
+	missing, extras, orphans := e.reconcilePlan(ctx, m)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(missing) == 0 && len(extras) == 0 && len(orphans) == 0 {
 		output("everything converged")
 		return nil
@@ -2100,7 +2093,7 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 // row). A disabled row or an orphan the missing installs depend on is
 // neither: their plan enables or adopts it, and uninstalling it first would
 // only reinstall it.
-func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) {
+func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extras, orphans []string) {
 	st := e.store.State()
 	c := e.cat()
 	backends := c.Backends
@@ -2110,7 +2103,7 @@ func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) 
 		switch {
 		case t.Disabled && status.owned():
 			extras = append(extras, n)
-		case !t.Disabled && !e.converged(m, n, &t, &status, backends):
+		case !t.Disabled && !e.converged(ctx, m, n, &t, &status, backends):
 			missing = append(missing, n)
 		}
 	}
@@ -2135,15 +2128,15 @@ func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) 
 // requires and repairs what a failed apt-mark or install, a recreated container
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
-func (e *Engine) converged(m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
+func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
 	if s.Python != t.Python || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")
 	if !ok || !AptAvailable() {
-		return e.probeInstalled(name, t, s)
+		return e.probeInstalled(ctx, name, t, s)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	st, err := aptQuery(ctx, pkg)
 	want := aptRequest(t)
@@ -2153,13 +2146,13 @@ func (e *Engine) converged(m *Manifest, name string, t *Tool, s *ToolStatus, bac
 
 // closureConverged reports whether name and every row its install plan walks
 // are enabled and converged, each against its own state record.
-func (e *Engine) closureConverged(m *Manifest, name string) bool {
+func (e *Engine) closureConverged(ctx context.Context, m *Manifest, name string) bool {
 	st := e.store.State()
 	c := e.cat()
 	for n := range installClosure(m, c, []string{name}) {
 		t, ok := m.Tools[n]
 		status := st.Tools[n]
-		if !ok || t.Disabled || !e.converged(m, n, &t, &status, c.Backends) {
+		if !ok || t.Disabled || !e.converged(ctx, m, n, &t, &status, c.Backends) {
 			return false
 		}
 	}
@@ -2243,14 +2236,11 @@ func validToolName(name string) bool {
 }
 
 // validNameComponents requires every slash-separated part of the name to
-// be a usable single path component: not empty, not "." and not "..".
-//
-// The name is joined onto the opt dir (`opt/<name>/<version>`) and
-// uninstall hands the join to os.RemoveAll, so a dot component aims that
-// removal outside the tool's own directory. Only an EXACT dot component
-// is traversal — "tool.v2", "..extras" and "..." stay valid, which a
-// leading-dot or contains-".." test would wrongly refuse. Splitting on
-// '/' alone is safe because validToolNameRune admits no other separator.
+// be a usable path component: not empty, "." or "..". The name is joined
+// onto the opt dir and uninstall hands the join to os.RemoveAll, so a dot
+// component aims that removal outside the tool's directory. Only an exact
+// dot component is traversal ("tool.v2" and "..extras" stay valid), and
+// '/' is the only separator validToolNameRune admits.
 func validNameComponents(name string) bool {
 	for part := range strings.SplitSeq(name, "/") {
 		if part == "" || part == "." || part == ".." {
@@ -2326,11 +2316,11 @@ func validateSource(source, install string) error {
 // same name, and one thing must not appear in two inventory groups: the Tools
 // row carries a delete control and this group carries none, so a reader would
 // see the same package as both managed and not.
-func (e *Engine) discoveredApt(m *Manifest) []AptPackage {
+func (e *Engine) discoveredApt(ctx context.Context, m *Manifest) []AptPackage {
 	if e.aptSeen == nil {
 		return nil
 	}
-	all := e.aptSeen.List(context.Background())
+	all := e.aptSeen.List(ctx)
 	if len(all) == 0 {
 		return nil
 	}

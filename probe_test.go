@@ -1,6 +1,8 @@
 package toolbelt
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -325,7 +327,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			tool, status := tc.setup(t, e)
 
 			start := time.Now()
-			got := e.probeTool("tool", &tool, &status)
+			got := e.probeTool(t.Context(), "tool", &tool, &status)
 			elapsed := time.Since(start)
 
 			if got.OK != tc.want {
@@ -337,7 +339,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
 				t.Errorf("probe reason = %q, want it to carry %q", got.Reason, tc.wantReason)
 			}
-			if elapsed > probeTimeout+probeWaitDelay+2*time.Second {
+			if elapsed > probeTimeout+probeGrace+2*time.Second {
 				t.Errorf("probe took %s: not bounded", elapsed)
 			}
 			if tc.wantWarning != "" && !logs.has("WARN", tc.wantWarning, "tool=tool") {
@@ -368,7 +370,7 @@ func TestProbeInstalled_CachesExecPerBinary(t *testing.T) {
 		return len(data)
 	}
 	for range 5 {
-		if !e.probeInstalled("tool", &tool, &status) {
+		if !e.probeInstalled(t.Context(), "tool", &tool, &status) {
 			t.Fatal("probe should pass")
 		}
 	}
@@ -380,7 +382,7 @@ func TestProbeInstalled_CachesExecPerBinary(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	writeStub(t, e, "tool", "printf x >> "+counter+"\necho 2.0.0")
 	status.InstalledVersion = "2.0.0"
-	if !e.probeInstalled("tool", &tool, &status) {
+	if !e.probeInstalled(t.Context(), "tool", &tool, &status) {
 		t.Fatal("probe should pass after the reinstall")
 	}
 	if got := runs(); got != 2 {
@@ -391,7 +393,7 @@ func TestProbeInstalled_CachesExecPerBinary(t *testing.T) {
 	if err := os.Remove(filepath.Join(e.binDir(), "tool")); err != nil {
 		t.Fatal(err)
 	}
-	if e.probeInstalled("tool", &tool, &status) {
+	if e.probeInstalled(t.Context(), "tool", &tool, &status) {
 		t.Fatal("probe passed for a deleted bin")
 	}
 }
@@ -427,7 +429,7 @@ func TestProbeInstalled_DeclaringVersionArgsReprobes(t *testing.T) {
 			status := ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			for i, args := range tc.steps {
 				tool := Tool{Source: SourceManual, VersionArgs: args}
-				v := e.probeTool("tool", &tool, &status)
+				v := e.probeTool(t.Context(), "tool", &tool, &status)
 				if v.OK != tc.want[i].OK || v.Mode != tc.want[i].Mode {
 					t.Errorf("probe %d with version_args %q = %+v, want OK=%v mode %q",
 						i, args, v, tc.want[i].OK, tc.want[i].Mode)
@@ -524,13 +526,13 @@ func TestProbeInstalled_CachedVerdictFollowsAReplacementKeepingSizeAndMtime(t *t
 			writeStub(t, e, "tool", "echo 1.0.0")
 			tool := Tool{Source: SourceManual, VersionArgs: []string{"--version"}}
 			status := ToolStatus{InstalledVersion: "1.0.0", Bins: []string{"tool"}}
-			if v := e.probeTool("tool", &tool, &status); !v.OK {
+			if v := e.probeTool(t.Context(), "tool", &tool, &status); !v.OK {
 				t.Fatalf("probe of the original = %+v, want OK", v)
 			}
 
 			replaceKeepingStat(t, filepath.Join(e.binDir(), "tool"), "#!/bin/sh\necho 2.0.0\n", how)
 
-			if v := e.probeTool("tool", &tool, &status); v.OK || v.Mode != probeModeVersion {
+			if v := e.probeTool(t.Context(), "tool", &tool, &status); v.OK || v.Mode != probeModeVersion {
 				t.Errorf("probe of the replacement = %+v, want not OK in version mode", v)
 			}
 		})
@@ -764,7 +766,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			tool := Tool{Source: "pip:" + tc.ref}
 			status := ToolStatus{InstalledVersion: "1.0.0", PMBins: []string{"x"}}
 
-			got := e.probeTool("x", &tool, &status)
+			got := e.probeTool(t.Context(), "x", &tool, &status)
 
 			if got.OK != tc.want {
 				t.Errorf("probe OK = %v (%s: %s), want %v", got.OK, got.Mode, got.Reason, tc.want)
@@ -793,7 +795,7 @@ func TestProbeInstalled_CachedVerdictDoesNotOutliveTheInterpreter(t *testing.T) 
 			writeVenv(t, e, "x", home)
 			tool := Tool{Source: "pip:x", VersionArgs: []string{"--version"}}
 			status := ToolStatus{InstalledVersion: "1.0.0", PMBins: []string{"x"}}
-			if v := e.probeTool("x", &tool, &status); !v.OK {
+			if v := e.probeTool(t.Context(), "x", &tool, &status); !v.OK {
 				t.Fatalf("probe with a live interpreter = %+v, want OK", v)
 			}
 
@@ -801,7 +803,7 @@ func TestProbeInstalled_CachedVerdictDoesNotOutliveTheInterpreter(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			if v := e.probeTool("x", &tool, &status); v.OK || !strings.Contains(v.Reason, "venv interpreter") {
+			if v := e.probeTool(t.Context(), "x", &tool, &status); v.OK || !strings.Contains(v.Reason, "venv interpreter") {
 				t.Errorf("probe after the interpreter was removed = %+v, want not OK naming the venv interpreter", v)
 			}
 		})
@@ -876,13 +878,13 @@ func TestProbeInstalled_CachedVerdictFollowsTheInterpreter(t *testing.T) {
 			}
 			tool := Tool{Source: "pip:x", VersionArgs: []string{"--version"}}
 			status := ToolStatus{InstalledVersion: "1.0.0", PMBins: []string{"x"}}
-			if v := e.probeTool("x", &tool, &status); !v.OK || v.Mode != probeModeVersion {
+			if v := e.probeTool(t.Context(), "x", &tool, &status); !v.OK || v.Mode != probeModeVersion {
 				t.Fatalf("probe with a live interpreter = %+v, want OK in version mode", v)
 			}
 
 			tc.change(t, python)
 
-			v := e.probeTool("x", &tool, &status)
+			v := e.probeTool(t.Context(), "x", &tool, &status)
 			if v.OK || v.Mode != tc.wantMode {
 				t.Errorf("probe after the interpreter changed = %+v, want not OK, mode %q", v, tc.wantMode)
 			}
@@ -1006,5 +1008,82 @@ func TestProbeApt_PinnedVersionIsTheInstallCheck(t *testing.T) {
 				t.Errorf("installed = %v with dpkg at %s, want %v", got, tc.installed, tc.want)
 			}
 		})
+	}
+}
+
+// TestProbeTool_CancelledVerdictIsNotCached: a probe cut short by its
+// caller's ctx says nothing about the binary, so the next probe executes it.
+func TestProbeTool_CancelledVerdictIsNotCached(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", "echo 1.0.0")
+	tool := Tool{Source: SourceManual, VersionArgs: []string{"--version"}}
+	status := ToolStatus{InstalledVersion: "1.0.0", Bins: []string{"tool"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if v := e.probeTool(ctx, "tool", &tool, &status); v.OK {
+		t.Fatalf("cancelled probe = %+v, want no answer", v)
+	}
+	if v := e.probeTool(t.Context(), "tool", &tool, &status); !v.OK {
+		t.Errorf("probe after the cancel = %+v, want the tool's own answer", v)
+	}
+}
+
+// TestInventory_ProbeMarkerNamesTheEngine: an inventory read runs its probes
+// outside a job, so their marker is the engine's nonce and a run number,
+// never the fallback.
+func TestInventory_ProbeMarkerNamesTheEngine(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	log := filepath.Join(t.TempDir(), "markers.log")
+	writeStub(t, e, "tool", `echo "$`+MarkerEnv+`" >> `+log)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["tool"] = Tool{Source: SourceManual, Version: "1"}
+		return nil
+	}); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if err := e.store.setToolStatus("tool", func(s *ToolStatus) { s.InstalledVersion, s.Bins = "1", []string{"tool"} }); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	if !inventoryRow(t, e, "tool").Installed {
+		t.Fatal("tool not installed, want the probe to have run it")
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the probe never ran: %v", err)
+	}
+	if got := strings.TrimSpace(string(data)); !strings.HasPrefix(got, e.procNonce+"-r") || strings.Contains(got, "\n") {
+		t.Errorf("probe marker = %q, want one entry starting %q", got, e.procNonce+"-r")
+	}
+}
+
+// TestExecProbe_EndsWhatTheToolLeftBehind: a probe target that backgrounds
+// a child returns at once and leaves no process behind.
+func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", "sleep 600 >/dev/null 2>&1 & echo $!")
+	start := time.Now()
+	out, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
+	if err != nil {
+		t.Fatalf("execProbe: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("probe took %v", d)
+	}
+	assertDead(t, pidsOf(t, strings.TrimSpace(out))...)
+}
+
+// TestExecProbe_CutOutputIsNoAnswer: a probe whose descendant holds its
+// output past the drain gives no answer, and is not reported as a tool that
+// cannot execute.
+func TestExecProbe_CutOutputIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	writeStub(t, e, "tool", sessionHolder(t, `printf 'tool 1.0'; exec sleep 600`))
+	_, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
+	if !errors.Is(err, errOutputCut) || strings.Contains(err.Error(), "cannot execute") {
+		t.Errorf("err = %v, want errOutputCut alone", err)
 	}
 }

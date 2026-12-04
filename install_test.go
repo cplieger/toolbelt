@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -962,7 +964,7 @@ func TestExtractAndSwap_restoresThePreviousTreeWhenTheCommitBarrierFails(t *test
 	}
 }
 
-func TestStreamCmd_FailureCarriesOutputTail(t *testing.T) {
+func TestRunStreamed_FailureCarriesOutputTail(t *testing.T) {
 	const cgoErr = "gcc_libinit.c:7:10: fatal error: pthread.h: No such file or directory"
 	cases := map[string]struct {
 		script       string
@@ -1006,67 +1008,112 @@ func TestStreamCmd_FailureCarriesOutputTail(t *testing.T) {
 			in := &installer{output: func(l string) { lines = append(lines, l) }}
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", tc.script)
 
-			err := in.streamCmd(cmd, "sh")
+			err := in.runStreamed(t.Context(), cmd, "sh")
 
 			if tc.wantNil {
 				if err != nil {
-					t.Errorf("streamCmd(%q) error = %q, want nil", tc.script, err)
+					t.Errorf("runStreamed(%q) error = %q, want nil", tc.script, err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("streamCmd(%q) error = nil, want a failure", tc.script)
+				t.Fatalf("runStreamed(%q) error = nil, want a failure", tc.script)
 			}
 			msg := err.Error()
 			if !errors.As(err, new(*exec.ExitError)) {
-				t.Errorf("streamCmd(%q) error = %q, want it to wrap *exec.ExitError", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want it to wrap *exec.ExitError", tc.script, msg)
 			}
 			if tc.wantExact != "" && msg != tc.wantExact {
-				t.Errorf("streamCmd(%q) error = %q, want %q", tc.script, msg, tc.wantExact)
+				t.Errorf("runStreamed(%q) error = %q, want %q", tc.script, msg, tc.wantExact)
 			}
 			for _, s := range tc.wantContains {
 				if !strings.Contains(msg, s) {
-					t.Errorf("streamCmd(%q) error = %q, want it to contain %q", tc.script, msg, s)
+					t.Errorf("runStreamed(%q) error = %q, want it to contain %q", tc.script, msg, s)
 				}
 			}
 			for _, s := range tc.wantAbsent {
 				if strings.Contains(msg, s) {
-					t.Errorf("streamCmd(%q) error = %q, want it without %q", tc.script, msg, s)
+					t.Errorf("runStreamed(%q) error = %q, want it without %q", tc.script, msg, s)
 				}
 			}
 			if strings.Contains(msg, "\n") {
-				t.Errorf("streamCmd(%q) error = %q, want a single line", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want a single line", tc.script, msg)
 			}
 			if !utf8.ValidString(msg) || strings.ContainsRune(msg, utf8.RuneError) {
-				t.Errorf("streamCmd(%q) error = %q, want valid UTF-8 with no replacement rune", tc.script, msg)
+				t.Errorf("runStreamed(%q) error = %q, want valid UTF-8 with no replacement rune", tc.script, msg)
 			}
 			if tc.maxLen > 0 && len(msg) > tc.maxLen {
-				t.Errorf("streamCmd(%q) error is %d bytes, want at most %d", tc.script, len(msg), tc.maxLen)
+				t.Errorf("runStreamed(%q) error is %d bytes, want at most %d", tc.script, len(msg), tc.maxLen)
 			}
 			if tc.wantLine != "" && !slices.Contains(lines, tc.wantLine) {
-				t.Errorf("streamCmd(%q) streamed %q, want the line %q", tc.script, lines, tc.wantLine)
+				t.Errorf("runStreamed(%q) streamed %q, want the line %q", tc.script, lines, tc.wantLine)
 			}
 		})
 	}
 }
 
-func TestCommandFailed_UsesExitErrorStderr(t *testing.T) {
-	_, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo out; echo 'E: boom' >&2; exit 1").Output()
-	if err == nil {
-		t.Fatal("Setup: the probe command succeeded, want exit 1")
-	}
+func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var lines []string
+	in := &installer{output: func(l string) {
+		lines = append(lines, l)
+		cancel()
+	}}
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "echo started; sleep 600 & sleep 600")
+	start := time.Now()
 
-	got := commandFailed("probe", err, "")
+	err := in.runStreamed(ctx, cmd, "sh")
 
-	if !strings.Contains(got.Error(), "E: boom") {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want the captured stderr %q", err, got, "E: boom")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("runStreamed(cancelled) error = %v, want it to wrap context.Canceled", err)
 	}
-	if strings.Contains(got.Error(), "out") {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want no stdout text", err, got)
+	if err != nil && !strings.HasPrefix(err.Error(), "sh failed: ") {
+		t.Errorf("runStreamed(cancelled) error = %q, want the %q label", err, "sh")
 	}
-	if !errors.As(got, new(*exec.ExitError)) {
-		t.Errorf("commandFailed(probe, %v, \"\") = %q, want it to wrap *exec.ExitError", err, got)
+	if took := time.Since(start); took > 30*time.Second {
+		t.Errorf("runStreamed(cancelled) took %s, want it to end on SIGTERM well inside the grace", took)
 	}
+	if !slices.Contains(lines, "started") {
+		t.Errorf("runStreamed(cancelled) streamed %q, want the line %q", lines, "started")
+	}
+}
+
+// TestRunCaptured: stdout comes back whole and apart from stderr, whose end a
+// failure keeps; a stdout past captureCap fails the run.
+func TestRunCaptured(t *testing.T) {
+	t.Run("separate streams", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo out; echo 'E: boom' >&2; exit 1")
+		out, stderr, err := runCaptured(t.Context(), cmd, nil)
+		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 1 {
+			t.Errorf("runCaptured error = %v, want exit status 1", err)
+		}
+		if out != "out\n" {
+			t.Errorf("runCaptured stdout = %q, want %q", out, "out\n")
+		}
+		if stderr != "E: boom\n" {
+			t.Errorf("runCaptured stderr = %q, want %q", stderr, "E: boom\n")
+		}
+	})
+	t.Run("stdout past the cap", func(t *testing.T) {
+		script := fmt.Sprintf("head -c %d /dev/zero", captureCap+1)
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		out, _, err := runCaptured(t.Context(), cmd, nil)
+		if !errors.Is(err, errCaptureOverflow) {
+			t.Errorf("runCaptured error = %v, want errCaptureOverflow", err)
+		}
+		if out != "" {
+			t.Errorf("runCaptured stdout = %d bytes, want none past the cap", len(out))
+		}
+	})
+	t.Run("stdout at the cap", func(t *testing.T) {
+		script := fmt.Sprintf("head -c %d /dev/zero", captureCap)
+		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", script)
+		out, _, err := runCaptured(t.Context(), cmd, nil)
+		if err != nil || len(out) != captureCap {
+			t.Errorf("runCaptured = %d bytes, %v; want %d bytes and no error", len(out), err, captureCap)
+		}
+	})
 }
 
 // TestPMEnv_PinsUvToTheEngineManagedInterpreters pins which interpreter a

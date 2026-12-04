@@ -901,43 +901,49 @@ func (in *installer) runPM(ctx context.Context, name string, args ...string) err
 	}
 	cmd := exec.CommandContext(ctx, prog, args...)
 	cmd.Env = in.pmEnv()
-	return in.streamCmd(cmd, name)
+	return in.runStreamed(ctx, cmd, name)
 }
 
-// streamCmd streams cmd's combined output into the job log line by line; a
-// failure's error carries the output's end (commandFailed).
-func (in *installer) streamCmd(cmd *exec.Cmd, label string) error {
-	pipe, err := cmd.StdoutPipe()
+// runStreamed runs cmd under runOwned with stopGrace, streaming its combined
+// output into the job log line by line; a failure's error carries the
+// output's end (commandFailed).
+func (in *installer) runStreamed(ctx context.Context, cmd *exec.Cmd, label string) error {
+	sink := &lineSink{emit: in.output}
+	err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace})
+	sink.Flush()
 	if err != nil {
-		return err
-	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	buf := make([]byte, 4096)
-	var pending strings.Builder
-	// Twice the cap: headroom for the blank lines trimming drops and the rune-safe cut.
-	const keep = 2 * maxCommandOutput
-	tail := make([]byte, 0, keep+len(buf))
-	for {
-		n, rerr := pipe.Read(buf)
-		if n > 0 {
-			pending.WriteString(string(buf[:n]))
-			in.drainLines(&pending)
-			tail = keepTail(append(tail, buf[:n]...), keep)
-		}
-		if rerr != nil {
-			break
-		}
-	}
-	if rest := strings.TrimSpace(pending.String()); rest != "" {
-		in.output(rest)
-	}
-	if err := cmd.Wait(); err != nil {
-		return commandFailed(label, err, string(tail))
+		return commandFailed(label, err, sink.tail())
 	}
 	return nil
+}
+
+// runTail is runStreamed for a command whose output only a failure's error
+// carries.
+func runTail(ctx context.Context, cmd *exec.Cmd, label string) error {
+	sink := &lineSink{}
+	if err := runOwned(ctx, cmd, procIO{stdout: sink, stderr: sink, grace: stopGrace}); err != nil {
+		return commandFailed(label, err, sink.tail())
+	}
+	return nil
+}
+
+// errCaptureOverflow is runCaptured's error for a stdout past captureCap.
+var errCaptureOverflow = fmt.Errorf("output over %d bytes", captureCap)
+
+// runCaptured runs cmd, a query that changes no state, under runOwned with
+// readStopGrace and returns its whole stdout and the end of its stderr;
+// match (nil for none) sees the head of every stderr line (lineSink). A
+// stdout past captureCap fails the run with errCaptureOverflow and returns no
+// stdout; a stdout the drain cut fails it with errOutputCut.
+func runCaptured(ctx context.Context, cmd *exec.Cmd, match func(string)) (stdout, stderr string, err error) {
+	var out captureBuffer
+	errSink := &lineSink{match: match}
+	err = runOwned(ctx, cmd, procIO{stdout: &out, stderr: errSink, grace: readStopGrace})
+	errSink.Flush()
+	if err == nil && out.over {
+		err = errCaptureOverflow
+	}
+	return string(out.buf), errSink.tail(), err
 }
 
 // keepTail's kept suffix never exceeds n bytes nor starts mid-rune, the
@@ -953,33 +959,13 @@ func keepTail(b []byte, n int) []byte {
 	return b[:copy(b, b[cut:])]
 }
 
-// drainLines emits every complete (newline-terminated) line buffered in
-// pending, leaving any trailing partial line behind for the next read.
-func (in *installer) drainLines(pending *strings.Builder) {
-	for {
-		line, rest, found := strings.Cut(pending.String(), "\n")
-		if !found {
-			return
-		}
-		if trimmed := strings.TrimRight(line, "\r"); trimmed != "" {
-			in.output(trimmed)
-		}
-		pending.Reset()
-		pending.WriteString(rest)
-	}
-}
-
 // maxCommandOutput caps the output a failed command's error carries, keeping
 // the tail because a tool prints its fatal error last.
 const maxCommandOutput = 500
 
 // commandFailed is the error for a failed command: label, the wrapped err, and
-// the END of output joined onto one rune-safe line. An empty output falls back
-// to the stderr an *exec.ExitError captured (cmd.Output).
+// the END of output joined onto one rune-safe line.
 func commandFailed(label string, err error, output string) error {
-	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && output == "" {
-		output = string(exitErr.Stderr)
-	}
 	var lines []string
 	for line := range strings.Lines(output) {
 		if line = strings.TrimSpace(line); line != "" {
@@ -1204,7 +1190,7 @@ func (in *installer) runShell(ctx context.Context, command, version, optDir stri
 		"ARCH_X64_OR_AARCH64="+pick("x64", "aarch64"),
 		"ARCH_X86_64_OR_ARM64="+pick("x86_64", goarchARM64),
 	)
-	return in.streamCmd(cmd, "install command")
+	return in.runStreamed(ctx, cmd, "install command")
 }
 
 // --- uninstall ---
