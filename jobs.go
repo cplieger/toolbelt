@@ -15,8 +15,9 @@ const (
 	// reload-resume; the oldest lines go first.
 	jobRingLines = 500
 	jobRingBytes = 256 << 10
-	// outputBatchBytes caps one OnJobOutput batch; the lines past it are
-	// dropped from the stream (the ring still keeps them) and counted.
+	// outputBatchBytes caps one OnJobOutput batch, its drop note included;
+	// the lines past it are dropped from the stream (the ring still keeps
+	// them) and counted.
 	outputBatchBytes = 256 << 10
 	// jobQueueCap bounds queued (not yet running) jobs; a reconcile is
 	// exempt because enqueue coalesces it to one.
@@ -504,9 +505,23 @@ func (q *jobQueue) worker() {
 	}
 }
 
-// runOne executes a job, coalescing output lines into callback batches of
-// at most outputBatchBytes. A batch that dropped lines ends with a note
-// counting them.
+// withDropNote ends a batch of lines, size bytes long, that dropped n more
+// with a note counting them, dropping its last lines until the note fits
+// outputBatchBytes.
+func withDropNote(lines []string, size, n int) []string {
+	note := func() string { return fmt.Sprintf("[%d output lines dropped: output outran the stream]", n) }
+	for len(lines) > 0 && size+len(note()) > outputBatchBytes {
+		size -= len(lines[len(lines)-1])
+		lines = lines[:len(lines)-1]
+		n++
+	}
+	return append(lines, note())
+}
+
+// runOne executes a job, capping each output line at outputLineCap before
+// the ring or a batch keeps it, and coalescing the lines into callback
+// batches of at most outputBatchBytes. A batch that dropped lines ends with
+// a note counting them, made room for by dropping its last lines.
 func (q *jobQueue) runOne(ctx context.Context, j *job) {
 	var outMu sync.Mutex
 	var batch []string
@@ -515,7 +530,7 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 		outMu.Lock()
 		lines := batch
 		if dropped > 0 {
-			lines = append(lines, fmt.Sprintf("[%d output lines dropped: output outran the stream]", dropped))
+			lines = withDropNote(lines, batchBytes, dropped)
 		}
 		batch, batchBytes, dropped = nil, 0, 0
 		outMu.Unlock()
@@ -547,6 +562,7 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 	}()
 
 	output := func(line string) {
+		line = capLine(line)
 		q.mu.Lock()
 		j.appendLine(line)
 		q.mu.Unlock()

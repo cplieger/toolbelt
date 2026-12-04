@@ -539,13 +539,13 @@ func TestLineSink(t *testing.T) {
 		if len(got) != 2 || got[1] != "next" {
 			t.Fatalf("lines = %d, want the cut line and next", len(got))
 		}
-		if want := strings.Repeat("a", 3000) + strings.Repeat("b", outputLineCap-3000) + lineCutNote; got[0] != want {
+		if want := strings.Repeat("a", 3000) + strings.Repeat("b", outputLineCap-len(lineCutNote)-3000) + lineCutNote; got[0] != want {
 			t.Errorf("cut line has %d bytes, want %d", len(got[0]), len(want))
 		}
 	})
 	t.Run("one_mib_without_newline_bounded", func(t *testing.T) {
 		got, s := collect(strings.Repeat("x", 1<<20))
-		if len(got) != 1 || len(got[0]) != outputLineCap+len(lineCutNote) {
+		if len(got) != 1 || len(got[0]) != outputLineCap {
 			t.Errorf("got %d lines, first %d bytes", len(got), len(got[0]))
 		}
 		if len(s.tail()) > 2*maxCommandOutput || len(s.partial) > outputLineCap {
@@ -553,8 +553,9 @@ func TestLineSink(t *testing.T) {
 		}
 	})
 	t.Run("cut_on_rune_boundary", func(t *testing.T) {
-		got, _ := collect(strings.Repeat("a", outputLineCap-1) + "é" + "\n")
-		if want := strings.Repeat("a", outputLineCap-1) + lineCutNote; len(got) != 1 || got[0] != want {
+		keep := outputLineCap - len(lineCutNote)
+		got, _ := collect(strings.Repeat("a", keep-1) + "é" + strings.Repeat("b", 100) + "\n")
+		if want := strings.Repeat("a", keep-1) + lineCutNote; len(got) != 1 || got[0] != want {
 			t.Errorf("lines = %q", got)
 		}
 	})
@@ -563,6 +564,16 @@ func TestLineSink(t *testing.T) {
 		got, _ := collect(line + "\n")
 		if len(got) != 1 || got[0] != line {
 			t.Errorf("got %d lines", len(got))
+		}
+	})
+	t.Run("drain_cut_within_the_cap", func(t *testing.T) {
+		var got []string
+		s := &lineSink{emit: func(l string) { got = append(got, l) }}
+		_, _ = s.Write([]byte(strings.Repeat("a", outputLineCap)))
+		_ = s.cut()
+		if len(got) != 1 || len(got[0]) > outputLineCap || !strings.HasSuffix(got[0], outputCutNote) {
+			t.Errorf("lines = %d, first %d bytes, want one line of at most %d ending in the cut note",
+				len(got), len(got[0]), outputLineCap)
 		}
 	})
 	t.Run("match_sees_line_heads_past_the_cut", func(t *testing.T) {
@@ -600,7 +611,7 @@ func TestLineSink_RealChildNoNewlineBounded(t *testing.T) {
 		t.Fatalf("runOwned: %v", err)
 	}
 	sink.Flush()
-	if lines != 1 || bytesOut != outputLineCap+len(lineCutNote) {
+	if lines != 1 || bytesOut != outputLineCap {
 		t.Errorf("emitted %d lines, %d bytes", lines, bytesOut)
 	}
 }
