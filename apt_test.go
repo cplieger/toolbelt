@@ -187,6 +187,13 @@ func TestAptQuery_UnknownAnswerIsReadFromStderrAndExit1(t *testing.T) {
 			t.Errorf("aptQuery = %+v, %v; want the zero status and no error", st, err)
 		}
 	})
+	t.Run("unterminated_answer", func(t *testing.T) {
+		stubSystemBin(t, "dpkg-query", "#!/bin/sh\nprintf 'dpkg-query: no packages found matching %s' \"$4\" >&2\nexit 1\n")
+		st, err := aptQuery(t.Context(), "jq")
+		if err != nil || !sameAptStatus(st, aptStatus{}) {
+			t.Errorf("aptQuery = %+v, %v; want the zero status and no error", st, err)
+		}
+	})
 	t.Run("cancelled_run_is_not_absence", func(t *testing.T) {
 		stubSystemBin(t, "dpkg-query", "#!/bin/sh\ntrap 'exit 1' TERM\n"+answer+"/bin/sleep 600 &\nwait\n")
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
