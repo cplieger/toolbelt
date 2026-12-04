@@ -227,12 +227,6 @@ func (g *ownedGroup) awaitStart(ctx context.Context) error {
 	case err := <-g.exited:
 		return g.exit(err)
 	case <-ctx.Done():
-	}
-	// An exit queued beside the cancel wins: SIGINT is for a live leader.
-	select {
-	case err := <-g.exited:
-		return g.exit(err)
-	default:
 		return nil
 	}
 }
@@ -357,11 +351,11 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err != nil {
 		return err
 	}
-	// endGroup sends the group's one SIGTERM while the leader is unreaped;
-	// nil still makes cmd.Wait report ctx.Err(). WaitDelay keeps exec's
-	// SIGKILL of the leader alone as the fallback.
+	// endGroup signals the group; nil still makes cmd.Wait report ctx.Err().
+	// exec's leader SIGKILL comes outputDrain after endGroup's group SIGKILL,
+	// so it cannot pass for the leader exiting on SIGINT.
 	cmd.Cancel = func() error { return nil }
-	cmd.WaitDelay = pio.grace
+	cmd.WaitDelay = pio.grace + outputDrain
 	err = cmd.Start()
 	pipes.closeChildEnds()
 	if err != nil {

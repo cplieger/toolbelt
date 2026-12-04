@@ -723,7 +723,8 @@ func recordSignals(t *testing.T) func() []sentSignal {
 
 // TestRunOwned_StopLeader: under stopLeader a cancel sends the leader alone
 // SIGINT; once the leader exits the group gets SIGTERM at once, and a leader
-// ignoring SIGINT gets nothing more until the group's SIGKILL at grace. A
+// ignoring SIGINT gets nothing more until the group's SIGKILL at grace. That
+// SIGKILL comes at grace after the cancel however late the leader exits. A
 // leader that exits on its own still ends its group with SIGTERM.
 func TestRunOwned_StopLeader(t *testing.T) {
 	cases := []struct {
@@ -731,29 +732,42 @@ func TestRunOwned_StopLeader(t *testing.T) {
 		script string
 		grace  time.Duration
 		cancel bool
-		// waits is whether the run may wait out its grace.
-		waits bool
-		want  func(pid int) []sentSignal
+		// within bounds the run after the cancel; zero leaves it unbounded.
+		within time.Duration
+		want   func(pid int) []sentSignal
 	}{
 		{
 			name:   "leader_exits_on_sigint",
 			script: `trap 'exit 130' INT; sleep 600 & echo $!; wait`,
 			grace:  time.Minute,
 			cancel: true,
+			within: 30 * time.Second,
 			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGTERM}} },
+		},
+		{
+			// The leader exits 0.6s into the 1s grace: a SIGKILL deadline
+			// taken from that exit would end the run past 1.6s.
+			name:   "leader_exits_late_member_ignores_sigterm",
+			script: `trap 'sleep 0.6; exit 130' INT; (trap '' TERM; exec sleep 600) & echo $!; wait`,
+			grace:  time.Second,
+			cancel: true,
+			within: 1300 * time.Millisecond,
+			want: func(pid int) []sentSignal {
+				return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGTERM}, {-pid, syscall.SIGKILL}}
+			},
 		},
 		{
 			name:   "leader_ignores_sigint",
 			script: `trap '' INT; sleep 600 & echo $!; while :; do sleep 0.05; done`,
 			grace:  300 * time.Millisecond,
 			cancel: true,
-			waits:  true,
 			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}} },
 		},
 		{
 			name:   "leader_exits_itself",
 			script: `sleep 600 >/dev/null 2>&1 & echo $!`,
 			grace:  time.Minute,
+			within: 30 * time.Second,
 			want:   func(pid int) []sentSignal { return []sentSignal{{-pid, syscall.SIGTERM}} },
 		},
 	}
@@ -774,8 +788,8 @@ func TestRunOwned_StopLeader(t *testing.T) {
 			}
 			start := time.Now()
 			err := <-done
-			if d := time.Since(start); !tc.waits && d > tc.grace/2 {
-				t.Errorf("run took %v after the cancel, over half its grace %v", d, tc.grace)
+			if d := time.Since(start); tc.within > 0 && d > tc.within {
+				t.Errorf("run took %v after the cancel, want within %v", d, tc.within)
 			}
 			if tc.cancel != errors.Is(err, context.Canceled) {
 				t.Errorf("err = %v, want context.Canceled %v", err, tc.cancel)
@@ -788,10 +802,49 @@ func TestRunOwned_StopLeader(t *testing.T) {
 	}
 }
 
+// TestRunOwned_StopLeaderLateShutdownStillKills: a shutdown that runs late,
+// here a SIGINT held past the grace, still ends a leader ignoring SIGINT by
+// the group's SIGKILL. exec's own SIGKILL of the leader must not come first,
+// or the leader reads as exited on SIGINT and the group gets SIGTERM. Once
+// both are due endGroup's choice between them is random, so the loop gives
+// it several draws.
+func TestRunOwned_StopLeaderLateShutdownStillKills(t *testing.T) {
+	const grace = 200 * time.Millisecond
+	sent := recordSignals(t)
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig == syscall.SIGINT {
+			time.Sleep(grace + 300*time.Millisecond)
+		}
+		return prev(pid, sig)
+	}
+	t.Cleanup(func() { sysKill = prev })
+	for i := range 8 {
+		before := len(sent())
+		ctx, cancel := context.WithCancel(t.Context())
+		rec := newLineRecorder()
+		cmd := shCmd(ctx, `trap '' INT; sleep 600 & echo $!; while :; do sleep 0.05; done`)
+		done := make(chan error, 1)
+		go func() {
+			done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: grace, stop: stopLeader})
+		}()
+		member := pidsOf(t, rec.next(t))
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("draw %d: err = %v, want context.Canceled", i, err)
+		}
+		pid := cmd.Process.Pid
+		if got, want := sent()[before:], []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}}; !slices.Equal(got, want) {
+			t.Fatalf("draw %d: signals = %+v, want %+v", i, got, want)
+		}
+		assertDead(t, member...)
+	}
+}
+
 // TestEndGroup_ExitedLeaderBeatsTheCancel: a leader that has exited when ctx
-// is also done is no longer there to take SIGINT, so its group gets SIGTERM
-// under stopLeader too. Both are ready before endGroup starts, so its choice
-// between them decides; the loop gives a random choice many draws.
+// is also done ends its group with SIGTERM under stopLeader too, well before
+// the grace. Both are ready before endGroup starts, so either may start the
+// shutdown; the loop gives that random choice many draws.
 func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
 	sent := recordSignals(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -812,13 +865,18 @@ func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
 		}
 		before := len(sent())
 		g := &ownedGroup{pgid: pid, exited: exited}
+		start := time.Now()
 		gone, err := g.endGroup(ctx, time.Minute, stopLeader)
+		d := time.Since(start)
 		_ = cmd.Wait()
 		if !gone || err != nil {
 			t.Fatalf("draw %d: endGroup = %v, %v; want the leader gone and no error", i, gone, err)
 		}
-		if got, want := sent()[before:], []sentSignal{{-pid, syscall.SIGTERM}}; !slices.Equal(got, want) {
-			t.Fatalf("draw %d: signals = %+v, want %+v", i, got, want)
+		if d > 10*time.Second {
+			t.Fatalf("draw %d: endGroup took %v of its 1m grace", i, d)
+		}
+		if got := sent()[before:]; !slices.Contains(got, sentSignal{-pid, syscall.SIGTERM}) {
+			t.Fatalf("draw %d: signals = %+v, want a group SIGTERM", i, got)
 		}
 		assertDead(t, members...)
 	}
