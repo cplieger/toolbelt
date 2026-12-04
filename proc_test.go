@@ -472,14 +472,133 @@ func TestWithMarker(t *testing.T) {
 	}
 }
 
-func TestSignalGroup_GoneIsProcessDone(t *testing.T) {
-	t.Parallel()
-	cmd := exec.CommandContext(t.Context(), "true")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Run(); err != nil {
-		t.Fatal(err)
+// groupSignal is one signal runOwned sent to a group, and whether the
+// leader was still unreaped (its /proc entry present) when it went.
+type groupSignal struct {
+	sig      syscall.Signal
+	unreaped bool
+}
+
+// recordGroupSignals makes sysKill log every group signal. Not
+// parallel-safe.
+func recordGroupSignals(t *testing.T) func(pgid int) []groupSignal {
+	t.Helper()
+	var mu sync.Mutex
+	sent := map[int][]groupSignal{}
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if pid < 0 && sig != 0 {
+			_, err := os.Stat("/proc/" + strconv.Itoa(-pid))
+			mu.Lock()
+			sent[-pid] = append(sent[-pid], groupSignal{sig, err == nil})
+			mu.Unlock()
+		}
+		return prev(pid, sig)
 	}
-	if err := signalGroup(cmd.Process.Pid, syscall.SIGTERM); !errors.Is(err, os.ErrProcessDone) {
-		t.Errorf("signalGroup on a gone group = %v, want os.ErrProcessDone", err)
+	t.Cleanup(func() { sysKill = prev })
+	return func(pgid int) []groupSignal {
+		mu.Lock()
+		defer mu.Unlock()
+		return sent[pgid]
 	}
+}
+
+// TestRunOwned_GroupSignalledOnceBeforeReap: shutdown starts once, and no
+// group signal is sent once the leader's number is reaped and reusable.
+func TestRunOwned_GroupSignalledOnceBeforeReap(t *testing.T) {
+	sent := recordGroupSignals(t)
+	t.Run("normal_exit", func(t *testing.T) {
+		cmd := shCmd(t.Context(), `sleep 600 >/dev/null 2>&1 &`)
+		if err := runOwned(t.Context(), cmd, procIO{grace: time.Second}); err != nil {
+			t.Fatalf("runOwned: %v", err)
+		}
+		if got := sent(cmd.Process.Pid); !slices.Equal(got, []groupSignal{{syscall.SIGTERM, true}}) {
+			t.Errorf("group signals = %+v, want one SIGTERM before the reap", got)
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		rec := newLineRecorder()
+		cmd := shCmd(ctx, `sh -c 'trap "" TERM; echo ready; exec sleep 600' & sleep 600`)
+		done := make(chan error, 1)
+		go func() {
+			done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: 300 * time.Millisecond})
+		}()
+		rec.next(t)
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want context.Canceled", err)
+		}
+		want := []groupSignal{{syscall.SIGTERM, true}, {syscall.SIGKILL, true}}
+		if got := sent(cmd.Process.Pid); !slices.Equal(got, want) {
+			t.Errorf("group signals = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// noKillEnv names the file where TestRunOwned_Unsignallable's child run
+// records each group it starts, for the parent to end.
+const noKillEnv = "TOOLBELT_TEST_NOKILL"
+
+// TestRunOwned_Unsignallable runs its checks in a child without CAP_KILL,
+// where a process that changed its uid may not be signalled.
+func TestRunOwned_Unsignallable(t *testing.T) {
+	if groups := os.Getenv(noKillEnv); groups != "" {
+		unsignallableChecks(t, groups)
+		return
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to start a process under another uid")
+	}
+	if _, err := exec.LookPath("setpriv"); err != nil {
+		t.Skip("needs setpriv to drop CAP_KILL")
+	}
+	groups := filepath.Join(t.TempDir(), "groups")
+	t.Cleanup(func() {
+		// A live member still holds each recorded number, so the group is ours.
+		b, _ := os.ReadFile(groups)
+		for _, pgid := range pidsOf(t, string(b)) {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		}
+	})
+	cmd := exec.CommandContext(t.Context(), "setpriv", "--bounding-set=-kill", "--inh-caps=-kill",
+		os.Args[0], "-test.run=^TestRunOwned_Unsignallable$", "-test.v", "-test.count=1")
+	cmd.Env = append(os.Environ(), noKillEnv+"="+groups)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child run: %v\n%s", err, out)
+	}
+}
+
+func unsignallableChecks(t *testing.T, groups string) {
+	const grace = 300 * time.Millisecond
+	asOther := `echo $$ >>` + groups + `; setpriv --reuid=65534 --regid=65534 --clear-groups`
+	run := func(t *testing.T, ctx context.Context, cmd *exec.Cmd) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- runOwned(ctx, cmd, procIO{grace: grace}) }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(grace + outputDrain + 5*time.Second):
+			t.Fatal("runOwned did not return after its kill deadline")
+			return nil
+		}
+	}
+	t.Run("member", func(t *testing.T) {
+		cmd := shCmd(t.Context(), asOther+` sleep 600 >/dev/null 2>&1 &
+			while ! grep -q '^Uid:[[:space:]]*65534' /proc/$!/status; do sleep 0.01; done`)
+		if err := run(t, t.Context(), cmd); !errors.Is(err, syscall.EPERM) {
+			t.Errorf("err = %v, want EPERM for the member", err)
+		}
+	})
+	t.Run("leader", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		time.AfterFunc(200*time.Millisecond, cancel)
+		err := run(t, ctx, shCmd(ctx, `exec 2>/dev/null; `+asOther+` sleep 600`))
+		if !errors.Is(err, syscall.EPERM) || !errors.Is(err, context.Canceled) {
+			t.Errorf("err = %v, want EPERM for the leader and context.Canceled", err)
+		}
+	})
 }
