@@ -671,6 +671,90 @@ func TestRunOwned_GroupSignalledOnceBeforeReap(t *testing.T) {
 	})
 }
 
+// sentSignal is one signal sysKill sent: target is a pid, or -pgid for a group.
+type sentSignal struct {
+	target int
+	sig    syscall.Signal
+}
+
+// recordSignals makes sysKill log every signal it sends. Not parallel-safe.
+func recordSignals(t *testing.T) func() []sentSignal {
+	t.Helper()
+	var mu sync.Mutex
+	var sent []sentSignal
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig != 0 {
+			mu.Lock()
+			sent = append(sent, sentSignal{pid, sig})
+			mu.Unlock()
+		}
+		return prev(pid, sig)
+	}
+	t.Cleanup(func() { sysKill = prev })
+	return func() []sentSignal {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+}
+
+// TestRunOwned_StopLeader: under stopLeader a cancel sends the leader alone
+// SIGINT and the group nothing until SIGKILL at grace, which ends a member
+// left behind and a leader ignoring SIGINT; a leader that exits on its own
+// still ends its group with SIGTERM.
+func TestRunOwned_StopLeader(t *testing.T) {
+	cases := []struct {
+		name   string
+		script string
+		cancel bool
+		want   func(pid int) []sentSignal
+	}{
+		{
+			name:   "leader_exits_on_sigint",
+			script: `sleep 600 & echo $!; trap 'exit 130' INT; wait`,
+			cancel: true,
+			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}} },
+		},
+		{
+			name:   "leader_ignores_sigint",
+			script: `sleep 600 & echo $!; trap '' INT; while :; do sleep 0.05; done`,
+			cancel: true,
+			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGKILL}} },
+		},
+		{
+			name:   "leader_exits_itself",
+			script: `sleep 600 >/dev/null 2>&1 & echo $!`,
+			want:   func(pid int) []sentSignal { return []sentSignal{{-pid, syscall.SIGTERM}} },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := recordSignals(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			rec := newLineRecorder()
+			cmd := shCmd(ctx, tc.script)
+			done := make(chan error, 1)
+			go func() {
+				done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: 300 * time.Millisecond, stop: stopLeader})
+			}()
+			member := pidsOf(t, rec.next(t))
+			if tc.cancel {
+				cancel()
+			}
+			err := <-done
+			if tc.cancel != errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled %v", err, tc.cancel)
+			}
+			if got, want := sent(), tc.want(cmd.Process.Pid); !slices.Equal(got, want) {
+				t.Errorf("signals = %+v, want %+v", got, want)
+			}
+			assertDead(t, member...)
+		})
+	}
+}
+
 // noKillEnv names the file where TestRunOwned_Unsignallable's child run
 // records each group it starts, for the parent to end.
 const noKillEnv = "TOOLBELT_TEST_NOKILL"

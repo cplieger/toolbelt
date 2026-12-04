@@ -297,10 +297,12 @@ func (in *installer) aptKnownName(ctx context.Context, pkg string) error {
 // user's own shell a wait rather than a failure. It does NOT cover every
 // lock: measured with record locks, it waits on the frontend lock and
 // fails immediately on /var/cache/apt/archives/lock, which is why
-// installApt retries that specific failure.
+// installApt retries that specific failure. Dpkg::Use-Pty=0 keeps dpkg in
+// the run's process group (aptStop).
 func aptGetArgs(extra ...string) []string {
 	return append([]string{
 		"-o", "DPkg::Lock::Timeout=60",
+		"-o", "Dpkg::Use-Pty=0",
 		"-y",
 		"--no-install-recommends",
 	}, extra...)
@@ -465,8 +467,17 @@ type aptOutcome struct {
 	dpkgInterrupted bool // aptDpkgInterrupted
 }
 
-// runApt runs an apt-family command through runStreamed, reading each output
-// line for the failures aptGetInstall acts on.
+// aptStop stops apt-get with SIGINT to it alone. apt 3.0.3 catches SIGINT
+// only while a dpkg run is in flight and starts no further unpack or removal
+// once it came (apt-pkg/deb/dpkgpm.cc:2000, :2003, :2235), so that dpkg run
+// finishes; elsewhere SIGINT ends apt-get (default disposition) with no dpkg
+// running. A group SIGTERM could cut an unpack and leave the journal the next
+// apt-get refuses (debsystem.cc:150, ErrDpkgInterrupted). Without
+// Dpkg::Use-Pty=0 dpkg leaves the group (dpkgpm.cc:1223, :1328).
+const aptStop = stopLeader
+
+// runApt runs an apt-family command through runStreamed, stopped by aptStop,
+// reading each output line for the failures aptGetInstall acts on.
 func (in *installer) runApt(ctx context.Context, name string, args ...string) (aptOutcome, error) {
 	cmd, err := systemCommand(ctx, name, args...)
 	if err != nil {
@@ -474,7 +485,7 @@ func (in *installer) runApt(ctx context.Context, name string, args ...string) (a
 	}
 	cmd.Env = aptEnv()
 	var out aptOutcome
-	err = in.runStreamed(ctx, cmd, name, func(line string) {
+	err = in.runStreamed(ctx, cmd, name, aptStop, func(line string) {
 		out.archivesLock = out.archivesLock || aptArchivesLockBusy(line)
 		out.dpkgInterrupted = out.dpkgInterrupted || aptDpkgInterrupted(line)
 	})

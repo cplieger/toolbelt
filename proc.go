@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	// stopGrace is how long a stopped child's process group gets between
-	// SIGTERM and SIGKILL: long enough for a package manager to finish a write.
+	// stopGrace is how long a stopped child's process group gets between its
+	// stop signal and SIGKILL: long enough for a package manager to finish a
+	// write.
 	stopGrace = 2 * time.Minute
 	// readStopGrace is the grace of a query that changes no state, so a stop
 	// never turns a short query budget into a stopGrace stall.
@@ -53,7 +54,19 @@ type procIO struct {
 	// stderr nil discards; the same pointer as stdout shares stdout's pipe.
 	stderr io.Writer
 	grace  time.Duration
+	stop   stopMode
 }
+
+// stopMode is how a run is asked to stop when its ctx ends first; either way
+// the group gets SIGKILL at grace.
+type stopMode uint8
+
+const (
+	// stopGroup sends the group SIGTERM.
+	stopGroup stopMode = iota
+	// stopLeader sends the leader alone SIGINT (aptStop says why).
+	stopLeader
+)
 
 // procScope names who a run belongs to: the engine (nonce) and its job.
 type procScope struct {
@@ -157,12 +170,13 @@ type ownedGroup struct {
 }
 
 // endGroup starts the group's shutdown once, when the leader exits or ctx
-// ends, whichever is first: SIGTERM, then SIGKILL at grace after that start
+// ends, whichever is first: group SIGTERM, or the leader's SIGINT when ctx
+// ended first under stopLeader, then group SIGKILL at grace after that start
 // whether or not the leader has exited, then outputDrain for the group to
 // go. It returns whether the leader exited, so cmd.Wait will not block, and
 // an error naming any process left, wrapping syscall.EPERM when this
 // process may not signal it.
-func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration) (bool, error) {
+func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
 	select {
 	case err := <-g.exited:
 		if err != nil {
@@ -171,13 +185,17 @@ func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration) (bool, e
 		g.leaderGone = true
 	case <-ctx.Done():
 	}
-	if err := g.signal(syscall.SIGTERM); err != nil {
+	target, sig := -g.pgid, syscall.SIGTERM
+	if stop == stopLeader && !g.leaderGone {
+		target, sig = g.pgid, syscall.SIGINT
+	}
+	if err := g.signal(target, sig); err != nil {
 		return g.leaderGone, err
 	}
 	if gone, err := g.waitGone(time.Now().Add(grace)); gone || err != nil {
 		return g.leaderGone, err
 	}
-	if err := g.signal(syscall.SIGKILL); err != nil {
+	if err := g.signal(-g.pgid, syscall.SIGKILL); err != nil {
 		return g.leaderGone, err
 	}
 	if gone, err := g.waitGone(time.Now().Add(outputDrain)); gone || err != nil {
@@ -186,11 +204,12 @@ func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration) (bool, e
 	return g.leaderGone, g.survivors()
 }
 
-// signal signals the group. The unreaped leader keeps it present, so
-// ESRCH means another reaper took the leader and the group is gone; EPERM
-// means no member may be signalled, and survivors reports which.
-func (g *ownedGroup) signal(sig syscall.Signal) error {
-	err := sysKill(-g.pgid, sig)
+// signal sends sig to target, the group (-pgid) or its leader (pgid). The
+// unreaped leader keeps both present, so ESRCH means another reaper took the
+// leader and the group is gone; EPERM means no target may be signalled, and
+// survivors reports which.
+func (g *ownedGroup) signal(target int, sig syscall.Signal) error {
+	err := sysKill(target, sig)
 	if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EPERM) {
 		return fmt.Errorf("signalling process group %d: %w", g.pgid, err)
 	}
@@ -307,7 +326,7 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	}
 	pipes.copy()
 	g := &ownedGroup{pgid: cmd.Process.Pid, exited: leaderExit(cmd.Process.Pid)}
-	exited, gerr := g.endGroup(ctx, pio.grace)
+	exited, gerr := g.endGroup(ctx, pio.grace, pio.stop)
 	var werr error
 	if exited {
 		werr = cmd.Wait()
