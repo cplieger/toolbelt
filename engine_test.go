@@ -3638,7 +3638,7 @@ const aptStubCandidate = "1.7.1-1"
 // aptGetInstallLine is the apt-get call the stub logs for an install whose
 // arguments after the install verb are args.
 func aptGetInstallLine(args ...string) string {
-	return "apt-get -o DPkg::Lock::Timeout=60 -y --no-install-recommends install " + strings.Join(args, " ")
+	return "apt-get -o DPkg::Lock::Timeout=60 -o Dpkg::Use-Pty=0 -y --no-install-recommends install " + strings.Join(args, " ")
 }
 
 // stubApt puts the stubs ahead of the real trusted dirs rather than
@@ -3661,7 +3661,10 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"case \"$1\" in hold) touch " + d + "held;; unhold) rm -f " + d + "held;; esac\n" +
 			"echo \"mark-end $1\" >> " + s.log + "\n",
 		"apt-get": "trap 'echo apt-get-term >> " + s.log + "; exit 143' TERM\n" +
-			"echo \"apt-get $*\" >> " + s.log + "\n" + wait +
+			"trap 'echo apt-get-int >> " + s.log + "; exit 130' INT\n" +
+			"echo \"apt-get $*\" >> " + s.log + "\n" +
+			"case \" $* \" in *' install '*) pty=setsid; case \" $* \" in *' Dpkg::Use-Pty=0 '*) pty=;; esac\n" +
+			"$pty " + d + "dpkg --unpack;; esac\n" + wait +
 			"[ -e " + d + "dpkg-interrupted ] && { echo \"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.\" >&2; exit 100; }\n" +
 			"if [ -e " + d + "held ] || [ -e " + d + "foreign-conflicts ]; then case \" $* \" in *' --allow-change-held-packages '*) ;; *)\n" +
 			"echo 'E: Held packages were changed and -y was used without --allow-change-held-packages.' >&2; exit 100;; esac; fi\n" +
@@ -3687,7 +3690,8 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"if [ -n \"$native\" ]; then printf 'amd64\\t%s\\t%s\\t%s\\n' $want $status \"$version\"; fi;;\n" +
 			"*) echo \"$status $version\";; esac\n",
 		"apt-cache": "[ \"$1\" = policy ] || exit 1\nprintf 'jq:\\n  Installed: 1.6-1\\n  Candidate: " + aptStubCandidate + "\\n'\n",
-		"dpkg":      "[ \"$1\" = --print-architecture ] && echo amd64\n",
+		"dpkg": "case \"$1\" in --print-architecture) echo amd64;;\n" +
+			"--unpack) echo \"dpkg-unpack pgid=$(cut -d' ' -f5 /proc/$$/stat) apt-get=$PPID\" >> " + s.log + ";; esac\n",
 	}
 	for name, body := range scripts {
 		if err := os.WriteFile(filepath.Join(s.dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
@@ -3704,7 +3708,10 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 // get-fail to fail apt-mark and apt-get, dpkg-interrupted for apt-get's
 // refusal over an interrupted dpkg, get-noop for an apt-get that installs
 // nothing, ignore-pin, foreign-held and foreign-conflicts. apt-get logs
-// apt-get-term when SIGTERM ends it.
+// apt-get-int or apt-get-term when SIGINT or SIGTERM ends it. Each install
+// first runs dpkg --unpack, which logs its process group and apt-get's pid;
+// without Dpkg::Use-Pty=0 it leaves apt-get's session first, as apt 3.0.3's
+// dpkg child does (apt-pkg/deb/dpkgpm.cc:1328).
 func (s *aptStub) set(t *testing.T, names ...string) {
 	t.Helper()
 	for _, n := range names {
@@ -4218,10 +4225,11 @@ func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
 	}
 }
 
-// TestAptInstall_CancelSignalsAptGetAndTheNextJobRuns: cancelling a running
-// apt install SIGTERMs apt-get, the job ends cancelled, and the worker runs
-// the next install to completion.
-func TestAptInstall_CancelSignalsAptGetAndTheNextJobRuns(t *testing.T) {
+// TestAptInstall_CancelInterruptsAptGetAndTheNextJobRuns: cancelling a
+// running apt install sends apt-get alone SIGINT (aptStop), its dpkg child ran
+// in apt-get's process group, the job ends cancelled, and the worker runs the
+// next install to completion.
+func TestAptInstall_CancelInterruptsAptGetAndTheNextJobRuns(t *testing.T) {
 	fakeRoot(t)
 	s := stubApt(t, "-o")
 	e := newTestEngine(t, nil)
@@ -4239,8 +4247,17 @@ func TestAptInstall_CancelSignalsAptGetAndTheNextJobRuns(t *testing.T) {
 		t.Fatal("CancelJob = false for the running install")
 	}
 	wantJobState(t, e, jv, JobCancelled)
-	if !s.ran(t, "apt-get-term") {
-		t.Errorf("calls = %q, want apt-get to have seen SIGTERM", s.lines(t))
+	if !s.ran(t, "apt-get-int") || s.ran(t, "apt-get-term") {
+		t.Errorf("calls = %q, want apt-get to have seen SIGINT and no SIGTERM", s.lines(t))
+	}
+	for _, l := range s.lines(t) {
+		var pgid, apt int
+		if _, err := fmt.Sscanf(l, "dpkg-unpack pgid=%d apt-get=%d", &pgid, &apt); err == nil && pgid != apt {
+			t.Errorf("dpkg ran in process group %d, want apt-get's %d", pgid, apt)
+		}
+	}
+	if !s.ran(t, "dpkg-unpack") {
+		t.Errorf("calls = %q, want apt-get to have run dpkg", s.lines(t))
 	}
 
 	s.open(t, "-o")

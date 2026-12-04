@@ -1008,7 +1008,7 @@ func TestRunStreamed_FailureCarriesOutputTail(t *testing.T) {
 			in := &installer{output: func(l string) { lines = append(lines, l) }}
 			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", tc.script)
 
-			err := in.runStreamed(t.Context(), cmd, "sh", nil)
+			err := in.runStreamed(t.Context(), cmd, "sh", stopGroup, nil)
 
 			if tc.wantNil {
 				if err != nil {
@@ -1063,7 +1063,7 @@ func TestRunStreamed_CancelEndsTheRunAndNamesTheCancel(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "echo started; sleep 600 & sleep 600")
 	start := time.Now()
 
-	err := in.runStreamed(ctx, cmd, "sh", nil)
+	err := in.runStreamed(ctx, cmd, "sh", stopGroup, nil)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("runStreamed(cancelled) error = %v, want it to wrap context.Canceled", err)
