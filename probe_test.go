@@ -339,7 +339,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
 				t.Errorf("probe reason = %q, want it to carry %q", got.Reason, tc.wantReason)
 			}
-			if elapsed > probeTimeout+probeWaitDelay+2*time.Second {
+			if elapsed > probeTimeout+probeGrace+2*time.Second {
 				t.Errorf("probe took %s: not bounded", elapsed)
 			}
 			if tc.wantWarning != "" && !logs.has("WARN", tc.wantWarning, "tool=tool") {

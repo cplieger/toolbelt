@@ -26,11 +26,11 @@ import (
 // JVM-class tool's cold start on a loaded volume (the verdict is cached
 // per binary, so this is paid once per install, not per read), short
 // enough that a wedged tool cannot stall an inventory read.
-// probeWaitDelay is the probe's stop grace (runOwned's SIGTERM to
-// SIGKILL), kept short because a version probe writes nothing.
+// probeGrace is the probe's stop grace, runOwned's time from the group
+// SIGTERM to its SIGKILL, kept short because a version probe writes nothing.
 const (
-	probeTimeout   = 10 * time.Second
-	probeWaitDelay = 2 * time.Second
+	probeTimeout = 10 * time.Second
+	probeGrace   = 2 * time.Second
 )
 
 // probeOutputCap bounds how much of a probe's output is buffered. Version
@@ -507,7 +507,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	cmd := exec.CommandContext(pctx, target, args...)
 	cmd.Env = e.inst.pmEnv()
 	var out cappedBuffer
-	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeWaitDelay})
+	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
 	if cerr := ctx.Err(); cerr != nil {
 		return out.String(), cerr
 	}
