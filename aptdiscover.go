@@ -115,7 +115,7 @@ func aptInstalledPackages(ctx context.Context) ([]AptPackage, error) {
 		return nil, err
 	}
 	cmd.Env = aptEnv()
-	out, stderr, err := runCaptured(ctx, cmd)
+	out, stderr, err := runCaptured(ctx, cmd, nil)
 	if err != nil {
 		return nil, commandFailed("dpkg-query", err, stderr)
 	}

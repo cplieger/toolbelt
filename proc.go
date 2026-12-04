@@ -34,6 +34,9 @@ const (
 	outputDrain = 2 * time.Second
 	// outputLineCap caps one output line; the rest of that line is dropped.
 	outputLineCap = 4 << 10
+	// lineHeadCap is how much of each line lineSink's match sees: more than
+	// the longest diagnostic matched (aptDpkgInterrupted's, about 100 bytes).
+	lineHeadCap = 256
 	// captureCap caps a captured stdout; dpkg-query over every installed
 	// package prints about 300 KiB.
 	captureCap = 32 << 20
@@ -346,6 +349,21 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	return errors.Join(werr, gerr, copyErr)
 }
 
+// exitCode is the status of a runOwned error whose one failure is the
+// leader's own non-zero exit; false when ctx ended, cleanup or the drain
+// failed too, or a signal ended the leader, so a caller never classifies a
+// cancelled or half-read run.
+func exitCode(err error) (int, bool) {
+	if j, ok := err.(interface{ Unwrap() []error }); ok && len(j.Unwrap()) == 1 {
+		err = j.Unwrap()[0] // errors.Join of one error
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || !exitErr.Exited() {
+		return 0, false
+	}
+	return exitErr.ExitCode(), true
+}
+
 // outPipe copies one pipe's read end into dst.
 type outPipe struct {
 	r, w *os.File
@@ -492,16 +510,17 @@ func copyOut(dst io.Writer, r io.Reader) (cut bool, err error) {
 }
 
 // lineSink is an io.Writer that splits a child's output into lines: emit
-// gets each line trimmed of surrounding space, blank ones dropped, match (optional)
-// sees the same lines, and tail keeps the end of the raw output. A line over
-// outputLineCap is emitted cut, with a note, and the rest of it is dropped,
-// so output with no newline stays bounded. Write never fails, so copyOut
-// never stops reading the child's pipe. Output the drain cuts ends with
-// outputCutNote, and the run goes on. Call Flush once the run has returned.
+// gets each line trimmed, blank ones dropped, cut with a note past
+// outputLineCap (the rest dropped); tail keeps the end of the raw output.
+// match (optional) gets the first lineHeadCap bytes of every \n- or
+// \r-ended line, independent of emit's cut and the tail. Write never fails,
+// so copyOut never stops reading. Output the drain cuts ends with
+// outputCutNote. Call Flush once the run has returned.
 type lineSink struct {
 	emit    func(string)
 	match   func(string)
 	partial []byte
+	head    []byte // match's view of the current line
 	raw     []byte
 	cutting bool // dropping the rest of a line already emitted cut
 }
@@ -522,6 +541,7 @@ const sinkTailKeep = 2 * maxCommandOutput
 
 func (s *lineSink) Write(p []byte) (int, error) {
 	n := len(p)
+	s.heads(p)
 	s.raw = keepTail(append(s.raw, p[max(0, len(p)-sinkTailKeep-utf8.UTFMax):]...), sinkTailKeep)
 	for len(p) > 0 {
 		chunk, rest, ended := bytes.Cut(p, []byte{'\n'})
@@ -553,6 +573,7 @@ func (s *lineSink) cut() error {
 		l = string(runeSafeHead(s.partial))
 	}
 	s.partial, s.cutting = s.partial[:0], false
+	s.endHead()
 	s.raw = keepTail(append(s.raw, outputCutNote...), sinkTailKeep)
 	s.line(strings.TrimSpace(l + outputCutNote))
 	return nil
@@ -564,6 +585,34 @@ func (s *lineSink) Flush() {
 		s.line(strings.TrimSpace(string(s.partial)))
 	}
 	s.partial, s.cutting = s.partial[:0], false
+	s.endHead()
+}
+
+// heads feeds p to match a line head at a time.
+func (s *lineSink) heads(p []byte) {
+	if s.match == nil {
+		return
+	}
+	for {
+		i := bytes.IndexAny(p, "\r\n")
+		chunk := p
+		if i >= 0 {
+			chunk = p[:i]
+		}
+		s.head = append(s.head, chunk[:min(len(chunk), lineHeadCap-len(s.head))]...)
+		if i < 0 {
+			return
+		}
+		s.endHead()
+		p = p[i+1:]
+	}
+}
+
+func (s *lineSink) endHead() {
+	if s.match != nil && len(s.head) > 0 {
+		s.match(string(s.head))
+	}
+	s.head = s.head[:0]
 }
 
 func (s *lineSink) line(l string) {
@@ -572,9 +621,6 @@ func (s *lineSink) line(l string) {
 	}
 	if s.emit != nil {
 		s.emit(l)
-	}
-	if s.match != nil {
-		s.match(l)
 	}
 }
 
