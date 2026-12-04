@@ -185,7 +185,7 @@ func leaderExit(pid int) <-chan error {
 				ch <- fmt.Errorf("process group %d: %w: %w", pid, errLeaderReaped, os.NewSyscallError("waitid", errno))
 				return
 			case errno != 0:
-				ch <- os.NewSyscallError("waitid", errno)
+				ch <- fmt.Errorf("process group %d: watching the leader: %w", pid, os.NewSyscallError("waitid", errno))
 				return
 			case childExited(info.code):
 				ch <- nil
@@ -217,19 +217,24 @@ var errLeaderReaped = errors.New("leader reaped by another waiter")
 // ownedGroup is the process group a run's leader, pgid, leads; the leader
 // stays unreaped while it is signalled (leaderExit).
 type ownedGroup struct {
-	exited     <-chan error
+	exited <-chan error
+	// blind is leaderExit's failure other than a reap: the leader is still
+	// unreaped, so pgid is still ours, but its exit can no longer be seen.
+	blind      error
 	pgid       int
 	leaderGone bool
+	lost       bool // leaderExit reported errLeaderReaped
 }
 
-// endGroup starts the group's shutdown once, when the leader exits or ctx
-// ends, whichever is first: group SIGTERM, or under stopLeader with the
-// leader still running the leader's SIGINT and group SIGTERM once it exits;
-// then group SIGKILL at grace after that start whether or not the leader has
-// exited, then outputDrain for the group to go. It returns whether the
-// leader exited, so cmd.Wait will not block, and an error naming any process
-// left, wrapping syscall.EPERM when this process may not signal it. After
-// errLeaderReaped nothing more is signalled.
+// endGroup starts the group's shutdown once, when the leader exits, ctx ends
+// or leaderExit fails, whichever is first: group SIGTERM, or under stopLeader
+// with the leader still running the leader's SIGINT and group SIGTERM once it
+// exits; then group SIGKILL at grace after that start whether or not the
+// leader has exited, then outputDrain for the group to go. It returns whether
+// the leader exited, so cmd.Wait will not block, and an error naming any
+// process left, wrapping syscall.EPERM when this process may not signal it.
+// After errLeaderReaped nothing more is signalled; after another leaderExit
+// failure (blind) the SIGKILL is the last signal and the error is that failure.
 func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
 	if err := g.awaitStart(ctx); err != nil {
 		return false, err
@@ -250,6 +255,9 @@ func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop sto
 	}
 	if err := g.signal(-g.pgid, syscall.SIGKILL); err != nil {
 		return g.leaderGone, err
+	}
+	if g.blind != nil {
+		return false, g.blind
 	}
 	if gone, err := g.waitGone(time.Now().Add(outputDrain)); gone || err != nil {
 		return g.leaderGone, err
@@ -311,12 +319,20 @@ func (g *ownedGroup) interruptLeader(deadline time.Time) error {
 	}
 }
 
-// exit records leaderExit's report: nil means the leader exited.
+// exit records leaderExit's report: nil means the leader exited. Only
+// errLeaderReaped is returned, to stop every signal; any other failure is
+// kept as blind and the shutdown goes on.
 func (g *ownedGroup) exit(err error) error {
-	if err == nil {
+	switch {
+	case err == nil:
 		g.leaderGone = true
+	case errors.Is(err, errLeaderReaped):
+		g.lost = true
+		return err
+	default:
+		g.blind = err
 	}
-	return err
+	return nil
 }
 
 // waitGone polls until the leader has exited and the group has no live
@@ -399,13 +415,14 @@ func groupMembers(pgid int) ([]int, error) {
 
 // runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
 // and process group with stdin on /dev/null and MarkerEnv from ctx's
-// procScope. On every return the group is ended (ownedGroup.endGroup) and
-// output drained (outPipes.drain). A ctx already done spawns nothing and
-// returns ctx.Err(), as checkSIGCHLD's error does; a ctx ending before
-// runOwned returns, cleanup and drain included, makes the error wrap
-// ctx.Err(). A process left in the group fails
-// the run, so does a leader that never exits: then runOwned returns without
-// reaping it and a goroutine reaps it later.
+// procScope. On every return, a panic included, the group is ended
+// (ownedGroup.endGroup), the leader reaped once and the output pipes
+// closed. A ctx already done spawns nothing and returns ctx.Err(), as
+// checkSIGCHLD's error does; a ctx ending before runOwned returns, cleanup
+// and drain included, makes the error wrap ctx.Err(). A process left in the
+// group fails the run, and so does a leader that never exits: then runOwned
+// returns without reaping it and a goroutine reaps it later. A leaderExit
+// failure other than a reap fails the run and starts the shutdown at once.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -427,14 +444,31 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 		pipes.closeAll()
 		return err
 	}
-	pipes.copy()
 	g := &ownedGroup{pgid: cmd.Process.Pid, exited: leaderExit(cmd.Process.Pid)}
+	reaping := false
+	defer func() {
+		pipes.closeAll()
+		if reaping {
+			return
+		}
+		// Unwinding a panic with the leader unreaped: its number is still
+		// ours to kill, and the reap goes last.
+		if g.observe() == nil && !g.lost {
+			_ = sysKill(-g.pgid, syscall.SIGKILL)
+		}
+		go func() { _ = cmd.Wait() }()
+	}()
+	pipes.copy()
 	exited, gerr := g.endGroup(ctx, pio.grace, pio.stop)
+	reaping = true
 	var werr error
-	if exited {
+	switch {
+	case exited:
 		werr = cmd.Wait()
-	} else {
-		werr = ctx.Err() // only an ended ctx or a waitid failure leaves the leader running
+	case g.blind != nil:
+		werr = waitAtMost(cmd, outputDrain)
+	default:
+		werr = ctx.Err() // gerr says why the leader is unseen
 		go func() { _ = cmd.Wait() }()
 	}
 	copyErr := pipes.drain()
@@ -447,6 +481,22 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 		}
 	}
 	return errors.Join(werr, gerr, copyErr)
+}
+
+// waitAtMost is cmd.Wait's error if it returns within d; otherwise the wait
+// goes on in a goroutine and the result is nil. Nothing may signal the group
+// after this is called.
+func waitAtMost(cmd *exec.Cmd, d time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return nil
+	}
 }
 
 // exitCode is the status of a runOwned error whose one failure is the
@@ -593,9 +643,7 @@ func copyOut(dst io.Writer, r io.Reader) (cut bool, err error) {
 	for {
 		n, rerr := r.Read(buf)
 		if n > 0 && werr == nil {
-			if _, werr = dst.Write(buf[:n]); werr != nil {
-				werr = fmt.Errorf("writing command output: %w", werr)
-			}
+			werr = writeOut(dst, buf[:n])
 		}
 		switch {
 		case rerr == nil:
@@ -607,6 +655,20 @@ func copyOut(dst io.Writer, r io.Reader) (cut bool, err error) {
 			return false, errors.Join(werr, fmt.Errorf("reading command output: %w", rerr))
 		}
 	}
+}
+
+// writeOut is dst.Write with a panic turned into its error, so the copy
+// keeps reading and the run fails instead of the process.
+func writeOut(dst io.Writer, p []byte) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("writing command output: panic: %v", r)
+		}
+	}()
+	if _, err = dst.Write(p); err != nil {
+		err = fmt.Errorf("writing command output: %w", err)
+	}
+	return err
 }
 
 // lineSink is an io.Writer that splits a child's output into lines: emit

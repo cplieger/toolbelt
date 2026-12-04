@@ -1264,3 +1264,131 @@ func TestLeaderExit_ReapedLeaderIsAKnownLoss(t *testing.T) {
 		})
 	}
 }
+
+// awaitReaped waits until pid has no /proc entry: exited and reaped.
+func awaitReaped(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d not reaped within 5s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRunOwned_ObserverFailureStillEndsGroup: a waitid failure other than
+// ECHILD (EPERM from a syscall filter) leaves the leader unreaped, so its
+// group is still ours: the run fails with that error, the TERM-ignoring
+// group gets SIGKILL at grace, and the leader is reaped. The failure comes
+// once the child is ready, with or without a cancel first. Not parallel:
+// sysWaitid.
+func TestRunOwned_ObserverFailureStillEndsGroup(t *testing.T) {
+	const grace = 300 * time.Millisecond
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{{"no_cancel", false}, {"after_cancel", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			fail := make(chan struct{})
+			prev := sysWaitid
+			sysWaitid = func(int, *childInfo) syscall.Errno {
+				<-fail
+				return syscall.EPERM
+			}
+			t.Cleanup(func() { sysWaitid = prev })
+			sent := recordSignals(t)
+			rec := newLineRecorder()
+			cmd := shCmd(ctx, `trap '' TERM; sleep 600 & echo $$ $!; wait`)
+			done := make(chan error, 1)
+			go func() { done <- runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: grace}) }()
+			pids := pidsOf(t, rec.next(t))
+			if tc.cancel {
+				cancel()
+			}
+			close(fail)
+			select {
+			case err := <-done:
+				if !errors.Is(err, syscall.EPERM) || !strings.Contains(err.Error(), "watching the leader") {
+					t.Errorf("err = %v, want the waitid EPERM", err)
+				}
+			case <-time.After(grace + 10*time.Second):
+				t.Fatal("run did not end after the observer failed")
+			}
+			if got := sent(); !slices.Contains(got, sentSignal{-pids[0], syscall.SIGKILL}) {
+				t.Errorf("signals = %+v, want the group SIGKILL", got)
+			}
+			awaitReaped(t, pids[0])
+			assertDead(t, pids[1])
+		})
+	}
+}
+
+type panicWriter struct{}
+
+func (panicWriter) Write([]byte) (int, error) { panic("writer bug") }
+
+// TestRunOwned_WriterPanicFailsTheRun: a panic in an output writer becomes
+// the run's error, with the group ended and the leader reaped.
+func TestRunOwned_WriterPanicFailsTheRun(t *testing.T) {
+	t.Parallel()
+	cmd := shCmd(t.Context(), `echo out`)
+	err := runOwned(t.Context(), cmd, procIO{stdout: panicWriter{}, grace: time.Second})
+	if err == nil || !strings.Contains(err.Error(), "panic: writer bug") {
+		t.Fatalf("err = %v, want the writer's panic", err)
+	}
+	awaitReaped(t, cmd.Process.Pid)
+}
+
+// TestRunOwned_PanicAfterStartEndsAndReaps: a panic unwinding runOwned after
+// Start still kills the group and reaps the leader, and propagates. Not
+// parallel: sysKill.
+func TestRunOwned_PanicAfterStartEndsAndReaps(t *testing.T) {
+	var once sync.Once
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig != 0 {
+			once.Do(func() { panic("signal bug") })
+		}
+		return prev(pid, sig)
+	}
+	t.Cleanup(func() { sysKill = prev })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rec := newLineRecorder()
+	cmd := shCmd(ctx, `sleep 600 & echo $$ $!; wait`)
+	done := make(chan any, 1)
+	go func() {
+		defer func() { done <- recover() }()
+		_ = runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Minute})
+	}()
+	pids := pidsOf(t, rec.next(t))
+	cancel()
+	select {
+	case r := <-done:
+		if r != "signal bug" {
+			t.Fatalf("recovered %v, want the signal bug panic", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("runOwned did not unwind")
+	}
+	awaitReaped(t, pids[0])
+	awaitZombieOrGone(t, pids[1])
+}
+
+// awaitZombieOrGone waits until pid, not this process's child, is dead.
+func awaitZombieOrGone(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !procDead(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d still alive after 5s", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
