@@ -15,23 +15,13 @@ import (
 	"time"
 )
 
-// aptIndex is the searchable Debian package list, and it is also the
-// name oracle the install gate consults (see installer.aptKnownName).
-//
-// Built from apt's OWN index (apt-cache dumpavail, 68,799 packages on
-// Debian trixie, 4.6 MB parsed) rather than a shipped artifact, since a
-// baked list would still need a build+refresh+staleness story to match
-// what apt already maintains. Per-keystroke apt-cache search measured
-// 0.48-0.53s, so the list is parsed once and searched in memory instead.
-//
-// The refresh is LAZY: nothing fetches until something asks for apt
-// results, since the headless consumer may never search at all. The
-// install path is unaffected — apt-get runs its own update regardless.
-//
-// Deliberately NO Section-based filtering: an earlier design filtering to
-// "tool-shaped" sections dropped python3 and libc6-dev along with most of
-// the database/php/ruby/java/rust packages. Ranking plus a result cap
-// keeps the list usable instead; see rankAptNames.
+// aptIndex is the searchable Debian package list and the name oracle the
+// install gate consults (installer.aptKnownName). It is parsed once from
+// apt's own index (apt-cache dumpavail, 68,799 packages on trixie) and
+// searched in memory, since a per-keystroke apt-cache search measured
+// about 0.5s. The refresh is lazy, so a consumer that never searches never
+// fetches it. No Section filter: one dropped python3 and libc6-dev, so
+// ranking plus a result cap keeps the list usable (rankAptNames).
 type aptIndex struct {
 	log   *slog.Logger
 	names map[string]string // package name -> short description
@@ -155,17 +145,11 @@ func (a *aptIndex) stale() bool {
 	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL
 }
 
-// Search ranks the package list against a query.
-//
-// It returns (nil, 0, false) when no index is available, which a consumer
-// must render as "apt search is unavailable" rather than as an empty
-// result: those two answers look identical and mean opposite things, and
-// conflating them is how the original catalog bug hid for as long as it
-// did.
-//
-// A query shorter than aptMinQuery returns nothing. With 68,799 names, a
-// single character matches tens of thousands of them and every one of
-// those results is noise.
+// Search ranks the package list against a query. It returns (nil, 0,
+// false) when no index is available, which a consumer must render as "apt
+// search is unavailable", not as an empty result. A query shorter than
+// aptMinQuery returns nothing: one character matches tens of thousands of
+// names.
 func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if a == nil || len(q) < aptMinQuery {
@@ -234,15 +218,11 @@ func rankAptNames(names map[string]string, q string) (hits []AptHit, matched int
 	return hits, len(ranked)
 }
 
-// ensure makes the index usable as an oracle, synchronously: the lists
-// on disk, and the names parsed into memory.
-//
-// The install path calls this rather than the lazy refresh, because its
-// correctness depends on the answer. Without a parsed index,
-// installer.aptKnownName falls back to refusing any name containing an
-// apt expansion character, so a legitimate `docker.io` or `g++` would be
-// rejected until somebody happened to run a search first. The parse costs
-// one pass over ~68,800 stanzas and is well under a second.
+// ensure makes the index usable as an oracle, synchronously: the lists on
+// disk and the names parsed into memory. The install path calls it rather
+// than the lazy refresh because, without a parsed index,
+// installer.aptKnownName refuses any name holding an apt expansion
+// character, so `docker.io` or `g++` would fail until a search ran first.
 func (a *aptIndex) ensure(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -266,15 +246,11 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 }
 
 // knownName reports whether pkg is a literal package name apt knows,
-// ensuring the index first. Must run BEFORE anything else asks apt about
-// the name: a token matching no literal package is retried by apt as an
-// UNANCHORED REGEX (measured, apt 3.0.3: `apt-get install -s -- 'jq.'`
-// plans 1366 packages from 126 matched names, no flag disables it).
-// `apt-cache policy` expands the same way — asked about `jq.` it answers
-// with whichever matched package's version, which measured live pinned a
-// `jq.` entry at jq's own 2.1.2-3 — so a version resolver needs this gate
-// too. When no index can be loaded, the fallback refuses any name
-// containing an expansion character: false NEGATIVES only.
+// ensuring the index first. It must run before anything else asks apt
+// about the name: apt retries an unmatched token as an unanchored regex
+// (apt 3.0.3, measured: `apt-get install -s -- 'jq.'` plans 1366 packages)
+// and `apt-cache policy` expands the same way. With no index the fallback
+// refuses any name holding an expansion character: false negatives only.
 func (a *aptIndex) knownName(ctx context.Context, pkg string) error {
 	if !aptValidName(pkg) {
 		return fmt.Errorf("invalid package name %q", pkg)

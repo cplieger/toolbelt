@@ -29,15 +29,12 @@ import (
 // ending in '-' would smuggle a removal through an install-only path.
 var aptNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*$`)
 
-// aptExpansionChars are the characters apt treats as regex operators
-// when a token matches no literal package name. They decide the
-// fallback in aptKnownName when the name oracle is unavailable.
-//
-// Both matter and one is easy to miss: '.' is any-character, and '+' is
-// one-or-more, so `libjq+1` resolves to `libjq1` just as `jq.` resolves
-// to a hundred-odd names. A grammar that admits real names (python3.13,
-// docker.io, g++) cannot exclude either character, which is why the
-// oracle rather than the grammar is what makes this safe.
+// aptExpansionChars are the characters apt treats as regex operators when
+// a token matches no literal package name; they decide aptKnownName's
+// fallback when the name oracle is unavailable. '.' is any-character and
+// '+' one-or-more (`libjq+1` resolves to `libjq1`), and real names
+// (python3.13, docker.io, g++) contain both, so the oracle, not the
+// grammar, is what makes this safe.
 const aptExpansionChars = ".+"
 
 // aptValidName reports whether s is shaped like a Debian package name

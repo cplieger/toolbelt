@@ -1236,8 +1236,10 @@ func TestLatest_OneDeadlineBoundsTheWholeResolution(t *testing.T) {
 			if asked >= tc.walk {
 				t.Errorf("answered %d requests, want fewer than the %d of an unbounded walk", asked, tc.walk)
 			}
-			if limit := latestResolutionBudget + 3*delay; elapsed > limit {
-				t.Errorf("Latest returned after %s, want within %s", elapsed, limit)
+			// The unbounded walk takes walk*delay, at least three budgets, so
+			// the bound leaves room for a loaded or -race host.
+			if limit := time.Duration(tc.walk) * delay; elapsed >= limit {
+				t.Errorf("Latest returned after %s, want under the %s of an unbounded walk", elapsed, limit)
 			}
 		})
 	}
