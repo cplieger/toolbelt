@@ -417,8 +417,8 @@ type outPipes []*outPipe
 
 // attachOutput gives cmd one pipe per distinct non-nil writer of pio. The
 // child gets *os.File write ends, so exec starts no copy goroutine of its own.
-// A read end without deadline support is
-// refused before anything spawns, since the drain could not bound it.
+// A read end without deadline support is refused before anything spawns,
+// since the drain could not bound it.
 func attachOutput(cmd *exec.Cmd, pio procIO) (outPipes, error) {
 	var pipes outPipes
 	open := func(dst io.Writer) (*os.File, error) {
