@@ -1456,6 +1456,85 @@ func TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace(t *testing.T) {
 	}
 }
 
+// stageProbedTool writes a bin that appends its MarkerEnv value to the
+// returned log, then runs body, and an Add request installing it from a
+// manual script whose probe executes it with --version.
+func stageProbedTool(t *testing.T, name, body string) (log string, req *AddRequest) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "markers.log")
+	src := filepath.Join(dir, name)
+	script := "#!/bin/sh\necho \"$" + MarkerEnv + "\" >> " + log + "\n" + body + "\n"
+	if err := os.WriteFile(src, []byte(script), 0o755); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	return log, &AddRequest{
+		Name: name, Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
+		Install: fmt.Sprintf(`cp %q "$BIN/%s"`, src, name),
+	}
+}
+
+// TestInstall_VerificationProbeCarriesTheJobMarker: the probe that verifies
+// a fresh install runs inside the install job, so it carries that job's
+// marker.
+func TestInstall_VerificationProbeCarriesTheJobMarker(t *testing.T) {
+	e := newTestEngine(t, nil)
+	log, req := stageProbedTool(t, "probed", "echo probed 1.0.0")
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("install = %s (%s), want %s", final.State, final.Error, JobDone)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatalf("the probe never ran: %v", err)
+	}
+	want := e.procNonce + "-" + job.ID
+	for line := range strings.Lines(string(data)) {
+		if got := strings.TrimSpace(line); got != want {
+			t.Errorf("probe marker = %q, want the job's %q", got, want)
+		}
+	}
+}
+
+// TestCancelJob_EndsTheVerificationProbe: cancelling an install while its
+// verification probe hangs ends the job cancelled at once, not after
+// probeTimeout, and records no probe failure against the row.
+func TestCancelJob_EndsTheVerificationProbe(t *testing.T) {
+	e := newTestEngine(t, nil)
+	log, req := stageProbedTool(t, "hangs", "exec sleep 600")
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(log); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the verification probe never started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	start := time.Now()
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	final := waitJob(t, e, job.ID)
+	if took := time.Since(start); took > probeTimeout/2 {
+		t.Errorf("cancel took %s, want the probe ended with the job, not at its %s timeout", took, probeTimeout)
+	}
+	if final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if got := e.store.State().Tools["hangs"].LastError; strings.Contains(got, "install check failed") {
+		t.Errorf("last_error = %q, want no probe verdict recorded for a cancel", got)
+	}
+}
+
 // busyQueue occupies the worker with a long-running install and leaves
 // one job queued behind it, so a cancellation test can drive the running
 // path and the queued path from the same engine.

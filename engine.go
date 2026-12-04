@@ -114,6 +114,7 @@ func DefaultBackends() map[string]string {
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job.
 func (e *Engine) Inventory() (*Inventory, error) {
+	ctx := runScope(context.Background(), e.procNonce)
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -126,7 +127,7 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	// source: a name in Tools is already rendered there, and a package that
 	// appeared in both groups would offer a delete control in one and not the
 	// other for the same thing.
-	res.AptPackages = e.discoveredApt(m)
+	res.AptPackages = e.discoveredApt(ctx, m)
 	dependents := dependentsIndex(m, e.cat())
 	names := make([]string, 0, len(m.Tools))
 	for n := range m.Tools {
@@ -136,13 +137,13 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	for _, n := range names {
 		t := m.Tools[n]
 		s := st.Tools[n]
-		res.Tools = append(res.Tools, e.toolInfo(n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
+		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
 	}
 	return res, nil
 }
 
 // toolInfo builds one inventory row.
-func (e *Engine) toolInfo(name string, t *Tool, s *ToolStatus, installing bool, dependents []string) ToolInfo {
+func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStatus, installing bool, dependents []string) ToolInfo {
 	v := ToolInfo{
 		Name:             name,
 		Source:           t.Source,
@@ -153,7 +154,7 @@ func (e *Engine) toolInfo(name string, t *Tool, s *ToolStatus, installing bool, 
 		Dependents:       dependents,
 		Description:      t.Description,
 		Origin:           t.Origin,
-		Installed:        e.installedFor(name, t, s),
+		Installed:        e.installedFor(ctx, name, t, s),
 		InstalledVersion: s.InstalledVersion,
 		Installing:       installing,
 		LastError:        s.LastError,
@@ -194,11 +195,11 @@ func (e *Engine) rowCommands(t *Tool, s *ToolStatus) []string {
 // pre-seeded volumes read as installed); disabled templates count as
 // installed only while the engine still owns a footprint (an unmanaged
 // same-name binary must not make a template look installed).
-func (e *Engine) installedFor(name string, t *Tool, s *ToolStatus) bool {
+func (e *Engine) installedFor(ctx context.Context, name string, t *Tool, s *ToolStatus) bool {
 	if t.Disabled {
 		return s.owned()
 	}
-	return e.probeInstalled(name, t, s)
+	return e.probeInstalled(ctx, name, t, s)
 }
 
 // probeInstalled lives in probe.go: presence plus a bounded execution
@@ -1075,7 +1076,7 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 		return err
 	}
 	t, inManifest := m.Tools[name]
-	if inManifest && !t.Disabled && e.closureConverged(m, name) {
+	if inManifest && !t.Disabled && e.closureConverged(ctx, m, name) {
 		return nil
 	}
 	jv, err := e.ensureJob(ctx, name, &t, inManifest)
@@ -1666,7 +1667,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
 	st := e.store.State().Tools[name]
-	if st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(name, t, &st) {
+	if st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st) {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
 		return e.clearRecordedFailure(name, &st)
 	}
@@ -1681,7 +1682,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
-	if verr := e.verifyInstalled(name, t, output); verr != nil {
+	if verr := e.verifyInstalled(ctx, name, t, output); verr != nil {
 		return verr
 	}
 	if res.version != "" && res.version != t.Version {
@@ -1836,10 +1837,14 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // verifyInstalled fails the install unless the inventory's probe reads what
 // it published as installed, so a done job never leaves a row Reconcile
 // would install again. It runs after the status write and before pruning,
-// so a failed check keeps the predecessor on disk.
-func (e *Engine) verifyInstalled(name string, t *Tool, output func(string)) error {
+// so a failed check keeps the predecessor on disk. A check ctx cut short
+// returns ctx's error and records nothing against the row.
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, output func(string)) error {
 	st := e.store.State().Tools[name]
-	if v := e.probeTool(name, t, &st); !v.OK {
+	if v := e.probeTool(ctx, name, t, &st); !v.OK {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		err := fmt.Errorf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason)
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
 		if serr := e.recordFailure(name, err); serr != nil {
@@ -2079,7 +2084,10 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 	if err != nil {
 		return err
 	}
-	missing, extras, orphans := e.reconcilePlan(m)
+	missing, extras, orphans := e.reconcilePlan(ctx, m)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(missing) == 0 && len(extras) == 0 && len(orphans) == 0 {
 		output("everything converged")
 		return nil
@@ -2108,7 +2116,7 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 // row). A disabled row or an orphan the missing installs depend on is
 // neither: their plan enables or adopts it, and uninstalling it first would
 // only reinstall it.
-func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) {
+func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extras, orphans []string) {
 	st := e.store.State()
 	c := e.cat()
 	backends := c.Backends
@@ -2118,7 +2126,7 @@ func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) 
 		switch {
 		case t.Disabled && status.owned():
 			extras = append(extras, n)
-		case !t.Disabled && !e.converged(m, n, &t, &status, backends):
+		case !t.Disabled && !e.converged(ctx, m, n, &t, &status, backends):
 			missing = append(missing, n)
 		}
 	}
@@ -2143,15 +2151,15 @@ func (e *Engine) reconcilePlan(m *Manifest) (missing, extras, orphans []string) 
 // requires and repairs what a failed apt-mark or install, a recreated container
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
-func (e *Engine) converged(m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
+func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
 	if s.Python != t.Python || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")
 	if !ok || !AptAvailable() {
-		return e.probeInstalled(name, t, s)
+		return e.probeInstalled(ctx, name, t, s)
 	}
-	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	st, err := aptQuery(ctx, pkg)
 	want := aptRequest(t)
@@ -2161,13 +2169,13 @@ func (e *Engine) converged(m *Manifest, name string, t *Tool, s *ToolStatus, bac
 
 // closureConverged reports whether name and every row its install plan walks
 // are enabled and converged, each against its own state record.
-func (e *Engine) closureConverged(m *Manifest, name string) bool {
+func (e *Engine) closureConverged(ctx context.Context, m *Manifest, name string) bool {
 	st := e.store.State()
 	c := e.cat()
 	for n := range installClosure(m, c, []string{name}) {
 		t, ok := m.Tools[n]
 		status := st.Tools[n]
-		if !ok || t.Disabled || !e.converged(m, n, &t, &status, c.Backends) {
+		if !ok || t.Disabled || !e.converged(ctx, m, n, &t, &status, c.Backends) {
 			return false
 		}
 	}
@@ -2334,11 +2342,11 @@ func validateSource(source, install string) error {
 // same name, and one thing must not appear in two inventory groups: the Tools
 // row carries a delete control and this group carries none, so a reader would
 // see the same package as both managed and not.
-func (e *Engine) discoveredApt(m *Manifest) []AptPackage {
+func (e *Engine) discoveredApt(ctx context.Context, m *Manifest) []AptPackage {
 	if e.aptSeen == nil {
 		return nil
 	}
-	all := e.aptSeen.List(runScope(context.Background(), e.procNonce))
+	all := e.aptSeen.List(ctx)
 	if len(all) == 0 {
 		return nil
 	}
