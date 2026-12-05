@@ -1291,24 +1291,36 @@ func TestEnsureInstalled_InstallsTheMissingDependencyOfAnInstalledTool(t *testin
 	requireInstalled(t, e, "dep")
 }
 
-// TestEnsureInstalled_CancelledCallerQueuesNothing: a cancelled caller's
-// probe cannot tell a converged tool from a missing one, so EnsureInstalled
-// returns the cancellation and queues no install.
+// TestEnsureInstalled_CancelledCallerQueuesNothing: a cancelled caller gets
+// the cancellation, never a nil from a warm cache nor an install queued on a
+// cold cache's cut probe.
 func TestEnsureInstalled_CancelledCallerQueuesNothing(t *testing.T) {
-	e := newTestEngineClient(t, depCatalog(), offlineClient(), nil)
-	addManual(t, e, "tool", nil)
-	active, recent := e.Jobs()
-	if active != nil {
-		t.Fatalf("Setup: job %s still active", active.ID)
-	}
-	e.probes.forget("tool") // a cold cache, as after a restart
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := e.EnsureInstalled(ctx, "tool"); !errors.Is(err, context.Canceled) {
-		t.Errorf("EnsureInstalled(cancelled) = %v, want context.Canceled", err)
-	}
-	if a, r := e.Jobs(); a != nil || len(r) != len(recent) {
-		t.Errorf("jobs after a cancelled EnsureInstalled: active %v, %d recent; want none active and %d recent", a, len(r), len(recent))
+	for _, tc := range []struct {
+		name string
+		cold bool
+	}{
+		{name: "warm cache"},
+		{name: "cold cache", cold: true}, // as after a restart
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newTestEngineClient(t, depCatalog(), offlineClient(), nil)
+			addManual(t, e, "tool", nil)
+			active, recent := e.Jobs()
+			if active != nil {
+				t.Fatalf("Setup: job %s still active", active.ID)
+			}
+			if tc.cold {
+				e.probes.forget("tool")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := e.EnsureInstalled(ctx, "tool"); !errors.Is(err, context.Canceled) {
+				t.Errorf("EnsureInstalled(cancelled) = %v, want context.Canceled", err)
+			}
+			if a, r := e.Jobs(); a != nil || len(r) != len(recent) {
+				t.Errorf("jobs after a cancelled EnsureInstalled: active %v, %d recent; want none active and %d recent", a, len(r), len(recent))
+			}
+		})
 	}
 }
 

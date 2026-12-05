@@ -1069,6 +1069,9 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The fast path judges rows as the install job would, after hydration.
 	if err := e.hydrateStatic(); err != nil {
 		return err
@@ -1078,12 +1081,13 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 		return err
 	}
 	t, inManifest := m.Tools[name]
-	if inManifest && !t.Disabled && e.closureConverged(ctx, m, name) {
-		return nil
-	}
+	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, name)
 	// A probe cut by ctx reads as unconverged; that is no reason to install.
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
+	}
+	if ready {
+		return nil
 	}
 	jv, err := e.ensureJob(ctx, name, &t, inManifest)
 	if err != nil {
@@ -1698,7 +1702,12 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
 	st := e.store.State().Tools[name]
-	if st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st) {
+	present := st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
+	// A probe cut by ctx reads as missing; neither reinstall nor record it.
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if present {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
 		return e.clearRecordedFailure(name, &st)
 	}
