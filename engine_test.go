@@ -59,7 +59,6 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		log:       slog.Default(),
 		configDir: dir,
 		toolsDir:  toolsDir,
-		procNonce: newProcNonce(),
 	}
 	e.catalog.Store(cat)
 	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}
@@ -1456,46 +1455,21 @@ func TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace(t *testing.T) {
 	}
 }
 
-// stageProbedTool writes a bin that appends its MarkerEnv value to the
-// returned log, then runs body, and an Add request installing it from a
+// stageProbedTool writes a bin that appends a line to the returned log,
+// then runs body, and an Add request installing it from a
 // manual script whose probe executes it with --version.
 func stageProbedTool(t *testing.T, name, body string) (log string, req *AddRequest) {
 	t.Helper()
 	dir := t.TempDir()
-	log = filepath.Join(dir, "markers.log")
+	log = filepath.Join(dir, "ran.log")
 	src := filepath.Join(dir, name)
-	script := "#!/bin/sh\necho \"$" + MarkerEnv + "\" >> " + log + "\n" + body + "\n"
+	script := "#!/bin/sh\necho ran >> " + log + "\n" + body + "\n"
 	if err := os.WriteFile(src, []byte(script), 0o755); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 	return log, &AddRequest{
 		Name: name, Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
 		Install: fmt.Sprintf(`cp %q "$BIN/%s"`, src, name),
-	}
-}
-
-// TestInstall_VerificationProbeCarriesTheJobMarker: the probe that verifies
-// a fresh install runs inside the install job, so it carries that job's
-// marker.
-func TestInstall_VerificationProbeCarriesTheJobMarker(t *testing.T) {
-	e := newTestEngine(t, nil)
-	log, req := stageProbedTool(t, "probed", "echo probed 1.0.0")
-	job, err := e.Add(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := waitJob(t, e, job.ID); final.State != JobDone {
-		t.Fatalf("install = %s (%s), want %s", final.State, final.Error, JobDone)
-	}
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatalf("the probe never ran: %v", err)
-	}
-	want := e.procNonce + "-" + job.ID
-	for line := range strings.Lines(string(data)) {
-		if got := strings.TrimSpace(line); got != want {
-			t.Errorf("probe marker = %q, want the job's %q", got, want)
-		}
 	}
 }
 

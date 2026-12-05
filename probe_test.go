@@ -1029,35 +1029,6 @@ func TestProbeTool_CancelledVerdictIsNotCached(t *testing.T) {
 	}
 }
 
-// TestInventory_ProbeMarkerNamesTheEngine: an inventory read runs its probes
-// outside a job, so their marker is the engine's nonce and a run number,
-// never the fallback.
-func TestInventory_ProbeMarkerNamesTheEngine(t *testing.T) {
-	t.Parallel()
-	e := newTestEngine(t, nil)
-	log := filepath.Join(t.TempDir(), "markers.log")
-	writeStub(t, e, "tool", `echo "$`+MarkerEnv+`" >> `+log)
-	if err := e.store.MutateManifest(func(m *Manifest) error {
-		m.Tools["tool"] = Tool{Source: SourceManual, Version: "1"}
-		return nil
-	}); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	if err := e.store.setToolStatus("tool", func(s *ToolStatus) { s.InstalledVersion, s.Bins = "1", []string{"tool"} }); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	if !inventoryRow(t, e, "tool").Installed {
-		t.Fatal("tool not installed, want the probe to have run it")
-	}
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatalf("the probe never ran: %v", err)
-	}
-	if got := strings.TrimSpace(string(data)); !strings.HasPrefix(got, e.procNonce+"-r") || strings.Contains(got, "\n") {
-		t.Errorf("probe marker = %q, want one entry starting %q", got, e.procNonce+"-r")
-	}
-}
-
 // TestExecProbe_EndsWhatTheToolLeftBehind: a probe target that backgrounds
 // a child returns at once and leaves no process behind.
 func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {

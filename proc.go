@@ -3,17 +3,13 @@ package toolbelt
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -45,12 +41,6 @@ const (
 	groupPoll = 50 * time.Millisecond
 )
 
-// MarkerEnv is the environment variable every command the engine runs
-// carries, except the xz and zstd decompressors. Its value names the job
-// (or the run, outside a job) and the engine, and a value inherited from
-// the server's environment is replaced.
-const MarkerEnv = "TOOLBELT_JOB"
-
 // procIO is where a child's output goes and how long a stop waits. A
 // writer must not block: the drain's deadline cannot release a copy stuck
 // in Write.
@@ -73,70 +63,6 @@ const (
 	// the leader has exited (aptStop says why).
 	stopLeader
 )
-
-// procScope names who a run belongs to: the engine (nonce) and its job.
-type procScope struct {
-	nonce string
-	job   string // "" outside a job
-}
-
-type procScopeKey struct{}
-
-// fallbackNonce scopes a run whose context carries no procScope: a unit
-// test calling the installer directly. Every engine path sets one.
-var fallbackNonce = newProcNonce()
-
-// runSeq numbers the runs outside a job.
-var runSeq atomic.Uint64
-
-// newProcNonce is 6 random bytes in hex, minted once per engine, so two
-// engines in one process never share a marker.
-func newProcNonce() string {
-	b := make([]byte, 6)
-	_, _ = rand.Read(b) // crypto/rand.Read never fails on Linux
-	return hex.EncodeToString(b)
-}
-
-func withProcScope(ctx context.Context, s procScope) context.Context {
-	return context.WithValue(ctx, procScopeKey{}, s)
-}
-
-// runScope gives ctx the engine scope nonce for the runs it starts outside
-// a job; a ctx that already carries a scope (a job's) keeps it.
-func runScope(ctx context.Context, nonce string) context.Context {
-	if _, ok := ctx.Value(procScopeKey{}).(procScope); ok {
-		return ctx
-	}
-	return withProcScope(ctx, procScope{nonce: nonce})
-}
-
-func procScopeFrom(ctx context.Context) procScope {
-	if s, ok := ctx.Value(procScopeKey{}).(procScope); ok {
-		return s
-	}
-	return procScope{nonce: fallbackNonce}
-}
-
-// marker is the MarkerEnv value for one run: <nonce>-<job id> inside a job,
-// <nonce>-r<n> (fresh per call) outside one.
-func (s procScope) marker() string {
-	if s.job != "" {
-		return s.nonce + "-" + s.job
-	}
-	return s.nonce + "-r" + strconv.FormatUint(runSeq.Add(1), 10)
-}
-
-// withMarker returns env with every MarkerEnv entry replaced by one carrying
-// value. A nil env is the inherited environment, as for exec.Cmd.Env.
-func withMarker(env []string, value string) []string {
-	if env == nil {
-		env = os.Environ()
-	}
-	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		return strings.HasPrefix(kv, MarkerEnv+"=")
-	})
-	return append(out, MarkerEnv+"="+value)
-}
 
 // sysKill is kill(2); a test replaces it to watch which signals are sent.
 var sysKill = syscall.Kill
@@ -334,8 +260,7 @@ func groupMembers(pgid int) ([]int, error) {
 }
 
 // runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
-// and process group with stdin on /dev/null and MarkerEnv from ctx's
-// procScope. On every return the group is ended (ownedGroup.endGroup) and
+// and process group with stdin on /dev/null. On every return the group is ended (ownedGroup.endGroup) and
 // output drained (outPipes.drain). A ctx already done spawns nothing and
 // returns ctx.Err(); a ctx ending before runOwned returns, cleanup and drain
 // included, makes the error wrap ctx.Err(). A process left in the group fails
@@ -345,7 +270,6 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	cmd.Env = withMarker(cmd.Env, procScopeFrom(ctx).marker())
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	pipes, err := attachOutput(cmd, pio)
 	if err != nil {

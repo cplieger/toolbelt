@@ -30,8 +30,6 @@ type aptIndex struct {
 	// updateErr is the outcome of the one refresh updateOnce guards.
 	updateErr error
 	fetched   time.Time
-	// nonce scopes the background refresh's runs to the owning engine.
-	nonce string
 
 	mu         sync.RWMutex
 	refreshing sync.WaitGroup
@@ -107,11 +105,11 @@ func aptListsOnDisk() bool {
 	return false
 }
 
-func newAptIndex(log *slog.Logger, nonce string) *aptIndex {
+func newAptIndex(log *slog.Logger) *aptIndex {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &aptIndex{log: log, nonce: nonce}
+	return &aptIndex{log: log}
 }
 
 // ready reports whether a parsed index is available to consult. The
@@ -300,7 +298,7 @@ func (a *aptIndex) refresh() {
 		return
 	}
 	a.diskRead = a.diskRead || !update
-	ctx, cancel := context.WithCancel(runScope(context.Background(), a.nonce))
+	ctx, cancel := context.WithCancel(context.Background())
 	a.loading = true
 	a.cancelRefresh = cancel
 	a.refreshing.Go(func() {

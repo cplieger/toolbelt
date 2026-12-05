@@ -112,7 +112,7 @@ func DefaultBackends() map[string]string {
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job.
 func (e *Engine) Inventory() (*Inventory, error) {
-	ctx := runScope(context.Background(), e.procNonce)
+	ctx := context.Background()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -413,7 +413,7 @@ func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 	if len(hits) == 0 {
 		return hits
 	}
-	ctx, cancel := context.WithTimeout(runScope(context.Background(), e.procNonce), aptCandidateBudget)
+	ctx, cancel := context.WithTimeout(context.Background(), aptCandidateBudget)
 	defer cancel()
 	for i := range hits {
 		// Validated with the same grammar the install path applies, so
@@ -495,7 +495,6 @@ type AddRequest struct {
 // it disabled, enqueues its install. Present-and-enabled is the default
 // intent: adding means "have this installed".
 func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
-	ctx = runScope(ctx, e.procNonce)
 	name := strings.TrimSpace(req.Name)
 	if !validToolName(name) {
 		return nil, errors.New("invalid tool name")
@@ -1070,7 +1069,6 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
-	ctx = runScope(ctx, e.procNonce)
 	// The fast path judges rows as the install job would, after hydration.
 	if err := e.hydrateStatic(); err != nil {
 		return err
@@ -1140,7 +1138,6 @@ func orDefault(s, def string) string {
 // a legacy unmanaged binary satisfying the probe would otherwise leave
 // a sparse entry source-less and wedge the update path).
 func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) error {
-	ctx = withProcScope(ctx, procScope{nonce: e.procNonce, job: j.id})
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
 	switch j.kind {

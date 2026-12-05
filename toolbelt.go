@@ -159,8 +159,6 @@ type Engine struct {
 	system          []string
 	configDir       string
 	toolsDir        string
-	// procNonce is this engine's part of every MarkerEnv value it sets.
-	procNonce string
 	// probes memoizes install probes: presence is always re-checked, the
 	// execution verdict is cached per binary fingerprint.
 	probes    probeCache
@@ -315,7 +313,6 @@ func New(cfg *Config) (*Engine, error) {
 		toolsDir:        cfg.ToolsDir,
 		system:          cfg.System,
 		keepVersions:    cfg.KeepVersions,
-		procNonce:       newProcNonce(),
 	}
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
@@ -323,7 +320,7 @@ func New(cfg *Config) (*Engine, error) {
 	// search corpus, the installer's literal-name oracle, and the version
 	// resolver's apt-cache read. Constructed before both so neither can
 	// hold a nil one.
-	e.aptIdx = newAptIndex(log, e.procNonce)
+	e.aptIdx = newAptIndex(log)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
 	e.versions = newVersionResolver(client, e.aptIdx)

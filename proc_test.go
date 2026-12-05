@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -345,128 +343,6 @@ func TestRunOwned_CancelAfterLeaderExit(t *testing.T) {
 	})
 }
 
-// markerScript prints every MarkerEnv entry of the shell's real environment.
-const markerScript = `tr '\0' '\n' </proc/$$/environ | grep '^TOOLBELT_JOB='`
-
-func TestRunOwned_Marker(t *testing.T) {
-	t.Setenv(MarkerEnv, "inherited")
-	t.Run("job_scope_replaces_inherited", func(t *testing.T) {
-		rec := newLineRecorder()
-		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
-		if err := runOwned(ctx, shCmd(ctx, markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-			t.Fatalf("runOwned: %v", err)
-		}
-		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-1" {
-			t.Errorf("marker entries = %q", got)
-		}
-	})
-	t.Run("explicit_env_replaced", func(t *testing.T) {
-		rec := newLineRecorder()
-		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-2"})
-		cmd := shCmd(ctx, markerScript)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), MarkerEnv + "=stale"}
-		if err := runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-			t.Fatalf("runOwned: %v", err)
-		}
-		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-2" {
-			t.Errorf("marker entries = %q", got)
-		}
-	})
-	t.Run("no_scope_is_a_fresh_run_marker", func(t *testing.T) {
-		rec := newLineRecorder()
-		for range 2 {
-			if err := runOwned(t.Context(), shCmd(t.Context(), markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-				t.Fatalf("runOwned: %v", err)
-			}
-		}
-		got := rec.all()
-		re := regexp.MustCompile(`^` + MarkerEnv + `=` + fallbackNonce + `-r\d+$`)
-		if len(got) != 2 || !re.MatchString(got[0]) || !re.MatchString(got[1]) || got[0] == got[1] {
-			t.Errorf("marker entries = %q, want two distinct %s", got, re)
-		}
-	})
-}
-
-func TestRunScope_KeepsAJobScope(t *testing.T) {
-	t.Parallel()
-	job := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
-	if got := procScopeFrom(runScope(job, "other")); got != (procScope{nonce: "abc123", job: "tj-1"}) {
-		t.Errorf("job ctx scope = %+v", got)
-	}
-	if got := procScopeFrom(runScope(t.Context(), "def456")); got != (procScope{nonce: "def456"}) {
-		t.Errorf("bare ctx scope = %+v", got)
-	}
-}
-
-// stageMarkerStubs points the trusted set at stubs for names that each log
-// "<name> <MarkerEnv value>" to the returned file. Not parallel-safe
-// (stubSystemBin).
-func stageMarkerStubs(t *testing.T, names ...string) string {
-	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "markers.log")
-	for _, name := range names {
-		script := "#!/bin/sh\nprintf '%s %s\\n' \"${0##*/}\" \"$" + MarkerEnv + "\" >> " + log + "\n"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-			t.Fatalf("Setup: stage %s stub: %v", name, err)
-		}
-	}
-	prev := systemBinDirs
-	systemBinDirs = []string{dir}
-	t.Cleanup(func() { systemBinDirs = prev })
-	return log
-}
-
-// TestRunScope_EveryRunOutsideAJobNamesTheEngine: each engine path that
-// spawns outside a job carries the engine's nonce, never fallbackNonce.
-func TestRunScope_EveryRunOutsideAJobNamesTheEngine(t *testing.T) {
-	cases := []struct {
-		name string
-		want string // a command the path must have run
-		run  func(t *testing.T, e *Engine)
-	}{
-		{"search candidates", "apt-cache", func(t *testing.T, e *Engine) {
-			e.aptHitsWithCandidate([]AptHit{{Name: "jq"}})
-		}},
-		{"inventory", "dpkg-query", func(t *testing.T, e *Engine) {
-			e.aptSeen = &aptDiscovery{}
-			setAptRow(t, e, false, true)
-			if _, err := e.Inventory(); err != nil {
-				t.Fatalf("Inventory: %v", err)
-			}
-		}},
-		{"index refresh", "apt-cache", func(t *testing.T, e *Engine) {
-			idx := newAptIndex(slog.New(slog.DiscardHandler), e.procNonce)
-			idx.refresh()
-			idx.refreshing.Wait() // Close would cancel the refresh first
-			idx.Close()
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fakeRoot(t)
-			log := stageMarkerStubs(t, "apt-get", "apt-cache", "dpkg-query")
-			e := newTestEngine(t, nil)
-			tc.run(t, e)
-			data, err := os.ReadFile(log)
-			if err != nil {
-				t.Fatalf("no stub ran: %v", err)
-			}
-			ran := false
-			for line := range strings.Lines(strings.TrimSpace(string(data))) {
-				cmd, marker, _ := strings.Cut(strings.TrimSpace(line), " ")
-				ran = ran || cmd == tc.want
-				if !strings.HasPrefix(marker, e.procNonce+"-r") {
-					t.Errorf("%s marker = %q, want the engine nonce %q and a run number", cmd, marker, e.procNonce)
-				}
-			}
-			if !ran {
-				t.Errorf("%s never ran; stub log:\n%s", tc.want, data)
-			}
-		})
-	}
-}
-
 func TestRunOwned_DoneContextSpawnsNothing(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -613,18 +489,6 @@ func TestLineSink_RealChildNoNewlineBounded(t *testing.T) {
 	sink.Flush()
 	if lines != 1 || bytesOut != outputLineCap {
 		t.Errorf("emitted %d lines, %d bytes", lines, bytesOut)
-	}
-}
-
-func TestWithMarker(t *testing.T) {
-	t.Parallel()
-	env := []string{"A=1", MarkerEnv + "=x", "B=2", MarkerEnv + "=y"}
-	got := withMarker(env, "v")
-	if want := []string{"A=1", "B=2", MarkerEnv + "=v"}; !slices.Equal(got, want) {
-		t.Errorf("withMarker = %q, want %q", got, want)
-	}
-	if env[1] != MarkerEnv+"=x" {
-		t.Error("withMarker changed its input")
 	}
 }
 

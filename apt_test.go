@@ -396,7 +396,7 @@ func TestAptGetInstall_RunsOnceAndReportsApt(t *testing.T) {
 // TestAptKnownName_UsesTheIndexAndFallsBackConservatively covers
 // knownName's unbounded-install gate (see its doc comment).
 func TestAptKnownName_UsesTheIndexAndFallsBackConservatively(t *testing.T) {
-	idx := newAptIndex(slog.Default(), newProcNonce())
+	idx := newAptIndex(slog.Default())
 	idx.names = map[string]string{"gcc": "GNU C compiler", "docker.io": "Linux container runtime"}
 	idx.fetched = time.Now()
 	in := &installer{aptIdx: idx, output: func(string) {}, log: slog.Default()}
@@ -456,7 +456,7 @@ func TestAptIndexLoad_SkipsAnOverlongLine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	names, err := newAptIndex(slog.New(slog.DiscardHandler), newProcNonce()).load(ctx)
+	names, err := newAptIndex(slog.New(slog.DiscardHandler)).load(ctx)
 	if err != nil {
 		t.Fatalf("load() error = %v, want the packages around the long lines", err)
 	}
@@ -566,11 +566,11 @@ func TestRankAptNames_CountsEveryMatchBeforeTheCap(t *testing.T) {
 // TestAptIndexSearch_DistinguishesUnavailableFromEmpty covers the
 // unavailable-vs-empty distinction Search's doc comment explains.
 func TestAptIndexSearch_DistinguishesUnavailableFromEmpty(t *testing.T) {
-	empty := newAptIndex(slog.Default(), newProcNonce())
+	empty := newAptIndex(slog.Default())
 	if hits, _, ok := empty.Search("gcc"); ok || hits != nil {
 		t.Errorf("an unloaded index reported ok=%v hits=%v, want false/nil", ok, hits)
 	}
-	loaded := newAptIndex(slog.Default(), newProcNonce())
+	loaded := newAptIndex(slog.Default())
 	loaded.names = map[string]string{"gcc": "GNU C compiler"}
 	if hits, _, ok := loaded.Search("nosuchthing"); !ok || len(hits) != 0 {
 		t.Errorf("a loaded index with no matches reported ok=%v hits=%v, want true/empty", ok, hits)
@@ -600,7 +600,7 @@ func TestAptIndexClose_WaitsForTheRefreshItStarted(t *testing.T) {
 		defer idx.mu.RUnlock()
 		return idx.loading, idx.cancelRefresh != nil
 	}
-	idx := newAptIndex(slog.Default(), newProcNonce())
+	idx := newAptIndex(slog.Default())
 	idx.refresh()
 	if loading, cancellable := refreshing(idx); !loading || !cancellable {
 		t.Fatalf("refresh() left loading=%v cancellable=%v, want a refresh in flight", loading, cancellable)
