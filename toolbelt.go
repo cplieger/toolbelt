@@ -13,6 +13,11 @@
 // catalog degrades to manual and ecosystem sources only. Install
 // sources: aqua-registry, npm, pip (via uv), cargo, go install, and a
 // manual bash escape hatch.
+//
+// Host preconditions, owned by the server: its process neither ignores
+// SIGCHLD nor reaps children it did not start (either breaks os/exec's Wait
+// too), and /proc is mounted without hidepid unless it runs as root, since
+// the engine finds a command's leftover processes in /proc.
 package toolbelt
 
 import (

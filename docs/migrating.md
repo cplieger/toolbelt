@@ -34,7 +34,7 @@ Steps:
 1. Change such a type to `func(*toolbelt.Engine, string, ...httpapi.Option) http.Handler` or `func(...httpapi.Option) []httpapi.Route`, or wrap the call in a function literal of the old type.
 2. An app with its own error catalog may pass `httpapi.WithErrors(catalog.Responder())` so the plain refusals go through it, and add `httpapi.CodeSpecs()` to the catalog. Without it, the package's own writer answers, now with each code's remediation filled.
 
-### From the release after v3.16.0-dev.26: the engine owns every process it starts
+### From v3.16.0-dev.28: the engine owns every process it starts
 
 No API changes, but behaviour does:
 
@@ -49,3 +49,13 @@ Steps:
 
 1. When a job reports `dpkg_interrupted`, run `dpkg --configure -a` as root in the container, then install again.
 2. Move anything a `manual` script started in the background and expected to keep running out of the script.
+
+### From the release after v3.16.0-dev.28: no `TOOLBELT_JOB` marker and no apt lock retry
+
+- The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
+- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to retry 3 times, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
+
+Steps:
+
+1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
+2. Do not run apt in the container while the engine installs an `apt:` entry. Install again once your own apt run has finished.
