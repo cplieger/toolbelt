@@ -302,12 +302,10 @@ func (in *installer) aptKnownName(ctx context.Context, pkg string) error {
 
 // aptGetArgs are the options every apt-get invocation carries.
 //
-// DPkg::Lock::Timeout is what makes a collision with an apt run in the
-// user's own shell a wait rather than a failure. It does NOT cover every
-// lock: measured with record locks, it waits on the frontend lock and
-// fails immediately on /var/cache/apt/archives/lock, which is why
-// installApt retries that specific failure. Dpkg::Use-Pty=0 keeps dpkg in
-// the run's process group (aptStop).
+// DPkg::Lock::Timeout makes a collision with an apt run in the user's own
+// shell a wait on the frontend lock rather than a failure; a held archives
+// lock, which it does not cover, fails the run with apt's message.
+// Dpkg::Use-Pty=0 keeps dpkg in the run's process group (aptStop).
 func aptGetArgs(extra ...string) []string {
 	return append([]string{
 		"-o", "DPkg::Lock::Timeout=60",
@@ -316,13 +314,6 @@ func aptGetArgs(extra ...string) []string {
 		"--no-install-recommends",
 	}, extra...)
 }
-
-// aptArchivesLockRetries bounds the retry for the one lock the timeout
-// option does not cover.
-const (
-	aptArchivesLockRetries = 3
-	aptArchivesLockBackoff = 3 * time.Second
-)
 
 // aptRequest is the version an apt: row asks apt for: its Version when
 // pinned, else none, because an unpinned row's Version is the candidate apt
@@ -406,32 +397,14 @@ func foreignHoldError(err error, pkg string, foreignHeld []string) error {
 }
 
 // aptGetInstall runs one apt-get install over a package set, with opts
-// before the packages, retrying the archives-lock failure the lock timeout
-// cannot cover.
+// before the packages.
 func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...string) error {
-	var lastErr error
-	for attempt := 1; attempt <= aptArchivesLockRetries; attempt++ {
-		args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-		out, err := in.runApt(ctx, "apt-get", args...)
-		if err == nil {
-			return nil
-		}
-		if out.refusal == aptDpkgInterrupted {
-			return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
-		}
-		lastErr = err
-		if out.refusal != aptArchivesLock {
-			return err
-		}
-		in.output(fmt.Sprintf("apt: the archives lock is held, attempt %d of %d, waiting %s",
-			attempt, aptArchivesLockRetries, aptArchivesLockBackoff))
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(aptArchivesLockBackoff):
-		}
+	args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
+	out, err := in.runApt(ctx, "apt-get", args...)
+	if out.refusal == aptDpkgInterrupted {
+		return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
 	}
-	return lastErr
+	return err
 }
 
 // aptRefusal is a refusal apt-get printed before giving up, read from the
@@ -442,10 +415,6 @@ type aptRefusal uint8
 
 const (
 	aptNoRefusal aptRefusal = iota
-	// aptArchivesLock is the archives lock DPkg::Lock::Timeout does not
-	// cover (fileutl.cc:314, :319; acquire.cc:181; private-download.cc:381),
-	// the one failure worth retrying rather than reporting.
-	aptArchivesLock
 	// aptDpkgInterrupted is the refusal to run over an interrupted dpkg
 	// transaction (debsystem.cc:158-165, "sudo " before dpkg under sudo).
 	// The engine never repairs it: dpkg --configure -a runs every pending
@@ -459,13 +428,8 @@ const aptExitFailed = 100
 // aptRefusalOf classifies one stderr line head.
 func aptRefusalOf(line string) aptRefusal {
 	line = strings.TrimRight(line, " ")
-	switch {
-	case strings.HasPrefix(line, "E: Could not get lock /var/cache/apt/archives/lock"),
-		strings.HasPrefix(line, "E: Unable to lock directory /var/cache/apt/archives/"),
-		line == "E: Unable to lock the download directory":
-		return aptArchivesLock
-	case line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.",
-		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.":
+	if line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem." ||
+		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem." {
 		return aptDpkgInterrupted
 	}
 	return aptNoRefusal
