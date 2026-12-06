@@ -77,8 +77,6 @@ type Config struct {
 	// such as one that stops it updating itself. PATH is refused, because each
 	// command's PATH is led by the artifact's own directory (see [Manager.PathEnv]).
 	Env []string
-	// Purge sweeps a previous installer's layout once. Nil skips it.
-	Purge *Purge
 	// Untrusted activates only versions THIS process installed from a
 	// verified archive, never one already on the volume, whatever custody
 	// concluded. It costs a digest-verified reinstall on every start.
@@ -110,25 +108,6 @@ type Assertion struct {
 	// Required makes a failure withhold readiness and, before publication,
 	// refuse to publish. A failure of any other assertion only warns.
 	Required bool
-}
-
-// Purge is the one-shot sweep of a layout a previous installer left on this
-// volume. Each target is removed only when what is on disk has the shape that
-// installer left there, so another owner's entry at the same path is refused
-// rather than deleted.
-type Purge struct {
-	// Artifacts are paths relative to Root, removed only when they are regular
-	// files.
-	Artifacts []string
-	// StagePrefix matches orphan staging trees directly under Root, removed
-	// only when they are directories. Empty matches nothing.
-	StagePrefix string
-	// Marker is a dot-file under Root recording that the sweep completed, so it
-	// runs once per volume. Empty reruns it every start.
-	Marker string
-	// Names are entries directly under LinkDir, removed only when they are
-	// regular files.
-	Names []string
 }
 
 // The internal/unpack formats pin supports.
@@ -184,12 +163,6 @@ func (c *Config) snapshot() Config {
 			out.Assertions = append(out.Assertions, a)
 		}
 	}
-	if c.Purge != nil {
-		p := *c.Purge
-		p.Artifacts = slices.Clone(c.Purge.Artifacts)
-		p.Names = slices.Clone(c.Purge.Names)
-		out.Purge = &p
-	}
 	return out
 }
 
@@ -239,13 +212,7 @@ func (c *Config) validateDeployment() error {
 	if err := c.validateFormerLinkDirs(); err != nil {
 		return err
 	}
-	if err := c.validateLists(); err != nil {
-		return err
-	}
-	if c.Purge != nil {
-		return c.Purge.validate(c.LinkDir)
-	}
-	return nil
+	return c.validateLists()
 }
 
 // validateLinkDir refuses a link directory that is absolute, escapes Root or

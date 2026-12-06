@@ -20,7 +20,7 @@ import (
 // A SECOND, deliberately different profile, driven end to end: a tar.gz archive
 // rather than a zip, different architecture tokens and URL shape, a two-word
 // version probe, a helper executable beside the primary, and no convenience
-// link and no purge. It proves the library does not depend on the
+// link. It proves the library does not depend on the
 // shape its consumers happen to share.
 const (
 	widgetName     = "widget"
@@ -91,12 +91,9 @@ func newWidgetEnv(t *testing.T) *fakeEnv {
 	return env
 }
 
-// widgetManager builds a manager for the widget profile: no link dir, no purge.
+// widgetManager builds a manager for the widget profile: no link dir.
 func widgetManager(env *fakeEnv, mutate ...func(*Config)) *Manager {
-	base := func(c *Config) {
-		c.LinkDir = ""
-		c.Purge = nil
-	}
+	base := func(c *Config) { c.LinkDir = "" }
 	return env.manager(append([]func(*Config){base}, mutate...)...)
 }
 

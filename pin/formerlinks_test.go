@@ -262,32 +262,6 @@ func TestFormerLinkDirsSkipADirAliasingLinkDir(t *testing.T) {
 	}
 }
 
-// TestFormerLinkDirsPurgeLeavesTheManagersOwnLink pins that a purge target holding
-// this manager's own link in a former link dir is not refused as another owner's
-// entry, and the retraction still removes it.
-func TestFormerLinkDirsPurgeLeavesTheManagersOwnLink(t *testing.T) {
-	logs := captureLogs(t)
-	target := filepath.Join(formerLinkDir, toolName)
-	env, dir := newFormerEnv(t, func(env *fakeEnv, dir string) {
-		symlinkAt(t, filepath.Join(env.versionDir("0.1.0"), toolName), filepath.Join(dir, toolName))
-	})
-	m := env.manager(func(c *Config) {
-		withFormer(c)
-		c.Purge = &Purge{Artifacts: []string{target}}
-	})
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	for _, r := range logs.at(slog.LevelWarn, "entry") {
-		if r.attrs["entry"] == target {
-			t.Errorf("purge warned %q about %s, want no refusal: it is this manager's own link", r.msg, target)
-		}
-	}
-	if link := filepath.Join(dir, toolName); exists(link) {
-		t.Errorf("%s survived, want it retracted from the former link dir", link)
-	}
-}
-
 // warnedAbout reports whether a warning carried path as its "path" attribute.
 func warnedAbout(logs *logRecorder, path string) bool {
 	for _, r := range logs.at(slog.LevelWarn, "path") {

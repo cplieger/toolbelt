@@ -916,13 +916,10 @@ func TestEnsureStillHonoursCancellation(t *testing.T) {
 
 // TestNewSnapshotsTheCallerConfig pins that every reference-bearing field is
 // copied, not just the ones read at construction: the argv of each assertion,
-// ProbeArgs, TrustedUIDs, FormerLinkDirs and both Purge slices (the DELETE list,
-// aliased across the validation that just approved it) are read long after New
-// returns. Each is mutated in place, which is the write an alias would carry.
+// ProbeArgs, TrustedUIDs and FormerLinkDirs are read long after New returns. Each is mutated in place, which is the write an alias would carry.
 func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 	env := newFakeEnv(t)
 	cfg := env.config(func(c *Config) {
-		c.Purge = &Purge{Artifacts: []string{"legacy-artifact"}, Names: []string{toolName}, Marker: legacyMarker}
 		c.Assertions = append(c.Assertions, Assertion{Name: "extra", Args: []string{"settings", "extra", "true"}})
 		c.TrustedUIDs = []int{4000}
 		c.FormerLinkDirs = []string{"old-bin"}
@@ -941,8 +938,6 @@ func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 	for i := range cfg.Assertions {
 		cfg.Assertions[i].Args[0] = "mutated"
 	}
-	cfg.Purge.Artifacts[0] = "../escaped"
-	cfg.Purge.Names[0] = "mutated"
 	cfg.FormerLinkDirs[0] = "mutated"
 	cfg.Env[0] = "mutated"
 
@@ -950,14 +945,12 @@ func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 		"Digests":         m.cfg.Digests["amd64"],
 		"ArchTokens":      m.cfg.ArchTokens["amd64"],
 		"ProbeArgs":       m.cfg.ProbeArgs[0],
-		"Purge.Artifacts": m.cfg.Purge.Artifacts[0],
-		"Purge.Names":     m.cfg.Purge.Names[0],
 		"FormerLinkDirs":  m.cfg.FormerLinkDirs[0],
 		"Env":             m.cfg.Env[0],
 		"resolved digest": m.digest,
 	}
 	for field, got := range checks {
-		if got == "mutated" || got == "../escaped" {
+		if got == "mutated" {
 			t.Errorf("%s reads %q after the caller mutated its own Config, so New aliased it", field, got)
 		}
 	}

@@ -189,7 +189,7 @@ type Manager struct {
 	// cancellable: a parked HTTP handler driving Rescan must be able to give up.
 	opSem chan struct{}
 
-	// mu guards active, state, custodyErr, phase, assertionsOK and purged, and is
+	// mu guards active, state, custodyErr, phase, assertionsOK, and is
 	// never held across I/O.
 	mu     sync.Mutex
 	active selection
@@ -202,16 +202,13 @@ type Manager struct {
 	// worth believing.
 	custodyErr error
 
-	// phase and the two flags sit at the end rather than beside what they
-	// describe only because a one-byte field in the middle of this set costs
-	// eight bytes of padding.
+	// phase and the flag sit at the end rather than beside what they describe
+	// only because a one-byte field in the middle of this set costs eight bytes
+	// of padding.
 	phase phase
 	// assertionsOK records whether THIS process asserted every required
 	// assertion against active.bin. It is the readiness authority.
 	assertionsOK bool
-	// purged latches the one-shot purge so retries and rescans do not walk the
-	// co-owned link directory again.
-	purged bool
 }
 
 // New validates cfg and returns a manager. It resolves the architecture from
@@ -302,8 +299,8 @@ func (m *Manager) releaseOp() { <-m.opSem }
 
 // Ensure brings the pinned version online and is idempotent: a start that
 // already has the pin activatable downloads nothing and still re-asserts every
-// assertion. The order is the design: the one-shot purge, the partial sweep, a
-// selection that probes each candidate, the install only when the pin is not
+// assertion. The order is the design: the partial sweep, a selection
+// that probes each candidate, the install only when the pin is not
 // activatable, the assertions against what was selected, the links, and only
 // then pruning.
 func (m *Manager) Ensure(ctx context.Context) error {
@@ -315,15 +312,14 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	}
 	defer m.releaseOp()
 
-	// Custody first, and NOTHING mutates the tree before it. The purge and the
-	// partial sweep are deletes, and deleting inside a tree this library is about to
-	// refuse would assert exactly the authority the refusal exists to disclaim.
+	// Custody first, and NOTHING mutates the tree before it. The partial sweep is a
+	// delete, and deleting inside a tree this library is about to refuse would
+	// assert exactly the authority the refusal exists to disclaim.
 	m.checkCustody()
 	if m.mayMutateTree() {
-		m.purgeOnce()
 		m.prunePartials()
 	} else {
-		m.log.Warn("skipping the legacy purge and the partial sweep: both are deletes, and this process does not exclusively control the installation tree",
+		m.log.Warn("skipping the partial sweep: it deletes, and this process does not exclusively control the installation tree",
 			"package", m.cfg.Name, "root", m.versionsDir, "reason", m.custodyVerdict())
 	}
 

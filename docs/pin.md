@@ -9,7 +9,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 `Manager.Ensure` runs these steps in order, and `EnsureWithRetry` repeats it with a backoff from 30 seconds, doubling up to 10 minutes, for `MaxAttempts` attempts, 4 by default.
 
 1. It checks who can write the versions directory, `<Root>/<Name>-versions`, and every directory above it. Nothing on the volume is deleted or written before this check, and a tree it refuses is never changed.
-2. It runs the one-shot `Purge` of a previous installer's layout and removes version directories an interrupted install left.
+2. It removes version directories an interrupted install left.
 3. It picks the version to run. That is the pinned version when its directory is complete, else the most recently activated other complete version. Each candidate's binary must answer `ProbeArgs` with the version its directory claims. A directory whose binary answers another version was replaced after it was installed, so it is logged as an error and removed.
 4. When the pinned version is not usable, it installs it. The archive is downloaded to an unlinked file, its SHA-256 is checked against `Digests`, and it is unpacked from that same file. The staged binary must answer the probe with the pinned version and pass every `Required` assertion before the directory is renamed into place.
 5. It runs every assertion against the selected binary, publishes the convenience link in `LinkDir` and removes old versions.
@@ -30,7 +30,7 @@ The check passes when only root, the user the process runs as and the users in `
 
 No group can be trusted, because a group grant reaches every current and future member. Each entry in `TrustedUIDs` states that the user is already as privileged as your server. `ParseIdentities` reads such a list from an environment variable and returns how many entries it refused, never their text.
 
-When the check refuses the tree, no version on it is activated. The purge, the sweep, the links, the pruning and the state file are all skipped, and the error names the directory and the writer. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
+When the check refuses the tree, no version on it is activated. The sweep, the links, the pruning and the state file are all skipped, and the error names the directory and the writer. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
 
 `Untrusted` is for a volume you know another host user can write. Only a version this process installed from a verified archive is activated, so every start downloads the archive again.
 

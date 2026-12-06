@@ -22,7 +22,7 @@ func refusedForCustody(err error) bool {
 }
 
 // TestEnsureDeletesNothingInATreeItRefuses pins that a refused tree is read-only
-// for the whole operation: the legacy purge, the partial sweep and the state
+// for the whole operation: the partial sweep and the state
 // record are writes under Root, and running any of them in a tree the manager
 // refuses would claim the authority the refusal disclaims. Both shapes are
 // covered: the versions directory exists, and it does not yet, where the verdict
@@ -47,22 +47,14 @@ func TestEnsureDeletesNothingInATreeItRefuses(t *testing.T) {
 
 	t.Run("the versions directory does not exist yet", func(t *testing.T) {
 		env := newFakeEnv(t)
-		legacy := filepath.Join(env.root, testLinkDir, toolName)
-		if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		if err := os.MkdirAll(env.root, 0o755); err != nil {
 			t.Fatalf("MkdirAll: %v", err)
-		}
-		if err := writeFakeBinary(legacy, "0.9.0"); err != nil {
-			t.Fatalf("writeFakeBinary: %v", err)
 		}
 		if err := os.Chmod(env.root, 0o777); err != nil {
 			t.Fatalf("chmod the install root: %v", err)
 		}
-		m := env.manager(func(c *Config) { c.Purge = &Purge{Names: []string{toolName}} })
-		if err := m.Ensure(t.Context()); !refusedForCustody(err) {
+		if err := env.manager().Ensure(t.Context()); !refusedForCustody(err) {
 			t.Fatalf("Ensure error = %v, want the custody refusal", err)
-		}
-		if !exists(legacy) {
-			t.Errorf("the legacy purge deleted %s in a tree the manager refused", legacy)
 		}
 		if exists(env.statePath()) {
 			t.Errorf("Ensure wrote %s inside a tree it refused", env.statePath())
@@ -94,15 +86,15 @@ func TestEnsureRefusesAStickyInstallationRoot(t *testing.T) {
 	}
 }
 
-// TestFirstStartOnAStickySharedParentRunsTheOneShotPurge pins that the verdict on a
-// first start judges the nearest existing directory as an ancestor. That directory
-// ends the chain while the versions directory does not exist, and judged as the
-// installation root a /tmp-shaped (1777) parent would refuse the one start on
-// which the one-shot purge can still run.
-func TestFirstStartOnAStickySharedParentRunsTheOneShotPurge(t *testing.T) {
+// TestFirstStartOnAStickySharedParentIsTrusted pins that the verdict on a first
+// start judges the nearest existing directory as an ancestor. That directory ends
+// the chain while the versions directory does not exist, and judged as the
+// installation root a /tmp-shaped (1777) parent would refuse every first start.
+func TestFirstStartOnAStickySharedParentIsTrusted(t *testing.T) {
 	env := newFakeEnv(t)
-	legacyFixture(t, env.root)
-	legacyArtifact := filepath.Join(env.root, ".toolkit-installed")
+	if err := os.MkdirAll(env.root, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
 	if err := os.Chmod(env.root, os.ModeSticky|0o777); err != nil {
 		t.Fatalf("chmod the shared parent: %v", err)
 	}
@@ -116,18 +108,12 @@ func TestFirstStartOnAStickySharedParentRunsTheOneShotPurge(t *testing.T) {
 		t.Fatalf("Verify(ancestor) = %v, want nil: a sticky ancestor is exempt from the write question", err)
 	}
 
-	m := env.manager(func(c *Config) { c.Purge = testPurge() })
+	m := env.manager()
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
 	if err := m.custodyVerdict(); err != nil {
 		t.Errorf("custodyVerdict = %v, want nil on the first start", err)
-	}
-	if exists(legacyArtifact) {
-		t.Error("the legacy artifact survived the first start, so the one-shot purge did not run")
-	}
-	if !exists(filepath.Join(env.root, legacyMarker)) {
-		t.Error("the purge marker was not recorded on the first start")
 	}
 }
 

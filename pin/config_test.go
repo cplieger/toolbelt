@@ -205,44 +205,6 @@ func TestNewJudgesTheFormatOnTheResolvedURL(t *testing.T) {
 	}
 }
 
-// TestPurgeValidationRejectsAnEscapingSweep pins the guard on the one parameter that
-// only ever deletes. The deletes are already confined by an os.Root, so this refuses
-// at construction to report the profile's mistake instead of sweeping nothing.
-func TestPurgeValidationRejectsAnEscapingSweep(t *testing.T) {
-	tests := map[string]struct {
-		purge   Purge
-		linkDir string
-		wantErr string
-	}{
-		"absolute artifact":       {purge: Purge{Artifacts: []string{"/etc/passwd"}}, wantErr: "must be relative"},
-		"escaping artifact":       {purge: Purge{Artifacts: []string{"../../etc/passwd"}}, wantErr: "escape"},
-		"empty artifact":          {purge: Purge{Artifacts: []string{""}}, wantErr: "is required"},
-		"name with a separator":   {purge: Purge{Names: []string{"a/b"}}, linkDir: "bin", wantErr: "single path component"},
-		"parent name":             {purge: Purge{Names: []string{".."}}, linkDir: "bin", wantErr: `must not be ".."`},
-		"names without a linkdir": {purge: Purge{Names: []string{"tool"}}, wantErr: "which is empty"},
-		"undotted stage prefix":   {purge: Purge{StagePrefix: "stage-"}, wantErr: "must start with a dot"},
-		"undotted marker":         {purge: Purge{Marker: "purged"}, wantErr: "must start with a dot"},
-		"marker with a separator": {purge: Purge{Marker: ".a/b"}, wantErr: "single path component"},
-		"a valid sweep":           {purge: Purge{Artifacts: []string{"bin/.x.prev"}, Names: []string{"tool"}, StagePrefix: ".s.", Marker: ".done"}, linkDir: "bin"},
-		"an empty sweep is legal": {purge: Purge{}},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := tc.purge.validate(tc.linkDir)
-			switch {
-			case tc.wantErr == "":
-				if err != nil {
-					t.Fatalf("validate: %v", err)
-				}
-			case err == nil:
-				t.Fatalf("validate accepted %s", name)
-			case !strings.Contains(err.Error(), tc.wantErr):
-				t.Errorf("error = %v, want one mentioning %q", err, tc.wantErr)
-			}
-		})
-	}
-}
-
 // TestValidateVersionConstrainsThePin pins the character set of the one value that is
 // interpolated into BOTH a URL and a filesystem path.
 func TestValidateVersionConstrainsThePin(t *testing.T) {
