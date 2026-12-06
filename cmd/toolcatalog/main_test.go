@@ -402,13 +402,14 @@ func TestLoadAquaDef_KeepsTheVersionErrorMessage(t *testing.T) {
     version_overrides:
       - version_constraint: semver("<= 3.1.0")
         error_message: The version is too old. Please upgrade to a newer version.
+      - version_constraint: "true"
 `)
 	p, err := loadAquaDef(dir, "sharkdp/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
 	const want = "The version is too old. Please upgrade to a newer version."
-	if len(p.VersionOverrides) != 1 || p.VersionOverrides[0].ErrorMessage == nil || *p.VersionOverrides[0].ErrorMessage != want {
+	if len(p.VersionOverrides) != 2 || p.VersionOverrides[0].ErrorMessage == nil || *p.VersionOverrides[0].ErrorMessage != want {
 		t.Errorf("version_overrides = %+v, want one carrying error_message %q", p.VersionOverrides, want)
 	}
 }
@@ -495,6 +496,50 @@ func TestResolveBackend_AquaPackageTypes(t *testing.T) {
 			}
 			if source != tc.wantSource || (aq != nil) != tc.wantDef {
 				t.Errorf("resolveBackend = %q, definition %v, want %q, definition %v", source, aq != nil, tc.wantSource, tc.wantDef)
+			}
+		})
+	}
+}
+
+// TestResolveBackend_RefusesADefinitionTheEngineCannotInstall: an artifact
+// definition the engine cannot install on linux leaves the tool unavailable
+// with the reason, and an overlay naming it fails; one that installs on one
+// arch only still compiles.
+func TestResolveBackend_RefusesADefinitionTheEngineCannotInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantReason string
+	}{
+		{
+			name: "an unsupported checksum algorithm",
+			body: "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.tar.gz\n" +
+				"    checksum:\n      type: github_release\n      asset: sums\n      algorithm: crc32\n",
+			wantReason: `aqua:o/r: unsupported checksum algorithm "crc32" (root on linux/amd64)`,
+		},
+		{
+			name:       "no linux variant",
+			body:       "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.zip\n    supported_envs: [darwin]\n",
+			wantReason: "aqua:o/r: no version installs on linux",
+		},
+		{
+			name: "amd64 only",
+			body: "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.tar.gz\n    supported_envs: [linux/amd64]\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeAquaDef(t, "o/r", "packages:\n"+tc.body)
+			source, _, err := resolveBackend(dir, "aqua:o/r")
+			_, loadErr := loadAquaDef(dir, "o/r")
+			if tc.wantReason == "" {
+				if err != nil || source != "aqua:o/r" || loadErr != nil {
+					t.Errorf("resolveBackend = %q, %v; loadAquaDef = %v; want aqua:o/r", source, err, loadErr)
+				}
+				return
+			}
+			if skip, reason := backendSkip("aqua:o/r", err); !skip || reason != tc.wantReason {
+				t.Errorf("resolveBackend = %v, backendSkip = %v %q, want a skip with %q", err, skip, reason, tc.wantReason)
+			}
+			if loadErr == nil {
+				t.Error("loadAquaDef = nil error, want the overlay refused")
 			}
 		})
 	}

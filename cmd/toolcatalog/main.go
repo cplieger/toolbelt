@@ -456,6 +456,9 @@ func backendSkip(backend string, err error) (skip bool, reason string) {
 	if te, ok := errors.AsType[*typeError](err); ok {
 		return true, te.reason
 	}
+	if ve, ok := errors.AsType[*verifyError](err); ok {
+		return true, backendLabel(backend) + ": " + strings.TrimPrefix(ve.err.Error(), "aqua: ")
+	}
 	switch {
 	case errors.Is(err, errUnsupported):
 		// A deliberately unsupported backend kind.
@@ -740,8 +743,9 @@ func loadAquaDef(aquaDir, ref string) (*toolbelt.AquaPackage, error) {
 	return artifactDef(&p)
 }
 
-// artifactDef keeps p when the aqua: source installs its type, without the
-// description, which travels on the catalog entry.
+// artifactDef keeps p when the aqua: source installs its type and every
+// variant verify checks, without the description, which travels on the
+// catalog entry.
 func artifactDef(p *toolbelt.AquaPackage) (*toolbelt.AquaPackage, error) {
 	switch {
 	case slices.Contains(aquaArtifactTypes, p.Type):
@@ -749,6 +753,9 @@ func artifactDef(p *toolbelt.AquaPackage) (*toolbelt.AquaPackage, error) {
 		return nil, unsupportedType(p.Type, "needs a source build")
 	default:
 		return nil, unsupportedType(p.Type, "not supported")
+	}
+	if err := p.Verify(); err != nil {
+		return nil, &verifyError{err}
 	}
 	p.Description = ""
 	return p, nil
@@ -792,6 +799,13 @@ func unsupportedType(typ, why string) error {
 	}
 	return &typeError{name + " (" + why + ")"}
 }
+
+// verifyError is an artifact definition AquaPackage.Verify refuses: the
+// engine could not install it, so the tool is unavailable for that reason.
+type verifyError struct{ err error }
+
+func (e *verifyError) Error() string { return e.err.Error() }
+func (e *verifyError) Unwrap() error { return errUnsupported }
 
 // defError is an aqua definition failure printed as its fixed message, with
 // the cause kept for errors.Is.

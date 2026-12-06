@@ -447,7 +447,8 @@ func ParseRequireList(raw string) []string {
 // VerifyCatalog checks, offline, that the catalog is one the engine would
 // load (every name, alias, source and dependency name in its grammar, and no
 // source on an unavailable entry) and that every required name resolves to
-// install knowledge the engine can act on (for aqua, on linux amd64 and arm64).
+// install knowledge the engine can act on (for aqua, every variant on linux
+// amd64 and arm64, see AquaPackage.Verify).
 // The structural refusal comes first, then one error per failing name; a
 // required name outside the tool-name grammar is reported by its index. Nil
 // means the catalog satisfies the requirement set.
@@ -514,9 +515,9 @@ func missingEntryReason(c *Catalog, name string) error {
 	}
 }
 
-// verifyAquaEntry checks the half of an entry only an aqua source has:
-// an embedded definition that resolves on both architectures and whose
-// templates parse.
+// verifyAquaEntry checks the half of an entry only an aqua source has: an
+// embedded definition that supports both architectures, whose templates
+// parse and which AquaPackage.Verify accepts.
 func verifyAquaEntry(e *CatalogEntry) error {
 	if e.Aqua == nil {
 		return errors.New("aqua source without an embedded definition")
@@ -526,7 +527,10 @@ func verifyAquaEntry(e *CatalogEntry) error {
 			return fmt.Errorf("definition does not support linux/%s", arch)
 		}
 	}
-	return e.Aqua.CheckTemplates()
+	if err := e.Aqua.CheckTemplates(); err != nil {
+		return err
+	}
+	return e.Aqua.Verify()
 }
 
 // overlayDoc is an overlay document: entries keyed by tool name. An

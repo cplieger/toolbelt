@@ -747,6 +747,16 @@ func TestVerifyCatalog(t *testing.T) {
 			Name: "aqua-bad-template", Source: "aqua:o/r",
 			Aqua: &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "{{.Broken"},
 		},
+		"aqua-old-range-algorithm": {
+			Name: "aqua-old-range-algorithm", Source: "aqua:o/r",
+			Aqua: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "a", VersionConstr: "false",
+				VersionOverrides: []AquaVersionOverride{
+					{VersionConstr: `semver("< 1.0.0")`, Checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: "u", Algorithm: "crc32"}},
+					{VersionConstr: "true"},
+				},
+			},
+		},
 		"good-npm": {Name: "good-npm", Source: "npm:x"},
 	}}
 	cases := []struct {
@@ -763,6 +773,7 @@ func TestVerifyCatalog(t *testing.T) {
 		{"aqua-no-def", true, "embedded definition"},
 		{"aqua-amd-only", true, "linux/arm64"},
 		{"aqua-bad-template", true, "template"},
+		{"aqua-old-range-algorithm", true, `unsupported checksum algorithm "crc32" (version_overrides[0] on linux/amd64)`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

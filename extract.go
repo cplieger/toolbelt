@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -71,6 +72,13 @@ func splitAssetFormat(asset string) (stem, format string) {
 		}
 	}
 	return asset, formatRaw
+}
+
+// extractable reports whether extractArtifact unpacks a canonical format.
+func extractable(format string) bool {
+	return format == formatRaw || slices.ContainsFunc(assetFormats, func(f struct{ ext, format string }) bool {
+		return f.format == format
+	})
 }
 
 // canonicalFormat maps a short tar spelling a definition may declare (tgz,
