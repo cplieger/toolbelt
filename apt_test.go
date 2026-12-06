@@ -275,24 +275,24 @@ func TestAptCandidateFrom(t *testing.T) {
 	}
 }
 
-// TestAptRefusalOf covers the stderr line heads aptGetInstall acts on:
+// TestDpkgInterrupted covers the stderr line heads aptGetInstall acts on:
 // apt 3.0.3's untranslated "E: " lines, the trailing space of its
 // dpkg-interrupted text and its sudo spelling, and nothing that only quotes
 // them mid-line.
-func TestAptRefusalOf(t *testing.T) {
-	cases := map[string]aptRefusal{
-		"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem. ":          aptDpkgInterrupted,
-		"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem. ":     aptDpkgInterrupted,
-		"E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 123":                           aptNoRefusal,
-		"E: Could not get lock /var/cache/apt/archives/lock. It is held by process 123 (python3)":                aptNoRefusal,
-		"E: Unable to locate package nosuchthing":                                                                aptNoRefusal,
-		"postinst: E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.": aptNoRefusal,
-		"Setting up dpkg (1.22.11) ...": aptNoRefusal,
-		"":                              aptNoRefusal,
+func TestDpkgInterrupted(t *testing.T) {
+	cases := map[string]bool{
+		"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem. ":          true,
+		"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem. ":     true,
+		"E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 123":                           false,
+		"E: Could not get lock /var/cache/apt/archives/lock. It is held by process 123 (python3)":                false,
+		"E: Unable to locate package nosuchthing":                                                                false,
+		"postinst: E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.": false,
+		"Setting up dpkg (1.22.11) ...": false,
+		"":                              false,
 	}
 	for line, want := range cases {
-		if got := aptRefusalOf(line); got != want {
-			t.Errorf("aptRefusalOf(%q) = %d, want %d", line, got, want)
+		if got := dpkgInterrupted(line); got != want {
+			t.Errorf("dpkgInterrupted(%q) = %v, want %v", line, got, want)
 		}
 	}
 }

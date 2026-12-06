@@ -397,42 +397,55 @@ func foreignHoldError(err error, pkg string, foreignHeld []string) error {
 }
 
 // aptGetInstall runs one apt-get install over a package set, with opts
-// before the packages.
+// before the packages, under runOwned with stopGrace, stopped by aptStop. It
+// streams stdout and stderr into the job log from their own pipes, so only
+// stderr's line heads are matched (dpkgInterrupted), and only under
+// aptExitFailed (exitCode), so a cancelled run never classifies. A failure's
+// error carries the end of stdout, then of stderr (commandFailed).
 func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...string) error {
 	args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-	out, err := in.runApt(ctx, "apt-get", args...)
-	if out.refusal == aptDpkgInterrupted {
+	cmd, err := systemCommand(ctx, "apt-get", args...)
+	if err != nil {
+		return err
+	}
+	cmd.Env = aptEnv()
+	var mu sync.Mutex // the two pipes' copies emit concurrently
+	emit := func(l string) {
+		mu.Lock()
+		defer mu.Unlock()
+		in.output(l)
+	}
+	interrupted := false
+	stdout := &lineSink{emit: emit}
+	stderr := &lineSink{emit: emit, match: func(l string) { interrupted = interrupted || dpkgInterrupted(l) }}
+	err = runOwned(ctx, cmd, procIO{stdout: stdout, stderr: stderr, grace: stopGrace, stop: aptStop})
+	stdout.Flush()
+	stderr.Flush()
+	if err == nil {
+		return nil
+	}
+	code, exited := exitCode(err)
+	err = commandFailed("apt-get", err, stdout.tail()+"\n"+stderr.tail())
+	if interrupted && exited && code == aptExitFailed {
 		return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
 	}
 	return err
 }
 
-// aptRefusal is a refusal apt-get printed before giving up, read from the
-// head of a stderr line: apt 3.0.3 prints each error as "E: " and its text
-// on stderr (apt-pkg/contrib/error.cc:288, error.h:298) and exits 100
-// (apt-private/private-cmndline.cc:626), all untranslated under aptEnv.
-type aptRefusal uint8
-
-const (
-	aptNoRefusal aptRefusal = iota
-	// aptDpkgInterrupted is the refusal to run over an interrupted dpkg
-	// transaction (debsystem.cc:158-165, "sudo " before dpkg under sudo).
-	// The engine never repairs it: dpkg --configure -a runs every pending
-	// maintainer script.
-	aptDpkgInterrupted
-)
-
-// aptExitFailed is apt-get's exit status for any error.
+// aptExitFailed is apt-get's exit status for any error
+// (apt-private/private-cmndline.cc:626).
 const aptExitFailed = 100
 
-// aptRefusalOf classifies one stderr line head.
-func aptRefusalOf(line string) aptRefusal {
+// dpkgInterrupted reports whether a stderr line head is apt-get's refusal to
+// run over an interrupted dpkg transaction: apt 3.0.3 prints each error as
+// "E: " and its text (apt-pkg/contrib/error.cc:288, error.h:298;
+// debsystem.cc:158-165, "sudo " before dpkg under sudo), untranslated under
+// aptEnv. The engine never repairs it: dpkg --configure -a runs every
+// pending maintainer script.
+func dpkgInterrupted(line string) bool {
 	line = strings.TrimRight(line, " ")
-	if line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem." ||
-		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem." {
-		return aptDpkgInterrupted
-	}
-	return aptNoRefusal
+	return line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem." ||
+		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
 }
 
 // aptEnv is the environment every apt-family spawn runs under: the inherited
@@ -454,13 +467,6 @@ func aptEnv() []string {
 	))
 }
 
-// aptOutcome is what a failed apt-get run refused on stderr: the zero value
-// unless it exited aptExitFailed (exitCode), so a cancelled run, or a line
-// on stdout that quotes a refusal, never classifies.
-type aptOutcome struct {
-	refusal aptRefusal // the first one seen
-}
-
 // aptStop stops apt-get with SIGINT to it alone, then the group SIGTERM once
 // it exits. apt 3.0.3 catches SIGINT only while a dpkg run is in flight,
 // waits for that run and starts no further unpack or removal
@@ -470,39 +476,3 @@ type aptOutcome struct {
 // next apt-get refuses (debsystem.cc:150, ErrDpkgInterrupted). Without
 // Dpkg::Use-Pty=0 dpkg leaves the group (dpkgpm.cc:1223, :1328).
 const aptStop = stopLeader
-
-// runApt runs an apt-family command under runOwned with stopGrace, stopped by
-// aptStop, streaming stdout and stderr into the job log from their own pipes
-// so stderr's line heads classify the run (aptOutcome). A failure's error
-// carries the end of stdout, then of stderr (commandFailed).
-func (in *installer) runApt(ctx context.Context, name string, args ...string) (aptOutcome, error) {
-	cmd, err := systemCommand(ctx, name, args...)
-	if err != nil {
-		return aptOutcome{}, err
-	}
-	cmd.Env = aptEnv()
-	var mu sync.Mutex // the two pipes' copies emit concurrently
-	emit := func(l string) {
-		mu.Lock()
-		defer mu.Unlock()
-		in.output(l)
-	}
-	refusal := aptNoRefusal
-	stdout := &lineSink{emit: emit}
-	stderr := &lineSink{emit: emit, match: func(l string) {
-		if refusal == aptNoRefusal {
-			refusal = aptRefusalOf(l)
-		}
-	}}
-	err = runOwned(ctx, cmd, procIO{stdout: stdout, stderr: stderr, grace: stopGrace, stop: aptStop})
-	stdout.Flush()
-	stderr.Flush()
-	if err == nil {
-		return aptOutcome{}, nil
-	}
-	var out aptOutcome
-	if code, ok := exitCode(err); ok && code == aptExitFailed {
-		out.refusal = refusal
-	}
-	return out, commandFailed(name, err, stdout.tail()+"\n"+stderr.tail())
-}
