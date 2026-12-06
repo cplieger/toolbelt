@@ -2286,11 +2286,13 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 		}
 	}
 	// Fallback: synthesize a plain github_release definition so an
-	// aqua ref outside the catalog still resolves the common shape.
-	owner, repo, ok := strings.Cut(ref, "/")
+	// aqua ref outside the catalog still resolves the common shape. A
+	// longer ref names a package inside owner/repo, as aqua's names do.
+	owner, rest, ok := strings.Cut(ref, "/")
 	if !ok {
 		return nil
 	}
+	repo, _, _ := strings.Cut(rest, "/")
 	return &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: owner, RepoName: repo}
 }
 

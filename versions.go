@@ -252,6 +252,11 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	if !ok {
 		return "", errors.New("aqua ref must be owner/repo")
 	}
+	// The ref is the package name, which can name a package inside the
+	// repository (concourse/concourse/fly); the definition names the repo.
+	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
+		owner, repo = aq.RepoOwner, aq.RepoName
+	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}

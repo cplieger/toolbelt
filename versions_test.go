@@ -171,6 +171,29 @@ func TestLatestAqua_ArchiveTypeReadsTheTags(t *testing.T) {
 	}
 }
 
+// TestLatestAqua_ReadsTheDefinitionsRepository: a package name longer than
+// owner/repo names a package inside the repository the definition names.
+func TestLatestAqua_ReadsTheDefinitionsRepository(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/concourse/concourse/releases/latest" {
+			fmt.Fprint(w, `{"tag_name":"v8.3.4"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+	tool := &Tool{Source: "aqua:concourse/concourse/fly"}
+	for name, aq := range map[string]*AquaPackage{
+		"the catalog's definition":         {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
+		"a definition outside the catalog": newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+	} {
+		got, err := v.Latest(t.Context(), tool, aq)
+		if err != nil || got != "v8.3.4" {
+			t.Errorf("%s: Latest(aqua:concourse/concourse/fly) = %q, %v, want v8.3.4", name, got, err)
+		}
+	}
+}
+
 // TestLatestAqua_LatestReleaseFailingTheFilterFallsBackToTags covers the
 // shape the fallback exists for: a repo carrying a permanent "latest"
 // release tag. Handing that string back as a version would install a
