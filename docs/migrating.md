@@ -50,7 +50,7 @@ Steps:
 1. When a job reports `dpkg_interrupted`, run `dpkg --configure -a` as root in the container, then install again.
 2. Move anything a `manual` script started in the background and expected to keep running out of the script.
 
-### From the release after v3.16.0-dev.28: no `TOOLBELT_JOB` marker and no apt lock retry
+### From v3.16.0-dev.30: no `TOOLBELT_JOB` marker and no apt lock retry
 
 - The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
 - `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to make up to 3 attempts, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
@@ -73,3 +73,12 @@ Steps:
 2. Run `toolcatalog verify` with your required list against that catalog, and fix or drop each overlay entry it names.
 3. A required tool the compiler now lists as unavailable fails `verify` with its reason. Install it from another source, or drop it from the list. Until then, a runtime refresh whose fetched catalog fails the check keeps the last good catalog.
 4. Remove an `aqua:` tool installed under its repository's name, such as kubectl, and add it again, so it is published under its command name.
+
+### From the release after v3.16.0-dev.30: `Engine.Close` is replaced by `Shutdown(ctx)`
+
+`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It returns nil once everything has stopped. When `ctx` ends first, it sends SIGKILL to every command the engine still runs and returns `ctx.Err()`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops fails with an error wrapping `ErrShuttingDown`, and its result is not kept.
+
+Steps:
+
+1. Replace `engine.Close()` with `engine.Shutdown(ctx)`, under a `ctx` that ends before your host's stop timeout, and check the error: `context.DeadlineExceeded` means the engine killed what was still running.
+2. Leave the stop room for apt where you can: a stopped `apt-get install` gets 2 minutes before SIGKILL. A host that stops sooner may leave dpkg interrupted, and the next apt install then fails with `ErrDpkgInterrupted` until an operator runs `dpkg --configure -a` as root.

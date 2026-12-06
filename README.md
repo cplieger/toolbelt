@@ -44,7 +44,13 @@ engine, err := toolbelt.New(&toolbelt.Config{
 if err != nil {
     log.Fatal(err)
 }
-defer engine.Close()
+defer func() {
+    // Bound the stop by your host's stop timeout. Past it, the engine
+    // kills what still runs and returns ctx.Err().
+    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    defer cancel()
+    _ = engine.Shutdown(ctx)
+}()
 
 // At boot, install what the manifest asks for and wait for it.
 // enqueued is false when the manifest is empty and nothing is installed.
@@ -69,7 +75,7 @@ Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows
 
 ## API
 
-- `New` and `Close` start and stop an engine. `Inventory`, `Search` and `SearchWithCounts` read the manifest, the install state and the catalog.
+- `New` and `Shutdown` start and stop an engine. `Inventory`, `Search` and `SearchWithCounts` read the manifest, the install state and the catalog.
 - `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents` and `Reconcile` change the manifest or the disk, each through a job. `EnsureInstalled` installs a tool and waits for it.
 - `ParseManifest` checks a `tools.json` document the way the engine reads it, so you can refuse a bad one before writing it.
 - `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
