@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
@@ -276,41 +275,36 @@ func TestAptCandidateFrom(t *testing.T) {
 	}
 }
 
-// TestAptRefusalOf covers the stderr line heads aptGetInstall acts on:
+// TestDpkgInterrupted covers the stderr line heads aptGetInstall acts on:
 // apt 3.0.3's untranslated "E: " lines, the trailing space of its
 // dpkg-interrupted text and its sudo spelling, and nothing that only quotes
 // them mid-line.
-func TestAptRefusalOf(t *testing.T) {
-	cases := map[string]aptRefusal{
-		"E: Could not get lock /var/cache/apt/archives/lock. It is held by process 123 (python3)":                aptArchivesLock,
-		"E: Could not get lock /var/cache/apt/archives/lock - open (11: Resource temporarily unavailable)":       aptArchivesLock,
-		"E: Unable to lock directory /var/cache/apt/archives/":                                                   aptArchivesLock,
-		"E: Unable to lock the download directory":                                                               aptArchivesLock,
-		"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem. ":          aptDpkgInterrupted,
-		"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem. ":     aptDpkgInterrupted,
-		"E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 123":                           aptNoRefusal,
-		"E: Unable to locate package nosuchthing":                                                                aptNoRefusal,
-		"postinst: E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.": aptNoRefusal,
-		"Setting up dpkg (1.22.11) ...":                                                                          aptNoRefusal,
-		"":                                                                                                       aptNoRefusal,
+func TestDpkgInterrupted(t *testing.T) {
+	cases := map[string]bool{
+		"E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem. ":          true,
+		"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem. ":     true,
+		"E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 123":                           false,
+		"E: Could not get lock /var/cache/apt/archives/lock. It is held by process 123 (python3)":                false,
+		"E: Unable to locate package nosuchthing":                                                                false,
+		"postinst: E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.": false,
+		"Setting up dpkg (1.22.11) ...": false,
+		"":                              false,
 	}
 	for line, want := range cases {
-		if got := aptRefusalOf(line); got != want {
-			t.Errorf("aptRefusalOf(%q) = %d, want %d", line, got, want)
+		if got := dpkgInterrupted(line); got != want {
+			t.Errorf("dpkgInterrupted(%q) = %v, want %v", line, got, want)
 		}
 	}
 }
 
-// TestAptGetInstall_RetriesOnlyTheArchivesLock pins the retry the lock
-// timeout option cannot provide (see aptGetArgs): an archives-lock failure is
-// retried with a wait between attempts up to the bound, any other failure is
-// reported at once, and the lock is recognised however long the output before
-// it is. The fake clock carries the backoff, so the case costs no real wait.
-func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
+// TestAptGetInstall_RunsOnceAndReportsApt pins one apt-get run per install:
+// a held lock or any other failure is reported at once with apt's own text,
+// and an interrupted dpkg is recognised however long the output before it.
+func TestAptGetInstall_RunsOnceAndReportsApt(t *testing.T) {
 	const lockMsg = "E: Could not get lock /var/cache/apt/archives/lock. It is held by process 123"
 	const interrupted = "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem."
-	// 2^17 characters: longer than a scanner's default line limit, so a lock
-	// message after it is only seen if the whole output is read.
+	// 2^17 characters: longer than a scanner's default line limit, so a refusal
+	// after it is only seen if the whole output is read.
 	const longLine = "s=x; i=0; while [ $i -lt 17 ]; do s=$s$s; i=$((i+1)); done; echo \"$s\"\n"
 	// 8 KiB of progress with no newline, past outputLineCap: the job log cuts
 	// that line, which must not hide a refusal printed after it.
@@ -320,46 +314,44 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 		wantLine    string
 		wantErrText string
 		wantIs      error
-		minWait     time.Duration
-		wantRuns    int
 		wantErr     bool
 	}{
-		"the archives lock is retried up to the bound": {
-			script: "echo '" + lockMsg + "' >&2\nexit 100\n", wantErr: true, wantRuns: 3, minWait: 6 * time.Second,
+		"a held archives lock is reported at once": {
+			script: "echo '" + lockMsg + "' >&2\nexit 100\n", wantErr: true,
 			wantLine: lockMsg, wantErrText: lockMsg,
-		},
-		"a lock message after a long line is still recognised": {
-			script: longLine + "echo '" + lockMsg + "' >&2\nexit 100\n", wantErr: true, wantRuns: 3, minWait: 6 * time.Second,
-			wantLine: lockMsg, wantErrText: lockMsg,
-		},
-		"a lock message after unterminated progress on stdout is still recognised": {
-			script: progress + "\necho '" + lockMsg + "' >&2\nexit 100\n", wantErr: true, wantRuns: 3, minWait: 6 * time.Second,
-			wantLine: lockMsg, wantErrText: lockMsg,
-		},
-		"a lock message after carriage-return progress on stderr is still recognised": {
-			script: "i=0; while [ $i -lt 400 ]; do printf 'Waiting for cache lock %d%%\\r' $i >&2; i=$((i+1)); done\n" +
-				"echo '" + lockMsg + "' >&2\nexit 100\n", wantErr: true, wantRuns: 3, minWait: 6 * time.Second,
-			wantErrText: lockMsg,
 		},
 		"any other failure is reported at once": {
-			script: "echo 'E: Unable to locate package jq' >&2\nexit 100\n", wantErr: true, wantRuns: 1,
+			script: "echo 'E: Unable to locate package jq' >&2\nexit 100\n", wantErr: true,
 			wantLine: "E: Unable to locate package jq", wantErrText: "E: Unable to locate package jq",
 		},
 		"an interrupted dpkg is reported at once as its reason": {
 			script:  "echo \"" + interrupted + " \" >&2\nexit 100\n",
-			wantErr: true, wantRuns: 1, wantIs: ErrDpkgInterrupted,
+			wantErr: true, wantIs: ErrDpkgInterrupted,
 			wantLine: interrupted, wantErrText: "dpkg --configure -a",
+		},
+		"an interrupted dpkg after a long line is still recognised": {
+			script:  longLine + "echo \"" + interrupted + "\" >&2\nexit 100\n",
+			wantErr: true, wantIs: ErrDpkgInterrupted, wantLine: interrupted,
+		},
+		"an interrupted dpkg after unterminated progress on stdout is still recognised": {
+			script:  progress + "\necho \"" + interrupted + "\" >&2\nexit 100\n",
+			wantErr: true, wantIs: ErrDpkgInterrupted, wantLine: interrupted,
+		},
+		"an interrupted dpkg after carriage-return progress on stderr is still recognised": {
+			script: "i=0; while [ $i -lt 400 ]; do printf 'Waiting for cache lock %d%%\\r' $i >&2; i=$((i+1)); done\n" +
+				"echo \"" + interrupted + "\" >&2\nexit 100\n",
+			wantErr: true, wantIs: ErrDpkgInterrupted,
 		},
 		"stdout quoting the interrupted-dpkg refusal never classifies": {
 			script:  "echo \"" + interrupted + "\"\necho 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2\nexit 100\n",
-			wantErr: true, wantRuns: 1, wantLine: interrupted, wantErrText: "returned an error code",
+			wantErr: true, wantLine: interrupted, wantErrText: "returned an error code",
 		},
 		"a refusal under another exit status never classifies": {
-			script:  "echo '" + lockMsg + "' >&2\nexit 1\n",
-			wantErr: true, wantRuns: 1, wantLine: lockMsg, wantErrText: lockMsg,
+			script:  "echo \"" + interrupted + "\" >&2\nexit 1\n",
+			wantErr: true, wantLine: interrupted, wantErrText: interrupted,
 		},
 		"a success runs once": {
-			script: "echo\necho '  Setting up jq (1.7.1-3) ...'\n", wantRuns: 1,
+			script:   "echo\necho '  Setting up jq (1.7.1-3) ...'\n",
 			wantLine: "Setting up jq (1.7.1-3) ...",
 		},
 	}
@@ -368,41 +360,34 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 			runs := filepath.Join(t.TempDir(), "runs")
 			stubSystemBin(t, "apt-get", "#!/bin/sh\necho run >> "+runs+"\n"+tc.script)
 
-			synctest.Test(t, func(t *testing.T) {
-				var lines []string
-				in := &installer{output: func(l string) { lines = append(lines, l) }}
-				start := time.Now()
-				err := in.aptGetInstall(t.Context(), []string{"jq"})
-				waited := time.Since(start)
+			var lines []string
+			in := &installer{output: func(l string) { lines = append(lines, l) }}
+			err := in.aptGetInstall(t.Context(), []string{"jq"})
 
-				if (err != nil) != tc.wantErr {
-					t.Errorf("aptGetInstall = %v, want error %v", err, tc.wantErr)
-				}
-				if tc.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErrText)) {
-					t.Errorf("aptGetInstall error = %v, want it to carry %q", err, tc.wantErrText)
-				}
-				if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
-					t.Errorf("aptGetInstall error = %v, want it to wrap %v", err, tc.wantIs)
-				}
-				if tc.wantIs == nil && errors.Is(err, ErrDpkgInterrupted) {
-					t.Errorf("aptGetInstall error = %v, want it not to wrap ErrDpkgInterrupted", err)
-				}
-				if waited < tc.minWait {
-					t.Errorf("aptGetInstall waited %s across its attempts, want at least %s", waited, tc.minWait)
-				}
-				if tc.wantLine != "" && !slices.Contains(lines, tc.wantLine) {
-					t.Errorf("streamed output %q does not carry %q", lines, tc.wantLine)
-				}
-				if slices.Contains(lines, "") {
-					t.Errorf("streamed output %q carries a blank line", lines)
-				}
-			})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("aptGetInstall = %v, want error %v", err, tc.wantErr)
+			}
+			if tc.wantErrText != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErrText)) {
+				t.Errorf("aptGetInstall error = %v, want it to carry %q", err, tc.wantErrText)
+			}
+			if tc.wantIs != nil && !errors.Is(err, tc.wantIs) {
+				t.Errorf("aptGetInstall error = %v, want it to wrap %v", err, tc.wantIs)
+			}
+			if tc.wantIs == nil && errors.Is(err, ErrDpkgInterrupted) {
+				t.Errorf("aptGetInstall error = %v, want it not to wrap ErrDpkgInterrupted", err)
+			}
+			if tc.wantLine != "" && !slices.Contains(lines, tc.wantLine) {
+				t.Errorf("streamed output %q does not carry %q", lines, tc.wantLine)
+			}
+			if slices.Contains(lines, "") {
+				t.Errorf("streamed output %q carries a blank line", lines)
+			}
 			got, err := os.ReadFile(runs)
 			if err != nil {
 				t.Fatalf("Setup: read run count: %v", err)
 			}
-			if n := strings.Count(string(got), "run\n"); n != tc.wantRuns {
-				t.Errorf("apt-get ran %d times, want %d", n, tc.wantRuns)
+			if n := strings.Count(string(got), "run\n"); n != 1 {
+				t.Errorf("apt-get ran %d times, want 1", n)
 			}
 		})
 	}
@@ -411,7 +396,7 @@ func TestAptGetInstall_RetriesOnlyTheArchivesLock(t *testing.T) {
 // TestAptKnownName_UsesTheIndexAndFallsBackConservatively covers
 // knownName's unbounded-install gate (see its doc comment).
 func TestAptKnownName_UsesTheIndexAndFallsBackConservatively(t *testing.T) {
-	idx := newAptIndex(slog.Default(), newProcNonce())
+	idx := newAptIndex(slog.Default())
 	idx.names = map[string]string{"gcc": "GNU C compiler", "docker.io": "Linux container runtime"}
 	idx.fetched = time.Now()
 	in := &installer{aptIdx: idx, output: func(string) {}, log: slog.Default()}
@@ -471,7 +456,7 @@ func TestAptIndexLoad_SkipsAnOverlongLine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	names, err := newAptIndex(slog.New(slog.DiscardHandler), newProcNonce()).load(ctx)
+	names, err := newAptIndex(slog.New(slog.DiscardHandler)).load(ctx)
 	if err != nil {
 		t.Fatalf("load() error = %v, want the packages around the long lines", err)
 	}
@@ -581,11 +566,11 @@ func TestRankAptNames_CountsEveryMatchBeforeTheCap(t *testing.T) {
 // TestAptIndexSearch_DistinguishesUnavailableFromEmpty covers the
 // unavailable-vs-empty distinction Search's doc comment explains.
 func TestAptIndexSearch_DistinguishesUnavailableFromEmpty(t *testing.T) {
-	empty := newAptIndex(slog.Default(), newProcNonce())
+	empty := newAptIndex(slog.Default())
 	if hits, _, ok := empty.Search("gcc"); ok || hits != nil {
 		t.Errorf("an unloaded index reported ok=%v hits=%v, want false/nil", ok, hits)
 	}
-	loaded := newAptIndex(slog.Default(), newProcNonce())
+	loaded := newAptIndex(slog.Default())
 	loaded.names = map[string]string{"gcc": "GNU C compiler"}
 	if hits, _, ok := loaded.Search("nosuchthing"); !ok || len(hits) != 0 {
 		t.Errorf("a loaded index with no matches reported ok=%v hits=%v, want true/empty", ok, hits)
@@ -615,7 +600,7 @@ func TestAptIndexClose_WaitsForTheRefreshItStarted(t *testing.T) {
 		defer idx.mu.RUnlock()
 		return idx.loading, idx.cancelRefresh != nil
 	}
-	idx := newAptIndex(slog.Default(), newProcNonce())
+	idx := newAptIndex(slog.Default())
 	idx.refresh()
 	if loading, cancellable := refreshing(idx); !loading || !cancellable {
 		t.Fatalf("refresh() left loading=%v cancellable=%v, want a refresh in flight", loading, cancellable)

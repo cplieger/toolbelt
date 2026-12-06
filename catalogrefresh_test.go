@@ -73,7 +73,6 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 		log:             log,
 		configDir:       dir,
 		toolsDir:        toolsDir,
-		procNonce:       newProcNonce(),
 	}
 	e.initCatalog(cfg)
 	e.inst = &installer{toolsDir: toolsDir, client: http.DefaultClient, output: func(string) {}}

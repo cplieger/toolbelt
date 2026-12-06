@@ -302,12 +302,10 @@ func (in *installer) aptKnownName(ctx context.Context, pkg string) error {
 
 // aptGetArgs are the options every apt-get invocation carries.
 //
-// DPkg::Lock::Timeout is what makes a collision with an apt run in the
-// user's own shell a wait rather than a failure. It does NOT cover every
-// lock: measured with record locks, it waits on the frontend lock and
-// fails immediately on /var/cache/apt/archives/lock, which is why
-// installApt retries that specific failure. Dpkg::Use-Pty=0 keeps dpkg in
-// the run's process group (aptStop).
+// DPkg::Lock::Timeout makes a collision with an apt run in the user's own
+// shell a wait on the frontend lock rather than a failure; a held archives
+// lock, which it does not cover, fails the run with apt's message.
+// Dpkg::Use-Pty=0 keeps dpkg in the run's process group (aptStop).
 func aptGetArgs(extra ...string) []string {
 	return append([]string{
 		"-o", "DPkg::Lock::Timeout=60",
@@ -316,13 +314,6 @@ func aptGetArgs(extra ...string) []string {
 		"--no-install-recommends",
 	}, extra...)
 }
-
-// aptArchivesLockRetries bounds the retry for the one lock the timeout
-// option does not cover.
-const (
-	aptArchivesLockRetries = 3
-	aptArchivesLockBackoff = 3 * time.Second
-)
 
 // aptRequest is the version an apt: row asks apt for: its Version when
 // pinned, else none, because an unpinned row's Version is the candidate apt
@@ -406,69 +397,55 @@ func foreignHoldError(err error, pkg string, foreignHeld []string) error {
 }
 
 // aptGetInstall runs one apt-get install over a package set, with opts
-// before the packages, retrying the archives-lock failure the lock timeout
-// cannot cover.
+// before the packages, under runOwned with stopGrace, stopped by aptStop. It
+// streams stdout and stderr into the job log from their own pipes, so only
+// stderr's line heads are matched (dpkgInterrupted), and only under
+// aptExitFailed (exitCode), so a cancelled run never classifies. A failure's
+// error carries the end of stdout, then of stderr (commandFailed).
 func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...string) error {
-	var lastErr error
-	for attempt := 1; attempt <= aptArchivesLockRetries; attempt++ {
-		args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-		out, err := in.runApt(ctx, "apt-get", args...)
-		if err == nil {
-			return nil
-		}
-		if out.refusal == aptDpkgInterrupted {
-			return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
-		}
-		lastErr = err
-		if out.refusal != aptArchivesLock {
-			return err
-		}
-		in.output(fmt.Sprintf("apt: the archives lock is held, attempt %d of %d, waiting %s",
-			attempt, aptArchivesLockRetries, aptArchivesLockBackoff))
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(aptArchivesLockBackoff):
-		}
+	args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
+	cmd, err := systemCommand(ctx, "apt-get", args...)
+	if err != nil {
+		return err
 	}
-	return lastErr
+	cmd.Env = aptEnv()
+	var mu sync.Mutex // the two pipes' copies emit concurrently
+	emit := func(l string) {
+		mu.Lock()
+		defer mu.Unlock()
+		in.output(l)
+	}
+	interrupted := false
+	stdout := &lineSink{emit: emit}
+	stderr := &lineSink{emit: emit, match: func(l string) { interrupted = interrupted || dpkgInterrupted(l) }}
+	err = runOwned(ctx, cmd, procIO{stdout: stdout, stderr: stderr, grace: stopGrace, stop: aptStop})
+	stdout.Flush()
+	stderr.Flush()
+	if err == nil {
+		return nil
+	}
+	code, exited := exitCode(err)
+	err = commandFailed("apt-get", err, stdout.tail()+"\n"+stderr.tail())
+	if interrupted && exited && code == aptExitFailed {
+		return fmt.Errorf("%w: %w", ErrDpkgInterrupted, err)
+	}
+	return err
 }
 
-// aptRefusal is a refusal apt-get printed before giving up, read from the
-// head of a stderr line: apt 3.0.3 prints each error as "E: " and its text
-// on stderr (apt-pkg/contrib/error.cc:288, error.h:298) and exits 100
-// (apt-private/private-cmndline.cc:626), all untranslated under aptEnv.
-type aptRefusal uint8
-
-const (
-	aptNoRefusal aptRefusal = iota
-	// aptArchivesLock is the archives lock DPkg::Lock::Timeout does not
-	// cover (fileutl.cc:314, :319; acquire.cc:181; private-download.cc:381),
-	// the one failure worth retrying rather than reporting.
-	aptArchivesLock
-	// aptDpkgInterrupted is the refusal to run over an interrupted dpkg
-	// transaction (debsystem.cc:158-165, "sudo " before dpkg under sudo).
-	// The engine never repairs it: dpkg --configure -a runs every pending
-	// maintainer script.
-	aptDpkgInterrupted
-)
-
-// aptExitFailed is apt-get's exit status for any error.
+// aptExitFailed is apt-get's exit status for any error
+// (apt-private/private-cmndline.cc:626).
 const aptExitFailed = 100
 
-// aptRefusalOf classifies one stderr line head.
-func aptRefusalOf(line string) aptRefusal {
+// dpkgInterrupted reports whether a stderr line head is apt-get's refusal to
+// run over an interrupted dpkg transaction: apt 3.0.3 prints each error as
+// "E: " and its text (apt-pkg/contrib/error.cc:288, error.h:298;
+// debsystem.cc:158-165, "sudo " before dpkg under sudo), untranslated under
+// aptEnv. The engine never repairs it: dpkg --configure -a runs every
+// pending maintainer script.
+func dpkgInterrupted(line string) bool {
 	line = strings.TrimRight(line, " ")
-	switch {
-	case strings.HasPrefix(line, "E: Could not get lock /var/cache/apt/archives/lock"),
-		strings.HasPrefix(line, "E: Unable to lock directory /var/cache/apt/archives/"),
-		line == "E: Unable to lock the download directory":
-		return aptArchivesLock
-	case line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem.",
-		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.":
-		return aptDpkgInterrupted
-	}
-	return aptNoRefusal
+	return line == "E: dpkg was interrupted, you must manually run 'dpkg --configure -a' to correct the problem." ||
+		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
 }
 
 // aptEnv is the environment every apt-family spawn runs under: the inherited
@@ -490,13 +467,6 @@ func aptEnv() []string {
 	))
 }
 
-// aptOutcome is what a failed apt-get run refused on stderr: the zero value
-// unless it exited aptExitFailed (exitCode), so a cancelled run, or a line
-// on stdout that quotes a refusal, never classifies.
-type aptOutcome struct {
-	refusal aptRefusal // the first one seen
-}
-
 // aptStop stops apt-get with SIGINT to it alone, then the group SIGTERM once
 // it exits. apt 3.0.3 catches SIGINT only while a dpkg run is in flight,
 // waits for that run and starts no further unpack or removal
@@ -506,39 +476,3 @@ type aptOutcome struct {
 // next apt-get refuses (debsystem.cc:150, ErrDpkgInterrupted). Without
 // Dpkg::Use-Pty=0 dpkg leaves the group (dpkgpm.cc:1223, :1328).
 const aptStop = stopLeader
-
-// runApt runs an apt-family command under runOwned with stopGrace, stopped by
-// aptStop, streaming stdout and stderr into the job log from their own pipes
-// so stderr's line heads classify the run (aptOutcome). A failure's error
-// carries the end of stdout, then of stderr (commandFailed).
-func (in *installer) runApt(ctx context.Context, name string, args ...string) (aptOutcome, error) {
-	cmd, err := systemCommand(ctx, name, args...)
-	if err != nil {
-		return aptOutcome{}, err
-	}
-	cmd.Env = aptEnv()
-	var mu sync.Mutex // the two pipes' copies emit concurrently
-	emit := func(l string) {
-		mu.Lock()
-		defer mu.Unlock()
-		in.output(l)
-	}
-	refusal := aptNoRefusal
-	stdout := &lineSink{emit: emit}
-	stderr := &lineSink{emit: emit, match: func(l string) {
-		if refusal == aptNoRefusal {
-			refusal = aptRefusalOf(l)
-		}
-	}}
-	err = runOwned(ctx, cmd, procIO{stdout: stdout, stderr: stderr, grace: stopGrace, stop: aptStop})
-	stdout.Flush()
-	stderr.Flush()
-	if err == nil {
-		return aptOutcome{}, nil
-	}
-	var out aptOutcome
-	if code, ok := exitCode(err); ok && code == aptExitFailed {
-		out.refusal = refusal
-	}
-	return out, commandFailed(name, err, stdout.tail()+"\n"+stderr.tail())
-}

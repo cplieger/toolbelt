@@ -29,7 +29,7 @@ func probeCatalog(installable, unavailable int, featured bool) *Catalog {
 func newSearchEngine(t *testing.T, cat *Catalog, installed ...string) *Engine {
 	t.Helper()
 	e := newTestEngine(t, cat)
-	e.aptIdx = newAptIndex(slog.Default(), newProcNonce())
+	e.aptIdx = newAptIndex(slog.Default())
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		for _, name := range installed {
 			m.Tools[name] = Tool{Source: "npm:" + name, Version: "1.0.0"}

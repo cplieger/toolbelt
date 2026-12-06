@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -345,128 +343,6 @@ func TestRunOwned_CancelAfterLeaderExit(t *testing.T) {
 	})
 }
 
-// markerScript prints every MarkerEnv entry of the shell's real environment.
-const markerScript = `tr '\0' '\n' </proc/$$/environ | grep '^TOOLBELT_JOB='`
-
-func TestRunOwned_Marker(t *testing.T) {
-	t.Setenv(MarkerEnv, "inherited")
-	t.Run("job_scope_replaces_inherited", func(t *testing.T) {
-		rec := newLineRecorder()
-		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
-		if err := runOwned(ctx, shCmd(ctx, markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-			t.Fatalf("runOwned: %v", err)
-		}
-		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-1" {
-			t.Errorf("marker entries = %q", got)
-		}
-	})
-	t.Run("explicit_env_replaced", func(t *testing.T) {
-		rec := newLineRecorder()
-		ctx := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-2"})
-		cmd := shCmd(ctx, markerScript)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), MarkerEnv + "=stale"}
-		if err := runOwned(ctx, cmd, procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-			t.Fatalf("runOwned: %v", err)
-		}
-		if got := rec.all(); len(got) != 1 || got[0] != MarkerEnv+"=abc123-tj-2" {
-			t.Errorf("marker entries = %q", got)
-		}
-	})
-	t.Run("no_scope_is_a_fresh_run_marker", func(t *testing.T) {
-		rec := newLineRecorder()
-		for range 2 {
-			if err := runOwned(t.Context(), shCmd(t.Context(), markerScript), procIO{stdout: &lineSink{emit: rec.emit}, grace: time.Second}); err != nil {
-				t.Fatalf("runOwned: %v", err)
-			}
-		}
-		got := rec.all()
-		re := regexp.MustCompile(`^` + MarkerEnv + `=` + fallbackNonce + `-r\d+$`)
-		if len(got) != 2 || !re.MatchString(got[0]) || !re.MatchString(got[1]) || got[0] == got[1] {
-			t.Errorf("marker entries = %q, want two distinct %s", got, re)
-		}
-	})
-}
-
-func TestRunScope_KeepsAJobScope(t *testing.T) {
-	t.Parallel()
-	job := withProcScope(t.Context(), procScope{nonce: "abc123", job: "tj-1"})
-	if got := procScopeFrom(runScope(job, "other")); got != (procScope{nonce: "abc123", job: "tj-1"}) {
-		t.Errorf("job ctx scope = %+v", got)
-	}
-	if got := procScopeFrom(runScope(t.Context(), "def456")); got != (procScope{nonce: "def456"}) {
-		t.Errorf("bare ctx scope = %+v", got)
-	}
-}
-
-// stageMarkerStubs points the trusted set at stubs for names that each log
-// "<name> <MarkerEnv value>" to the returned file. Not parallel-safe
-// (stubSystemBin).
-func stageMarkerStubs(t *testing.T, names ...string) string {
-	t.Helper()
-	dir := t.TempDir()
-	log := filepath.Join(dir, "markers.log")
-	for _, name := range names {
-		script := "#!/bin/sh\nprintf '%s %s\\n' \"${0##*/}\" \"$" + MarkerEnv + "\" >> " + log + "\n"
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-			t.Fatalf("Setup: stage %s stub: %v", name, err)
-		}
-	}
-	prev := systemBinDirs
-	systemBinDirs = []string{dir}
-	t.Cleanup(func() { systemBinDirs = prev })
-	return log
-}
-
-// TestRunScope_EveryRunOutsideAJobNamesTheEngine: each engine path that
-// spawns outside a job carries the engine's nonce, never fallbackNonce.
-func TestRunScope_EveryRunOutsideAJobNamesTheEngine(t *testing.T) {
-	cases := []struct {
-		name string
-		want string // a command the path must have run
-		run  func(t *testing.T, e *Engine)
-	}{
-		{"search candidates", "apt-cache", func(t *testing.T, e *Engine) {
-			e.aptHitsWithCandidate([]AptHit{{Name: "jq"}})
-		}},
-		{"inventory", "dpkg-query", func(t *testing.T, e *Engine) {
-			e.aptSeen = &aptDiscovery{}
-			setAptRow(t, e, false, true)
-			if _, err := e.Inventory(); err != nil {
-				t.Fatalf("Inventory: %v", err)
-			}
-		}},
-		{"index refresh", "apt-cache", func(t *testing.T, e *Engine) {
-			idx := newAptIndex(slog.New(slog.DiscardHandler), e.procNonce)
-			idx.refresh()
-			idx.refreshing.Wait() // Close would cancel the refresh first
-			idx.Close()
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fakeRoot(t)
-			log := stageMarkerStubs(t, "apt-get", "apt-cache", "dpkg-query")
-			e := newTestEngine(t, nil)
-			tc.run(t, e)
-			data, err := os.ReadFile(log)
-			if err != nil {
-				t.Fatalf("no stub ran: %v", err)
-			}
-			ran := false
-			for line := range strings.Lines(strings.TrimSpace(string(data))) {
-				cmd, marker, _ := strings.Cut(strings.TrimSpace(line), " ")
-				ran = ran || cmd == tc.want
-				if !strings.HasPrefix(marker, e.procNonce+"-r") {
-					t.Errorf("%s marker = %q, want the engine nonce %q and a run number", cmd, marker, e.procNonce)
-				}
-			}
-			if !ran {
-				t.Errorf("%s never ran; stub log:\n%s", tc.want, data)
-			}
-		})
-	}
-}
-
 func TestRunOwned_DoneContextSpawnsNothing(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -613,18 +489,6 @@ func TestLineSink_RealChildNoNewlineBounded(t *testing.T) {
 	sink.Flush()
 	if lines != 1 || bytesOut != outputLineCap {
 		t.Errorf("emitted %d lines, %d bytes", lines, bytesOut)
-	}
-}
-
-func TestWithMarker(t *testing.T) {
-	t.Parallel()
-	env := []string{"A=1", MarkerEnv + "=x", "B=2", MarkerEnv + "=y"}
-	got := withMarker(env, "v")
-	if want := []string{"A=1", "B=2", MarkerEnv + "=v"}; !slices.Equal(got, want) {
-		t.Errorf("withMarker = %q, want %q", got, want)
-	}
-	if env[1] != MarkerEnv+"=x" {
-		t.Error("withMarker changed its input")
 	}
 }
 
@@ -966,5 +830,215 @@ func unsignallableChecks(t *testing.T, groups string) {
 		if !errors.Is(err, syscall.EPERM) || !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want EPERM for the leader and context.Canceled", err)
 		}
+	})
+}
+
+// fakePgid is no process's number: above the kernel's largest pid_max.
+const fakePgid = 1 << 30
+
+// stubSignals makes sysKill record every signal and deliver none, for an
+// ownedGroup whose leader is scripted; onSend, if set, runs after each
+// record. Not parallel-safe.
+func stubSignals(t *testing.T, onSend func(sentSignal)) func() []sentSignal {
+	t.Helper()
+	var mu sync.Mutex
+	var sent []sentSignal
+	prev := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig != 0 {
+			mu.Lock()
+			sent = append(sent, sentSignal{pid, sig})
+			mu.Unlock()
+			if onSend != nil {
+				onSend(sentSignal{pid, sig})
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { sysKill = prev })
+	return func() []sentSignal {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+}
+
+// waitFor fails t unless cond holds within 5 seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not within 5s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// reaped reports whether pid's /proc entry is gone: no zombie is left.
+func reaped(pid int) bool {
+	_, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// TestEndGroup_QueuedReportOrdering: a leaderExit report queued when ctx or
+// the kill timer wins endGroup's select decides the next signal: an exit
+// sends the group SIGTERM, never the leader SIGINT, and after ECHILD (the
+// leader reaped elsewhere) nothing is signalled. Both arms are ready, so the
+// choice is random and each case takes many draws.
+func TestEndGroup_QueuedReportOrdering(t *testing.T) {
+	done, cancel := context.WithCancel(t.Context())
+	cancel()
+	echild := os.NewSyscallError("waitid", syscall.ECHILD)
+	cases := []struct {
+		name   string
+		stop   stopMode
+		grace  time.Duration
+		exit   bool  // an exit queued before endGroup
+		queued error // a failure queued before endGroup
+		onTerm error // a failure queued as the group SIGTERM goes
+		want   []sentSignal
+		gone   bool
+		reaped bool
+	}{
+		{
+			name: "exit_queued_with_cancel", stop: stopLeader, grace: time.Minute, exit: true,
+			want: []sentSignal{{-fakePgid, syscall.SIGTERM}}, gone: true,
+		},
+		{name: "echild_queued_with_cancel", stop: stopGroup, grace: time.Minute, queued: echild, reaped: true},
+		{
+			// grace 0: the kill timer is ready as the ECHILD report arrives.
+			name: "echild_racing_kill_timer", stop: stopGroup, onTerm: echild,
+			want: []sentSignal{{-fakePgid, syscall.SIGTERM}}, reaped: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range 40 {
+				exited := make(chan error, 1)
+				sent := stubSignals(t, func(s sentSignal) {
+					if tc.onTerm != nil && s.sig == syscall.SIGTERM {
+						exited <- tc.onTerm
+					}
+				})
+				switch {
+				case tc.exit:
+					exited <- nil
+				case tc.queued != nil:
+					exited <- tc.queued
+				}
+				g := &ownedGroup{pgid: fakePgid, exited: exited}
+				gone, err := g.endGroup(done, tc.grace, tc.stop)
+				if got := sent(); !slices.Equal(got, tc.want) {
+					t.Fatalf("draw %d: signals = %+v, want %+v", i, got, tc.want)
+				}
+				if gone != tc.gone {
+					t.Fatalf("draw %d: leader gone = %v, want %v", i, gone, tc.gone)
+				}
+				if errors.Is(err, syscall.ECHILD) != tc.reaped || (!tc.reaped && err != nil) {
+					t.Fatalf("draw %d: err = %v, want ECHILD %v", i, err, tc.reaped)
+				}
+			}
+		})
+	}
+}
+
+// TestEndGroup_ScanDoubtIsNotGone: a /proc scan that fails, here on /proc
+// itself or on the stat of a process that has not exited, never reads as an
+// ended group: the group gets SIGKILL at grace and the error is the scan's.
+func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
+	const grace = 200 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		stat  bool // root holds a pid whose stat is a directory
+		cause error
+	}{
+		{name: "unreadable_proc", cause: os.ErrNotExist},
+		{name: "unreadable_stat", stat: true, cause: syscall.EISDIR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "proc")
+			if tc.stat {
+				if err := os.MkdirAll(filepath.Join(root, "1", "stat"), 0o755); err != nil {
+					t.Fatalf("Setup: %v", err)
+				}
+			}
+			prev := procRoot
+			procRoot = root
+			t.Cleanup(func() { procRoot = prev })
+			sent := stubSignals(t, nil)
+			exited := make(chan error, 1)
+			exited <- nil
+			g := &ownedGroup{pgid: fakePgid, exited: exited}
+			start := time.Now()
+			gone, err := g.endGroup(t.Context(), grace, stopGroup)
+			if d := time.Since(start); d < grace {
+				t.Errorf("endGroup returned after %v, before the %v grace", d, grace)
+			}
+			want := []sentSignal{{-fakePgid, syscall.SIGTERM}, {-fakePgid, syscall.SIGKILL}}
+			if got := sent(); !slices.Equal(got, want) {
+				t.Errorf("signals = %+v, want %+v", got, want)
+			}
+			if !gone || !errors.Is(err, tc.cause) {
+				t.Errorf("endGroup = %v, %v; want the leader gone and an error wrapping %v", gone, err, tc.cause)
+			}
+		})
+	}
+}
+
+// TestRunOwned_CleanupOwner: once Start returns, the group is ended and the
+// leader reaped when leaderExit fails, by the group SIGKILL at grace, and
+// when runOwned unwinds from a panic.
+func TestRunOwned_CleanupOwner(t *testing.T) {
+	t.Run("waitid_failure", func(t *testing.T) {
+		const grace = 300 * time.Millisecond
+		prev := sysWaitid
+		sysWaitid = func(int) syscall.Errno { return syscall.EPERM }
+		t.Cleanup(func() { sysWaitid = prev })
+		sent := recordSignals(t)
+		cmd := shCmd(t.Context(), `trap '' TERM; while :; do sleep 0.05; done`)
+		t.Cleanup(func() { _ = cmd.Process.Kill() })
+		start := time.Now()
+		err := runOwned(t.Context(), cmd, procIO{grace: grace})
+		if d := time.Since(start); d < grace {
+			t.Errorf("runOwned returned after %v, before the %v grace", d, grace)
+		}
+		if !errors.Is(err, syscall.EPERM) {
+			t.Errorf("err = %v, want the waitid EPERM", err)
+		}
+		pid := cmd.Process.Pid
+		if got, want := sent(), []sentSignal{{-pid, syscall.SIGTERM}, {-pid, syscall.SIGKILL}}; !slices.Equal(got, want) {
+			t.Errorf("signals = %+v, want %+v", got, want)
+		}
+		waitFor(t, "leader reaped", func() bool { return reaped(pid) })
+	})
+	t.Run("panic", func(t *testing.T) {
+		member := filepath.Join(t.TempDir(), "member")
+		cmd := shCmd(t.Context(), `sleep 600 >/dev/null 2>&1 & echo $! >`+member)
+		prev := sysKill
+		panicked := false
+		sysKill = func(pid int, sig syscall.Signal) error {
+			if sig == syscall.SIGTERM && !panicked {
+				panicked = true
+				panic("signal bug")
+			}
+			return prev(pid, sig)
+		}
+		t.Cleanup(func() { sysKill = prev })
+		var r any
+		func() {
+			defer func() { r = recover() }()
+			_ = runOwned(t.Context(), cmd, procIO{stdout: &lineSink{}, grace: time.Minute})
+		}()
+		if r == nil {
+			t.Fatal("runOwned returned; want its panic")
+		}
+		b, err := os.ReadFile(member)
+		if err != nil {
+			t.Fatalf("Setup: %v", err)
+		}
+		pids := pidsOf(t, string(b))
+		waitFor(t, "leader reaped", func() bool { return reaped(cmd.Process.Pid) })
+		waitFor(t, "member ended", func() bool { return procDead(pids[0]) })
 	})
 }

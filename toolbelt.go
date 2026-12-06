@@ -13,6 +13,11 @@
 // catalog degrades to manual and ecosystem sources only. Install
 // sources: aqua-registry, npm, pip (via uv), cargo, go install, and a
 // manual bash escape hatch.
+//
+// Host preconditions, owned by the server: its process neither ignores
+// SIGCHLD nor reaps children it did not start (either breaks os/exec's Wait
+// too), and /proc is mounted without hidepid unless it runs as root, since
+// the engine finds a command's leftover processes in /proc.
 package toolbelt
 
 import (
@@ -159,8 +164,6 @@ type Engine struct {
 	system          []string
 	configDir       string
 	toolsDir        string
-	// procNonce is this engine's part of every MarkerEnv value it sets.
-	procNonce string
 	// probes memoizes install probes: presence is always re-checked, the
 	// execution verdict is cached per binary fingerprint.
 	probes    probeCache
@@ -315,7 +318,6 @@ func New(cfg *Config) (*Engine, error) {
 		toolsDir:        cfg.ToolsDir,
 		system:          cfg.System,
 		keepVersions:    cfg.KeepVersions,
-		procNonce:       newProcNonce(),
 	}
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
@@ -323,7 +325,7 @@ func New(cfg *Config) (*Engine, error) {
 	// search corpus, the installer's literal-name oracle, and the version
 	// resolver's apt-cache read. Constructed before both so neither can
 	// hold a nil one.
-	e.aptIdx = newAptIndex(log, e.procNonce)
+	e.aptIdx = newAptIndex(log)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
 	e.versions = newVersionResolver(client, e.aptIdx)

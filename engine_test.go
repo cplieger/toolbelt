@@ -59,7 +59,6 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		log:       slog.Default(),
 		configDir: dir,
 		toolsDir:  toolsDir,
-		procNonce: newProcNonce(),
 	}
 	e.catalog.Store(cat)
 	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}
@@ -1456,46 +1455,21 @@ func TestCancelJob_EndsEveryProcessOfTheScriptWithinTheGrace(t *testing.T) {
 	}
 }
 
-// stageProbedTool writes a bin that appends its MarkerEnv value to the
-// returned log, then runs body, and an Add request installing it from a
+// stageProbedTool writes a bin that appends a line to the returned log,
+// then runs body, and an Add request installing it from a
 // manual script whose probe executes it with --version.
 func stageProbedTool(t *testing.T, name, body string) (log string, req *AddRequest) {
 	t.Helper()
 	dir := t.TempDir()
-	log = filepath.Join(dir, "markers.log")
+	log = filepath.Join(dir, "ran.log")
 	src := filepath.Join(dir, name)
-	script := "#!/bin/sh\necho \"$" + MarkerEnv + "\" >> " + log + "\n" + body + "\n"
+	script := "#!/bin/sh\necho ran >> " + log + "\n" + body + "\n"
 	if err := os.WriteFile(src, []byte(script), 0o755); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 	return log, &AddRequest{
 		Name: name, Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
 		Install: fmt.Sprintf(`cp %q "$BIN/%s"`, src, name),
-	}
-}
-
-// TestInstall_VerificationProbeCarriesTheJobMarker: the probe that verifies
-// a fresh install runs inside the install job, so it carries that job's
-// marker.
-func TestInstall_VerificationProbeCarriesTheJobMarker(t *testing.T) {
-	e := newTestEngine(t, nil)
-	log, req := stageProbedTool(t, "probed", "echo probed 1.0.0")
-	job, err := e.Add(t.Context(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := waitJob(t, e, job.ID); final.State != JobDone {
-		t.Fatalf("install = %s (%s), want %s", final.State, final.Error, JobDone)
-	}
-	data, err := os.ReadFile(log)
-	if err != nil {
-		t.Fatalf("the probe never ran: %v", err)
-	}
-	want := e.procNonce + "-" + job.ID
-	for line := range strings.Lines(string(data)) {
-		if got := strings.TrimSpace(line); got != want {
-			t.Errorf("probe marker = %q, want the job's %q", got, want)
-		}
 	}
 }
 
@@ -1532,6 +1506,50 @@ func TestCancelJob_EndsTheVerificationProbe(t *testing.T) {
 	}
 	if got := e.store.State().Tools["hangs"].LastError; strings.Contains(got, "install check failed") {
 		t.Errorf("last_error = %q, want no probe verdict recorded for a cancel", got)
+	}
+}
+
+// TestInstall_CancelledProbeKeepsAHealthyTool: cancelling an install while
+// the pre-install probe of an installed tool runs ends the job cancelled,
+// with no reinstall and no failure recorded against the tool.
+func TestInstall_CancelledProbeKeepsAHealthyTool(t *testing.T) {
+	e := newTestEngine(t, nil)
+	dir := t.TempDir()
+	hang, installs := filepath.Join(dir, "hang"), filepath.Join(dir, "installs.log")
+	log, req := stageProbedTool(t, "tool", fmt.Sprintf(`[ -e %q ] && exec sleep 600; echo tool 1.0.0`, hang))
+	req.Install = fmt.Sprintf("echo ran >> %q && %s", installs, req.Install)
+	lines := func(path string) int {
+		b, _ := os.ReadFile(path)
+		return strings.Count(string(b), "\n")
+	}
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("Setup: install = %s (%s)", final.State, final.Error)
+	}
+	if err := os.WriteFile(hang, nil, 0o644); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	probes := lines(log)
+	e.probes.forget("tool")
+	job, err = e.Install("tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pre-install probe started", func() bool { return lines(log) > probes })
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if got := e.store.State().Tools["tool"].LastError; got != "" {
+		t.Errorf("last_error = %q, want none for a cancelled probe", got)
+	}
+	if n := lines(installs); n != 1 {
+		t.Errorf("install script ran %d times, want once (no reinstall)", n)
 	}
 }
 

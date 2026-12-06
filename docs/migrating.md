@@ -34,15 +34,14 @@ Steps:
 1. Change such a type to `func(*toolbelt.Engine, string, ...httpapi.Option) http.Handler` or `func(...httpapi.Option) []httpapi.Route`, or wrap the call in a function literal of the old type.
 2. An app with its own error catalog may pass `httpapi.WithErrors(catalog.Responder())` so the plain refusals go through it, and add `httpapi.CodeSpecs()` to the catalog. Without it, the package's own writer answers, now with each code's remediation filled.
 
-### From the release after v3.16.0-dev.26: the engine owns every process it starts
+### From v3.16.0-dev.28: the engine owns every process it starts
 
 No API changes, but behaviour does:
 
-- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init. The `xz` and `zstd` processes that decompress a download are the exception: they stay in your server's process group and do not carry `TOOLBELT_JOB`.
+- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init. The `xz` and `zstd` processes that decompress a download are the exception: they stay in your server's process group.
 - A cancelled `apt-get install` gets SIGINT, to `apt-get` alone, then SIGTERM to its whole group once apt-get has exited, and SIGKILL to the whole group 2 minutes after the cancel. apt-get runs with `-o Dpkg::Use-Pty=0`, so dpkg stays in that group. On SIGINT apt-get lets the dpkg run in progress finish and starts no further unpack or removal. The SIGKILL can still interrupt an unpack, and the next apt install then fails with `ErrDpkgInterrupted`.
 - A process in the group that switched to another user ID cannot be signalled. Its command then fails, once the grace runs out, with an error naming it.
 - A stopped install command gets 2 minutes between its stop signal and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
-- Every command the engine runs this way carries the environment variable `TOOLBELT_JOB` (`toolbelt.MarkerEnv`), naming the engine and the job. A value inherited from your server's environment is replaced.
 - An output line longer than 4 KiB, whether a command printed it or the engine wrote it, is cut to 4 KiB ending with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. Output a descendant outside the group still writes 2 seconds after the group is gone is cut: the job's log marks it with the note `[output cut: the pipe was still open 2s after the process group ended]`, and a query whose output was cut fails. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them, within the 256 KiB.
 - An apt job that apt refused because an earlier dpkg run was interrupted fails with `ErrDpkgInterrupted` and carries `error_code: dpkg_interrupted`. The engine never repairs dpkg itself.
 
@@ -50,3 +49,14 @@ Steps:
 
 1. When a job reports `dpkg_interrupted`, run `dpkg --configure -a` as root in the container, then install again.
 2. Move anything a `manual` script started in the background and expected to keep running out of the script.
+
+### From the release after v3.16.0-dev.28: no `TOOLBELT_JOB` marker and no apt lock retry
+
+- The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
+- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to make up to 3 attempts, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
+- When the engine cannot read `/proc`, or the `/proc/<pid>/stat` of a process that has not exited, it no longer counts the command's group as ended. It waits out the grace, sends the group SIGKILL, and the command fails with the read error. When it cannot watch the command's first process (a `waitid` error other than `ECHILD`), it ends the group the same way instead of leaving it running.
+
+Steps:
+
+1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
+2. If an `apt:` install fails because `/var/cache/apt/archives/lock` is held, install again once the other apt run has finished.
