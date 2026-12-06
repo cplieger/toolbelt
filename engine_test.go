@@ -4958,6 +4958,116 @@ func TestPatch_VersionArgs(t *testing.T) {
 	})
 }
 
+func TestPatch_OriginAndProbe(t *testing.T) {
+	t.Run("origin is set and cleared with no job", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		for _, want := range []string{"mcp:srv", ""} {
+			origin := want
+
+			job, err := e.Patch("m", PatchRequest{Origin: &origin})
+
+			if err != nil || job != nil {
+				t.Errorf("Patch(origin %q) = %v, %v, want nil, nil", want, job, err)
+			}
+			if m, _ := e.store.LoadManifest(); m.Tools["m"].Origin != want {
+				t.Errorf("stored origin = %q, want %q", m.Tools["m"].Origin, want)
+			}
+		}
+	})
+	t.Run("a probe change applies at the next check and an empty one clears it", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		probe := "other"
+
+		job, err := e.Patch("m", PatchRequest{Probe: &probe})
+
+		if err != nil || job != nil {
+			t.Fatalf("Patch(probe) = %v, %v, want nil, nil", job, err)
+		}
+		if inventoryRow(t, e, "m").Installed {
+			t.Error("row probes a missing bin other, want not installed")
+		}
+		cleared := ""
+		if _, err := e.Patch("m", PatchRequest{Probe: &cleared}); err != nil {
+			t.Fatal(err)
+		}
+		if !inventoryRow(t, e, "m").Installed {
+			t.Error("row with the probe cleared, want installed")
+		}
+	})
+}
+
+func TestPatch_Source(t *testing.T) {
+	pipCatalog := func() *Catalog {
+		return &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourcePip: ""}}
+	}
+	t.Run("a change on an enabled row uninstalls the old footprint and installs the new source", func(t *testing.T) {
+		argv := fakeUV(t)
+		e := newTestEngine(t, pipCatalog())
+		marker := filepath.Join(t.TempDir(), "uninstalled")
+		job, err := e.Add(t.Context(), &AddRequest{
+			Name: "x", Source: SourceManual, Version: "1",
+			Install: binStub("x"), Uninstall: "touch " + marker,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+		src, ver := "pip:x", "1.0.0"
+
+		job, err = e.Patch("x", PatchRequest{Source: &src, Version: &ver})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want an install job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("install job = %s, want done (tail %v)", final.State, final.OutputTail)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the manual uninstall command did not run: %v", err)
+		}
+		if got := readArgv(t, argv); len(got) != 1 || !strings.Contains(got[0], "x==1.0.0") {
+			t.Errorf("uv argv = %q, want one install of x==1.0.0", got)
+		}
+		if st := e.store.State().Tools["x"]; st.InstalledVersion != "1.0.0" {
+			t.Errorf("installed version = %q, want 1.0.0", st.InstalledVersion)
+		}
+	})
+	t.Run("a change without a version clears it", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		disabled := true
+		if _, err := e.Patch("m", PatchRequest{Disabled: &disabled}); err != nil {
+			t.Fatal(err)
+		}
+		src := "npm:m"
+
+		job, err := e.Patch("m", PatchRequest{Source: &src})
+
+		if err != nil || job != nil {
+			t.Errorf("Patch(source) on a template = %v, %v, want nil, nil", job, err)
+		}
+		if m, _ := e.store.LoadManifest(); m.Tools["m"].Source != src || m.Tools["m"].Version != "" {
+			t.Errorf("stored row = %+v, want source %s and no version", m.Tools["m"], src)
+		}
+	})
+	t.Run("an invalid source is refused and nothing changes", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		for _, src := range []string{"bogus:x", "", "npm:"} {
+			job, err := e.Patch("m", PatchRequest{Source: &src})
+
+			if err == nil || job != nil {
+				t.Errorf("Patch(source %q) = %v, %v, want an error", src, job, err)
+			}
+		}
+		if m, _ := e.store.LoadManifest(); m.Tools["m"].Source != SourceManual || m.Tools["m"].Version != "1" {
+			t.Errorf("stored row = %+v, want it unchanged", m.Tools["m"])
+		}
+	})
+}
+
 // TestAdd_VersionArgs: an Add may declare the probe's args like every other
 // manifest field; an empty list is the same as none, so the catalog's apply.
 func TestAdd_VersionArgs(t *testing.T) {
