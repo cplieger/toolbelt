@@ -586,33 +586,37 @@ func TestAptIndexSearch_DistinguishesUnavailableFromEmpty(t *testing.T) {
 	}
 }
 
-// TestAptIndexClose_WaitsForTheRefreshItStarted pins the shutdown contract
-// for the one goroutine a search can start: Close returns only once the
-// refresh has finished, and a refresh asked for afterwards never starts. A
-// refresh that outlives Close reads package state the next test rewrites,
-// which the race detector reports against whichever test runs next.
-func TestAptIndexClose_WaitsForTheRefreshItStarted(t *testing.T) {
+// TestAptIndexStop_WaitsForTheRefreshItStarted pins the shutdown contract
+// for the one goroutine a search can start: the refresh ends with its ctx,
+// wait returns only once it has finished, and a refresh asked for after stop
+// never starts. A refresh that outlives its engine reads package state the
+// next test rewrites, which the race detector reports against whichever test
+// runs next.
+func TestAptIndexStop_WaitsForTheRefreshItStarted(t *testing.T) {
 	if !AptAvailable() {
 		t.Skip("apt is not usable here, so no refresh can start")
 	}
-	refreshing := func(idx *aptIndex) (loading, cancellable bool) {
+	loading := func(idx *aptIndex) bool {
 		idx.mu.RLock()
 		defer idx.mu.RUnlock()
-		return idx.loading, idx.cancelRefresh != nil
+		return idx.loading
 	}
 	idx := newAptIndex(slog.Default())
-	idx.refresh()
-	if loading, cancellable := refreshing(idx); !loading || !cancellable {
-		t.Fatalf("refresh() left loading=%v cancellable=%v, want a refresh in flight", loading, cancellable)
+	ctx, cancel := context.WithCancel(t.Context())
+	idx.refresh(ctx)
+	if !loading(idx) {
+		t.Fatal("refresh() left no refresh in flight")
 	}
 
-	idx.Close()
-	if loading, cancellable := refreshing(idx); loading || cancellable {
-		t.Errorf("after Close: loading=%v cancellable=%v, want the refresh finished", loading, cancellable)
+	idx.stop()
+	cancel()
+	idx.wait()
+	if loading(idx) {
+		t.Error("after stop, cancel and wait: the refresh is still loading, want it finished")
 	}
-	idx.refresh()
-	if loading, cancellable := refreshing(idx); loading || cancellable {
-		t.Errorf("refresh() after Close left loading=%v cancellable=%v, want nothing started", loading, cancellable)
+	idx.refresh(t.Context())
+	if loading(idx) {
+		t.Error("refresh() after stop started a refresh, want nothing started")
 	}
 }
 
@@ -625,7 +629,7 @@ func TestSearchApt_ReportsUnavailableRatherThanEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 
 	hits, ok := e.SearchApt("gcc")
 	if !AptAvailable() {
@@ -652,7 +656,7 @@ func newAptEngine(t *testing.T) *Engine {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	return e
 }
 
@@ -728,7 +732,7 @@ func TestSearchApt_FillsTheCandidateForTheCappedSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	// Load synchronously rather than racing the background refresh.
 	if err := e.aptIdx.ensure(t.Context()); err != nil {
 		t.Skipf("no package index available here: %v", err)

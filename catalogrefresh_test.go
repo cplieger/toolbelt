@@ -74,11 +74,12 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 		configDir:       dir,
 		toolsDir:        toolsDir,
 	}
+	e.initLife()
 	e.initCatalog(cfg)
 	e.inst = &installer{toolsDir: toolsDir, client: http.DefaultClient, output: func(string) {}}
 	e.queue = newJobQueue(nil, nil, log, e.executeJob)
 	e.startCatalogSchedule()
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	return e
 }
 
@@ -649,7 +650,7 @@ func TestCatalogRefreshJob(t *testing.T) {
 		if final := refreshAndWait(t, e); final.State != JobDone {
 			t.Fatalf("refresh failed: %s", final.Error)
 		}
-		e.Close()
+		shutdownForTest(t, e)
 
 		// A second engine on the same ConfigDir boots from the cache.
 		e2 := newRefreshEngine(t, &Config{
@@ -702,7 +703,7 @@ func TestCatalogScheduleTicks(t *testing.T) {
 		t.Error("server never hit")
 	}
 	mu.Unlock()
-	e.Close() // must stop the loop without hanging
+	shutdownForTest(t, e) // must stop the loop without hanging
 	// A tick that queued its refresh must not also report that it could
 	// not queue one: this line is the operator's only signal that the
 	// background schedule has stopped working.

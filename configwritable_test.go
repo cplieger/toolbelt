@@ -44,7 +44,7 @@ func seededConfigDir(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("Setup: first New: %v", err)
 	}
-	e.Close()
+	shutdownForTest(t, e)
 	return dir
 }
 
@@ -75,7 +75,7 @@ func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
 			calls := stubProbe(t, tc.res)
 			e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
 			if err == nil {
-				e.Close()
+				shutdownForTest(t, e)
 				t.Fatalf("New(ConfigDir=%q) with probe %v = nil error, want refusal", dir, tc.res.Err)
 			}
 			if !errors.Is(err, tc.wantIs) {
@@ -103,7 +103,7 @@ func TestNew_WarnsOnProbeTeardownFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(ConfigDir=%q) with a teardown-only probe failure = %v, want success", dir, err)
 	}
-	e.Close()
+	shutdownForTest(t, e)
 	if !logs.has("WARN", "dir="+dir, "stage=remove probe file", "name=.probe-leftover", "leaked=true") {
 		t.Errorf("logs = %q, want a WARN naming dir, stage, name and leaked", logs.lines)
 	}
@@ -119,7 +119,7 @@ func TestNew_ProbesConfigDirWithEngineFileMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New(ConfigDir=%q) = %v, want success", dir, err)
 	}
-	e.Close()
+	shutdownForTest(t, e)
 	if len(*calls) != 1 {
 		t.Fatalf("probe calls = %d, want 1", len(*calls))
 	}

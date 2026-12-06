@@ -38,7 +38,7 @@ func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	h := Handler(e, "/api/tools")
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)

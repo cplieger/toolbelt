@@ -63,11 +63,29 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		configDir: dir,
 		toolsDir:  toolsDir,
 	}
+	e.initLife()
 	e.catalog.Store(cat)
 	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}
 	e.queue = newJobQueue(nil, nil, slog.Default(), e.executeJob)
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	return e
+}
+
+// shutdownForTest shuts e down under a bound of its own: t's context is
+// already cancelled when a cleanup runs.
+func shutdownForTest(t *testing.T, e *Engine) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := e.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+}
+
+// closeQueue stops q's worker and waits for it.
+func closeQueue(q *jobQueue) {
+	q.stop()
+	q.wait()
 }
 
 // waitJob polls until the job reaches a terminal state.
@@ -644,7 +662,7 @@ func TestInstallPlan_PublishesWhileTheJobRuns(t *testing.T) {
 	var running int
 	// The callback runs under the queue lock, so it may only record.
 	// Reading the inventory from here would re-enter that lock.
-	e.queue.Close()
+	closeQueue(e.queue)
 	e.queue = newJobQueue(func(j *Job) {
 		if j.State != JobRunning {
 			return
@@ -1588,7 +1606,7 @@ func busyQueue(t *testing.T, e *Engine) (running, queued *Job) {
 }
 
 // cancelActiveContext kills the running job's context WITHOUT going
-// through Cancel or Close — the shape a cancellation path added later
+// through Cancel or Shutdown — the shape a cancellation path added later
 // would have before it learns to name its cause. Nothing may infer
 // shutdown from it.
 func cancelActiveContext(t *testing.T, e *Engine, _, _ *Job) {
@@ -1631,7 +1649,7 @@ func TestRunOne_FlushesOutputBeforeTheTerminalState(t *testing.T) {
 			return nil
 		},
 	)
-	defer q.Close()
+	defer closeQueue(q)
 
 	jv, err := q.Enqueue(JobKindInstall, []string{"x"})
 	if err != nil {
@@ -1695,7 +1713,7 @@ func TestJobCancelCause(t *testing.T) {
 			want: []want{{job: "queued", cause: CancelCaller}},
 		},
 		"shutdown cancels the running job and drains the queue": {
-			cancel: func(_ *testing.T, e *Engine, _, _ *Job) { e.Close() },
+			cancel: func(t *testing.T, e *Engine, _, _ *Job) { shutdownForTest(t, e) },
 			want: []want{
 				{job: "running", cause: CancelShutdown},
 				{job: "queued", cause: CancelShutdown},
@@ -1731,7 +1749,7 @@ func TestJobCancelCause(t *testing.T) {
 
 // TestJobCancelAttribution pins the two attribution rules that only a
 // race can reach through the public API: a job that already reached a
-// terminal state is never stamped with a cancel cause (a Close arriving
+// terminal state is never stamped with a cancel cause (a Shutdown arriving
 // after a successful finish must not mark it cancelled-by-shutdown), and
 // the FIRST cause wins (an operator cancel followed by a shutdown stays
 // attributed to the operator, because their cancel is why it stopped).
