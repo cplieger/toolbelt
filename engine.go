@@ -664,8 +664,9 @@ type PatchRequest struct {
 	// hydrate. A change drops the old source's release, version, probe,
 	// version_args, install, uninstall and a non-pip python, fills them from
 	// the catalog's entry for the new source (else the latest version
-	// installs), then applies the request's own fields. On an enabled entry
-	// the install removes the old source's footprint first.
+	// installs), then applies the request's own fields. Requires is kept;
+	// the request's Requires replaces it. On an enabled entry the install
+	// removes the old source's footprint first.
 	Source *string `json:"source,omitempty"`
 	// Python sets Tool.Python; "" clears it. A change on an enabled entry
 	// reinstalls it.
@@ -712,6 +713,9 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return nil, aerr
 	}
 	defer done()
+	if err := e.recordPriorSource(name, &req); err != nil {
+		return nil, err
+	}
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
@@ -725,6 +729,45 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return rerr
 	})
 	return e.commitJob(res, err)
+}
+
+// recordPriorSource writes the row's current source and uninstall onto an
+// install record that names no source (one written before installs recorded
+// it) when req changes the source, so the install the change queues retires
+// the old footprint with its own definition. It runs before the manifest
+// write: a Patch that then fails leaves a record naming the source the
+// manifest still has.
+func (e *Engine) recordPriorSource(name string, req *PatchRequest) error {
+	if req.Source == nil {
+		return nil
+	}
+	if st := e.store.State().Tools[name]; st.Source != "" || !st.owned() {
+		return nil
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return err
+	}
+	t, ok := m.Tools[name]
+	if !ok {
+		return nil
+	}
+	t, _ = hydrated(e.cat(), name, &t)
+	if t.Source == "" || strings.TrimSpace(*req.Source) == t.Source {
+		return nil
+	}
+	err = e.store.MutateState(func(st *State) {
+		cur := st.Tools[name]
+		if cur.Source != "" || !cur.owned() {
+			return
+		}
+		cur.Source, cur.Uninstall = t.Source, t.Uninstall
+		st.Tools[name] = cur
+	})
+	if err != nil {
+		return fmt.Errorf("record %s's installed source: %w", name, err)
+	}
+	return nil
 }
 
 // holdToPin makes an apt: row's dpkg hold equal its manifest pin, the hold
@@ -901,9 +944,11 @@ func applyPatch(name string, t *Tool, req *PatchRequest, c *Catalog) patchOutcom
 
 // applySource sets a requested source that differs from t's and rebuilds the
 // fields that belong to a source as Add would: the old source's are dropped
-// and the catalog's for the new one fill them. It runs before the rest of the
-// overlay, so a field the request sends, an empty one included, wins. It
-// reports whether the source changed.
+// and the catalog's for the new one fill them. Requires stays the row's own,
+// since a catalog-filled list cannot be told from one the user set; the
+// request's Requires replaces it. It runs before the rest of the overlay, so
+// a field the request sends, an empty one included, wins. It reports whether
+// the source changed.
 func applySource(name string, t *Tool, req *PatchRequest, c *Catalog) bool {
 	if req.Source == nil {
 		return false
@@ -1849,7 +1894,7 @@ func (e *Engine) installedStatus(ctx context.Context, name string, t *Tool, outp
 // and drops its state. A failure keeps the state, so a retry retires it again.
 func (e *Engine) retireOldSource(ctx context.Context, name string, st *ToolStatus, output func(string)) error {
 	output(fmt.Sprintf("uninstalling %s from its previous source %s", name, st.Source))
-	old := st.uninstallDef(&Tool{})
+	old := st.installedDef()
 	err := e.inst.uninstall(ctx, name, &old, st)
 	if err == nil {
 		err = e.store.dropToolStatus(name)
@@ -2399,7 +2444,10 @@ func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func
 		}
 		output(fmt.Sprintf("sweeping orphaned install state: %s", n))
 		status := e.store.State().Tools[n]
-		t := status.uninstallDef(&Tool{Source: SourceManual})
+		t := Tool{Source: SourceManual}
+		if status.Source != "" {
+			t = status.installedDef()
+		}
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err
 		}

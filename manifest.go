@@ -106,7 +106,8 @@ type ToolStatus struct {
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Source and Uninstall are the definition InstalledVersion was installed
 	// with, so a footprint the row's source no longer names is removed by its
-	// own source; empty on a row recorded before the fields existed.
+	// own source. A row recorded before the fields existed has them empty
+	// until its next install, or until a Patch changes its source.
 	Source    string `json:"source,omitempty"`
 	Uninstall string `json:"uninstall,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
@@ -138,8 +139,9 @@ func (s *ToolStatus) owned() bool {
 }
 
 // sourceDrifted reports an install recorded from another source than t
-// names. An empty side is no record: a row installed before Source was
-// recorded, or a sparse row.
+// names. An empty side is no record: a row no install or source change has
+// recorded (installed before Source existed and never patched), or a sparse
+// row.
 func (s *ToolStatus) sourceDrifted(t *Tool) bool {
 	return s.Source != "" && t.Source != "" && s.Source != t.Source
 }
@@ -151,6 +153,11 @@ func (s *ToolStatus) uninstallDef(t *Tool) Tool {
 	if s.Source == "" || s.Source == t.Source {
 		return *t
 	}
+	return s.installedDef()
+}
+
+// installedDef is the definition s records its footprint was installed with.
+func (s *ToolStatus) installedDef() Tool {
 	return Tool{Source: s.Source, Version: s.InstalledVersion, Uninstall: s.Uninstall}
 }
 

@@ -927,6 +927,44 @@ func TestReconcile_SweepsOrphanedState(t *testing.T) {
 	}
 }
 
+// TestReconcile_SweepRunsTheRecordedUninstall: an orphaned manual install is
+// swept with the uninstall command its record carries.
+func TestReconcile_SweepRunsTheRecordedUninstall(t *testing.T) {
+	e := newTestEngine(t, nil)
+	marker := filepath.Join(t.TempDir(), "uninstalled")
+	job, err := e.Add(t.Context(), &AddRequest{
+		Name: "x", Source: SourceManual, Version: "1",
+		Install: binStub("x"), Uninstall: "touch " + marker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("install x = %s (tail %v)", final.State, final.OutputTail)
+	}
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		delete(m.Tools, "x")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	jv, enqueued, err := e.Reconcile(ReconcileMissing)
+
+	if err != nil || !enqueued {
+		t.Fatalf("reconcile: job=%v enqueued=%v err=%v", jv, enqueued, err)
+	}
+	if final := waitJob(t, e, jv.ID); final.State != JobDone {
+		t.Fatalf("reconcile job = %+v tail=%v", final, final.OutputTail)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("the recorded uninstall command did not run: %v", err)
+	}
+	if st, ok := e.store.State().Tools["x"]; ok {
+		t.Errorf("orphaned state row survived the sweep: %+v", st)
+	}
+}
+
 // depCatalog offers "dep" as a manual catalog entry, so an install plan can
 // adopt it offline.
 func depCatalog() *Catalog {

@@ -5154,13 +5154,13 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 	cat := func() *Catalog {
 		return &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourcePip: "", SourceNpm: ""}}
 	}
-	setup := func(t *testing.T, c *Catalog) (e *Engine, argv, marker string) {
+	setup := func(t *testing.T, c *Catalog, version string) (e *Engine, argv, marker string) {
 		t.Helper()
 		argv = fakeUV(t)
 		e = newTestEngine(t, c)
 		marker = filepath.Join(t.TempDir(), "uninstalled")
 		job, err := e.Add(t.Context(), &AddRequest{
-			Name: "x", Source: SourceManual, Version: "1",
+			Name: "x", Source: SourceManual, Version: version,
 			Install: binStub("x"), Uninstall: "touch " + marker,
 		})
 		if err != nil {
@@ -5172,6 +5172,14 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		return e, argv, marker
 	}
 	pip, pipVer := "pip:x", "1.0.0"
+	// legacy clears the record's source, as on a row written before
+	// installs recorded it.
+	legacy := func(t *testing.T, e *Engine) {
+		t.Helper()
+		if err := e.store.setToolStatus("x", func(s *ToolStatus) { s.Source, s.Uninstall = "", "" }); err != nil {
+			t.Fatal(err)
+		}
+	}
 	assertRetired := func(t *testing.T, e *Engine, argv, marker string) {
 		t.Helper()
 		if _, err := os.Stat(marker); err != nil {
@@ -5185,7 +5193,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		}
 	}
 	t.Run("an Install after the source change's job was cancelled", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		release := holdQueue(t, e)
 		job, err := e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
 		if err != nil || job == nil {
@@ -5206,7 +5214,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		assertRetired(t, e, argv, marker)
 	})
 	t.Run("a Reconcile after the manifest moved with no job, as after a restart", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		if err := e.store.MutateManifest(func(m *Manifest) error {
 			m.Tools["x"] = Tool{Source: pip, Version: pipVer}
 			return nil
@@ -5224,7 +5232,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		assertRetired(t, e, argv, marker)
 	})
 	t.Run("two queued changes retire the installed source, not the one between", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		release := holdQueue(t, e)
 		npm := "npm:x"
 		jobs := patchAll(t, e, PatchRequest{Source: &npm}, PatchRequest{Source: &pip, Version: &pipVer})
@@ -5234,7 +5242,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		assertRetired(t, e, argv, marker)
 	})
 	t.Run("a change and back leaves the install alone", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		release := holdQueue(t, e)
 		manual, one, install := SourceManual, "1", binStub("x")
 		uninstall := "touch " + marker
@@ -5251,7 +5259,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		}
 	})
 	t.Run("a change and disable in one request uninstalls with the old source", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		disabled := true
 
 		job, err := e.Patch("x", PatchRequest{Source: &pip, Disabled: &disabled})
@@ -5270,7 +5278,7 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 		}
 	})
 	t.Run("a queued disable uninstalls with the source installed, not a later edit", func(t *testing.T) {
-		e, argv, marker := setup(t, cat())
+		e, argv, marker := setup(t, cat(), "1")
 		release := holdQueue(t, e)
 		disabled := true
 		jobs := patchAll(t, e, PatchRequest{Disabled: &disabled}, PatchRequest{Source: &pip})
@@ -5311,6 +5319,63 @@ func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
 			t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
 		}
 		assertRetired(t, e, argv, marker)
+	})
+	t.Run("a row recorded before installs named their source, at the same version", func(t *testing.T) {
+		e, argv, marker := setup(t, cat(), pipVer)
+		legacy(t, e)
+
+		job, err := e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		assertRetired(t, e, argv, marker)
+	})
+	t.Run("a row recorded before installs named their source, at another version", func(t *testing.T) {
+		e, argv, marker := setup(t, cat(), "1")
+		legacy(t, e)
+
+		job, err := e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		assertRetired(t, e, argv, marker)
+	})
+	t.Run("a cancelled change on a row recorded without a source, then a disable, uninstalls the old source", func(t *testing.T) {
+		e, argv, marker := setup(t, cat(), "1")
+		legacy(t, e)
+		release := holdQueue(t, e)
+		job, err := e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+		}
+		if !e.CancelJob(job.ID) {
+			t.Fatal("cancel the queued job failed")
+		}
+		release()
+		disabled := true
+
+		job, err = e.Patch("x", PatchRequest{Disabled: &disabled})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch(disable) = %v, %v, want a job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("disable = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the manual uninstall command did not run: %v", err)
+		}
+		if got := readArgv(t, argv); got != nil {
+			t.Errorf("uv argv = %q, want none", got)
+		}
 	})
 }
 
