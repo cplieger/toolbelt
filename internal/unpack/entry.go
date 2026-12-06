@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -337,25 +338,38 @@ func named(name string, err error) error {
 	return fmt.Errorf("unpack: %s: %w", name, err)
 }
 
-// checkLinkTarget refuses a symlink target that is not a canonical relative
-// path whose leading ".." climb no higher than the link's own directory depth.
-// With every parent a real directory, such a link resolves inside the tree
-// whatever is created later, because the verdict reads only the text and depth.
+// checkLinkTarget refuses a symlink target that is not a relative path,
+// canonical but for "." and empty elements, whose leading ".." climb no
+// higher than the link's own directory depth. With every parent a real
+// directory, such a link resolves inside the tree whatever is created later,
+// because the verdict reads only the text and depth.
 func checkLinkTarget(name, target string) error {
 	refused := fmt.Errorf("unpack: %s: symlink target %s is not a canonical relative path inside the destination", name, target)
 	// A cleaned path holds ".." only as leading elements: Clean removes every
-	// name/.. pair, so equality also refuses a ".." after a name.
-	if target == "" || path.IsAbs(target) || path.Clean(target) != target {
+	// name/.. pair, so equality also refuses a ".." after a name. "." and
+	// empty elements (./x, x//y, x/) resolve as the cleaned form does.
+	clean := path.Clean(target)
+	if target == "" || path.IsAbs(target) || clean != withoutDots(target) {
 		return refused
 	}
 	ups := 0
-	for rest := target; rest == ".." || strings.HasPrefix(rest, "../"); rest = strings.TrimPrefix(rest[2:], "/") {
+	for rest := clean; rest == ".." || strings.HasPrefix(rest, "../"); rest = strings.TrimPrefix(rest[2:], "/") {
 		ups++
 	}
 	if ups > strings.Count(path.Clean(name), "/") {
 		return refused
 	}
 	return nil
+}
+
+// withoutDots is p with its "." and empty elements dropped, "." when none
+// is left.
+func withoutDots(p string) string {
+	kept := slices.DeleteFunc(strings.Split(p, "/"), func(e string) bool { return e == "" || e == "." })
+	if len(kept) == 0 {
+		return "."
+	}
+	return strings.Join(kept, "/")
 }
 
 // checkTree re-judges every symlink in dst, those the archive did not create
