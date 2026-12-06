@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,9 +24,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a
@@ -1896,11 +1901,18 @@ func TestChecksumConfigured_FailsClosed(t *testing.T) {
 	off := false
 	cases := map[string]struct {
 		checksum    *AquaChecksum
+		wantErr     string
 		wantResolve bool
 	}{
 		"an unsupported checksum type":  {checksum: &AquaChecksum{Type: "weird_type", Algorithm: "sha256"}},
 		"an unparseable asset template": {checksum: &AquaChecksum{Type: "github_release", Asset: "{{.Broken", Algorithm: "sha256"}},
 		"an asset with no algorithm":    {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt"}},
+		"an unsupported algorithm": {
+			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "crc32"},
+			wantErr:  `unsupported checksum algorithm "crc32"`,
+		},
+		"an md5 checksum": {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "md5"}, wantResolve: true},
+		"a sha1 checksum": {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha1"}, wantResolve: true},
 		// enabled:false is an explicit opt-out and must still resolve.
 		"an explicitly disabled checksum": {
 			checksum:    &AquaChecksum{Type: "github_release", Asset: "sums.txt", Enabled: &off},
@@ -1920,6 +1932,9 @@ func TestChecksumConfigured_FailsClosed(t *testing.T) {
 			}
 			if !tc.wantResolve && err == nil {
 				t.Errorf("ResolveSpec = %+v, want it to fail closed", spec)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("ResolveSpec error = %v, want it to contain %q", err, tc.wantErr)
 			}
 		})
 	}
@@ -2417,6 +2432,8 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 	payload := "#!/bin/sh\necho tool\n"
 	sum := sha256.Sum256([]byte(payload))
 	digest := hex.EncodeToString(sum[:])
+	sum1 := sha1.Sum([]byte(payload))
+	sumMD5 := md5.Sum([]byte(payload))
 	asset := "tool_1.0.0_linux_" + runtime.GOARCH + ".raw"
 	off := false
 
@@ -2447,6 +2464,24 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 			checksum:  &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256"},
 			body:      digest + "  " + asset + "\n",
 			wantState: checksumVerified,
+		},
+		{
+			name:      "a sha1 digest verifies",
+			checksum:  &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha1"},
+			body:      hex.EncodeToString(sum1[:]) + "  " + asset + "\n",
+			wantState: checksumVerified,
+		},
+		{
+			name:      "an md5 digest in a BSD list verifies",
+			checksum:  &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "md5"},
+			body:      "MD5 (" + asset + ") = " + hex.EncodeToString(sumMD5[:]) + "\n",
+			wantState: checksumVerified,
+		},
+		{
+			name:     "an md5 digest that mismatches refuses",
+			checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "md5"},
+			body:     strings.Repeat("0", 32) + "  " + asset + "\n",
+			wantErr:  "checksum mismatch",
 		},
 		{
 			name:     "declared but the checksum file cannot be fetched",
@@ -2577,6 +2612,32 @@ func TestVerifyArtifact_DeclaredWithoutSourceRefuses(t *testing.T) {
 				t.Errorf("verifyArtifact = %q, %v; want %q, nil", got, err, tc.wantMark)
 			}
 		})
+	}
+}
+
+// TestVerifyChecksum_UnknownAlgorithmFetchesNothing: an algorithm the
+// installer cannot compute is refused by name before the checksum file is
+// requested.
+func TestVerifyChecksum_UnknownAlgorithmFetchesNothing(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte(strings.Repeat("ab", 32)))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	artifact := filepath.Join(dir, "artifact")
+	if err := os.WriteFile(artifact, []byte("bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := &installer{toolsDir: dir, client: srv.Client(), output: func(string) {}}
+	err := in.verifyChecksum(t.Context(), downloaded{data: openArtifact(t, artifact), asset: "artifact"},
+		weburl.New(srv.URL+"/sums.txt"), "crc32")
+	if err == nil || !strings.Contains(err.Error(), `unsupported checksum algorithm "crc32"`) {
+		t.Errorf("verifyChecksum = %v, want the unsupported algorithm named", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("checksum file requested %d times, want 0", n)
 	}
 }
 

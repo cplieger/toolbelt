@@ -820,7 +820,18 @@ func TestFindChecksum(t *testing.T) {
 			"x.tar.gz  df32907e  0123456789abcdef0123456789abcdef\n",
 			"x.tar.gz", "sha256", "",
 		},
-		{"unknown algorithm refuses", sha256hex + "  x.tar.gz\n", "x.tar.gz", "md5", ""},
+		{"coreutils sha1", strings.Repeat("12", 20) + "  x.tar.gz\n", "x.tar.gz", "sha1", strings.Repeat("12", 20)},
+		{"coreutils md5", strings.Repeat("34", 16) + "  x.tar.gz\n", "x.tar.gz", "md5", strings.Repeat("34", 16)},
+		{"bare md5 digest", strings.Repeat("34", 16) + "\n", "x.tar.gz", "md5", strings.Repeat("34", 16)},
+		{"bsd sha1", "SHA1 (x.tar.gz) = " + strings.Repeat("12", 20) + "\n", "x.tar.gz", "sha1", strings.Repeat("12", 20)},
+		{"bsd dashed sha1", "SHA-1 (x.tar.gz) = " + strings.Repeat("12", 20) + "\n", "x.tar.gz", "sha1", strings.Repeat("12", 20)},
+		{
+			"bsd multi-algorithm picks md5",
+			"MD5 (x.tar.gz) = " + strings.Repeat("34", 16) + "\n" +
+				"SHA1 (x.tar.gz) = " + strings.Repeat("12", 20) + "\n",
+			"x.tar.gz", "md5", strings.Repeat("34", 16),
+		},
+		{"unknown algorithm refuses", sha256hex + "  x.tar.gz\n", "x.tar.gz", "crc32", ""},
 		{"asset not listed", sha256hex + "  other.tar.gz\n", "x.tar.gz", "sha256", ""},
 	}
 	for _, tc := range cases {

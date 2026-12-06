@@ -3,6 +3,8 @@ package toolbelt
 import (
 	"cmp"
 	"context"
+	"crypto/md5"  //nolint:gosec // G501: an upstream-published digest checked as aqua does, not a security choice made here
+	"crypto/sha1" //nolint:gosec // G505: as crypto/md5
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
@@ -74,6 +76,21 @@ const (
 // algSHA256 names the checksum algorithm a definition declares and a
 // release's own checksum file tags its digests with.
 const algSHA256 = "sha256"
+
+// checksumAlgs is aqua's checksum.algorithm set
+// (https://aquaproj.github.io/docs/reference/registry-config/checksum/):
+// each name's hash and the hex length of its digest. md5 and sha1 are kept
+// because they check a digest upstream published beside the artifact, the
+// role aqua gives them.
+var checksumAlgs = map[string]struct {
+	newHash func() hash.Hash
+	hexLen  int
+}{
+	"md5":     {md5.New, 32},
+	"sha1":    {sha1.New, 40},
+	algSHA256: {sha256.New, 64},
+	"sha512":  {sha512.New, 128},
+}
 
 // installOutcome is what one install produced: the bins the tool now
 // owns in the bin dir, the package-manager-owned bins, and how the
@@ -740,6 +757,10 @@ func (t *readTracker) Read(p []byte) (int, error) {
 // download's digest. The checksum file may be a bare digest or the
 // standard "digest  filename" list (sha256sum style).
 func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums weburl.URL, alg string) error {
+	ca, ok := checksumAlgs[alg]
+	if !ok {
+		return fmt.Errorf("unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(alg))
+	}
 	body, err := httpclient.GetBytes(ctx, in.client, sums.Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20))
 	if err != nil {
@@ -750,15 +771,7 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums we
 		return errors.New("checksum file has no entry for the artifact")
 	}
 
-	var h hash.Hash
-	switch alg {
-	case algSHA256:
-		h = sha256.New()
-	case "sha512":
-		h = sha512.New()
-	default:
-		return fmt.Errorf("unsupported checksum algorithm %q", alg)
-	}
+	h := ca.newHash()
 	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
 		return err
 	}
@@ -776,7 +789,7 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums we
 // several per asset (mikefarah/yq's checksums-bsd) and digest-length
 // filtering keeps a CRC32/MD5 line from being read as a sha512.
 func findChecksum(body, asset, alg string) string {
-	wantLen := map[string]int{algSHA256: 64, "sha512": 128}[alg]
+	wantLen := checksumAlgs[alg].hexLen
 	if wantLen == 0 {
 		return ""
 	}
@@ -799,8 +812,8 @@ func checksumFromLine(fields []string, asset, alg string, wantLen int) string {
 	if len(fields) < 2 {
 		return ""
 	}
-	bsdTag := strings.ToUpper(alg)                           // SHA512
-	bsdTagDashed := strings.ToUpper(alg[:3]) + "-" + alg[3:] // SHA-512
+	bsdTag := strings.ToUpper(alg)                            // SHA512, MD5
+	bsdTagDashed := strings.Replace(bsdTag, "SHA", "SHA-", 1) // SHA-512; MD5 has no dashed form
 	if len(fields) == 4 && (fields[0] == bsdTag || fields[0] == bsdTagDashed) &&
 		strings.Trim(fields[1], "()") == asset && isHexDigest(fields[3], wantLen) {
 		return fields[3]

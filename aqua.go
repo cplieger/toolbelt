@@ -93,7 +93,7 @@ type AquaChecksum struct {
 	Type      string `json:"type,omitempty" yaml:"type"` // github_release | http
 	Asset     string `json:"asset,omitempty" yaml:"asset"`
 	URL       string `json:"url,omitempty" yaml:"url"`
-	Algorithm string `json:"algorithm,omitempty" yaml:"algorithm"` // sha256 | sha512 | ...
+	Algorithm string `json:"algorithm,omitempty" yaml:"algorithm"` // a checksumAlgs name
 }
 
 // InstallSpec is the fully resolved plan for downloading one tool
@@ -302,6 +302,9 @@ func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templ
 	spec.ChecksumDeclared = true
 	if c.Algorithm == "" {
 		return errors.New("aqua: checksum configured without an algorithm")
+	}
+	if _, ok := checksumAlgs[c.Algorithm]; !ok {
+		return fmt.Errorf("aqua: unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(c.Algorithm))
 	}
 	cu, err := checksumURL(p, c, d.checksumScope, vars)
 	if err != nil {
