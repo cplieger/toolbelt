@@ -412,3 +412,90 @@ func TestLoadAquaDef_KeepsTheVersionErrorMessage(t *testing.T) {
 		t.Errorf("version_overrides = %+v, want one carrying error_message %q", p.VersionOverrides, want)
 	}
 }
+
+// TestResolveBackend_AquaPackageTypes: go_install and cargo packages become
+// the go: and cargo: sources that build them, a github_archive package stays
+// an aqua: entry with its definition, and any other type is unavailable with
+// a reason naming the type.
+func TestResolveBackend_AquaPackageTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantSource, wantReason string
+		wantDef                            bool
+	}{
+		{
+			name:       "go_install path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    path: golang.org/x/tools/cmd/stringer\n",
+			wantSource: "go:golang.org/x/tools/cmd/stringer",
+		},
+		{
+			name:       "go_install defaults to the repository path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n",
+			wantSource: "go:github.com/o/r",
+		},
+		{
+			name:       "cargo crate",
+			body:       "  - name: crates.io/gitu\n    type: cargo\n    repo_owner: altsem\n    repo_name: gitu\n    crate: gitu\n",
+			wantSource: "cargo:gitu",
+		},
+		{
+			name:       "github_archive",
+			body:       "  - type: github_archive\n    repo_owner: o\n    repo_name: r\n",
+			wantSource: "aqua:o/r",
+			wantDef:    true,
+		},
+		{
+			name: "go_install path by version range",
+			body: "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    version_constraint: \"false\"\n" +
+				"    version_overrides:\n      - version_constraint: \"true\"\n        path: github.com/o/r/cmd/r\n",
+			wantReason: "aqua type go_install (its definition varies by version)",
+		},
+		{
+			name:       "go_install templated path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    path: github.com/o/r/v{{.Version}}\n",
+			wantReason: "aqua type go_install (its path varies by version)",
+		},
+		{
+			name:       "go_install without a path",
+			body:       "  - type: go_install\n",
+			wantReason: "aqua type go_install (names no valid package path)",
+		},
+		{
+			name:       "cargo without a crate",
+			body:       "  - type: cargo\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type cargo (names no crate)",
+		},
+		{
+			name:       "go_build",
+			body:       "  - type: go_build\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type go_build (needs a source build)",
+		},
+		{
+			name:       "another aqua type",
+			body:       "  - type: gitlab_release\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type gitlab_release (not supported)",
+		},
+		{
+			name:       "an unknown type",
+			body:       "  - type: \"evil\\e[31m\"\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "unknown aqua type (not supported)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeAquaDef(t, "o/r", "packages:\n"+tc.body)
+			source, aq, err := resolveBackend(dir, "aqua:o/r")
+			if tc.wantReason != "" {
+				skip, reason := backendSkip("aqua:o/r", err)
+				if !skip || reason != tc.wantReason {
+					t.Errorf("resolveBackend = %v, backendSkip = %v %q, want a skip with %q", err, skip, reason, tc.wantReason)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveBackend = %v", err)
+			}
+			if source != tc.wantSource || (aq != nil) != tc.wantDef {
+				t.Errorf("resolveBackend = %q, definition %v, want %q, definition %v", source, aq != nil, tc.wantSource, tc.wantDef)
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -138,6 +139,49 @@ func TestResolveSpec_Shellcheck_OldRange_SupportedEnvs(t *testing.T) {
 	}
 	if _, err := p.resolveSpecFor("v0.5.0", "arm64"); err == nil {
 		t.Fatal("want unsupported-env error for arm64 at v0.5.0")
+	}
+}
+
+// TestResolveSpec_GitHubArchive: a github_archive package downloads the
+// repository's tar.gz at the tag, whatever format it declares, and its files
+// sit under the archive's top directory.
+func TestResolveSpec_GitHubArchive(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubArchive, RepoOwner: "bats-core", RepoName: "bats-core", Format: "zip",
+		Files: []AquaFile{{Name: "bats", Src: "bats-core-{{trimV .Version}}/bin/bats"}},
+	}
+	spec := resolveOrFatal(t, p, "v1.11.1", "arm64")
+	if want := "https://github.com/bats-core/bats-core/archive/refs/tags/v1.11.1.tar.gz"; spec.URL != want {
+		t.Errorf("URL = %s, want %s", spec.URL, want)
+	}
+	if spec.Format != "tar.gz" {
+		t.Errorf("Format = %q, want tar.gz", spec.Format)
+	}
+	if len(spec.Files) != 1 || spec.Files[0].Src != "bats-core-1.11.1/bin/bats" {
+		t.Errorf("Files = %+v, want bats at bats-core-1.11.1/bin/bats", spec.Files)
+	}
+}
+
+// TestResolveSpec_OverrideSwitchesTheType: a version or platform override's
+// type replaces the package's, so a range aqua builds with go install is
+// refused rather than resolved as a release asset.
+func TestResolveSpec_OverrideSwitchesTheType(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "josephburnett", RepoName: "jd",
+		Asset: "jd-{{.Arch}}-{{.OS}}", VersionConstr: `semver(">= 2.0.0")`,
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `semver(">= 1.5.0")`, Overrides: []AquaOverride{{GOOS: "linux", GOArch: "arm64", Type: "go_install"}}},
+			{VersionConstr: "true", Type: aquaTypeGitHubArchive},
+		},
+	}
+	if _, err := p.resolveSpecFor("v1.6.0", "arm64"); err == nil || !strings.Contains(err.Error(), `unsupported package type "go_install"`) {
+		t.Errorf("resolve v1.6.0 linux/arm64 error = %v, want the go_install type refused", err)
+	}
+	if spec := resolveOrFatal(t, p, "v1.6.0", "amd64"); spec.URL != "https://github.com/josephburnett/jd/releases/download/v1.6.0/jd-amd64-linux" {
+		t.Errorf("v1.6.0 linux/amd64 URL = %s, want the release asset", spec.URL)
+	}
+	if spec := resolveOrFatal(t, p, "v1.0.0", "amd64"); spec.URL != "https://github.com/josephburnett/jd/archive/refs/tags/v1.0.0.tar.gz" {
+		t.Errorf("v1.0.0 URL = %s, want the repository archive", spec.URL)
 	}
 }
 

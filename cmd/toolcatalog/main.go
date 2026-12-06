@@ -34,6 +34,7 @@ import (
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/mod/module"
 )
 
 func main() {
@@ -449,11 +450,15 @@ func compileEntry(miseDir, aquaDir, name string) (toolbelt.CatalogEntry, outcome
 // backendSkip separates the two resolve failures that mean "try the next
 // backend" from the one that means the registry's format has drifted.
 // The reason it returns is what a consumer reads as the explanation for
-// an unavailable tool, so it names the backend rather than the error.
+// an unavailable tool, so it names the backend, or the aqua type the
+// compiler cannot install, rather than the error.
 func backendSkip(backend string, err error) (skip bool, reason string) {
+	if te, ok := errors.AsType[*typeError](err); ok {
+		return true, te.reason
+	}
 	switch {
 	case errors.Is(err, errUnsupported):
-		// A deliberately unsupported backend kind or type.
+		// A deliberately unsupported backend kind.
 		return true, backendLabel(backend)
 	case errors.Is(err, fs.ErrNotExist):
 		// The mise entry references an aqua package the pinned
@@ -630,11 +635,7 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 	}
 	switch kind {
 	case "aqua":
-		aq, err := loadAquaDef(aquaDir, ref)
-		if err != nil {
-			return "", nil, err
-		}
-		return "aqua:" + ref, aq, nil
+		return aquaSource(aquaDir, ref)
 	case "core":
 		// A core tool aqua does not package stays unavailable, reported
 		// with its backend so the reason names what could not be read.
@@ -642,13 +643,9 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 		if !ok {
 			return "", nil, errUnsupported
 		}
-		// backendSkip decides which loadAquaDef errors leave the tool
+		// backendSkip decides which aquaSource errors leave the tool
 		// unavailable, exactly as for aqua:.
-		aq, err := loadAquaDef(aquaDir, aquaRef)
-		if err != nil {
-			return "", nil, err
-		}
-		return "aqua:" + aquaRef, aq, nil
+		return aquaSource(aquaDir, aquaRef)
 	case "github":
 		// mise's github backend (formerly ubi) installs a release asset,
 		// which is what the release source does. The registry names the
@@ -673,39 +670,127 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 	}
 }
 
-// loadAquaDef parses pkgs/<ref>/registry.yaml and keeps definitions the
-// runtime evaluator supports on linux. A failure is a fixed class: an
-// overlay's ref is unvalidated, and the path or parser text quoting it is
-// never printed.
+const (
+	aquaTypeGoInstall = "go_install"
+	aquaTypeCargo     = "cargo"
+)
+
+// aquaArtifactTypes are the aqua package types the aqua: source installs
+// from a downloaded artifact; aquaOtherTypes complete aqua's type enum
+// (registry.json), so a type outside both is reported without its text.
+var (
+	aquaArtifactTypes = []string{"github_release", "http", "github_content", "github_archive"}
+	aquaOtherTypes    = []string{
+		aquaTypeCargo, "forgejo_release", "gitea_release", "gitlab_release", "go", "go_build", aquaTypeGoInstall,
+	}
+)
+
+// aquaSource maps the aqua package at ref onto the engine source that
+// installs it: aqua: with its definition for an artifact type, go: or
+// cargo: for the go_install and cargo types, which name what those
+// sources build.
+func aquaSource(aquaDir, ref string) (string, *toolbelt.AquaPackage, error) {
+	p, err := readAquaDef(aquaDir, ref)
+	if err != nil {
+		return "", nil, err
+	}
+	if p.Type == aquaTypeGoInstall || p.Type == aquaTypeCargo {
+		source, buildErr := buildSource(&p)
+		return source, nil, buildErr
+	}
+	aq, err := artifactDef(&p)
+	if err != nil {
+		return "", nil, err
+	}
+	return "aqua:" + ref, aq, nil
+}
+
+// buildSource translates a go_install or cargo package onto the go: or
+// cargo: source. Those sources build one fixed path or crate at any
+// version, so a definition whose root does not cover every version, or
+// whose path is a template, stays unavailable.
+func buildSource(p *toolbelt.AquaPackage) (string, error) {
+	if c := strings.TrimSpace(p.VersionConstr); c != "" && c != "true" {
+		return "", unsupportedType(p.Type, "its definition varies by version")
+	}
+	if p.Type == aquaTypeCargo {
+		if p.Crate == "" {
+			return "", unsupportedType(p.Type, "names no crate")
+		}
+		return toolbelt.SourceCargo + ":" + p.Crate, nil
+	}
+	// aqua's PackageInfo.GetPath: the repository's module path by default.
+	path := cmp.Or(p.Path, "github.com/"+p.RepoOwner+"/"+p.RepoName)
+	if strings.Contains(path, "{{") {
+		return "", unsupportedType(p.Type, "its path varies by version")
+	}
+	if module.CheckImportPath(path) != nil {
+		return "", unsupportedType(p.Type, "names no valid package path")
+	}
+	return toolbelt.SourceGo + ":" + path, nil
+}
+
+// loadAquaDef parses pkgs/<ref>/registry.yaml and keeps a definition of an
+// artifact type, the only kind an aqua: entry can embed.
 func loadAquaDef(aquaDir, ref string) (*toolbelt.AquaPackage, error) {
+	p, err := readAquaDef(aquaDir, ref)
+	if err != nil {
+		return nil, err
+	}
+	return artifactDef(&p)
+}
+
+// artifactDef keeps p when the aqua: source installs its type, without the
+// description, which travels on the catalog entry.
+func artifactDef(p *toolbelt.AquaPackage) (*toolbelt.AquaPackage, error) {
+	switch {
+	case slices.Contains(aquaArtifactTypes, p.Type):
+	case p.Type == "go_build":
+		return nil, unsupportedType(p.Type, "needs a source build")
+	default:
+		return nil, unsupportedType(p.Type, "not supported")
+	}
+	p.Description = ""
+	return p, nil
+}
+
+// readAquaDef parses the first package of pkgs/<ref>/registry.yaml. A
+// failure is a fixed class: an overlay's ref is unvalidated, and the path
+// or parser text quoting it is never printed.
+func readAquaDef(aquaDir, ref string) (toolbelt.AquaPackage, error) {
 	data, err := os.ReadFile(filepath.Join(aquaDir, filepath.FromSlash(ref), "registry.yaml"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &defError{err, "aqua definition not found"}
+		return toolbelt.AquaPackage{}, &defError{err, "aqua definition not found"}
 	}
 	if err != nil {
-		return nil, &defError{err, "aqua definition unreadable"}
+		return toolbelt.AquaPackage{}, &defError{err, "aqua definition unreadable"}
 	}
 	var doc struct {
 		Packages []toolbelt.AquaPackage `yaml:"packages"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, &defError{err, "aqua definition does not parse" + yamlLine(err)}
+		return toolbelt.AquaPackage{}, &defError{err, "aqua definition does not parse" + yamlLine(err)}
 	}
 	if len(doc.Packages) == 0 {
-		return nil, errors.New("aqua definition has no packages")
+		return toolbelt.AquaPackage{}, errors.New("aqua definition has no packages")
 	}
-	p := doc.Packages[0]
-	switch p.Type {
-	case "github_release", "http", "github_content":
-	default:
-		// A real registry type (go_install, cargo, github_archive, …)
-		// the runtime evaluator doesn't cover — deliberate skip, not
-		// drift.
-		return nil, fmt.Errorf("%w: aqua type %q", errUnsupported, p.Type)
+	return doc.Packages[0], nil
+}
+
+// typeError is a real aqua package type the compiler does not install, a
+// deliberate skip rather than drift. Its reason is what the unavailable
+// entry shows.
+type typeError struct{ reason string }
+
+func (e *typeError) Error() string { return e.reason }
+func (e *typeError) Unwrap() error { return errUnsupported }
+
+func unsupportedType(typ, why string) error {
+	name := "unknown aqua type"
+	if slices.Contains(aquaArtifactTypes, typ) || slices.Contains(aquaOtherTypes, typ) {
+		name = "aqua type " + typ
 	}
-	// The description travels on the catalog entry, not the def.
-	p.Description = ""
-	return &p, nil
+	return &typeError{name + " (" + why + ")"}
 }
 
 // defError is an aqua definition failure printed as its fixed message, with

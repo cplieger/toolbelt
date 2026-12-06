@@ -244,8 +244,9 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 
 // latestAqua resolves a package's latest version: the runtime's own
 // release index when it publishes one; the tag list (filtered by
-// version_filter/version_prefix) for github_tag versioning and for http
-// and github_content types; else the GitHub releases/latest endpoint.
+// version_filter/version_prefix) for github_tag versioning and for the
+// http, github_content and github_archive types, whose artifact needs a
+// tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	owner, repo, ok := strings.Cut(ref, "/")
 	if !ok {
@@ -254,7 +255,7 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
-	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == "github_content") {
+	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
 	var rel struct {

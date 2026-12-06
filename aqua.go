@@ -21,6 +21,8 @@ import (
 const (
 	aquaTypeGitHubRelease = "github_release"
 	aquaTypeHTTP          = "http"
+	aquaTypeGitHubContent = "github_content"
+	aquaTypeGitHubArchive = "github_archive"
 )
 
 // AquaPackage is the subset of an aqua-registry package definition the
@@ -39,6 +41,7 @@ type AquaPackage struct {
 	Asset            string                `json:"asset,omitempty" yaml:"asset"`
 	URL              string                `json:"url,omitempty" yaml:"url"`
 	Path             string                `json:"path,omitempty" yaml:"path"`
+	Crate            string                `json:"crate,omitempty" yaml:"crate"`
 	Format           string                `json:"format,omitempty" yaml:"format"`
 	RepoOwner        string                `json:"repo_owner,omitempty" yaml:"repo_owner"`
 	RepoName         string                `json:"repo_name,omitempty" yaml:"repo_name"`
@@ -63,6 +66,7 @@ type AquaFile struct {
 type AquaOverride struct {
 	Replacements map[string]string `json:"replacements,omitempty" yaml:"replacements"`
 	Checksum     *AquaChecksum     `json:"checksum,omitempty" yaml:"checksum"`
+	Type         string            `json:"type,omitempty" yaml:"type"`
 	GOOS         string            `json:"goos,omitempty" yaml:"goos"`
 	GOArch       string            `json:"goarch,omitempty" yaml:"goarch"`
 	Asset        string            `json:"asset,omitempty" yaml:"asset"`
@@ -87,6 +91,7 @@ type AquaVersionOverride struct {
 	VersionPrefix *string            `json:"version_prefix,omitempty" yaml:"version_prefix"`
 	ErrorMessage  *string            `json:"error_message,omitempty" yaml:"error_message"`
 	VersionConstr string             `json:"version_constraint,omitempty" yaml:"version_constraint"`
+	Type          string             `json:"type,omitempty" yaml:"type"`
 	Files         []AquaFile         `json:"files,omitempty" yaml:"files"`
 	Overrides     []AquaOverride     `json:"overrides,omitempty" yaml:"overrides"`
 	SupportedEnvs []string           `json:"supported_envs,omitempty" yaml:"supported_envs"`
@@ -224,6 +229,11 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 		return nil, fmt.Errorf("aqua: %s not available for linux/%s", p.displayRef(version), goarch)
 	}
 	d.applyOverride(goarch)
+	if d.typ == aquaTypeGitHubArchive {
+		// aqua reads a repository archive as tar.gz whatever format the
+		// definition carries (PackageInfo.GetFormat in aquaproj/aqua).
+		d.format = "tar.gz"
+	}
 
 	vars := templateVars{
 		Version: version,
@@ -256,6 +266,7 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 type flatDef struct {
 	replacements  map[string]string
 	checksum      *AquaChecksum
+	typ           string
 	asset         string
 	url           string
 	format        string
@@ -397,6 +408,7 @@ func compileCapture(pattern string) (*regexp.Regexp, error) {
 // root fields when the root constraint allows the version.
 func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 	d := &flatDef{
+		typ:           p.Type,
 		asset:         p.Asset,
 		url:           p.URL,
 		format:        p.Format,
@@ -427,6 +439,9 @@ func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 // applyVersionOverride overlays a matched version_override's non-nil
 // fields onto the flat definition.
 func (d *flatDef) applyVersionOverride(vo *AquaVersionOverride) {
+	if vo.Type != "" {
+		d.typ = vo.Type
+	}
 	if vo.Asset != nil {
 		d.asset, d.assetScope = *vo.Asset, d.scope
 	}
@@ -482,6 +497,9 @@ func (d *flatDef) applyOverride(goarch string) {
 // onto the flat definition; replacement maps merge rather than replace.
 // scope names the override for the template fields it sets.
 func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
+	if o.Type != "" {
+		d.typ = o.Type
+	}
 	if o.Asset != "" {
 		d.asset, d.assetScope = o.Asset, scope
 	}
@@ -511,9 +529,10 @@ func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
 // artifactURL renders the download URL for the definition: http types
 // carry a full url template; github_release composes the release
 // download URL from the asset template; github_content downloads a raw
-// file from the repo at the version tag.
+// file from the repo at the version tag; github_archive downloads the
+// repository's source archive at that tag.
 func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error) {
-	switch p.Type {
+	switch d.typ {
 	case aquaTypeHTTP:
 		if d.url == "" {
 			return "", errors.New("aqua: http package without url")
@@ -529,7 +548,7 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
 			p.RepoOwner, p.RepoName, vars.Version, asset), nil
-	case "github_content":
+	case aquaTypeGitHubContent:
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
 		}
@@ -539,8 +558,11 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		}
 		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
 			p.RepoOwner, p.RepoName, vars.Version, path), nil
+	case aquaTypeGitHubArchive:
+		return fmt.Sprintf("https://github.com/%s/%s/archive/refs/tags/%s.tar.gz",
+			p.RepoOwner, p.RepoName, vars.Version), nil
 	default:
-		return "", fmt.Errorf("aqua: unsupported package type %q", textsafe.SanitizeSingleLine(p.Type))
+		return "", fmt.Errorf("aqua: unsupported package type %q", textsafe.SanitizeSingleLine(d.typ))
 	}
 }
 

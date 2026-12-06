@@ -150,6 +150,27 @@ func TestLatestAqua_TagVersioningNeverReadsTheReleaseEndpoint(t *testing.T) {
 	}
 }
 
+// TestLatestAqua_ArchiveTypeReadsTheTags: a github_archive artifact is a
+// tag's archive, so its version comes from the tag list, not releases.
+func TestLatestAqua_ArchiveTypeReadsTheTags(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags") {
+			fmt.Fprint(w, `[{"name":"v3.0.0"},{"name":"v2.4.0"}]`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+
+	got, err := v.Latest(t.Context(), &Tool{Source: "aqua:tfutils/tfenv"}, &AquaPackage{Type: aquaTypeGitHubArchive})
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got != "v3.0.0" {
+		t.Errorf("Latest(aqua:tfutils/tfenv, github_archive) = %q, want v3.0.0", got)
+	}
+}
+
 // TestLatestAqua_LatestReleaseFailingTheFilterFallsBackToTags covers the
 // shape the fallback exists for: a repo carrying a permanent "latest"
 // release tag. Handing that string back as a version would install a
