@@ -74,7 +74,7 @@ Steps:
 3. A required tool the compiler now lists as unavailable fails `verify` with its reason. Install it from another source, or drop it from the list. Until then, a runtime refresh whose fetched catalog fails the check keeps the last good catalog.
 4. Remove an `aqua:` tool installed under its repository's name, such as kubectl, and add it again, so it is published under its command name.
 
-### From the release after v3.16.0-dev.30: `Engine.Close` is replaced by `Shutdown(ctx)`
+### From the release after v3.16.0-dev.32: `Engine.Close` is replaced by `Shutdown(ctx)`
 
 `Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It waits for a manifest write already begun. It returns nil once everything has stopped. When `ctx` ends while that cleanup is incomplete, it sends SIGKILL to the process group of each command the engine started that still runs, then returns `ctx.Err()`. The version lookup of an `Add` call, an `EnsureInstalled` call's included, is not stopped: it ends with that call's own `ctx`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops is not kept. Once it has begun, `Inventory`, `Add`, `Patch`, `Remove`, `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` return an error matching `ErrShuttingDown`, and the REST handler answers `GET {prefix}` with `503 shutting_down`.
 

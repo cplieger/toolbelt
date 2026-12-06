@@ -28,8 +28,8 @@ import (
 // path, so a half-second answer is not available to it.
 const aptExtendedStatesPath = "/var/lib/apt/extended_states"
 
-// aptDiscoverTimeout bounds discoveredApt's dpkg dump. It is a local database read with
-// no network, so this is a wedge guard rather than a work budget.
+// aptDiscoverTimeout bounds discoveredApt's dpkg dump. It is a local database
+// read with no network, so this is a wedge guard rather than a work budget.
 const aptDiscoverTimeout = 20 * time.Second
 
 // aptBasePriorities are the Debian priority levels that mean "part of the

@@ -729,7 +729,7 @@ func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
 		exited := make(chan error, 1)
 		awaitZombie(t, pid)
 		exited <- nil
-		members, _, err := groupMembers(pid)
+		members, err := groupMembers(pid)
 		if err != nil || len(members) != 1 {
 			t.Fatalf("Setup: group %d members = %v, %v; want the backgrounded sleep", pid, members, err)
 		}
@@ -948,10 +948,10 @@ func TestEndGroup_QueuedReportOrdering(t *testing.T) {
 }
 
 // TestEndGroup_ScanDoubtIsNotGone: a /proc scan in doubt never reads as an
-// ended group: /proc unreadable, a stat that cannot be read, a zombie of the
-// group whose threads cannot be counted, or a process that vanished since the
-// listing (it may have forked a member the listing missed). The group gets
-// SIGKILL at grace and the error is the scan's.
+// ended group: /proc unreadable, a stat that cannot be read, or a zombie of
+// the group whose threads cannot be counted. The group gets SIGKILL at grace
+// and the error is the scan's. A process that vanished since the listing is
+// no doubt: the group reads as gone after its SIGTERM.
 func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 	const grace = 200 * time.Millisecond
 	zombie := fmt.Sprintf("1 (sh) Z 1 %d 1", fakePgid)
@@ -959,12 +959,12 @@ func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 		name  string
 		dir   bool   // root holds pid 1's directory
 		stat  string // pid 1's stat: "dir" makes it a directory
-		cause error
+		cause error  // nil: the scan proves the group gone
 	}{
 		{name: "unreadable_proc", cause: os.ErrNotExist},
 		{name: "unreadable_stat", dir: true, stat: "dir", cause: syscall.EISDIR},
 		{name: "zombie_threads_unread", dir: true, stat: zombie, cause: os.ErrNotExist},
-		{name: "vanished_member", dir: true, cause: errGroupOutlived},
+		{name: "vanished_member", dir: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "proc")
@@ -994,6 +994,13 @@ func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 			g := &ownedGroup{pgid: fakePgid, exited: exited}
 			start := time.Now()
 			gone, err := g.endGroup(t.Context(), grace, stopGroup)
+			if tc.cause == nil {
+				want := []sentSignal{{-fakePgid, syscall.SIGTERM}}
+				if got := sent(); !gone || err != nil || !slices.Equal(got, want) {
+					t.Errorf("endGroup = %v, %v with signals %+v; want the group gone after %+v", gone, err, got, want)
+				}
+				return
+			}
 			if d := time.Since(start); d < grace {
 				t.Errorf("endGroup returned after %v, before the %v grace", d, grace)
 			}
@@ -1005,6 +1012,22 @@ func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 				t.Errorf("endGroup = %v, %v; want the leader gone and an error wrapping %v", gone, err, tc.cause)
 			}
 		})
+	}
+}
+
+// TestRunOwned_UnrelatedExitDoesNotFailANormalRun: a command that exits
+// normally succeeds while every scan sees another process vanish, as on a
+// busy host.
+func TestRunOwned_UnrelatedExitDoesNotFailANormalRun(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "proc")
+	if err := os.MkdirAll(filepath.Join(root, "1"), 0o755); err != nil { // no stat: exited since the listing
+		t.Fatalf("Setup: %v", err)
+	}
+	prev := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = prev })
+	if err := runOwned(t.Context(), shCmd(t.Context(), "true"), procIO{grace: time.Second}); err != nil {
+		t.Errorf("runOwned = %v, want nil", err)
 	}
 }
 

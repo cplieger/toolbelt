@@ -292,8 +292,7 @@ func (g *ownedGroup) exit(err error) error {
 // waitGone polls until the leader has exited and a scan finds no live member
 // (true), or deadline or kill closing (false); a closed kill wins over a scan,
 // so the group is signalled while the unreaped leader still pins its number.
-// A failed scan, or one that saw a process vanish, is no proof the group is
-// gone.
+// A failed scan is no proof the group is gone.
 func (g *ownedGroup) waitGone(deadline time.Time, kill <-chan struct{}) (bool, error) {
 	tick := time.NewTicker(groupPoll)
 	defer tick.Stop()
@@ -305,7 +304,7 @@ func (g *ownedGroup) waitGone(deadline time.Time, kill <-chan struct{}) (bool, e
 			return false, nil
 		default:
 		}
-		if g.leaderGone && groupGone(g.pgid) {
+		if members, err := groupMembers(g.pgid); g.leaderGone && err == nil && len(members) == 0 {
 			return true, nil
 		}
 		select {
@@ -322,37 +321,14 @@ func (g *ownedGroup) waitGone(deadline time.Time, kill <-chan struct{}) (bool, e
 	}
 }
 
-// scanTries is how many scans in a row groupGone takes while each sees only
-// another process vanish, which on a busy host is about every other scan.
-const scanTries = 5
-
-// groupGone reports whether a scan proves group pgid has no live member: one
-// that fails, finds a member or sees a process vanish proves nothing, and
-// only the last is taken again at once.
-func groupGone(pgid int) bool {
-	for range scanTries {
-		members, vanished, err := groupMembers(pgid)
-		if err != nil || len(members) > 0 {
-			return false
-		}
-		if !vanished {
-			return true
-		}
-	}
-	return false
-}
-
 // survivors is the error naming the processes still in the group.
 func (g *ownedGroup) survivors() error {
-	left, _, err := groupMembers(g.pgid)
+	left, err := groupMembers(g.pgid)
 	if err != nil {
 		return fmt.Errorf("process group %d: %w", g.pgid, err)
 	}
 	if !g.leaderGone {
 		left = append([]int{g.pgid}, left...)
-	}
-	if len(left) == 0 { // every scan saw a process vanish (groupMembers)
-		return fmt.Errorf("process group %d: no scan proved it gone, a process exiting during each: %w", g.pgid, errGroupOutlived)
 	}
 	var denied []int
 	for _, pid := range left {
@@ -372,60 +348,58 @@ var procRoot = "/proc"
 
 // groupMembers lists the live processes in group pgid other than its
 // leader; a zombie whose threads have all exited is dead and not listed.
-// Doubt fails the scan: a stat that cannot be read or parsed, or a zombie of
-// the group whose threads cannot be counted. vanished reports a process that
-// exited since the listing, which may have forked a member the listing
-// missed, so the pass proves no group gone.
-func groupMembers(pgid int) (out []int, vanished bool, err error) {
+// A process that exited since the listing is skipped. Doubt fails the scan:
+// a stat that cannot be read or parsed, or a zombie of the group whose
+// threads cannot be counted.
+func groupMembers(pgid int) ([]int, error) {
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
+	var out []int
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == pgid {
 			continue
 		}
-		live, gone, err := liveMember(procRoot+"/"+e.Name(), pgid)
-		switch {
-		case err != nil:
-			return nil, false, err
-		case gone:
-			vanished = true
-		case live:
+		live, err := liveMember(procRoot+"/"+e.Name(), pgid)
+		if err != nil {
+			return nil, err
+		}
+		if live {
 			out = append(out, pid)
 		}
 	}
-	return out, vanished, nil
+	return out, nil
 }
 
 // liveMember reports whether the process at dir, a /proc entry, is a live
-// member of group pgid, or gone when it exited since the listing.
-func liveMember(dir string, pgid int) (live, gone bool, err error) {
+// member of group pgid; one that exited since the listing is not.
+func liveMember(dir string, pgid int) (bool, error) {
 	b, err := os.ReadFile(dir + "/stat")
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-		return false, true, nil
+		return false, nil
 	}
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	state, g, err := statGroup(b)
 	if err != nil {
-		return false, false, fmt.Errorf("%s/stat: %w", dir, err)
+		return false, fmt.Errorf("%s/stat: %w", dir, err)
 	}
 	if g != pgid || state == "X" {
-		return false, false, nil
+		return false, nil
 	}
 	if state != "Z" {
-		return true, false, nil
+		return true, nil
 	}
 	// A dead thread-group leader stays a zombie while its other threads
 	// run, each listed beside it under task/.
 	tasks, err := os.ReadDir(dir + "/task")
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	return len(tasks) > 1, false, nil
+	return len(tasks) > 1, nil
 }
 
 // statGroup is the state and process group a /proc/<pid>/stat names.
