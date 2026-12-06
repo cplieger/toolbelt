@@ -21,7 +21,7 @@ type rawHandler struct {
 	seen *[]string
 }
 
-func (h rawHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (rawHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h rawHandler) Handle(_ context.Context, r slog.Record) error {
 	h.mu.Lock()

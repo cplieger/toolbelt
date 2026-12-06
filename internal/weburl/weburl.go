@@ -2,14 +2,13 @@
 // the error that shows a fixed text in place of a cause that may quote one.
 //
 // A URL's path, query, fragment and userinfo can hold a credential, so every
-// rendering a log line, an error or an encoder can reach shows the origin
-// alone. [URL.Raw] is the one way to the full value, called where a request
-// is built.
+// fmt rendering a log line or an error can reach shows the origin alone, and
+// an encoder that reflects over it sees no exported field. [URL.Raw] is the
+// one way to the full value, called where a request is built.
 package weburl
 
 import (
 	"fmt"
-	"log/slog"
 	"net/url"
 )
 
@@ -93,12 +92,6 @@ func (u URL) Format(f fmt.State, verb rune) {
 	}
 	_, _ = fmt.Fprintf(f, fmt.FormatString(f, verb), u.String())
 }
-
-// LogValue renders the origin as a slog attribute.
-func (u URL) LogValue() slog.Value { return slog.StringValue(u.String()) }
-
-// MarshalText renders the origin.
-func (u URL) MarshalText() ([]byte, error) { return []byte(u.String()), nil }
 
 // Error renders a fixed message while errors.Is and errors.As still reach
 // its cause, so a caller can match a status, a refusal or a rate limit the

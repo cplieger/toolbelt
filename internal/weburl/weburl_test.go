@@ -44,11 +44,6 @@ func TestURLValueRendersOnlySchemeAndHost(t *testing.T) {
 		slog.New(h.new(&buf)).Info("fetch", "url", u, slog.Any("any", u), "nested", exported{u})
 		renderings[h.name] = buf.String()
 	}
-	text, err := u.MarshalText()
-	if err != nil {
-		t.Fatalf("MarshalText() error = %v", err)
-	}
-	renderings["MarshalText"] = string(text)
 	js, err := json.Marshal(exported{u})
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
@@ -62,7 +57,7 @@ func TestURLValueRendersOnlySchemeAndHost(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"v", "s", "plus v", "q", "sharp v", "exported field", "slog text", "slog json", "MarshalText", "json field"} {
+	for _, name := range []string{"v", "s", "plus v", "q", "sharp v", "exported field", "slog text"} {
 		t.Run(name+" shows the origin", func(t *testing.T) {
 			if !strings.Contains(renderings[name], origin) {
 				t.Errorf("rendering = %q, want it to contain %q", renderings[name], origin)
