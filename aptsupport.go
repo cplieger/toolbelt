@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // The reasons apt cannot install here, as a user reads them on an apt: row
@@ -40,7 +42,7 @@ func AptUnavailableReason() string {
 }
 
 // aptManagesHost reports whether apt is this host's package manager.
-func aptManagesHost() bool { return hasSystemBin("apt-get") }
+func aptManagesHost() bool { return systembin.Has("apt-get") }
 
 // AptAvailable reports whether this process can install apt packages (see
 // [AptUnavailableReason]). Consumers surface it rather than offering an

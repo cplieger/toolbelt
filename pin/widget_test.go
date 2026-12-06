@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -143,6 +144,44 @@ func TestWidgetProfileInstallsEndToEnd(t *testing.T) {
 	}
 	if ready, why := m.Ready(); !ready {
 		t.Errorf("Ready() = false (%s), want true", why)
+	}
+}
+
+// TestWidgetProfileInstallsAnXzTarball drives a .tar.xz through the system
+// decompressor pin shares with the engine; skipped where the image lacks xz.
+func TestWidgetProfileInstallsAnXzTarball(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/xz"); err != nil {
+		t.Skip("xz is not in /usr/bin on this host")
+	}
+	var tarball bytes.Buffer
+	tw := tar.NewWriter(&tarball)
+	body := fakeBinaryBody(pinnedVersion)
+	if err := tw.WriteHeader(&tar.Header{Name: "dist/bin/" + widgetName, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatalf("tar header: %v", err)
+	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatalf("tar body: %v", err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/xz", "-c")
+	cmd.Stdin = &tarball
+	xzed, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("Setup: xz -c: %v", err)
+	}
+	env := newWidgetEnv(t)
+	env.useArchive(xzed)
+	m := widgetManager(env, func(c *Config) {
+		c.URLTemplate = "https://widgets.invalid/dl/{arch}/widget_{version}.tar.xz"
+	})
+
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got, want := m.Path(), filepath.Join(env.root, widgetName+versionsSuffix, pinnedVersion, widgetName); got != want || !exists(got) {
+		t.Errorf("Path() = %q (exists %v), want %q", got, exists(got), want)
 	}
 }
 

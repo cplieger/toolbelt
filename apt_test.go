@@ -12,7 +12,26 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
+
+// stubSystemBin stages an executable stand-in for an image-baked binary and
+// points systembin.Dirs at it for the rest of the test. It reassigns a package
+// var, so a test using it must not call t.Parallel; a PATH fake would be
+// silently ineffective, since a pinned spawn never reads PATH.
+func stubSystemBin(t *testing.T, name, script string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("Setup: stage %s stub: %v", name, err)
+	}
+	prev := systembin.Dirs
+	systembin.Dirs = []string{dir}
+	t.Cleanup(func() { systembin.Dirs = prev })
+	return path
+}
 
 // TestAptValidName covers the grammar gate. Every rejected case below is
 // a real apt behaviour rather than a hypothetical: apt-get reads each of
@@ -148,7 +167,7 @@ func TestAptStatusFrom_AgreesWithRealDpkg(t *testing.T) {
 // TestAptQuery_UnknownPackageAgreesWithRealDpkg pins aptUnknownPackage to
 // the real tool's answer for a name it has no record of.
 func TestAptQuery_UnknownPackageAgreesWithRealDpkg(t *testing.T) {
-	if !hasSystemBin("dpkg-query") {
+	if !systembin.Has("dpkg-query") {
 		t.Skip("dpkg-query is not on this host")
 	}
 	st, err := aptQuery(t.Context(), "toolbelt-no-such-package")
@@ -655,9 +674,9 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 		// apt-get, which is what AptAvailable reads. On an unprivileged
 		// runner the euid check already answers false and this changes
 		// nothing, so the case holds either way.
-		prev := systemBinDirs
-		systemBinDirs = []string{t.TempDir()}
-		t.Cleanup(func() { systemBinDirs = prev })
+		prev := systembin.Dirs
+		systembin.Dirs = []string{t.TempDir()}
+		t.Cleanup(func() { systembin.Dirs = prev })
 
 		sc := e.SearchWithCounts("gcc")
 		if sc.AptState != AptStateUnavailable {
@@ -909,7 +928,7 @@ func TestAptAutoInstalled(t *testing.T) {
 
 // TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH pins the wiring
 // rather than the primitive, and it is here because a mutant that removed the
-// systemPATHFirst call from aptEnv survived every other test in the package.
+// systembin.PATHFirst call from aptEnv survived every other test in the package.
 //
 // It matters beyond tidiness: pinning argv[0] does not reach what apt itself, or
 // a dpkg maintainer script, resolves for ITSELF. Without the reorder the
@@ -924,7 +943,7 @@ func TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH(t *testing.T) {
 			gotPATH = rest
 		}
 	}
-	trusted := strings.Join(systemBinDirs, ":")
+	trusted := strings.Join(systembin.Dirs, ":")
 	if !strings.HasPrefix(gotPATH, trusted+":") {
 		t.Errorf("aptEnv PATH = %q, want it to start with the trusted set %q", gotPATH, trusted)
 	}

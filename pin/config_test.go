@@ -27,7 +27,7 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 		"url with no host":         {mutate: func(c *Config) { c.URLTemplate = "https:///{version}.zip" }, wantErr: "no host"},
 		"url of an unknown format": {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}" }, wantErr: "must end in .zip"},
 		"url of a raw binary":      {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.exe" }, wantErr: "must end in .zip"},
-		"url of an xz tarball":     {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.tar.xz" }, wantErr: "must end in .zip"},
+		"url of a bare xz stream":  {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.xz" }, wantErr: "must end in .zip"},
 		"url of a bare extension":  {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/.zip" }, wantErr: "must end in .zip"},
 		"token hiding the extension": {mutate: func(c *Config) {
 			c.URLTemplate = "https://x/{version}/tool-{arch}.zip"
@@ -172,7 +172,10 @@ func TestFormatOfReadsTheURLExtension(t *testing.T) {
 		"https://x/1.0/a-amd64.tbz2":        "tar.bz2",
 		"https://x/1.0/a-amd64.tbz":         "tar.bz2",
 		"https://x/1.0/a-amd64.zip?sig=1":   "zip",
-		"https://x/1.0/a-amd64.tar.zst":     "",
+		"https://x/1.0/a-amd64.tar.xz":      "tar.xz",
+		"https://x/1.0/a-amd64.txz":         "tar.xz",
+		"https://x/1.0/a-amd64.tar.zst":     "tar.zst",
+		"https://x/1.0/a-amd64.zst":         "",
 		"https://x/1.0/a-amd64.gz":          "",
 		"https://x/1.0.zip/a-amd64":         "",
 		"https://x/1.0/a-amd64.tar.gz#frag": "tar.gz",

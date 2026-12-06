@@ -61,7 +61,7 @@ A job's output carries what the installer prints, the operator's own `manual` sc
 
 ## Binaries the engine runs
 
-The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself.
+The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself. `pin` starts `xz` and `zstd` the same way for a `.tar.xz`, `.txz` or `.tar.zst` archive.
 
 This matters because the engine's own `bin/` comes before the system directories on `PATH` and lives on the volume. A `PATH` lookup would let a file written there replace those binaries on paths the engine runs with no user present, and as root for the apt binaries.
 

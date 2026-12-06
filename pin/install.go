@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -300,7 +301,7 @@ func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *
 		return fmt.Errorf("opening the extraction directory: %w", err)
 	}
 	defer func() { _ = dst.Close() }()
-	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, nil); err != nil {
+	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, systembin.Filter); err != nil {
 		return fmt.Errorf("unpacking the archive: %w", err)
 	}
 	return nil

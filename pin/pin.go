@@ -244,7 +244,7 @@ func New(cfg *Config) (*Manager, error) {
 	resolved := strings.NewReplacer(versionPlaceholder, c.Version, archPlaceholder, token).Replace(c.URLTemplate)
 	format, ok := formatOf(resolved)
 	if !ok {
-		return nil, fmt.Errorf("pin: URLTemplate's last path segment for %s must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2 or .tbz",
+		return nil, fmt.Errorf("pin: URLTemplate's last path segment for %s must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tbz, .tar.xz, .txz or .tar.zst",
 			goarch)
 	}
 	c.goarch = goarch

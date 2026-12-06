@@ -44,11 +44,10 @@ The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for a
 
 ## Archives
 
-The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2` or `.tbz`. The archive is unpacked with the engine's own unpacker, with the limits [Security](security-model.md#unpacking-archives) describes. Only the binary named `Name` under `ArtifactDir` is installed.
+The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image, which pin runs with a `PATH` of those two directories alone, as the engine does. The archive is unpacked with the engine's own unpacker, with the limits [Security](security-model.md#unpacking-archives) describes. Only the binary named `Name` under `ArtifactDir` is installed.
 
 ## Unsupported by design
 
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.
 - Running an installer script from the archive.
-- `.tar.xz` and `.tar.zst`, which need a system decompressor.
 - Trusting a group, or installing into a tree another user can write.

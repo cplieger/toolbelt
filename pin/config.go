@@ -27,7 +27,9 @@ type Config struct {
 	Name string
 	// URLTemplate is the archive URL, carrying the {version} and {arch}
 	// placeholders. The extension of the resolved URL's last path segment
-	// picks the format: .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2 or .tbz.
+	// picks the format: .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2, .tbz,
+	// .tar.xz, .txz or .tar.zst. The last three need xz or zstd in /usr/bin or
+	// /bin.
 	URLTemplate string
 	// ArchTokens maps a GOARCH to the token the publisher uses in its URLs
 	// (e.g. "amd64" -> "x86_64-linux").
@@ -116,6 +118,8 @@ const (
 	formatTar    = "tar"
 	formatTarGz  = "tar.gz"
 	formatTarBz2 = "tar.bz2"
+	formatTarXz  = "tar.xz"
+	formatTarZst = "tar.zst"
 )
 
 // archiveFormats maps a URL's extension to its format.
@@ -125,6 +129,9 @@ var archiveFormats = []struct{ ext, format string }{
 	{".tar.bz2", formatTarBz2},
 	{".tbz2", formatTarBz2},
 	{".tbz", formatTarBz2},
+	{".tar.xz", formatTarXz},
+	{".txz", formatTarXz},
+	{".tar.zst", formatTarZst},
 	{".tar", formatTar},
 	{".zip", formatZip},
 }
