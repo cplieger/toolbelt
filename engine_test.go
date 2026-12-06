@@ -113,7 +113,7 @@ func TestNew_RefusesRetiredManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
-	if err == nil || !strings.Contains(err.Error(), "manifest version") {
+	if err == nil || !strings.Contains(err.Error(), "manifest schema version") {
 		t.Errorf("New accepted a retired-format manifest: %v", err)
 	}
 }
@@ -346,7 +346,7 @@ func TestInstall_NoBinNpmPackageProofDecidesTheJob(t *testing.T) {
 		wantReason string
 	}{
 		{name: "requested version installed", manifest: `{"name":"stylelint-config-standard","version":"1.0.0"}`, wantDone: true},
-		{name: "another version left in place", manifest: `{"name":"stylelint-config-standard","version":"0.9.0"}`, wantReason: `"0.9.0"`},
+		{name: "another version left in place", manifest: `{"name":"stylelint-config-standard","version":"0.9.0"}`, wantReason: "reports 0.9.0"},
 		{name: "no package.json", wantReason: "package.json"},
 		{name: "malformed package.json", manifest: `{"version":`, wantReason: "package.json"},
 	}
@@ -829,7 +829,7 @@ func TestInstall_UnresolvableDependencyFailsTheDependentRow(t *testing.T) {
 	if row.Installed {
 		t.Error("pyright reported installed without its backend")
 	}
-	for _, want := range []string{`dependency "node" failed`, "resolve latest version", "network touched"} {
+	for _, want := range []string{`dependency "node" failed`, "resolve latest version", "nodejs.org request failed"} {
 		if !strings.Contains(row.LastError, want) {
 			t.Errorf("pyright last_error = %q, want it to contain %q", row.LastError, want)
 		}
@@ -3529,7 +3529,7 @@ func TestInstall_RefusesARowTheHydratedSourceCannotTake(t *testing.T) {
 		want string
 	}{
 		{name: "python on an npm source", row: Tool{Python: "3.14"}, want: `x: the catalog's source npm:x refuses this entry: python applies only to pip: sources`},
-		{name: "a Debian epoch on an npm source", row: Tool{Version: "1:2.3"}, want: `x: the catalog's source npm:x refuses this entry: version "1:2.3" is not a release tag`},
+		{name: "a Debian epoch on an npm source", row: Tool{Version: "1:2.3"}, want: `x: the catalog's source npm:x refuses this entry: version is not a release tag`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3575,8 +3575,8 @@ func TestMutateManifest_RefusesADocumentItsReaderRefuses(t *testing.T) {
 		return nil
 	})
 
-	if err == nil || !strings.Contains(err.Error(), "jq:") {
-		t.Errorf("MutateManifest error = %v, want one naming jq", err)
+	if err == nil || !strings.Contains(err.Error(), "tools.jq.version:") {
+		t.Errorf("MutateManifest error = %v, want one naming tools.jq.version", err)
 	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -4809,7 +4809,7 @@ func TestAdd_VersionArgs(t *testing.T) {
 
 		_, err := e.Add(t.Context(), &AddRequest{Name: "m", Source: "npm:m", VersionArgs: []string{"a\x00b"}})
 
-		if err == nil || err.Error() != "version_args[0] contains a NUL byte" {
+		if err == nil || err.Error() != "m: version_args[0] contains a NUL byte" {
 			t.Errorf("Add error = %v, want the NUL refusal", err)
 		}
 		if m, _ := e.store.LoadManifest(); len(m.Tools) != 0 {

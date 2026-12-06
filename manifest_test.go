@@ -34,9 +34,9 @@ func TestParseManifest_RefusesWhatNewRefuses(t *testing.T) {
 		name, doc, want string
 	}{
 		{name: "malformed", doc: `{"version":2,"tools":{`, want: "parse:"},
-		{name: "wrong_version", doc: `{"version":1,"tools":{}}`, want: "manifest version 1"},
+		{name: "wrong_version", doc: `{"version":1,"tools":{}}`, want: "unsupported manifest schema version"},
 		{name: "traversing_key", doc: fmt.Sprintf(`{"version":%d,"tools":{"..":{"source":"manual"}}}`, ManifestVersion), want: "invalid tool name"},
-		{name: "path_in_version", doc: fmt.Sprintf(`{"version":%d,"tools":{"jq":{"source":"aqua:jqlang/jq","version":"../x"}}}`, ManifestVersion), want: "jq:"},
+		{name: "path_in_version", doc: fmt.Sprintf(`{"version":%d,"tools":{"jq":{"source":"aqua:jqlang/jq","version":"../x"}}}`, ManifestVersion), want: "tools.jq.version: version is not"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,12 +85,12 @@ func TestParseManifest_RefusesABadPythonRequest(t *testing.T) {
 	cases := []struct {
 		name, tool, want string
 	}{
-		{name: "absolute path", tool: `{"source":"pip:yamllint","python":"/usr/bin/python3"}`, want: `python "/usr/bin/python3" is not a version`},
-		{name: "executable name", tool: `{"source":"pip:yamllint","python":"python3"}`, want: `python "python3" is not a version`},
+		{name: "absolute path", tool: `{"source":"pip:yamllint","python":"/usr/bin/python3"}`, want: "tools.t.python: python is not a version"},
+		{name: "executable name", tool: `{"source":"pip:yamllint","python":"python3"}`, want: "tools.t.python: python is not a version"},
 		{name: "trailing option", tool: `{"source":"pip:yamllint","python":"3.14 --x"}`, want: "is not a version"},
 		{name: "traversal", tool: `{"source":"pip:yamllint","python":"../3"}`, want: "is not a version"},
 		{name: "implementation prefix", tool: `{"source":"pip:yamllint","python":"cpython3.14"}`, want: "is not a version"},
-		{name: "npm source", tool: `{"source":"npm:pyright","python":"3.14"}`, want: `python applies only to pip: sources, not "npm:pyright"`},
+		{name: "npm source", tool: `{"source":"npm:pyright","python":"3.14"}`, want: "tools.t.python: python applies only to pip: sources, not npm: sources"},
 		{name: "manual source", tool: `{"source":"manual","python":"3.14"}`, want: "python applies only to pip: sources"},
 	}
 	for _, tc := range cases {
@@ -114,7 +114,7 @@ func TestParseManifest_RefusesANulVersionArg(t *testing.T) {
 
 	_, err := ParseManifest([]byte(doc))
 
-	if err == nil || !strings.Contains(err.Error(), "t: version_args[1] contains a NUL byte") {
+	if err == nil || !strings.Contains(err.Error(), "tools.t.version_args: version_args[1] contains a NUL byte") {
 		t.Errorf("ParseManifest error = %v, want the NUL refusal naming the row and index", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -125,7 +126,7 @@ func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		return "", err
 	}
 	if !validVersion(t.Source, latest) {
-		return "", fmt.Errorf("upstream %s: %v", t.Source, versionRejected(t.Source, latest))
+		return "", fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
 	v.mu.Lock()
 	v.cache[key] = latest
@@ -159,7 +160,7 @@ func (v *versionResolver) resolve(ctx context.Context, source string, allowPre b
 	case SourceApt:
 		return v.latestApt(ctx, ref)
 	default:
-		return "", fmt.Errorf("no version source for %q", source)
+		return "", errors.New("no version source for this source kind")
 	}
 }
 
@@ -187,7 +188,7 @@ func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef
 		TagName string `json:"tag_name"`
 	}
 	api := "https://api.github.com/repos/" + url.PathEscape(rr.Owner) + "/" + url.PathEscape(rr.Repo) + "/releases/latest"
-	if err := v.getJSON(ctx, api, &rel); err != nil {
+	if err := v.getJSON(ctx, weburl.New(api), &rel); err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -248,10 +249,10 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	owner, repo, ok := strings.Cut(ref, "/")
 	if !ok {
-		return "", fmt.Errorf("bad aqua ref %q", ref)
+		return "", errors.New("aqua ref must be owner/repo")
 	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
-		return v.latestFromFeed(ctx, feed, aq, allowPre)
+		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
 	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == "github_content") {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
@@ -259,7 +260,7 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	var rel struct {
 		TagName string `json:"tag_name"`
 	}
-	if err := v.getJSON(ctx, "https://api.github.com/repos/"+owner+"/"+repo+"/releases/latest", &rel); err != nil {
+	if err := v.getJSON(ctx, weburl.New("https://api.github.com/repos/"+owner+"/"+repo+"/releases/latest"), &rel); err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -282,7 +283,7 @@ var runtimeVersionFeeds = map[string]string{
 	"golang/go":   "https://go.dev/dl/?mode=json",
 }
 
-func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL string, aq *AquaPackage, allowPre bool) (string, error) {
+func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL, aq *AquaPackage, allowPre bool) (string, error) {
 	prefix, filter := "", ""
 	if aq != nil {
 		prefix, filter = aq.VersionPrefix, aq.VersionFilter
@@ -324,7 +325,7 @@ func walkPages[T any](ctx context.Context, v *versionResolver, pageURL func(page
 	var all []T
 	for page := 1; page <= listPageCap; page++ {
 		var items []T
-		if err := v.getJSON(ctx, pageURL(page), &items); err != nil {
+		if err := v.getJSON(ctx, weburl.New(pageURL(page)), &items); err != nil {
 			return nil, err
 		}
 		all = append(all, items...)
@@ -473,7 +474,7 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string) (string, er
 	var doc struct {
 		Version string `json:"version"`
 	}
-	if err := v.getJSON(ctx, "https://registry.npmjs.org/"+url.PathEscape(pkg)+"/latest", &doc); err != nil {
+	if err := v.getJSON(ctx, weburl.New("https://registry.npmjs.org/"+url.PathEscape(pkg)+"/latest"), &doc); err != nil {
 		return "", err
 	}
 	if doc.Version == "" {
@@ -488,7 +489,7 @@ func (v *versionResolver) latestPyPI(ctx context.Context, pkg string) (string, e
 			Version string `json:"version"`
 		} `json:"info"`
 	}
-	if err := v.getJSON(ctx, "https://pypi.org/pypi/"+url.PathEscape(pkg)+"/json", &doc); err != nil {
+	if err := v.getJSON(ctx, weburl.New("https://pypi.org/pypi/"+url.PathEscape(pkg)+"/json"), &doc); err != nil {
 		return "", err
 	}
 	if doc.Info.Version == "" {
@@ -504,7 +505,7 @@ func (v *versionResolver) latestCrate(ctx context.Context, name string) (string,
 			Newest    string `json:"newest_version"`
 		} `json:"crate"`
 	}
-	if err := v.getJSON(ctx, "https://crates.io/api/v1/crates/"+url.PathEscape(name), &doc); err != nil {
+	if err := v.getJSON(ctx, weburl.New("https://crates.io/api/v1/crates/"+url.PathEscape(name)), &doc); err != nil {
 		return "", err
 	}
 	if doc.Crate.MaxStable != "" {
@@ -524,10 +525,11 @@ func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, al
 		return "", fmt.Errorf("go package path of %d bytes reaches the %d-byte limit", len(pkgPath), maxGoPackagePathLen)
 	}
 	if n := strings.Count(pkgPath, "/") + 1; n > maxGoModulePrefixes {
-		return "", fmt.Errorf("go package path %q has %d elements, more than the %d the engine looks up", pkgPath, n, maxGoModulePrefixes)
+		return "", fmt.Errorf("go package path has %d elements, more than the %d the engine looks up", n, maxGoModulePrefixes)
 	}
-	if err := module.CheckImportPath(pkgPath); err != nil {
-		return "", fmt.Errorf("invalid go package path %q: %w", pkgPath, err)
+	// CheckImportPath's error quotes the path and its bad element.
+	if module.CheckImportPath(pkgPath) != nil {
+		return "", errors.New("invalid go package path")
 	}
 	for _, mod := range goModulePrefixes(pkgPath) {
 		ver, found, err := v.latestModuleVersion(ctx, mod, allowPre)
@@ -563,7 +565,7 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 		return "", false, fmt.Errorf("invalid module path %q: %w", modPath, err)
 	}
 	mp := &moduleProxy{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string]proxyFile{}}
-	body, err := v.getBytes(ctx, mp.base+"v/list")
+	body, err := v.getBytes(ctx, weburl.New(mp.base+"v/list"))
 	if isNotFound(err) {
 		return "", false, nil
 	}
@@ -674,7 +676,7 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	var doc struct {
 		Version string `json:"Version"`
 	}
-	err = v.getJSON(ctx, base+"latest", &doc)
+	err = v.getJSON(ctx, weburl.New(base+"latest"), &doc)
 	if isNotFound(err) {
 		return "", false, nil
 	}
@@ -700,7 +702,7 @@ func (mp *moduleProxy) goMod(ctx context.Context, version string) (body []byte, 
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid module version %q: %w", version, err)
 	}
-	body, err = mp.v.getBytes(ctx, mp.base+"v/"+escVer+".mod")
+	body, err = mp.v.getBytes(ctx, weburl.New(mp.base+"v/"+escVer+".mod"))
 	if isNotFound(err) {
 		mp.mods[version] = proxyFile{}
 		return nil, false, nil
@@ -721,7 +723,7 @@ func (mp *moduleProxy) retractions(ctx context.Context, version string) ([]modfi
 	}
 	f, err := modfile.ParseLax("go.mod", body, nil)
 	if err != nil {
-		return nil, fmt.Errorf("go.mod at %s: %w", version, err)
+		return nil, weburl.Fixed("a go.mod from the module proxy does not parse", err)
 	}
 	out := make([]modfile.VersionInterval, 0, len(f.Retract))
 	for _, r := range f.Retract {
@@ -760,28 +762,47 @@ func isNotFound(err error) bool {
 	return ok && (se.Code == http.StatusNotFound || se.Code == http.StatusGone)
 }
 
-func (v *versionResolver) getJSON(ctx context.Context, rawURL string, out any) error {
+func (v *versionResolver) getJSON(ctx context.Context, u weburl.URL, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
-	return fetchJSON(ctx, v.client, rawURL, versionResponseCap, out)
+	return fetchJSON(ctx, v.client, u, versionResponseCap, out)
 }
 
-func (v *versionResolver) getBytes(ctx context.Context, rawURL string) ([]byte, error) {
+func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
-	return httpclient.GetBytes(ctx, v.client, rawURL,
+	body, err := httpclient.GetBytes(ctx, v.client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(versionResponseCap),
 	)
+	if err != nil {
+		return nil, requestError(hostRequest(u), err)
+	}
+	return body, nil
 }
 
-func fetchJSON(ctx context.Context, client *http.Client, rawURL string, maxBytes int64, out any) error {
-	body, err := httpclient.GetBytes(ctx, client, rawURL,
+// fetchJSON GETs u into out. Its errors name the host, never the URL or the
+// body: a decoder error can quote the response.
+func fetchJSON(ctx context.Context, client *http.Client, u weburl.URL, maxBytes int64, out any) error {
+	op := hostRequest(u)
+	body, err := httpclient.GetBytes(ctx, client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(maxBytes),
 	)
 	if err != nil {
-		return err
+		return requestError(op, err)
 	}
-	return json.Unmarshal(body, out)
+	if err := json.Unmarshal(body, out); err != nil {
+		return weburl.Fixed(op+": response is not the expected JSON", err)
+	}
+	return nil
+}
+
+// hostRequest names a request by its URL's host, the only part of a URL an
+// error may show.
+func hostRequest(u weburl.URL) string {
+	if h, ok := u.Hostname(); ok {
+		return h + " request"
+	}
+	return "request"
 }

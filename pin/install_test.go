@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // TestEnsureInstallsPinnedVersion pins the happy path end to end: the archive is
@@ -75,7 +78,7 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
 			m := env.manager(func(c *Config) { c.goarch = tc.goarch })
-			if got := m.archiveURL; got != tc.want {
+			if got := m.archiveURL.Raw(); got != tc.want {
 				t.Errorf("archiveURL = %q, want %q", got, tc.want)
 			}
 		})
@@ -84,7 +87,7 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 	t.Run("Config.URLTemplate overrides the release's", func(t *testing.T) {
 		env := newFakeEnv(t)
 		m := env.manager(func(c *Config) { c.URLTemplate = "http://mirror.invalid/{arch}/{version}/a.zip" })
-		if got, want := m.archiveURL, "http://mirror.invalid/x86_64-linux/2.14.2/a.zip"; got != want {
+		if got, want := m.archiveURL.Raw(), "http://mirror.invalid/x86_64-linux/2.14.2/a.zip"; got != want {
 			t.Errorf("archiveURL = %q, want %q", got, want)
 		}
 	})
@@ -468,9 +471,37 @@ func TestHTTPFetchRefusesEmptyAndNonOK(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
-			err := httpFetch(t.Context(), srv.URL, io.Discard)
+			err := httpFetch(t.Context(), weburl.New(srv.URL), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("httpFetch error = %v, want one mentioning %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestHTTPFetchErrorsOmitTheURLCredential keeps a token carried in the
+// archive URL's userinfo or query out of a failed fetch's error, which
+// net/http's *url.Error would otherwise render with the username intact.
+func TestHTTPFetchErrorsOmitTheURLCredential(t *testing.T) {
+	const secret = "ghp_notARealToken123"
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	host := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+	tests := map[string]string{
+		"refused connection":  "http://" + secret + "@" + host + "/a.zip?token=" + secret,
+		"unbuildable request": "http://" + secret + "@x.example/a.zip?token=" + secret + "\x7f",
+	}
+	for name, rawURL := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := httpFetch(t.Context(), weburl.New(rawURL), io.Discard)
+			if err == nil {
+				t.Fatalf("httpFetch(%s) succeeded", name)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error = %v, must not contain the URL's credential", err)
+			}
+			if _, isURLErr := errors.AsType[*url.Error](err); isURLErr {
+				t.Errorf("error = %v still wraps a *url.Error", err)
 			}
 		})
 	}
@@ -485,7 +516,7 @@ func TestHTTPFetchStreamsABodyThrough(t *testing.T) {
 	}))
 	defer srv.Close()
 	var got strings.Builder
-	if err := httpFetch(t.Context(), srv.URL, &got); err != nil {
+	if err := httpFetch(t.Context(), weburl.New(srv.URL), &got); err != nil {
 		t.Fatalf("httpFetch: %v", err)
 	}
 	if got.String() != body {

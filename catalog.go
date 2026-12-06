@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // CatalogEntry is one tool in the compiled catalog: the mise-registry
@@ -97,12 +101,16 @@ type Catalog struct {
 	Generated string `json:"generated,omitempty"`
 }
 
-// parseCatalog unmarshals a compiled catalog document and builds the
-// alias index. Nil entries normalize to an empty map (a degraded but
-// usable catalog); a syntactically broken document errors.
+// parseCatalog unmarshals a compiled catalog document, checks it with
+// validateCatalog and builds the alias index. Nil entries normalize to an
+// empty map (a degraded but usable catalog); a syntactically broken or
+// invalid document errors.
 func parseCatalog(data []byte) (*Catalog, error) {
 	var c Catalog
 	if err := json.Unmarshal(data, &c); err != nil {
+		return nil, sanitizedError(err)
+	}
+	if err := validateCatalog(&c); err != nil {
 		return nil, err
 	}
 	if c.Entries == nil {
@@ -113,6 +121,74 @@ func parseCatalog(data []byte) (*Catalog, error) {
 	}
 	c.aliases = buildAliasIndex(c.Entries)
 	return &c, nil
+}
+
+// validateCatalog refuses a catalog with a name, alias, source or dependency
+// name outside its grammar, or an unavailable entry that carries a source. A
+// catalog is checked before the engine publishes or traverses it, so its
+// names are public identifiers afterwards; an error names a key only once
+// the key passed the tool-name grammar.
+func validateCatalog(c *Catalog) error {
+	if err := validateEntryMap("entries", c.Entries, false); err != nil {
+		return err
+	}
+	if err := validateEntryMap("unavailable", c.Unavailable, true); err != nil {
+		return err
+	}
+	for i, kind := range slices.Sorted(maps.Keys(c.Backends)) {
+		if !validToolName(kind) {
+			return fmt.Errorf("backends: key %d in sorted order is not a source kind", i)
+		}
+		if !validToolName(c.Backends[kind]) {
+			return fmt.Errorf("backends.%s: the provider must be a tool name, %s", kind, toolNameGrammar)
+		}
+	}
+	return nil
+}
+
+// validateEntryMap is validateCatalog for one entry map named field.
+func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable bool) error {
+	for i, name := range slices.Sorted(maps.Keys(entries)) {
+		if !validToolName(name) {
+			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, %s", field, i, toolNameGrammar)
+		}
+		e := entries[name]
+		if err := validateCatalogEntry(&e, unavailable); err != nil {
+			return entryFailure(field, name, err)
+		}
+	}
+	return nil
+}
+
+// validateCatalogEntry checks one catalog or overlay entry's names, source
+// shape and dependency names. An unavailable entry may carry no source.
+func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
+	if e.Name != "" && !validToolName(e.Name) {
+		return &rowError{field: "name", err: errors.New("want " + toolNameGrammar)}
+	}
+	if unavailable && e.Source != "" {
+		return &rowError{field: fieldSource, err: errors.New("an unavailable entry carries no source")}
+	}
+	if err := validateSourceShape(e.Source); err != nil {
+		return &rowError{field: fieldSource, err: err}
+	}
+	for i, a := range e.Aliases {
+		if !validToolName(a) {
+			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name", i)}
+		}
+	}
+	if err := validateRequires(e.Requires); err != nil {
+		return &rowError{field: "requires", err: err}
+	}
+	return nil
+}
+
+// entryFailure names the document path of validateCatalogEntry's refusal.
+func entryFailure(field, name string, err error) error {
+	if re, ok := errors.AsType[*rowError](err); ok {
+		return fmt.Errorf("%s.%s.%s: %w", field, name, re.field, re.err)
+	}
+	return fmt.Errorf("%s.%s: %w", field, name, err)
 }
 
 // loadCatalogFile reads and parses one compiled catalog file.
@@ -368,17 +444,30 @@ func ParseRequireList(raw string) []string {
 	return names
 }
 
-// VerifyCatalog checks that every required name resolves in the catalog
-// to install knowledge the engine can act on, offline: a non-empty
-// source; for aqua sources an embedded definition that parses its
-// templates and claims linux support on both amd64 and arm64; for
-// manual sources an install command. One error per failing name; nil
-// means the catalog satisfies the requirement set. Consumers run this
-// at image build (cmd/toolcatalog verify) over their required names so
-// a registry drift fails the build instead of a boot job.
+// VerifyCatalog checks, offline, that the catalog is one the engine would
+// load (every name, alias, source and dependency name in its grammar, and no
+// source on an unavailable entry) and that every required name resolves to
+// install knowledge the engine can act on (for aqua, on linux amd64 and arm64).
+// The structural refusal comes first, then one error per failing name; a
+// required name outside the tool-name grammar is reported by its index. Nil
+// means the catalog satisfies the requirement set.
 func VerifyCatalog(c *Catalog, require []string) []error {
 	var errs []error
-	for _, name := range require {
+	if err := validateCatalog(c); err != nil {
+		errs = append(errs, err)
+	}
+	return append(errs, verifyRequired(c, require)...)
+}
+
+// verifyRequired is VerifyCatalog's per-name half, for a catalog that
+// already passed validateCatalog.
+func verifyRequired(c *Catalog, require []string) []error {
+	var errs []error
+	for i, name := range require {
+		if !validToolName(name) {
+			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name", i))
+			continue
+		}
 		if err := verifyEntry(c, name); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
@@ -419,7 +508,7 @@ func missingEntryReason(c *Catalog, name string) error {
 	case !ok:
 		return errors.New("not in the catalog")
 	case u.Reason != "":
-		return fmt.Errorf("no install source (%s)", u.Reason)
+		return fmt.Errorf("no install source (%s)", textsafe.SanitizeSingleLine(u.Reason))
 	default:
 		return errors.New("no install source")
 	}
@@ -452,8 +541,10 @@ type overlayDoc struct {
 // byte-order mark.
 func decodeOverlay(data []byte) (overlayDoc, error) {
 	var ov overlayDoc
-	err := json.Unmarshal(stripBOM(data), &ov)
-	return ov, err
+	if err := json.Unmarshal(stripBOM(data), &ov); err != nil {
+		return ov, sanitizedError(err)
+	}
+	return ov, nil
 }
 
 // ApplyOverlay merges one overlay JSON document into the catalog, ignoring one
@@ -473,8 +564,12 @@ func ApplyOverlay(c *Catalog, data []byte, resolveAqua func(ref string) (*AquaPa
 	return applyOverlayDoc(c, ov, resolveAqua)
 }
 
-// applyOverlayDoc is ApplyOverlay's core over a parsed document.
+// applyOverlayDoc is ApplyOverlay's core over a parsed document. The whole
+// document is checked before the first merge or resolver call.
 func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*AquaPackage, error)) error {
+	if err := validateOverlay(ov); err != nil {
+		return err
+	}
 	for name := range ov.Entries {
 		patch := ov.Entries[name]
 		if patch.Source == "" {
@@ -510,6 +605,20 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 	return nil
 }
 
+// validateOverlay is validateCatalog for an overlay document's entries.
+func validateOverlay(ov overlayDoc) error {
+	for i, name := range slices.Sorted(maps.Keys(ov.Entries)) {
+		if !validToolName(name) {
+			return fmt.Errorf("entries: key %d in sorted order is not a valid tool name, %s", i, toolNameGrammar)
+		}
+		patch := ov.Entries[name]
+		if err := validateCatalogEntry(&patch, false); err != nil {
+			return entryFailure("entries", name, err)
+		}
+	}
+	return nil
+}
+
 // overlayReplaceEntry finalizes a source-bearing overlay entry in
 // place: stamps the name and resolves a bare aqua: source into an
 // embedded definition via the hook (compile time) or refuses (runtime,
@@ -525,7 +634,9 @@ func overlayReplaceEntry(name string, patch *CatalogEntry, resolveAqua func(ref 
 	}
 	aq, err := resolveAqua(ref)
 	if err != nil {
-		return fmt.Errorf("overlay %q: %w", name, err)
+		// The resolver's text can quote the unvalidated ref; its error stays
+		// reachable through errors.As.
+		return weburl.Fixed(fmt.Sprintf("overlay %q: aqua definition not resolved", name), err)
 	}
 	patch.Aqua = aq
 	return nil

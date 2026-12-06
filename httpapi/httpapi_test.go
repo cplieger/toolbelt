@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -321,12 +322,18 @@ func TestRoutes_SearchAndBadBody(t *testing.T) {
 // unreachable URL: route-level tests need the enqueue, not the fetch).
 func newRefreshServer(t *testing.T) *httptest.Server {
 	t.Helper()
+	return newRefreshServerAt(t, "https://catalog.invalid/tool-catalog.json")
+}
+
+// newRefreshServerAt is newRefreshServer with the refresh URL given.
+func newRefreshServerAt(t *testing.T, refreshURL string) *httptest.Server {
+	t.Helper()
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{
 		ConfigDir: dir,
 		ToolsDir:  dir + "/tools",
 		Logger:    slog.Default(),
-		Refresh:   &toolbelt.CatalogRefresh{URL: "https://catalog.invalid/tool-catalog.json"},
+		Refresh:   &toolbelt.CatalogRefresh{URL: refreshURL},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -349,6 +356,30 @@ func TestCatalogInfoRoute(t *testing.T) {
 	}
 	if info.Source != toolbelt.CatalogSourceNone || info.Scheduled || info.Entries != 0 {
 		t.Errorf("info = %+v", info)
+	}
+}
+
+// TestCatalogInfoRoute_ServesOnlyTheURLOrigin keeps the refresh URL's
+// userinfo, path and query, any of which can hold a credential, out of the
+// served catalog info.
+func TestCatalogInfoRoute_ServesOnlyTheURLOrigin(t *testing.T) {
+	const marker = "MARKER-sig"
+	srv := newRefreshServerAt(t, "https://user:"+marker+"@catalog.invalid/p/"+marker+"/c.json?sig="+marker+"#"+marker)
+	res, err := srv.Client().Get(srv.URL + "/api/tools/catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info toolbelt.CatalogInfo
+	if err := json.Unmarshal(body, &info); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	if info.URL != "https://catalog.invalid" || strings.Contains(string(body), marker) {
+		t.Errorf("GET catalog = %s, want url https://catalog.invalid and no other part of the URL", body)
 	}
 }
 
@@ -1305,5 +1336,29 @@ func TestWriteEngineError_ExtendedEnvelopesCarryRequestID(t *testing.T) {
 				t.Errorf("request_id = %q, X-Request-ID = %q, want one non-empty id", id, rec.Header().Get("X-Request-ID"))
 			}
 		})
+	}
+}
+
+// TestAddRoute_TokenProviderErrorIsNotEchoed keeps a credential provider's
+// own text out of the 400 an Add answers when the provider fails.
+func TestAddRoute_TokenProviderErrorIsNotEchoed(t *testing.T) {
+	const marker = "MARKER-vault/team/gh"
+	dir := t.TempDir()
+	e, err := toolbelt.New(&toolbelt.Config{
+		ConfigDir: dir,
+		ToolsDir:  dir + "/tools",
+		Logger:    slog.Default(),
+		GitHubToken: func(context.Context) (string, error) {
+			return "", errors.New("credential lookup failed for " + marker)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), marker) ||
+		!strings.Contains(rec.Body.String(), "github token provider failed") {
+		t.Errorf("POST /api/tools = %d %s, want 400 with the fixed provider text and no part of the provider's", rec.Code, rec.Body.String())
 	}
 }

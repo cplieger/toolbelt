@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -243,19 +244,19 @@ func (s *store) readManifestLocked() manifestRead {
 }
 
 // ParseManifest decodes and validates a tools.json document exactly as the
-// engine reads the file, ignoring one leading UTF-8 byte-order mark. A JSON
-// parse error, a version other than ManifestVersion, an invalid tool name, a
-// version its source's grammar refuses, or a python request that is not a
-// bare version or sits on a non-pip: source is an error. A consumer that
-// writes tools.json on a user's behalf calls it first, because a document it
-// refuses fails New at the next start. Every error matches ErrManifestInvalid.
+// engine reads the file, ignoring one leading UTF-8 byte-order mark. A parse
+// error, a version other than ManifestVersion, or a name, source, version,
+// requires or python value outside its grammar is an error naming the field
+// as tools.<name>.<field>, never its value. A consumer that writes tools.json
+// for a user calls it first, since a document it refuses fails New at the
+// next start. Every error matches ErrManifestInvalid.
 func ParseManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(stripBOM(data), &m); err != nil {
-		return nil, invalidManifest(fmt.Errorf("parse: %w", err))
+		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
 	}
 	if m.Version != ManifestVersion {
-		return nil, invalidManifest(fmt.Errorf("manifest version %d, want %d", m.Version, ManifestVersion))
+		return nil, invalidManifest(fmt.Errorf("unsupported manifest schema version, want %d", ManifestVersion))
 	}
 	if m.Tools == nil {
 		m.Tools = map[string]Tool{}
@@ -276,30 +277,66 @@ func stripBOM(data []byte) []byte {
 
 // validateManifest applies ParseManifest's per-row checks. A key and a
 // version both become path components (the key is handed to os.RemoveAll on
-// uninstall), and a hand edit reaches here without Add's validation. The
-// whole document is refused rather than the entry dropped, so the engine
-// reports intent it cannot use instead of rewriting it.
+// uninstall), a source reaches a package manager's argv and a registry URL,
+// and a hand edit reaches here without Add's validation. The whole document
+// is refused rather than the entry dropped, so the engine reports intent it
+// cannot use instead of rewriting it. An error names the key only once the
+// key has passed, and the refused field by its grammar, never its value.
 func validateManifest(m *Manifest) error {
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		if !validToolName(name) {
-			return fmt.Errorf("invalid tool name %q", name)
+			return errors.New("invalid tool name: a key must be " + toolNameGrammar)
 		}
 		t := m.Tools[name]
 		if err := validateTool(&t); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			return rowFailure(name, err)
 		}
 	}
 	return nil
 }
 
+// rowFailure names the manifest path of validateTool's refusal of the row
+// name, which must already be a valid tool name.
+func rowFailure(name string, err error) error {
+	if re, ok := errors.AsType[*rowError](err); ok {
+		return fmt.Errorf("tools.%s.%s: %w", name, re.field, re.err)
+	}
+	return fmt.Errorf("tools.%s: %w", name, err)
+}
+
+// fieldSource is the source field's name in a rowError.
+const fieldSource = "source"
+
+// rowError is a row check's refusal of one field. Its text is the refusal
+// alone; validateManifest adds the manifest path.
+type rowError struct {
+	err   error
+	field string
+}
+
+func (e *rowError) Error() string { return e.err.Error() }
+func (e *rowError) Unwrap() error { return e.err }
+
+// validateTool checks a row as far as it is filled in: an empty source (a
+// row the catalog hydrates) and a manual one without its command pass, since
+// resolveRow refuses both before any install.
 func validateTool(t *Tool) error {
+	if err := validateSourceShape(t.Source); err != nil {
+		return &rowError{field: fieldSource, err: err}
+	}
 	if t.Version != "" && !validVersion(t.Source, t.Version) {
-		return versionRejected(t.Source, t.Version)
+		return &rowError{field: "version", err: versionRejected(t.Source)}
 	}
 	if err := validatePython(t.Source, t.Python); err != nil {
-		return err
+		return &rowError{field: "python", err: err}
 	}
-	return validateVersionArgs(t.VersionArgs)
+	if err := validateRequires(t.Requires); err != nil {
+		return &rowError{field: "requires", err: err}
+	}
+	if err := validateVersionArgs(t.VersionArgs); err != nil {
+		return &rowError{field: "version_args", err: err}
+	}
+	return nil
 }
 
 // writeManifestLocked refuses a document readManifestLocked would refuse:
@@ -438,7 +475,7 @@ func (s *store) readStateLocked() State {
 		return st
 	}
 	if err := json.Unmarshal(data, &st); err != nil {
-		s.log.Warn("toolbelt: state file unreadable, resetting", "error", err)
+		s.log.Warn("toolbelt: state file unreadable, resetting", "error", jsonDecodeError(reflect.TypeFor[State](), err))
 		return State{Tools: map[string]ToolStatus{}}
 	}
 	if st.Tools == nil {

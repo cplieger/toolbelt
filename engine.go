@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cplieger/go/textsafe"
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
@@ -153,7 +155,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		Installed:        e.installedFor(ctx, name, t, s),
 		InstalledVersion: s.InstalledVersion,
 		Installing:       installing,
-		LastError:        s.LastError,
+		LastError:        textsafe.SanitizeSingleLine(s.LastError),
 	}
 	if cat, ok := e.cat().Lookup(name); ok {
 		v.Lsp = cat.Lsp
@@ -500,7 +502,7 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	}
 	t, err := e.resolveNewTool(ctx, name, req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	var res *job
 	err = e.store.MutateManifest(func(m *Manifest) error {
@@ -535,7 +537,8 @@ func (e *Engine) commitJob(res *job, err error) (*Job, error) {
 
 // resolveNewTool merges the request with catalog knowledge and, for
 // enabled adds, resolves a concrete version. Disabled templates stay
-// fully offline (their version hydrates at enable time).
+// fully offline (their version hydrates at enable time). Its errors do
+// not name the tool: Add and the dependency path each name it once.
 func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddRequest) (Tool, error) {
 	t := Tool{
 		Source:      strings.TrimSpace(req.Source),
@@ -562,13 +565,14 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 	if err := validateVersionArgs(t.VersionArgs); err != nil {
 		return t, err
 	}
+	if err := validateRequires(t.Requires); err != nil {
+		return t, err
+	}
 	if t.Disabled {
 		// Template: no source requirement, no network. Hydration
 		// completes it when it is enabled.
-		if t.Version != "" && !validVersion(t.Source, t.Version) {
-			return t, versionRejected(t.Source, t.Version)
-		}
-		return t, nil
+		err := validateTemplate(&t)
+		return t, err
 	}
 	if t.Source == "" {
 		return t, e.noSourceError(name)
@@ -584,7 +588,7 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 		t.Version = latest
 	}
 	if !validVersion(t.Source, t.Version) {
-		return t, versionRejected(t.Source, t.Version)
+		return t, versionRejected(t.Source)
 	}
 	return t, nil
 }
@@ -599,11 +603,12 @@ func (e *Engine) noSourceError(name string) error {
 	u, ok := e.cat().Unavailable[name]
 	switch {
 	case !ok:
-		return fmt.Errorf("unknown tool %q: pick a source from npm:, pip:, cargo:, go:, aqua: or manual", name)
+		return errors.New("unknown tool: pick a source from npm:, pip:, cargo:, go:, aqua: or manual")
 	case u.Reason != "":
-		return fmt.Errorf("%q has no install source in the catalog, which gives the reason %q. Install it in a shell, or add it with an explicit source", name, u.Reason)
+		return fmt.Errorf("no install source in the catalog, which gives the reason %q. Install it in a shell, or add it with an explicit source",
+			textsafe.SanitizeSingleLine(u.Reason))
 	default:
-		return fmt.Errorf("%q has no install source in the catalog. Install it in a shell, or add it with an explicit source", name)
+		return errors.New("no install source in the catalog. Install it in a shell, or add it with an explicit source")
 	}
 }
 
@@ -748,11 +753,10 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	if !ok {
 		return ErrNotFound
 	}
-	// The version check runs here rather than in Patch because the
-	// grammar it must apply depends on this row's source, and the refusal
-	// precedes every mutation below.
-	if req.Version != nil && !validVersion(t.Source, *req.Version) {
-		return versionRejected(t.Source, *req.Version)
+	// The checks run here rather than in Patch because they depend on this
+	// row's source, and the refusal precedes every mutation below.
+	if err := validatePatch(&t, req); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	var deps []string
 	if req.Disabled != nil && *req.Disabled && !t.Disabled {
@@ -762,6 +766,9 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 		}
 	}
 	*out = applyPatch(&t, req)
+	if err := validateEnable(c, name, &t, out); err != nil {
+		return err
+	}
 	m.Tools[name] = t
 	out.unmetDeps = out.requiresChanged && !t.Disabled && !depsSatisfied(m, name, &t, c.Backends)
 	// A dependent left enabled would declare intent against a disabled
@@ -772,6 +779,20 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 			dt.Disabled = true
 			m.Tools[d] = dt
 			out.cascaded = append(out.cascaded, d)
+		}
+	}
+	return nil
+}
+
+// validatePatch refuses a version the row's source rejects and a requires
+// entry that is not a tool name.
+func validatePatch(t *Tool, req *PatchRequest) error {
+	if req.Version != nil && !validVersion(t.Source, *req.Version) {
+		return versionRejected(t.Source)
+	}
+	if req.Requires != nil {
+		if err := validateRequires(*req.Requires); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -907,8 +928,14 @@ func (e *Engine) Install(name string) (*Job, error) {
 }
 
 // Update enqueues an update job over every unpinned, enabled tool (or
-// the given names).
+// the given names). A name that is not a valid tool name refuses the call,
+// named by its index, before anything is enqueued.
 func (e *Engine) Update(names ...string) (*Job, error) {
+	for i, n := range names {
+		if !validToolName(n) {
+			return nil, fmt.Errorf("names[%d] is not a valid tool name, which is %s", i, toolNameGrammar)
+		}
+	}
 	return e.queue.Enqueue(JobKindUpdate, names)
 }
 
@@ -1192,6 +1219,29 @@ func hydrateRows(c *Catalog, m *Manifest) bool {
 // converged EnsureInstalled does not rewrite tools.json (or fail on a
 // read-only one).
 var errHydratedAlready = errors.New("toolbelt: manifest already hydrated")
+
+// validateEnable is validateMerged for a patch that enabled a template.
+func validateEnable(c *Catalog, name string, t *Tool, out *patchOutcome) error {
+	if !out.disabledChanged || out.nowDisabled {
+		return nil
+	}
+	return validateMerged(c, name, t)
+}
+
+// validateMerged checks an enabled row as hydration will complete it, so a
+// template the catalog merge would refuse is never switched on.
+func validateMerged(c *Catalog, name string, t *Tool) error {
+	h := *t
+	if h.Source == "" {
+		if ce, ok := c.Lookup(name); ok {
+			mergeCatalogDefaults(&h, &ce)
+		}
+	}
+	if err := validateTool(&h); err != nil {
+		return rowFailure(name, err)
+	}
+	return nil
+}
 
 // hydrated is the hydration rule for one row: a source-less row the catalog
 // knows takes the catalog's static fields, unless the merge fails validation.
@@ -1554,6 +1604,9 @@ func (p *installPlan) entry(ctx context.Context, n string, stack []string) (Tool
 		p.stage.adopted = append(p.stage.adopted, n)
 	}
 	if t.Disabled && len(stack) > 0 {
+		if err := validateMerged(p.e.cat(), n, &t); err != nil {
+			return Tool{}, &dependencyError{name: n, err: err}
+		}
 		t.Disabled = false
 		p.stage.tools[n] = t
 		p.stage.enabled = append(p.stage.enabled, n)
@@ -1762,6 +1815,9 @@ func (e *Engine) resolveRow(ctx context.Context, name string, t *Tool) error {
 	if t.Source == "" {
 		return e.unhydratedError(name, t)
 	}
+	if err := validateSource(t.Source, t.Install); err != nil {
+		return err
+	}
 	if t.Version != "" {
 		return nil
 	}
@@ -1783,6 +1839,9 @@ func (e *Engine) unhydratedError(name string, t *Tool) error {
 		merged := *t
 		mergeCatalogDefaults(&merged, &cat)
 		if err := validateTool(&merged); err != nil {
+			if re, ok := errors.AsType[*rowError](err); ok && re.field == fieldSource {
+				return fmt.Errorf("the catalog's source for this entry is invalid: %w", err)
+			}
 			return fmt.Errorf("the catalog's source %s refuses this entry: %w", merged.Source, err)
 		}
 	}
@@ -1827,6 +1886,9 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 			return cerr
 		}
 		err := fmt.Errorf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason)
+		if v.failure != nil {
+			err = &outputError{op: "install check", text: err.Error(), cause: v.failure, class: v.failure.class}
+		}
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
 		if serr := e.recordFailure(name, err); serr != nil {
 			e.log.Error("toolbelt: verification failure not recorded", "tool", name, "error", serr)
@@ -1838,7 +1900,13 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 
 // recordFailure stores an install failure on the tool's status row.
 func (e *Engine) recordFailure(name string, cause error) error {
-	return e.store.setToolStatus(name, func(s *ToolStatus) { s.LastError = cause.Error() })
+	return e.store.setToolStatus(name, func(s *ToolStatus) { s.LastError = storedError(cause) })
+}
+
+// storedError is the one rendering of an error kept for later display: a
+// tool's last_error and the catalog's last refresh error.
+func storedError(err error) string {
+	return textsafe.SanitizeSingleLine(err.Error())
 }
 
 // pruneSuperseded applies the retention policy to a tool's versioned
@@ -2061,9 +2129,12 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 	if err != nil {
 		return err
 	}
-	missing, extras, orphans := e.reconcilePlan(ctx, m)
+	missing, extras, orphans, invalid := e.reconcilePlan(ctx, m)
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if invalid > 0 {
+		output(fmt.Sprintf("leaving %d tools-state.json entries alone: their keys are not valid tool names", invalid))
 	}
 	if len(missing) == 0 && len(extras) == 0 && len(orphans) == 0 {
 		output("everything converged")
@@ -2092,8 +2163,10 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 // footprints, and orphaned state rows (owned footprint, no manifest
 // row). A disabled row or an orphan the missing installs depend on is
 // neither: their plan enables or adopts it, and uninstalling it first would
-// only reinstall it.
-func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extras, orphans []string) {
+// only reinstall it. A state key that is not a valid tool name is never an
+// orphan: it is only counted in invalid, since a hand-edited key could name
+// any path.
+func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extras, orphans []string, invalid int) {
 	st := e.store.State()
 	c := e.cat()
 	backends := c.Backends
@@ -2110,6 +2183,10 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extra
 	needed := installClosure(m, c, missing)
 	extras = slices.DeleteFunc(extras, func(n string) bool { return needed[n] })
 	for n := range st.Tools {
+		if !validToolName(n) {
+			invalid++
+			continue
+		}
 		status := st.Tools[n]
 		if _, inManifest := m.Tools[n]; !inManifest && status.owned() && !needed[n] {
 			orphans = append(orphans, n)
@@ -2118,7 +2195,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extra
 	slices.Sort(missing)
 	slices.Sort(extras)
 	slices.Sort(orphans)
-	return missing, extras, orphans
+	return missing, extras, orphans, invalid
 }
 
 // converged is probeInstalled on a venv built for the row's Python request at
@@ -2213,6 +2290,9 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 	return &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: owner, RepoName: repo}
 }
 
+// toolNameGrammar states validToolName's rule for refusal text.
+const toolNameGrammar = "at most 80 letters, digits or '.', '-', '_', '+', '@', with '/' only in @scope/name and no '.' or '..' component"
+
 // validToolName gates manifest keys: the name is a display/manifest key,
 // so keep it boring. A slash is legal only in exactly the npm scoped
 // form `@scope/name` with non-empty halves (rejects `@/x`, `@x/`,
@@ -2273,7 +2353,8 @@ func validToolNameRune(r rune) bool {
 	}
 }
 
-// validateSource sanity-checks a source string.
+// validateSource checks a source's structure. Its errors name only the
+// source kind, never the ref.
 func validateSource(source, install string) error {
 	if source == SourceManual {
 		if strings.TrimSpace(install) == "" {
@@ -2285,26 +2366,74 @@ func validateSource(source, install string) error {
 	if !ok || ref == "" {
 		return errors.New("source must be <kind>:<ref> or manual")
 	}
-	switch kind {
-	case SourceAqua:
-		if !strings.Contains(ref, "/") {
-			return errors.New("aqua source must be aqua:owner/repo")
+	if kind == SourceRelease {
+		return validateReleaseRef(ref)
+	}
+	g, known := sourceRefGrammars[kind]
+	if !known {
+		return errors.New("source kind must be one of aqua, release, apt, npm, pip, cargo, go or manual")
+	}
+	if !g.valid(ref) {
+		return errors.New(g.refusal)
+	}
+	return nil
+}
+
+// sourceRefGrammars is each source kind's ref check and its refusal. The apt
+// grammar is the gate at the door: everything downstream treats the ref as a
+// literal package name, so a token apt would read as an option, a version
+// pin, an architecture qualifier or a removal is refused here.
+var sourceRefGrammars = map[string]struct {
+	valid   func(string) bool
+	refusal string
+}{
+	SourceAqua:  {func(ref string) bool { return validRepoRef(ref, 2) }, "aqua source must be aqua:owner/repo"},
+	SourceApt:   {aptValidName, "apt source must be apt:<package> with a valid Debian package name"},
+	SourceNpm:   {validNpmRef, "npm source must be npm:<package> with a valid npm package name"},
+	SourcePip:   {validPipRef, "pip source must be pip:<package> with a valid Python distribution name"},
+	SourceCargo: {validCargoRef, "cargo source must be cargo:<crate> with a valid crate name"},
+	SourceGo:    {validGoRef, "go source must be go:<package path> whose first element is a lowercase module host name"},
+}
+
+func validateReleaseRef(ref string) error {
+	rr, err := parseReleaseRef(ref)
+	if err != nil {
+		return err
+	}
+	if !validRepoPart(rr.Owner) || !validRepoPart(rr.Repo) {
+		return errors.New("release source must name an owner and repository of letters, digits, '.', '-' or '_'")
+	}
+	return nil
+}
+
+// validateTemplate checks a disabled row as far as it is filled in.
+func validateTemplate(t *Tool) error {
+	if err := validateSourceShape(t.Source); err != nil {
+		return err
+	}
+	if t.Version != "" && !validVersion(t.Source, t.Version) {
+		return versionRejected(t.Source)
+	}
+	return nil
+}
+
+// validateSourceShape is validateSource for a row that may not install yet
+// (a template, a hydration merge): an empty source and a manual one without
+// its command pass, since resolveRow refuses both before any install.
+func validateSourceShape(source string) error {
+	if source == "" || source == SourceManual {
+		return nil
+	}
+	return validateSource(source, "")
+}
+
+// validateRequires refuses a dependency that is not a tool name before the
+// install plan resolves it. The error names the entry's index, never its value.
+func validateRequires(reqs []string) error {
+	for i, r := range reqs {
+		if !validToolName(r) {
+			return fmt.Errorf("requires[%d] is not a valid tool name", i)
 		}
-	case SourceRelease:
-		if _, rerr := parseReleaseRef(ref); rerr != nil {
-			return rerr
-		}
-	case SourceApt:
-		// The grammar gate, applied at the door. Everything downstream
-		// treats the ref as a literal package name, so this is where a
-		// token that apt would read as an option, a version pin, an
-		// architecture qualifier or a removal is refused.
-		if !aptValidName(ref) {
-			return fmt.Errorf("apt source must be apt:<package> with a valid Debian package name, got %q", ref)
-		}
-	case SourceNpm, SourcePip, SourceCargo, SourceGo:
-	default:
-		return fmt.Errorf("unknown source kind %q", kind)
 	}
 	return nil
 }

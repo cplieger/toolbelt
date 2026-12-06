@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -97,19 +98,20 @@ func validVersion(source, v string) bool {
 
 // versionRejected explains a refused version by naming the grammar it
 // failed, so a Debian epoch and a shell injection do not share one
-// message.
-func versionRejected(source, v string) error {
+// message. It never quotes the version: a refused value is not proven to
+// be one, and a misplaced credential must not reach job output.
+func versionRejected(source string) error {
 	g, ok := sourceVersionGrammar[sourceKind(source)]
 	if !ok {
-		return fmt.Errorf("version %q is not a legal version string", v)
+		return errors.New("version is not a legal version string")
 	}
 	switch g {
 	case grammarDebian:
-		return fmt.Errorf("version %q is not a Debian version ([epoch:]upstream[-revision])", v)
+		return errors.New("version is not a Debian version ([epoch:]upstream[-revision])")
 	case grammarPEP440:
-		return fmt.Errorf("version %q is not a PEP 440 version", v)
+		return errors.New("version is not a PEP 440 version")
 	default:
-		return fmt.Errorf("version %q is not a release tag, which allows only letters, digits, '.', '-', '_' and '+'", v)
+		return errors.New("version is not a release tag, which allows only letters, digits, '.', '-', '_' and '+'")
 	}
 }
 
@@ -121,18 +123,23 @@ var pythonRequestPattern = regexp.MustCompile(`^\d{1,4}(\.\d{1,4}){0,2}$`)
 
 // validatePython refuses a Tool.Python request that is not a bare version, or
 // one on a source other than pip:. An empty source is a template the catalog
-// hydrates later, so only the grammar applies until then.
+// hydrates later, so only the grammar applies until then. Neither error
+// quotes the refused value; the source is named only by a known kind.
 func validatePython(source, python string) error {
 	if python == "" {
 		return nil
 	}
 	if !pythonRequestPattern.MatchString(python) {
-		return fmt.Errorf("python %q is not a version such as 3.14", python)
+		return errors.New("python is not a version such as 3.14")
 	}
-	if kind := sourceKind(source); kind != "" && kind != SourcePip {
-		return fmt.Errorf("python applies only to pip: sources, not %q", source)
+	kind := sourceKind(source)
+	if kind == "" || kind == SourcePip {
+		return nil
 	}
-	return nil
+	if _, known := sourceVersionGrammar[kind]; known {
+		return fmt.Errorf("python applies only to pip: sources, not %s: sources", kind)
+	}
+	return errors.New("python applies only to pip: sources")
 }
 
 // validateVersionArgs refuses an element execve(2) cannot pass: arguments are

@@ -661,7 +661,7 @@ func TestNew_RefusesANegativeTrustedUID(t *testing.T) {
 		ConfigDir: filepath.Join(root, "config"), ToolsDir: filepath.Join(root, "tools"),
 		TrustedUIDs: []int{1000, -1},
 	})
-	if err == nil || err.Error() != "toolbelt: TrustedUIDs entry -1 is not a uid" {
+	if err == nil || err.Error() != "toolbelt: TrustedUIDs[1] is not a uid, which is a non-negative integer" {
 		t.Errorf("New = %v, want the negative uid refused", err)
 	}
 	if _, serr := os.Stat(filepath.Join(root, "config")); serr == nil {

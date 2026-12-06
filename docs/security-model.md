@@ -48,6 +48,10 @@ The engine signals only process groups it created, so it never needs more privil
 
 The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
 
+## Job output
+
+A job's output carries what the installer prints, the operator's own `manual` scripts included, so a script that prints a secret puts it in the job output and, when the install fails, in the recorded error. The engine's logger never receives that output: a failed command is logged by its operation, its exit status and a fixed failure class. Toolbelt hides only what toolbelt itself writes: its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation, and they pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes.
+
 ## Binaries the engine runs
 
 The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself.

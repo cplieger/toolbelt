@@ -24,6 +24,7 @@ import (
 
 	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // setgidParent returns a temp directory with S_ISGID set, having first
@@ -272,7 +273,7 @@ func TestDownloadOnce_failsOnATruncatedBody(t *testing.T) {
 	in := &installer{toolsDir: t.TempDir(), client: srv.Client(), output: out.add}
 	dest := filepath.Join(t.TempDir(), "artifact")
 
-	if err := in.downloadOnce(t.Context(), srv.URL+"/tool.raw", dest); err == nil {
+	if err := in.downloadOnce(t.Context(), weburl.New(srv.URL+"/tool.raw"), dest); err == nil {
 		t.Fatal("downloadOnce on a truncated body = nil, want the read failure")
 	}
 	if strings.Contains(out.joined(), "downloaded") {
@@ -294,7 +295,7 @@ func TestDownloadOnce_refusesASuccessOtherThan200(t *testing.T) {
 			in := &installer{toolsDir: t.TempDir(), client: srv.Client(), output: out.add}
 			dest := filepath.Join(t.TempDir(), "artifact")
 
-			err := in.downloadOnce(t.Context(), srv.URL+"/tool.raw", dest)
+			err := in.downloadOnce(t.Context(), weburl.New(srv.URL+"/tool.raw"), dest)
 			if err == nil {
 				t.Fatalf("downloadOnce on a %d = nil, want a refusal", status)
 			}
@@ -315,7 +316,7 @@ func TestDownloadOnce_reportsTheSizeItWrote(t *testing.T) {
 	in := &installer{toolsDir: t.TempDir(), client: srv.Client(), output: out.add}
 	dest := filepath.Join(t.TempDir(), "artifact")
 
-	if err := in.downloadOnce(t.Context(), srv.URL+"/tool.raw", dest); err != nil {
+	if err := in.downloadOnce(t.Context(), weburl.New(srv.URL+"/tool.raw"), dest); err != nil {
 		t.Fatalf("downloadOnce: %v", err)
 	}
 	if got := out.joined(); got != "downloaded artifact (0.0 MB)" {
@@ -1121,6 +1122,7 @@ func TestRunCaptured(t *testing.T) {
 // UV_PYTHON over a download (https://docs.astral.sh/uv/concepts/python-versions/),
 // so an inherited value would decide the interpreter every venv links to.
 func TestPMEnv_PinsUvToTheEngineManagedInterpreters(t *testing.T) {
+	t.Setenv("PATH", "/synthetic/bin")
 	t.Setenv("UV_PYTHON", "/usr/bin/python3")
 	t.Setenv("UV_NO_MANAGED_PYTHON", "1")
 	t.Setenv("UV_PYTHON_PREFERENCE", "system")
@@ -1148,7 +1150,7 @@ func TestPMEnv_PinsUvToTheEngineManagedInterpreters(t *testing.T) {
 		}
 	}
 	if v := got["PATH"]; len(v) != 1 {
-		t.Errorf("PATH = %q, want exactly one entry", v)
+		t.Errorf("PATH set %d times, want exactly once", len(v))
 	}
 }
 

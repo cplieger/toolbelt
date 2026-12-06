@@ -170,7 +170,7 @@ func TestSystemCommand_PinsArgv0(t *testing.T) {
 	// The env is the CALLER's to state, because what a child resolves for
 	// itself differs per site. A default here would silently pick one.
 	if cmd.Env != nil {
-		t.Errorf("cmd.Env = %q, want nil so the caller states its own", cmd.Env)
+		t.Errorf("cmd.Env holds %d entries, want nil so the caller states its own", len(cmd.Env))
 	}
 }
 

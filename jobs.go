@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/cplieger/go/textsafe"
 )
 
 const (
@@ -561,8 +563,10 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 		}
 	}()
 
+	// The one place job output is cleaned: installers print upstream text,
+	// and both the ring and onOutput carry it to a display.
 	output := func(line string) {
-		line = capLine(line)
+		line = textsafe.SanitizeSingleLine(capLine(line))
 		q.mu.Lock()
 		j.appendLine(line)
 		q.mu.Unlock()
@@ -601,9 +605,9 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 		q.log.Warn("toolbelt: job timed out", "job", j.id, "kind", j.kind)
 	default:
 		j.state = JobFailed
-		j.err = err.Error()
+		j.err = storedError(err)
 		j.failure = err
-		q.log.Warn("toolbelt: job failed", "job", j.id, "kind", j.kind, "error", err)
+		q.log.Warn("toolbelt: job failed", "job", j.id, "kind", j.kind, "error", loggedError(err))
 	}
 	if j.state != JobCancelled {
 		// A cancellation that lost the race (the job finished, timed out,
