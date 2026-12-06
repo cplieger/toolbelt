@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"sync"
 
 	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
@@ -20,25 +19,18 @@ const (
 // binaries without running as root.
 var geteuid = os.Geteuid
 
-var aptSupport = sync.OnceValue(detectAptSupport)
-
-// detectAptSupport checks root only. A read-only root filesystem is not
-// probed: apt-get fails on it at once and the job error carries its message.
-func detectAptSupport() string {
-	if geteuid() != 0 {
-		return aptNeedsRoot
-	}
-	return ""
-}
-
 // AptUnavailableReason says why this process cannot install apt packages, or
-// is empty when it can. Root is read once per process; apt-get's presence on
-// every call.
+// is empty when it can. apt-get's presence and root are read on every call;
+// a read-only root filesystem is not probed, since apt-get fails on it at
+// once and the job error carries its message.
 func AptUnavailableReason() string {
 	if !aptManagesHost() {
 		return aptNeedsDebian
 	}
-	return aptSupport()
+	if geteuid() != 0 {
+		return aptNeedsRoot
+	}
+	return ""
 }
 
 // aptManagesHost reports whether apt is this host's package manager.

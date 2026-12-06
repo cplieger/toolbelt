@@ -67,10 +67,9 @@ type job struct {
 	started time.Time
 	ended   time.Time
 
-	// removed carries the manifest entries a job uninstalls as they were:
-	// the rows Remove deleted, or a row before a Patch changed its source.
-	// Source-specific cleanup (npm/pip uninstalls, manual uninstall
-	// commands) needs the old definition.
+	// removed carries the manifest entries an uninstall job acts on: Remove
+	// deletes them before the job runs, and source-specific cleanup (npm/pip
+	// uninstalls, manual uninstall commands) needs them.
 	removed map[string]Tool
 
 	cancel context.CancelFunc

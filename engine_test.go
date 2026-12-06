@@ -3903,16 +3903,14 @@ func fakeRoot(t *testing.T) {
 	fakeAptHost(t, 0)
 }
 
-// fakeAptHost makes the apt capability check see euid as this host's, and
-// forgets the cached verdict so the next read detects again. Call it before
-// newTestEngine: cleanups run last in, first out, so the engine's worker
-// stops before the seams are restored.
+// fakeAptHost makes the apt capability check see euid as this host's. Call
+// it before newTestEngine: cleanups run last in, first out, so the engine's
+// worker stops before the seam is restored.
 func fakeAptHost(t *testing.T, euid int) {
 	t.Helper()
-	prevEuid, prevSupport := geteuid, aptSupport
+	prevEuid := geteuid
 	geteuid = func() int { return euid }
-	aptSupport = sync.OnceValue(detectAptSupport)
-	t.Cleanup(func() { geteuid, aptSupport = prevEuid, prevSupport })
+	t.Cleanup(func() { geteuid = prevEuid })
 }
 
 // aptStub models dpkg for one amd64 jq with logging apt-mark, apt-get,
@@ -5100,6 +5098,275 @@ func TestPatch_Source(t *testing.T) {
 			t.Errorf("stored row = %+v, want it unchanged", m.Tools["m"])
 		}
 	})
+}
+
+// holdQueue adds and starts a manual tool whose install waits for the returned
+// release, so the jobs enqueued meanwhile stay queued behind it.
+func holdQueue(t *testing.T, e *Engine) (release func()) {
+	t.Helper()
+	gate := filepath.Join(t.TempDir(), "gate")
+	job, err := e.Add(t.Context(), &AddRequest{
+		Name: "blocker", Source: SourceManual, Version: "1",
+		Install: "while [ ! -e " + gate + " ]; do sleep 0.02; done; " + binStub("blocker"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+	}
+}
+
+// patchAll applies each request to x in order, returning the jobs they queued.
+func patchAll(t *testing.T, e *Engine, reqs ...PatchRequest) []*Job {
+	t.Helper()
+	var jobs []*Job
+	for _, req := range reqs {
+		job, err := e.Patch("x", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job != nil {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
+
+// waitAll waits for every job and requires each to be done.
+func waitAll(t *testing.T, e *Engine, jobs []*Job) {
+	t.Helper()
+	for _, j := range jobs {
+		if final := waitJob(t, e, j.ID); final.State != JobDone {
+			t.Errorf("job %s = %s (tail %v), want done", j.Kind, final.State, final.OutputTail)
+		}
+	}
+}
+
+// TestSourceChange_RetiresTheRecordedSource: the footprint an old source left
+// is removed with that source's definition, read from the install record, by
+// whichever job next meets it, however the job the source change queued
+// ended.
+func TestSourceChange_RetiresTheRecordedSource(t *testing.T) {
+	cat := func() *Catalog {
+		return &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourcePip: "", SourceNpm: ""}}
+	}
+	setup := func(t *testing.T, c *Catalog) (e *Engine, argv, marker string) {
+		t.Helper()
+		argv = fakeUV(t)
+		e = newTestEngine(t, c)
+		marker = filepath.Join(t.TempDir(), "uninstalled")
+		job, err := e.Add(t.Context(), &AddRequest{
+			Name: "x", Source: SourceManual, Version: "1",
+			Install: binStub("x"), Uninstall: "touch " + marker,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Fatalf("install x = %s (tail %v)", final.State, final.OutputTail)
+		}
+		return e, argv, marker
+	}
+	pip, pipVer := "pip:x", "1.0.0"
+	assertRetired := func(t *testing.T, e *Engine, argv, marker string) {
+		t.Helper()
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the manual uninstall command did not run: %v", err)
+		}
+		if got := readArgv(t, argv); len(got) != 1 || !strings.Contains(got[0], "tool install") {
+			t.Errorf("uv argv = %q, want one install and no uninstall", got)
+		}
+		if st := e.store.State().Tools["x"]; st.Source != pip || st.InstalledVersion != pipVer {
+			t.Errorf("state = %+v, want installed from %s at %s", st, pip, pipVer)
+		}
+	}
+	t.Run("an Install after the source change's job was cancelled", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		release := holdQueue(t, e)
+		job, err := e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+		}
+		if !e.CancelJob(job.ID) {
+			t.Fatal("cancel the queued job failed")
+		}
+		release()
+
+		job, err = e.Install("x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		assertRetired(t, e, argv, marker)
+	})
+	t.Run("a Reconcile after the manifest moved with no job, as after a restart", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		if err := e.store.MutateManifest(func(m *Manifest) error {
+			m.Tools["x"] = Tool{Source: pip, Version: pipVer}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		job, _, err := e.Reconcile(ReconcileMissing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("reconcile = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		assertRetired(t, e, argv, marker)
+	})
+	t.Run("two queued changes retire the installed source, not the one between", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		release := holdQueue(t, e)
+		npm := "npm:x"
+		jobs := patchAll(t, e, PatchRequest{Source: &npm}, PatchRequest{Source: &pip, Version: &pipVer})
+		release()
+		waitAll(t, e, jobs)
+
+		assertRetired(t, e, argv, marker)
+	})
+	t.Run("a change and back leaves the install alone", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		release := holdQueue(t, e)
+		manual, one, install := SourceManual, "1", binStub("x")
+		uninstall := "touch " + marker
+		jobs := patchAll(t, e, PatchRequest{Source: &pip, Version: &pipVer},
+			PatchRequest{Source: &manual, Version: &one, Install: &install, Uninstall: &uninstall})
+		release()
+		waitAll(t, e, jobs)
+
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Errorf("the manual uninstall command ran (%v), want the install kept", err)
+		}
+		if got := readArgv(t, argv); got != nil {
+			t.Errorf("uv argv = %q, want none", got)
+		}
+	})
+	t.Run("a change and disable in one request uninstalls with the old source", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		disabled := true
+
+		job, err := e.Patch("x", PatchRequest{Source: &pip, Disabled: &disabled})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch = %v, %v, want a disable job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("disable = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the manual uninstall command did not run: %v", err)
+		}
+		if got := readArgv(t, argv); got != nil {
+			t.Errorf("uv argv = %q, want none", got)
+		}
+	})
+	t.Run("a queued disable uninstalls with the source installed, not a later edit", func(t *testing.T) {
+		e, argv, marker := setup(t, cat())
+		release := holdQueue(t, e)
+		disabled := true
+		jobs := patchAll(t, e, PatchRequest{Disabled: &disabled}, PatchRequest{Source: &pip})
+		release()
+		waitAll(t, e, jobs)
+
+		if _, err := os.Stat(marker); err != nil {
+			t.Errorf("the manual uninstall command did not run: %v", err)
+		}
+		if got := readArgv(t, argv); got != nil {
+			t.Errorf("uv argv = %q, want none", got)
+		}
+	})
+	t.Run("a row hydrated from the catalog records the hydrated source", func(t *testing.T) {
+		argv := fakeUV(t)
+		marker := filepath.Join(t.TempDir(), "uninstalled")
+		c := cat()
+		c.Entries["x"] = CatalogEntry{Name: "x", Source: SourceManual, Version: "1", Install: binStub("x"), Uninstall: "touch " + marker}
+		e := newTestEngine(t, c)
+		if err := e.store.MutateManifest(func(m *Manifest) error {
+			m.Tools["x"] = Tool{}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		job, err := e.Install("x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+
+		job, err = e.Patch("x", PatchRequest{Source: &pip, Version: &pipVer})
+
+		if err != nil || job == nil {
+			t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
+		}
+		assertRetired(t, e, argv, marker)
+	})
+}
+
+// TestPatch_SourceRebuildsTheRow: a source change drops the old source's
+// fields and takes the catalog's for the new one, and a field the request
+// sends wins over both.
+func TestPatch_SourceRebuildsTheRow(t *testing.T) {
+	pip := "pip:x"
+	cases := []struct {
+		name      string
+		catalog   map[string]CatalogEntry
+		req       PatchRequest
+		wantVer   string
+		wantProbe string
+	}{
+		{name: "a manual probe is dropped with no catalog entry", req: PatchRequest{Source: &pip, Version: new("1.0.0")}, wantVer: "1.0.0"},
+		{
+			name:    "the catalog's version installs when the request names none",
+			catalog: map[string]CatalogEntry{"x": {Name: "x", Source: pip, Version: "1.0.0"}},
+			req:     PatchRequest{Source: &pip}, wantVer: "1.0.0",
+		},
+		{
+			name:    "an empty probe in the request wins over the catalog's",
+			catalog: map[string]CatalogEntry{"x": {Name: "x", Source: pip, Version: "1.0.0", Probe: "y"}},
+			req:     PatchRequest{Source: &pip, Probe: new("")}, wantVer: "1.0.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeUV(t)
+			c := &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourcePip: ""}}
+			maps.Copy(c.Entries, tc.catalog)
+			e := newTestEngine(t, c)
+			job, err := e.Add(t.Context(), &AddRequest{
+				Name: "x", Source: SourceManual, Version: "1", Probe: "other",
+				Install: binStub("x") + "; " + binStub("other"), VersionArgs: []string{"-V"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitJob(t, e, job.ID)
+
+			job, err = e.Patch("x", tc.req)
+
+			if err != nil || job == nil {
+				t.Fatalf("Patch(source) = %v, %v, want a job", job, err)
+			}
+			if final := waitJob(t, e, job.ID); final.State != JobDone {
+				t.Errorf("install = %s (tail %v), want done", final.State, final.OutputTail)
+			}
+			m, _ := e.store.LoadManifest()
+			if got := m.Tools["x"]; got.Version != tc.wantVer || got.Probe != tc.wantProbe || got.Install != "" || got.VersionArgs != nil {
+				t.Errorf("stored row = %+v, want version %q, probe %q and no install or version_args", got, tc.wantVer, tc.wantProbe)
+			}
+		})
+	}
 }
 
 // TestAdd_VersionArgs: an Add may declare the probe's args like every other

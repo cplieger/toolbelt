@@ -46,12 +46,12 @@ func TestResolve_AnswersOnlyFromTheTrustedSet(t *testing.T) {
 	Dirs = []string{trusted}
 	t.Cleanup(func() { Dirs = prev })
 
-	got, err := Resolve("tar")
+	got, err := resolve("tar")
 	if err != nil {
-		t.Fatalf("Resolve(tar) = %v, want the trusted copy", err)
+		t.Fatalf("resolve(tar) = %v, want the trusted copy", err)
 	}
 	if want := filepath.Join(trusted, "tar"); got != want {
-		t.Errorf("Resolve(tar) = %q, want %q — the environment decided the answer", got, want)
+		t.Errorf("resolve(tar) = %q, want %q — the environment decided the answer", got, want)
 	}
 }
 
@@ -69,11 +69,11 @@ func TestResolve_RefusesRatherThanFallingBack(t *testing.T) {
 	Dirs = []string{t.TempDir()} // empty: nothing to find
 	t.Cleanup(func() { Dirs = prev })
 
-	if got, err := Resolve("tar"); !errors.Is(err, errNotFound) {
-		t.Errorf("Resolve over an empty trusted set = (%q, %v), want errNotFound", got, err)
+	if got, err := resolve("tar"); !errors.Is(err, errNotFound) {
+		t.Errorf("resolve over an empty trusted set = (%q, %v), want errNotFound", got, err)
 	}
 	if Has("tar") {
-		t.Error("Has disagreed with Resolve, so a gate can vouch for a binary the spawn cannot find")
+		t.Error("Has disagreed with resolve, so a gate can vouch for a binary the spawn cannot find")
 	}
 }
 
@@ -86,8 +86,8 @@ func TestResolve_RefusesANameThatIsNotBare(t *testing.T) {
 	t.Cleanup(func() { Dirs = prev })
 
 	for _, bad := range []string{"", "../../bin/sh", "/bin/sh", "sub/tar", "./tar"} {
-		if got, err := Resolve(bad); !errors.Is(err, errNotFound) {
-			t.Errorf("Resolve(%q) = (%q, %v), want a refusal", bad, got, err)
+		if got, err := resolve(bad); !errors.Is(err, errNotFound) {
+			t.Errorf("resolve(%q) = (%q, %v), want a refusal", bad, got, err)
 		}
 	}
 }
@@ -112,12 +112,12 @@ func TestResolve_RequiresAnExecutableRegularFile(t *testing.T) {
 	t.Cleanup(func() { Dirs = prev })
 
 	for _, bad := range []string{"adir", "noexec", "absent"} {
-		if got, err := Resolve(bad); err == nil {
-			t.Errorf("Resolve(%q) = %q, want a refusal", bad, got)
+		if got, err := resolve(bad); err == nil {
+			t.Errorf("resolve(%q) = %q, want a refusal", bad, got)
 		}
 	}
-	if _, err := Resolve("good"); err != nil {
-		t.Errorf("Resolve(good) = %v, want the file", err)
+	if _, err := resolve("good"); err != nil {
+		t.Errorf("resolve(good) = %v, want the file", err)
 	}
 }
 
@@ -134,12 +134,12 @@ func TestResolve_SearchesInOrder(t *testing.T) {
 	Dirs = []string{first, second}
 	t.Cleanup(func() { Dirs = prev })
 
-	got, err := Resolve("tar")
+	got, err := resolve("tar")
 	if err != nil {
-		t.Fatalf("Resolve(tar) = %v", err)
+		t.Fatalf("resolve(tar) = %v", err)
 	}
 	if want := filepath.Join(first, "tar"); got != want {
-		t.Errorf("Resolve(tar) = %q, want %q", got, want)
+		t.Errorf("resolve(tar) = %q, want %q", got, want)
 	}
 }
 
@@ -179,7 +179,7 @@ func TestFilter_PinsArgv0AndThePATH(t *testing.T) {
 	if cmd.Path != want {
 		t.Errorf("cmd.Path = %q, want %q", cmd.Path, want)
 	}
-	if got, wantEnv := cmd.Env, EnvPATH(); !slices.Equal(got, wantEnv) {
+	if got, wantEnv := cmd.Env, envPATH(); !slices.Equal(got, wantEnv) {
 		t.Errorf("cmd.Env = %q, want %q", got, wantEnv)
 	}
 	if _, err := Filter(t.Context(), "zstd", "-dc"); !errors.Is(err, errNotFound) {
@@ -198,9 +198,9 @@ func TestEnvPATH_IsTheTrustedSetAlone(t *testing.T) {
 	Dirs = []string{"/usr/bin", "/bin"}
 	t.Cleanup(func() { Dirs = prev })
 
-	got := EnvPATH()
+	got := envPATH()
 	if want := []string{"PATH=/usr/bin:/bin"}; !slices.Equal(got, want) {
-		t.Errorf("EnvPATH() = %q, want %q", got, want)
+		t.Errorf("envPATH() = %q, want %q", got, want)
 	}
 }
 
@@ -277,10 +277,10 @@ func TestDirs_ResolveTheRealImageBinaries(t *testing.T) {
 			t.Logf("%s is not baked into this host; skipping it", name)
 			continue
 		}
-		if got, err := Resolve(name); err != nil {
-			t.Errorf("Resolve(%q) = %v, but the binary is on this host", name, err)
+		if got, err := resolve(name); err != nil {
+			t.Errorf("resolve(%q) = %v, but the binary is on this host", name, err)
 		} else if !filepath.IsAbs(got) {
-			t.Errorf("Resolve(%q) = %q, want an absolute path", name, got)
+			t.Errorf("resolve(%q) = %q, want an absolute path", name, got)
 		}
 	}
 }

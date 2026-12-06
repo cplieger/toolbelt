@@ -867,6 +867,18 @@ func TestClampRefresh(t *testing.T) {
 	if clampRefresh(nil) != nil {
 		t.Error("clampRefresh(nil) is not nil")
 	}
+	t.Run("New applies the clamp", func(t *testing.T) {
+		dir := t.TempDir()
+		in := &CatalogRefresh{URL: "https://example.test/c.json", Interval: 10 * time.Minute}
+		e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Refresh: in})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shutdownForTest(t, e)
+		if e.refresh.Interval != MinCatalogRefresh || in.Interval != 10*time.Minute {
+			t.Errorf("engine interval %v, caller's %v, want %v and 10m", e.refresh.Interval, in.Interval, MinCatalogRefresh)
+		}
+	})
 }
 
 // TestOverlayPatchWithInvalidKeyIsNotEchoed pins that a display patch whose

@@ -85,13 +85,13 @@ Steps:
 
 ### From the release after v3.16.0-dev.33: fewer helpers, and apt checks only root
 
-- `toolbelt.ParseCatalogRefresh`, `toolbelt.RefreshEnv` and `toolbelt.RefreshEnvName` are removed. Reading an environment variable is your app's job. `New` still keeps a positive `Refresh.Interval` between `MinCatalogRefresh` (1h) and `MaxCatalogRefresh` (30d), and zero or a negative interval still turns the schedule off while an on-demand refresh stays available.
+- `toolbelt.ParseCatalogRefresh`, `toolbelt.RefreshEnv` and `toolbelt.RefreshEnvName` are removed. Reading an environment variable is your app's job. `New` now keeps a positive `Refresh.Interval` between `MinCatalogRefresh` (1h) and `MaxCatalogRefresh` (30d), as `ParseCatalogRefresh` did, so an interval below 1h passed directly now runs hourly. Zero or a negative interval still turns the schedule off while an on-demand refresh stays available.
 - `pin.Config.Purge` and the `pin.Purge` type are removed, with the one-shot sweep of a previous installer's files and its marker file. Link publishing and `FormerLinkDirs` are unchanged.
 - `Engine.Search`, `Engine.SearchUnavailable` and `Engine.SearchApt` are removed. `Engine.SearchWithCounts` returns the same three lists, as `Installable`, `Unavailable` and `Apt`, with their counts.
 - The engine no longer probes whether the root filesystem is writable before an `apt:` install. On a read-only root, `AptUnavailableReason` is empty for a root server, and an `apt:` job fails at once with apt's own message instead of the reason `apt packages need a writable root filesystem`.
 
 Steps:
 
-1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass 0 for a value meaning off.
+1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass `DefaultCatalogRefresh` when the variable is unset, and 0 for a value meaning off.
 2. Delete the `Purge` field from your `pin.Config`. If a volume may still hold the files the sweep removed, remove them in your entrypoint.
 3. Replace `Search`, `SearchUnavailable` and `SearchApt` with `SearchWithCounts` and read `Installable`, `Unavailable` or `Apt` from its result.

@@ -25,14 +25,14 @@ var Dirs = []string{"/usr/bin", "/bin"}
 // job error's text and neither branches on it.
 var errNotFound = errors.New("image-baked binary not found in the trusted system directories")
 
-// Resolve returns the absolute path of an image-baked binary.
+// resolve returns the absolute path of an image-baked binary.
 //
 // It reads no environment, because a settable override would import the very
 // property being removed. A miss REFUSES rather than falling back to PATH: a
 // fallback at one site voids the pin everywhere, since an attacker picks the
 // site. Symlinks are followed — xz ships its tools as links and busybox ships
 // everything that way.
-func Resolve(name string) (string, error) {
+func resolve(name string) (string, error) {
 	if name == "" || strings.ContainsRune(name, filepath.Separator) {
 		return "", fmt.Errorf("%w: %q is not a bare binary name", errNotFound, name)
 	}
@@ -48,12 +48,10 @@ func Resolve(name string) (string, error) {
 		errNotFound, name, strings.Join(Dirs, " or "))
 }
 
-// Has reports whether an image-baked binary is present.
-//
-// It exists so a presence gate and the spawn it guards ask about the same file;
-// they were two independent PATH lookups of one name.
+// Has reports whether an image-baked binary is present, so a presence gate and
+// the spawn it guards ask about the same file.
 func Has(name string) bool {
-	_, err := Resolve(name)
+	_, err := resolve(name)
 	return err == nil
 }
 
@@ -64,30 +62,30 @@ func Has(name string) bool {
 // The child's env is the CALLER's to set: what a child resolves for itself
 // differs per site, so a default here would silently pick one.
 func Command(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
-	path, err := Resolve(name)
+	path, err := resolve(name)
 	if err != nil {
 		return nil, err
 	}
 	return exec.CommandContext(ctx, path, args...), nil
 }
 
-// EnvPATH returns an environment whose PATH is the trusted set alone, for
+// envPATH returns an environment whose PATH is the trusted set alone, for
 // a child needing nothing from the managed tree.
 //
 // Pinning argv[0] does not pin what the child resolves: a system binary can be
 // a script calling others by bare name (/usr/bin/gunzip calls gzip).
-func EnvPATH() []string {
+func envPATH() []string {
 	return []string{"PATH=" + strings.Join(Dirs, string(os.PathListSeparator))}
 }
 
 // Filter is the decompressor internal/unpack runs for xz and zstd: argv[0]
-// pinned and an [EnvPATH] environment.
+// pinned and an [envPATH] environment.
 func Filter(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	cmd, err := Command(ctx, name, args...)
 	if err != nil {
 		return nil, err
 	}
-	cmd.Env = EnvPATH()
+	cmd.Env = envPATH()
 	return cmd, nil
 }
 

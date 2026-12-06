@@ -1052,7 +1052,7 @@ func (in *installer) pmEnv() []string {
 // runPM runs a package-manager command, streaming its combined output
 // line by line into the job log.
 //
-// Not a systemCommand pin: this engine installs these runtimes, so bin/<name>
+// Not a systembin.Command pin: this engine installs these runtimes, so bin/<name>
 // is the feature, and the server's PATH is the fallback for one it has not
 // installed. exec resolves a bare name against this process's PATH, not
 // cmd.Env's, so bin/ is tried explicitly first.

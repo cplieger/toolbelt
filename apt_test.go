@@ -670,7 +670,7 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 
 	t.Run("apt is not usable on this host", func(t *testing.T) {
 		e := newAptEngine(t)
-		// An empty trusted set is how resolveSystemBin fails to find
+		// An empty trusted set is how systembin.Has fails to find
 		// apt-get, which is what AptAvailable reads. On an unprivileged
 		// runner the euid check already answers false and this changes
 		// nothing, so the case holds either way.

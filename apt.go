@@ -18,8 +18,8 @@ import (
 // apt writes into /usr, the container layer, so an apt entry dies with the
 // container and the boot converge re-applies it. Hence: detection reads the
 // dpkg status word, never a binary (aptQuery); uninstall drops the entry and
-// leaves the package (installer.uninstall); and a host where apt cannot write
-// reports apt as a capability (AptAvailable).
+// leaves the package (installer.uninstall); and a host where apt cannot install
+// (not root, or no apt-get) reports it as a capability (AptAvailable).
 
 // aptNamePattern is the anchored package-name grammar. It is the first
 // of two gates and it exists to stop anything that is not shaped like a
