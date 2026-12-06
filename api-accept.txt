@@ -6,3 +6,5 @@ github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.Code: changed from st
 github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.Error: removed
 github.com/cplieger/toolbelt/v3/httpapi: Handler: changed from func(*github.com/cplieger/toolbelt/v3.Engine, string) net/http.Handler to func(*github.com/cplieger/toolbelt/v3.Engine, string, ...Option) net/http.Handler
 github.com/cplieger/toolbelt/v3/httpapi: Routes: changed from func() []Route to func(...Option) []Route
+# AquaChecksum.Replacements, the per-checksum template replacements of an aqua definition (cplieger/toolbelt#865).
+github.com/cplieger/toolbelt/v3: AquaChecksum: old is comparable, new is not
