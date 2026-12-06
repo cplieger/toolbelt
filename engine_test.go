@@ -28,8 +28,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a
@@ -1911,6 +1909,36 @@ func TestChecksumConfigured_FailsClosed(t *testing.T) {
 			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "crc32"},
 			wantErr:  `unsupported checksum algorithm "crc32"`,
 		},
+		"an unsupported file format": {
+			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "json"},
+			wantErr:  `checksum.file_format "json" is not supported`,
+		},
+		"a regexp format without a pattern": {
+			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "regexp"},
+			wantErr:  "checksum.file_format regexp has no pattern.checksum",
+		},
+		"a regexp pattern that does not compile": {
+			checksum: &AquaChecksum{
+				Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "regexp",
+				Pattern: &AquaChecksumPattern{Checksum: "([0-9a-f]{64})", File: "(unclosed"},
+			},
+			wantErr: "checksum.pattern.file does not compile",
+		},
+		"a regexp pattern with no capture group": {
+			checksum: &AquaChecksum{
+				Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "regexp",
+				Pattern: &AquaChecksumPattern{Checksum: "[0-9a-f]{64}"},
+			},
+			wantErr: "checksum.pattern.checksum has no capture group",
+		},
+		"a regexp checksum": {
+			checksum: &AquaChecksum{
+				Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "regexp",
+				Pattern: &AquaChecksumPattern{Checksum: "^([0-9a-f]{64})", File: `\s(\S+)$`},
+			},
+			wantResolve: true,
+		},
+		"a raw checksum":  {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "raw"}, wantResolve: true},
 		"an md5 checksum": {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "md5"}, wantResolve: true},
 		"a sha1 checksum": {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha1"}, wantResolve: true},
 		// enabled:false is an explicit opt-out and must still resolve.
@@ -2484,6 +2512,46 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 			wantErr:  "checksum mismatch",
 		},
 		{
+			name: "a regexp file verifies the line whose file capture is the asset",
+			checksum: &AquaChecksum{
+				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
+				Pattern: &AquaChecksumPattern{Checksum: `sha256=([0-9a-f]{64})`, File: `^file=(\S+)`},
+			},
+			body: "file=other.raw sha256=" + strings.Repeat("0", 64) + "\n" +
+				"file=" + asset + " sha256=" + digest + "\n",
+			wantState: checksumVerified,
+		},
+		{
+			name: "a regexp file without a file pattern takes the first match",
+			checksum: &AquaChecksum{
+				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
+				Pattern: &AquaChecksumPattern{Checksum: `^digest: ([0-9a-f]{64})`},
+			},
+			body:      "release notes\r\ndigest: " + digest + "\r\ndigest: " + strings.Repeat("0", 64) + "\r\n",
+			wantState: checksumVerified,
+		},
+		{
+			name: "a regexp file with no line for the asset refuses",
+			checksum: &AquaChecksum{
+				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
+				Pattern: &AquaChecksumPattern{Checksum: `^([0-9a-f]{64})`, File: `\s(\S+)$`},
+			},
+			body:    digest + "  other.raw\n",
+			wantErr: "no entry for the artifact",
+		},
+		{
+			name:      "a raw file is the digest",
+			checksum:  &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRaw},
+			body:      "\n" + digest + "\n",
+			wantState: checksumVerified,
+		},
+		{
+			name:     "a raw file is read whole, never as a list",
+			checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRaw},
+			body:     digest + "  " + asset + "\n",
+			wantErr:  "checksum mismatch",
+		},
+		{
 			name:     "declared but the checksum file cannot be fetched",
 			checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256"},
 			body:     "", // 404
@@ -2632,7 +2700,7 @@ func TestVerifyChecksum_UnknownAlgorithmFetchesNothing(t *testing.T) {
 	}
 	in := &installer{toolsDir: dir, client: srv.Client(), output: func(string) {}}
 	err := in.verifyChecksum(t.Context(), downloaded{data: openArtifact(t, artifact), asset: "artifact"},
-		weburl.New(srv.URL+"/sums.txt"), "crc32")
+		&InstallSpec{ChecksumURL: srv.URL + "/sums.txt", ChecksumAlg: "crc32"})
 	if err == nil || !strings.Contains(err.Error(), `unsupported checksum algorithm "crc32"`) {
 		t.Errorf("verifyChecksum = %v, want the unsupported algorithm named", err)
 	}

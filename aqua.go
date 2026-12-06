@@ -89,12 +89,29 @@ type AquaVersionOverride struct {
 
 // AquaChecksum describes where the artifact's checksum lives.
 type AquaChecksum struct {
-	Enabled   *bool  `json:"enabled,omitempty" yaml:"enabled"`
-	Type      string `json:"type,omitempty" yaml:"type"` // github_release | http
-	Asset     string `json:"asset,omitempty" yaml:"asset"`
-	URL       string `json:"url,omitempty" yaml:"url"`
-	Algorithm string `json:"algorithm,omitempty" yaml:"algorithm"` // a checksumAlgs name
+	Enabled   *bool                `json:"enabled,omitempty" yaml:"enabled"`
+	Pattern   *AquaChecksumPattern `json:"pattern,omitempty" yaml:"pattern"`
+	Type      string               `json:"type,omitempty" yaml:"type"` // github_release | http
+	Asset     string               `json:"asset,omitempty" yaml:"asset"`
+	URL       string               `json:"url,omitempty" yaml:"url"`
+	Algorithm string               `json:"algorithm,omitempty" yaml:"algorithm"` // a checksumAlgs name
+	// FileFormat is how the checksum file is read: "raw" (the whole body is
+	// the digest), "regexp" (Pattern), or empty for a checksum list.
+	FileFormat string `json:"file_format,omitempty" yaml:"file_format"`
 }
+
+// AquaChecksumPattern holds the regular expressions a "regexp" checksum file
+// is read with; each one's first capture group is the extracted value.
+// Without File, the first line Checksum matches holds the digest.
+type AquaChecksumPattern struct {
+	Checksum string `json:"checksum" yaml:"checksum"`
+	File     string `json:"file,omitempty" yaml:"file"`
+}
+
+const (
+	checksumFormatRaw    = "raw"
+	checksumFormatRegexp = "regexp"
+)
 
 // InstallSpec is the fully resolved plan for downloading one tool
 // version on this machine: a URL, an archive format, the binaries to
@@ -108,7 +125,11 @@ type InstallSpec struct {
 	Format      string
 	ChecksumURL string // empty = nothing to fetch; see ChecksumDeclared
 	ChecksumAlg string
-	Files       []AquaFile
+	// ChecksumFileFormat and ChecksumPattern say how the checksum file is
+	// read, as AquaChecksum's FileFormat and Pattern do.
+	ChecksumFileFormat string
+	ChecksumPattern    AquaChecksumPattern
+	Files              []AquaFile
 	// fromURL[i] marks Files[i].Src as rendered from the artifact's file
 	// name, which is the artifact URL's last path segment.
 	fromURL []bool
@@ -306,13 +327,59 @@ func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templ
 	if _, ok := checksumAlgs[c.Algorithm]; !ok {
 		return fmt.Errorf("aqua: unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(c.Algorithm))
 	}
+	if _, _, err := checksumPattern(d.checksumScope, c.FileFormat, c.Pattern); err != nil {
+		return err
+	}
 	cu, err := checksumURL(p, c, d.checksumScope, vars)
 	if err != nil {
 		return err
 	}
 	spec.ChecksumURL = cu
 	spec.ChecksumAlg = c.Algorithm
+	spec.ChecksumFileFormat = c.FileFormat
+	if c.Pattern != nil {
+		spec.ChecksumPattern = *c.Pattern
+	}
 	return nil
+}
+
+// checksumPattern compiles the checksum and file patterns of a "regexp"
+// file format; both are nil for the other formats, and file is nil when
+// the pattern has none. An unknown format, or a pattern that does not
+// compile or has no capture group, is refused naming the field under scope.
+func checksumPattern(scope, format string, pat *AquaChecksumPattern) (sum, file *regexp.Regexp, err error) {
+	switch format {
+	case "", checksumFormatRaw:
+		return nil, nil, nil
+	case checksumFormatRegexp:
+	default:
+		return nil, nil, fmt.Errorf("aqua: %schecksum.file_format %q is not supported", scope, textsafe.SanitizeSingleLine(format))
+	}
+	if pat == nil || pat.Checksum == "" {
+		return nil, nil, fmt.Errorf("aqua: %schecksum.file_format regexp has no pattern.checksum", scope)
+	}
+	if sum, err = compileCapture(pat.Checksum); err != nil {
+		return nil, nil, fmt.Errorf("aqua: %schecksum.pattern.checksum %w", scope, err)
+	}
+	if pat.File != "" {
+		if file, err = compileCapture(pat.File); err != nil {
+			return nil, nil, fmt.Errorf("aqua: %schecksum.pattern.file %w", scope, err)
+		}
+	}
+	return sum, file, nil
+}
+
+// compileCapture compiles a pattern whose first capture group is the value
+// it extracts. The error quotes no catalog text.
+func compileCapture(pattern string) (*regexp.Regexp, error) {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, errors.New("does not compile")
+	}
+	if re.NumSubexp() == 0 {
+		return nil, errors.New("has no capture group")
+	}
+	return re, nil
 }
 
 // flatten resolves version_overrides: the first override whose
@@ -681,8 +748,9 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 // CheckTemplates parses (without executing) every Go template the
 // definition carries — asset, url, path, checksum asset/url, file
 // srcs, across version overrides and the platform overrides at both
-// levels — so catalog verification can catch template syntax drift
-// offline. Returns the first parse error.
+// levels — and compiles every enabled checksum's file format pattern,
+// so catalog verification can catch drift offline. Returns the first
+// error.
 func (p *AquaPackage) CheckTemplates() error {
 	pairs := make([][2]string, 0, 1+len(p.Overrides)+len(p.VersionOverrides))
 	pairs = append(pairs, [2]string{"path", p.Path})
@@ -697,6 +765,37 @@ func (p *AquaPackage) CheckTemplates() error {
 		}
 		if _, err := template.New("aqua").Funcs(aquaTemplateFuncs).Parse(pr[1]); err != nil {
 			return fmt.Errorf("aqua: %s template does not parse", pr[0])
+		}
+	}
+	if err := checksumPatternsIn("", p.Checksum, p.Overrides); err != nil {
+		return err
+	}
+	for i := range p.VersionOverrides {
+		vo := &p.VersionOverrides[i]
+		if err := checksumPatternsIn(fmt.Sprintf("version_overrides[%d].", i), vo.Checksum, vo.Overrides); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checksumPatternsIn checks the checksum file format and pattern of c and
+// of each platform override's checksum under scope; a disabled checksum is
+// never read, so it is skipped.
+func checksumPatternsIn(scope string, c *AquaChecksum, overrides []AquaOverride) error {
+	check := func(scope string, c *AquaChecksum) error {
+		if c == nil || (c.Enabled != nil && !*c.Enabled) {
+			return nil
+		}
+		_, _, err := checksumPattern(scope, c.FileFormat, c.Pattern)
+		return err
+	}
+	if err := check(scope, c); err != nil {
+		return err
+	}
+	for i := range overrides {
+		if err := check(fmt.Sprintf("%soverrides[%d].", scope, i), overrides[i].Checksum); err != nil {
+			return err
 		}
 	}
 	return nil

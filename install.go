@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -320,7 +321,7 @@ type downloaded struct {
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
 	case spec.ChecksumURL != "":
-		if verr := in.verifyChecksum(ctx, art, weburl.New(spec.ChecksumURL), spec.ChecksumAlg); verr != nil {
+		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
 			return "", in.refuseUnverified(name, version, verr)
 		}
 		in.logf("checksum verified (%s)", spec.ChecksumAlg)
@@ -753,20 +754,31 @@ func (t *readTracker) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// verifyChecksum fetches the checksum artifact and compares the
-// download's digest. The checksum file may be a bare digest or the
-// standard "digest  filename" list (sha256sum style).
-func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums weburl.URL, alg string) error {
-	ca, ok := checksumAlgs[alg]
+// verifyChecksum fetches spec's checksum file, reads the artifact's digest
+// from it by the declared file format, and compares the download's digest.
+func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *InstallSpec) error {
+	ca, ok := checksumAlgs[spec.ChecksumAlg]
 	if !ok {
-		return fmt.Errorf("unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(alg))
+		return fmt.Errorf("unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(spec.ChecksumAlg))
 	}
-	body, err := httpclient.GetBytes(ctx, in.client, sums.Raw(),
+	sumRe, fileRe, err := checksumPattern("", spec.ChecksumFileFormat, &spec.ChecksumPattern)
+	if err != nil {
+		return err
+	}
+	body, err := httpclient.GetBytes(ctx, in.client, weburl.New(spec.ChecksumURL).Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20))
 	if err != nil {
 		return requestError("fetch checksum", err)
 	}
-	want := findChecksum(string(body), art.asset, alg)
+	var want string
+	switch spec.ChecksumFileFormat {
+	case checksumFormatRaw:
+		want = strings.TrimSpace(string(body))
+	case checksumFormatRegexp:
+		want = matchChecksum(string(body), art.asset, sumRe, fileRe)
+	default:
+		want = findChecksum(string(body), art.asset, spec.ChecksumAlg)
+	}
 	if want == "" {
 		return errors.New("checksum file has no entry for the artifact")
 	}
@@ -780,6 +792,36 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums we
 		return fmt.Errorf("checksum mismatch: want %s, got %s", want, got)
 	}
 	return nil
+}
+
+// matchChecksum reads asset's digest from a "regexp" checksum file
+// (https://aquaproj.github.io/docs/reference/registry-config/checksum/):
+// the first capture of sum, on the first line sum matches when file is
+// nil, else on the last line whose file capture is asset, as aqua's own
+// parser keeps the last entry per file.
+func matchChecksum(body, asset string, sum, file *regexp.Regexp) string {
+	var want string
+	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		d := firstCapture(sum, line)
+		if d == "" {
+			continue
+		}
+		if file == nil {
+			return d
+		}
+		if firstCapture(file, line) == asset {
+			want = d
+		}
+	}
+	return want
+}
+
+// firstCapture is re's first capture group in s, empty when re does not match.
+func firstCapture(re *regexp.Regexp, s string) string {
+	if m := re.FindStringSubmatch(s); len(m) > 1 {
+		return m[1]
+	}
+	return ""
 }
 
 // findChecksum extracts asset's digest for the given algorithm from a

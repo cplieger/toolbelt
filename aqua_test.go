@@ -334,3 +334,47 @@ func TestResolveSpec_Shellcheck_OverrideReplacementsMergeOntoTheBase(t *testing.
 		})
 	}
 }
+
+// TestCheckTemplates_ChecksumPattern compiles every enabled checksum's
+// file format pattern, at the root and in both override levels, naming
+// the field without quoting the pattern.
+func TestCheckTemplates_ChecksumPattern(t *testing.T) {
+	const marker = "patMARKER"
+	bad := &AquaChecksum{FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "(" + marker}}
+	off := false
+	disabled := &AquaChecksum{Enabled: &off, FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "(" + marker}}
+	good := &AquaChecksum{FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "^([0-9a-f]+)", File: `\s(\S+)$`}}
+	cases := map[string]struct {
+		p    AquaPackage
+		want string
+	}{
+		"a valid pattern":                 {p: AquaPackage{Checksum: good}},
+		"a disabled checksum is not read": {p: AquaPackage{Checksum: disabled}},
+		"the root":                        {p: AquaPackage{Checksum: bad}, want: "aqua: checksum.pattern.checksum does not compile"},
+		"a platform override": {
+			p:    AquaPackage{Checksum: good, Overrides: []AquaOverride{{GOOS: "linux", Checksum: bad}}},
+			want: "aqua: overrides[0].checksum.pattern.checksum does not compile",
+		},
+		"a version override's platform override": {
+			p: AquaPackage{VersionOverrides: []AquaVersionOverride{{}, {
+				Checksum: good, Overrides: []AquaOverride{{GOOS: "linux", Checksum: bad}},
+			}}},
+			want: "aqua: version_overrides[1].overrides[0].checksum.pattern.checksum does not compile",
+		},
+		"an unknown file format": {
+			p:    AquaPackage{VersionOverrides: []AquaVersionOverride{{Checksum: &AquaChecksum{FileFormat: "yaml"}}}},
+			want: `aqua: version_overrides[0].checksum.file_format "yaml" is not supported`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := tc.p.CheckTemplates()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("CheckTemplates = %v, want nil", err)
+			case tc.want != "" && (err == nil || err.Error() != tc.want):
+				t.Errorf("CheckTemplates = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

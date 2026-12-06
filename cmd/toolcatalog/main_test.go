@@ -362,3 +362,30 @@ func TestToolcatalogNeverPrintsTheBackendString(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadAquaDef_KeepsTheChecksumFileFormat: a registry checksum's
+// file_format and pattern reach the compiled definition.
+func TestLoadAquaDef_KeepsTheChecksumFileFormat(t *testing.T) {
+	dir := writeAquaDef(t, "x-motemen/ghq", `packages:
+  - type: github_release
+    repo_owner: x-motemen
+    repo_name: ghq
+    asset: ghq_{{.OS}}_{{.Arch}}.zip
+    checksum:
+      type: github_release
+      asset: SHASUMS
+      file_format: regexp
+      algorithm: sha1
+      pattern:
+        checksum: ^(\b[A-Fa-f0-9]{40}\b)
+        file: "^\\b[A-Fa-f0-9]{40}\\b\\s+(\\S+)$"
+`)
+	p, err := loadAquaDef(dir, "x-motemen/ghq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := toolbelt.AquaChecksumPattern{Checksum: `^(\b[A-Fa-f0-9]{40}\b)`, File: `^\b[A-Fa-f0-9]{40}\b\s+(\S+)$`}
+	if c := p.Checksum; c == nil || c.FileFormat != "regexp" || c.Pattern == nil || *c.Pattern != want {
+		t.Errorf("checksum = %+v, want file_format regexp and pattern %+v", c, want)
+	}
+}
