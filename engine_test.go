@@ -1509,6 +1509,50 @@ func TestCancelJob_EndsTheVerificationProbe(t *testing.T) {
 	}
 }
 
+// TestInstall_CancelledProbeKeepsAHealthyTool: cancelling an install while
+// the pre-install probe of an installed tool runs ends the job cancelled,
+// with no reinstall and no failure recorded against the tool.
+func TestInstall_CancelledProbeKeepsAHealthyTool(t *testing.T) {
+	e := newTestEngine(t, nil)
+	dir := t.TempDir()
+	hang, installs := filepath.Join(dir, "hang"), filepath.Join(dir, "installs.log")
+	log, req := stageProbedTool(t, "tool", fmt.Sprintf(`[ -e %q ] && exec sleep 600; echo tool 1.0.0`, hang))
+	req.Install = fmt.Sprintf("echo ran >> %q && %s", installs, req.Install)
+	lines := func(path string) int {
+		b, _ := os.ReadFile(path)
+		return strings.Count(string(b), "\n")
+	}
+	job, err := e.Add(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("Setup: install = %s (%s)", final.State, final.Error)
+	}
+	if err := os.WriteFile(hang, nil, 0o644); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	probes := lines(log)
+	e.probes.forget("tool")
+	job, err = e.Install("tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "pre-install probe started", func() bool { return lines(log) > probes })
+	if !e.CancelJob(job.ID) {
+		t.Fatal("CancelJob = false for the running install")
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobCancelled {
+		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
+	}
+	if got := e.store.State().Tools["tool"].LastError; got != "" {
+		t.Errorf("last_error = %q, want none for a cancelled probe", got)
+	}
+	if n := lines(installs); n != 1 {
+		t.Errorf("install script ran %d times, want once (no reinstall)", n)
+	}
+}
+
 // busyQueue occupies the worker with a long-running install and leaves
 // one job queued behind it, so a cancellation test can drive the running
 // path and the queued path from the same engine.

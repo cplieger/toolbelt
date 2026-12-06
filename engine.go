@@ -1069,9 +1069,6 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	// The fast path judges rows as the install job would, after hydration.
 	if err := e.hydrateStatic(); err != nil {
 		return err
@@ -1082,7 +1079,8 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	}
 	t, inManifest := m.Tools[name]
 	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, name)
-	// A probe cut by ctx reads as unconverged; that is no reason to install.
+	// A ctx that ended, before or during the probe, proves nothing either
+	// way: return the cancellation, never nil or an install.
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
 	}
