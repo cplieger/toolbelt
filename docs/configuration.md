@@ -1,6 +1,6 @@
 # Configuration
 
-This page lists every `Config` field, the helpers that fill `Config.Refresh` from an environment value, and every field a manifest entry can carry. It is for a developer calling `toolbelt.New`.
+This page lists every `Config` field, the helpers that fill `Config.Refresh`, and every field a manifest entry can carry. It is for a developer calling `toolbelt.New`.
 
 ## Config fields
 
@@ -11,7 +11,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh` fro
 | `ConfigDir` | The directory that holds `tools.json` and `tools-state.json`. Required |
 | `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/` and `python/`. Required |
 | `CatalogPath` | The catalog baked into your image, and the first-boot or offline fallback when `Refresh` is set |
-| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only) and the names checked before each swap. Nil keeps the baked catalog |
+| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only; `New` keeps a positive one between `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d) and the names checked before each swap. Nil keeps the baked catalog |
 | `CatalogOverlays` | Your overlay files, applied again to every catalog the engine loads, so the patches survive a refresh |
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
 | `System` | Binaries baked into your image, reported read-only in `Inventory` |
@@ -43,7 +43,6 @@ The check only reports. It changes no mode, owner or list, and creates or repair
 ## Catalog refresh helpers
 
 - `DefaultCatalogURL` is the latest-download URL of the published catalog.
-- `ParseCatalogRefresh(RefreshEnv(raw), RefreshEnvName(name))` turns an environment value into `Refresh.Interval`. An empty or unreadable value gives the default of 24h. Other durations are kept between 1h and 30d. `off`, `disabled` and `0` turn the schedule off, and an on-demand refresh still works.
 - `ParseRequireList(raw)` reads a list of tool names for `Refresh.Require`, one per line. Lines starting with `#` and blank lines are skipped.
 
 ## Manifest entry fields

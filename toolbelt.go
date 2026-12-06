@@ -319,7 +319,7 @@ func New(cfg *Config) (*Engine, error) {
 	client := newEngineClient(cfg.GitHubToken)
 	e := &Engine{
 		store:           st,
-		refresh:         cfg.Refresh,
+		refresh:         clampRefresh(cfg.Refresh),
 		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
