@@ -99,7 +99,7 @@ func engineAgainst(t *testing.T, srv *httptest.Server, cfg *Config) *Engine {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	gh, ok := e.client.Transport.(githubAPITransport)
 	if !ok {
 		t.Fatalf("engine transport is %T, want githubAPITransport", e.client.Transport)

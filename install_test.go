@@ -112,14 +112,14 @@ func TestNew_verifiesTheStoredModeOfTheBinDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	defer e.Close()
+	defer shutdownForTest(t, e)
 	binDir := filepath.Join(toolsDir, "bin")
 	if got := storedDirMode(t, binDir); got != managedDirStoredMode {
 		t.Errorf("mode of the PATH dir New created = %v, want %v", got, managedDirStoredMode)
 	}
 }
 
-// A caller that retries New after a failure must not accumulate job workers it can never Close:
+// A caller that retries New after a failure must not accumulate job workers it can never shut down:
 // synctest fails the test when a goroutine New started is still blocked once it returns.
 func TestNew_leavesNoGoroutineWhenTheBinDirIsRefused(t *testing.T) {
 	toolsDir := t.TempDir()
@@ -131,7 +131,7 @@ func TestNew_leavesNoGoroutineWhenTheBinDirIsRefused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir})
 		if err == nil {
-			e.Close()
+			shutdownForTest(t, e)
 			t.Error("New over a tools dir whose bin is a regular file = nil error, want a refusal")
 		}
 	})

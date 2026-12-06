@@ -22,7 +22,7 @@ func newLineQueue(t *testing.T, body func(j *job, output func(string)) error) *j
 	t.Helper()
 	q := newJobQueue(nil, nil, slog.New(&logCapture{}),
 		func(_ context.Context, j *job, output func(string)) error { return body(j, output) })
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { closeQueue(q) })
 	return q
 }
 
@@ -129,7 +129,7 @@ func TestJobOutput_BatchKeepsItsByteCap(t *testing.T) {
 			}
 			return nil
 		})
-		t.Cleanup(q.Close)
+		t.Cleanup(func() { closeQueue(q) })
 
 		jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
 		if err != nil {
@@ -181,7 +181,7 @@ func TestJobOutput_LineCappedBeforeRetention(t *testing.T) {
 		output(huge)
 		return nil
 	})
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { closeQueue(q) })
 
 	jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
 	if err != nil {
@@ -265,7 +265,7 @@ func TestJobQueue_TerminalViewsSurviveTheRecentWindow(t *testing.T) {
 		nil, slog.New(&logCapture{}),
 		func(context.Context, *job, func(string)) error { return nil },
 	)
-	t.Cleanup(q.Close)
+	t.Cleanup(func() { closeQueue(q) })
 
 	// One enqueue per completion keeps the queue under its pending cap,
 	// and the notification fires after the terminal view is recorded, so
@@ -394,20 +394,20 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	})
 }
 
-func TestJobQueue_PublishAfterCloseIsCancelled(t *testing.T) {
+func TestJobQueue_PublishAfterStopIsCancelled(t *testing.T) {
 	q := newLineQueue(t, func(*job, func(string)) error { return nil })
 	res, err := q.reserve(JobKindInstall, []string{"tool"}, nil)
 	if err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
-	q.Close()
+	closeQueue(q)
 	if _, recent := q.Snapshot(); len(recent) != 0 {
-		t.Errorf("history after Close = %+v, want the reservation unseen until publish", recent)
+		t.Errorf("history after stop = %+v, want the reservation unseen until publish", recent)
 	}
 
 	v := q.publish(res)
 	if v.State != JobCancelled || v.CancelCause != CancelShutdown {
-		t.Errorf("publish after Close = state %s cause %v, want cancelled by shutdown", v.State, v.CancelCause)
+		t.Errorf("publish after stop = state %s cause %v, want cancelled by shutdown", v.State, v.CancelCause)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -441,7 +441,7 @@ func TestJobQueue_WaitKeepsItsJobThroughABurstPastTheHistory(t *testing.T) {
 				return nil
 			},
 		)
-		t.Cleanup(q.Close)
+		t.Cleanup(func() { closeQueue(q) })
 
 		waited, err := q.Enqueue(JobKindInstall, []string{"waited"})
 		if err != nil {
@@ -564,20 +564,20 @@ func TestJobQueue_WaitPrefersAJobThatEndsAsItsContextDoes(t *testing.T) {
 	}
 }
 
-// TestJobQueue_CloseReleasesAWaiterOnAQueuedJob pins that shutdown answers
+// TestJobQueue_StopReleasesAWaiterOnAQueuedJob pins that a stop answers
 // a waiter whose job never ran: it gets the job cancelled by shutdown, not
 // a block until its own context expires.
-func TestJobQueue_CloseReleasesAWaiterOnAQueuedJob(t *testing.T) {
+func TestJobQueue_StopReleasesAWaiterOnAQueuedJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := newJobQueue(nil, nil, slog.New(&logCapture{}),
 			func(ctx context.Context, j *job, _ func(string)) error {
 				if j.names[0] == "busy" {
-					<-ctx.Done() // runs until Close cancels it
+					<-ctx.Done() // runs until stop cancels it
 					return ctx.Err()
 				}
 				return nil
 			})
-		t.Cleanup(q.Close)
+		t.Cleanup(func() { closeQueue(q) })
 		if _, err := q.Enqueue(JobKindInstall, []string{"busy"}); err != nil {
 			t.Fatalf("Setup: Enqueue: %v", err)
 		}
@@ -596,10 +596,10 @@ func TestJobQueue_CloseReleasesAWaiterOnAQueuedJob(t *testing.T) {
 		}()
 		synctest.Wait() // the worker runs busy, Wait is parked on queued
 
-		q.Close()
+		closeQueue(q)
 		r := <-got
 		if r.err != nil {
-			t.Fatalf("Wait on a queued job across Close: %v, want its cancelled view", r.err)
+			t.Fatalf("Wait on a queued job across stop: %v, want its cancelled view", r.err)
 		}
 		if r.v.State != JobCancelled || r.v.CancelCause != CancelShutdown {
 			t.Errorf("Wait = state %s cause %v, want cancelled by shutdown", r.v.State, r.v.CancelCause)

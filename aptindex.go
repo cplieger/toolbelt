@@ -25,8 +25,6 @@ import (
 type aptIndex struct {
 	log   *slog.Logger
 	names map[string]string // package name -> short description
-	// cancelRefresh stops the background refresh in flight; nil when none is.
-	cancelRefresh context.CancelFunc
 	// updateErr is the outcome of the one refresh updateOnce guards.
 	updateErr error
 	fetched   time.Time
@@ -277,14 +275,14 @@ func aptFallbackAllows(pkg string) error {
 	return nil
 }
 
-// refresh updates the package index on its own goroutine, at most one
-// refresh at a time, and never after Close. Where apt cannot install it
+// refresh updates the package index on its own goroutine under ctx, at most
+// one refresh at a time, and never after stop. Where apt cannot install it
 // reads the list on disk once, so a search can still say what apt would
 // offer, and never runs apt-get update.
 //
 // refresh returns without waiting; a caller that needs the result waits on
 // a.refreshing.
-func (a *aptIndex) refresh() {
+func (a *aptIndex) refresh(ctx context.Context) {
 	if a == nil {
 		return
 	}
@@ -298,11 +296,8 @@ func (a *aptIndex) refresh() {
 		return
 	}
 	a.diskRead = a.diskRead || !update
-	ctx, cancel := context.WithCancel(context.Background())
 	a.loading = true
-	a.cancelRefresh = cancel
 	a.refreshing.Go(func() {
-		defer cancel()
 		names, err := a.load(ctx)
 		a.finishRefresh(names, err, update)
 	})
@@ -316,7 +311,6 @@ func (a *aptIndex) finishRefresh(names map[string]string, err error, updated boo
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.loading = false
-	a.cancelRefresh = nil
 	if err != nil {
 		if !a.closed && updated {
 			a.log.Warn("toolbelt: apt package index refresh failed", "error", loggedError(err))
@@ -328,19 +322,22 @@ func (a *aptIndex) finishRefresh(names map[string]string, err error, updated boo
 	a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
 }
 
-// Close stops a background refresh in flight and waits for it, so no
-// goroutine this index started outlives the engine that owns it.
-func (a *aptIndex) Close() {
+// stop refuses later refreshes; the one in flight ends with its ctx.
+func (a *aptIndex) stop() {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.closed = true
-	if a.cancelRefresh != nil {
-		a.cancelRefresh()
+}
+
+// wait returns once the refresh in flight, if any, has finished. Call it
+// after stop, so no goroutine this index started outlives its engine.
+func (a *aptIndex) wait() {
+	if a != nil {
+		a.refreshing.Wait()
 	}
-	a.mu.Unlock()
-	a.refreshing.Wait()
 }
 
 // load runs apt-get update where apt can install, and parses the

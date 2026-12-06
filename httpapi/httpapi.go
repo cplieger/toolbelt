@@ -7,7 +7,8 @@
 // A refusal is 409 coded has_dependents, essential, disabled or
 // not_configured. A GitHub API rate limit is 503 coded github_rate_limited
 // with a rate_limit object; a job it failed carries error_code and rate_limit.
-// A job the queue cannot take is 503 coded queue_full or shutting_down.
+// A job the queue cannot take is 503 coded queue_full or shutting_down, and
+// once the engine is shutting down GET {prefix} is 503 shutting_down too.
 //
 // GET /search returns installable hits, and with &unavailable=1 the catalog
 // entries nothing can install (see [SearchResponse]). Every response carries
@@ -210,6 +211,7 @@ type Route struct {
 var (
 	codeInventoryFailed = codeOf("inventory_failed")
 	codeNotFound        = codeOf("not_found")
+	codeShuttingDown    = codeOf("shutting_down")
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
 		codeOf("has_dependents"),
@@ -219,7 +221,7 @@ var (
 		codeOf("disabled"),
 		codeOf("not_configured"),
 		codeOf("queue_full"),
-		codeOf("shutting_down"),
+		codeShuttingDown,
 		codeOf("bad_request"),
 	}
 )
@@ -284,7 +286,7 @@ func engineRoute(method, suffix string, h routeHandler, params, req, resp reflec
 var routes = []route{
 	{
 		method: http.MethodGet, suffix: "", h: getInventory, response: reflect.TypeFor[toolbelt.Inventory](),
-		codes: []Code{codeInventoryFailed}, status: http.StatusOK,
+		codes: []Code{codeInventoryFailed, codeShuttingDown}, status: http.StatusOK,
 	},
 	{
 		method: http.MethodGet, suffix: "/search", h: getSearch,
@@ -352,6 +354,10 @@ func withNoStore(h http.Handler) http.Handler {
 func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	inv, err := e.Inventory()
+	if errors.Is(err, toolbelt.ErrShuttingDown) {
+		s.errs(w, r, http.StatusServiceUnavailable, "shutting_down", err.Error())
+		return
+	}
 	if err != nil {
 		s.errs(w, r, http.StatusInternalServerError, "inventory_failed", err.Error())
 		return

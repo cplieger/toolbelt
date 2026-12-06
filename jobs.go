@@ -159,7 +159,7 @@ type jobQueue struct {
 	run      func(ctx context.Context, j *job, output func(string)) error
 	pending  []*job
 	recent   []*job
-	// wg waits for the worker to exit on Close; stopped signals it to stop.
+	// wg waits for the worker to exit (wait); stopped signals it to stop.
 	wg      sync.WaitGroup
 	nextID  int
 	mu      sync.Mutex
@@ -233,7 +233,7 @@ func (q *jobQueue) reserveLocked(kind string, names []string, removed map[string
 	return j, nil
 }
 
-// publish makes a reserved job runnable and visible. After Close it
+// publish makes a reserved job runnable and visible. After stop it
 // returns the job cancelled by shutdown, as if queued and drained.
 func (q *jobQueue) publish(j *job) *Job {
 	q.mu.Lock()
@@ -290,7 +290,7 @@ func (q *jobQueue) firstQueuedLocked() *job {
 
 // noteCancelLocked attributes a cancellation to cause. Caller holds the
 // queue lock. A job already in a terminal state is left alone (a late
-// Close must not stamp a cancel cause on a finished job), and the
+// stop must not stamp a cancel cause on a finished job), and the
 // FIRST cause wins so a race between an operator cancel and shutdown
 // stays attributed to the operator.
 func (j *job) noteCancelLocked(cause CancelCause) {
@@ -451,11 +451,11 @@ func (q *jobQueue) waitTarget(id string) (final *Job, live *job) {
 	return nil, nil
 }
 
-// Close stops the worker after the current job (its context is
-// cancelled so shutdown isn't held for a slow download). Every job the
-// shutdown cancels — the running one and the queued ones the worker
-// drains — is attributed to CancelShutdown.
-func (q *jobQueue) Close() {
+// stop refuses new jobs and tells the worker to exit after the current job,
+// whose context it cancels so a stop isn't held for a slow download; it does
+// not wait (wait). Every job the stop cancels, the running one and the queued
+// ones the worker drains, is attributed to CancelShutdown.
+func (q *jobQueue) stop() {
 	q.mu.Lock()
 	q.stopped = true
 	if q.active != nil && q.active.cancel != nil {
@@ -464,8 +464,10 @@ func (q *jobQueue) Close() {
 	}
 	q.mu.Unlock()
 	q.wakeWorker()
-	q.wg.Wait()
 }
+
+// wait returns once the worker has exited. Call it after stop.
+func (q *jobQueue) wait() { q.wg.Wait() }
 
 func (q *jobQueue) worker() {
 	for {

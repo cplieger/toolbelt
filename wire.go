@@ -27,7 +27,7 @@ const (
 	// so a cancellation path added later cannot be silently read as
 	// either one.
 	CancelUnknown CancelCause = ""
-	// CancelShutdown is cancellation initiated by Engine.Close: the
+	// CancelShutdown is cancellation initiated by Engine.Shutdown: the
 	// running job's context is cancelled and queued jobs are drained
 	// because the engine is shutting down. Routine.
 	CancelShutdown CancelCause = "shutdown"

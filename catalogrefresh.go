@@ -416,15 +416,13 @@ func catalogStamp(s string) string {
 // inside New, an immediate enqueue would land AHEAD of the consumer's
 // boot-critical jobs on the single-flight queue (web-terminal-kiro
 // gates session creation on its boot reconcile) — the reason that
-// contract exists. The loop only ENQUEUES; Close stops and waits for it.
+// contract exists. The loop only ENQUEUES; Shutdown stops and waits for it.
 func (e *Engine) startCatalogSchedule() {
 	if e.refresh == nil || e.refresh.Interval <= 0 {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	e.stopRefresh = cancel
-	e.refreshWG.Go(func() {
-		scheduler.RunLoop(ctx, func(context.Context) {
+	e.active.Go(func() {
+		scheduler.RunLoop(e.life, func(context.Context) {
 			if _, err := e.RefreshCatalog(); err != nil {
 				e.log.Warn("toolbelt: scheduled catalog refresh not enqueued", "error", err)
 			}

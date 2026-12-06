@@ -30,7 +30,7 @@ func TestEverySinkCleansControlAndBidi(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 
 	// The install prints a dirty line and succeeds, and the job then fails on
 	// the missing probe, whose name the error quotes uncleaned.

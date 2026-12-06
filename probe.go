@@ -160,7 +160,7 @@ func (e *Engine) probeInstalled(ctx context.Context, name string, t *Tool, s *To
 func (e *Engine) probeTool(ctx context.Context, name string, t *Tool, s *ToolStatus) probeVerdict {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	if kind == SourceApt {
-		return probeApt(ctx, ref, aptRequest(t), s)
+		return e.probeApt(ctx, ref, aptRequest(t), s)
 	}
 	var pkgReason string
 	if kind == SourceNpm && len(s.Bins)+len(s.PMBins) == 0 {
@@ -178,8 +178,8 @@ func (e *Engine) probeTool(ctx context.Context, name string, t *Tool, s *ToolSta
 }
 
 // probeBins executes the tool's probe bin, cached per tool and logged once
-// per fingerprint change. A verdict reached after ctx ended says nothing
-// about the binary, so it is neither cached nor logged.
+// per fingerprint change. A verdict reached after ctx ended or Shutdown began
+// says nothing about the binary, so it is neither cached nor logged.
 func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolStatus) probeVerdict {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	bins := recordedBins(name, t, s)
@@ -213,7 +213,7 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 		return v
 	}
 	v := e.runProbe(ctx, target, args, want, len(t.VersionArgs) > 0)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || e.shuttingDown() {
 		return v
 	}
 	e.probes.store(name, fingerprint, v)
@@ -248,13 +248,16 @@ func (e *Engine) probePipInterpreter(ref string) (identity string, failed probeV
 // The verdict is deliberately NOT cached: unlike the other sources, an
 // apt package can be removed from under the process by anyone with a
 // container shell, and dpkg-query is a cheap local read.
-func probeApt(ctx context.Context, pkg, want string, s *ToolStatus) probeVerdict {
+func (e *Engine) probeApt(ctx context.Context, pkg, want string, s *ToolStatus) probeVerdict {
 	if r := AptUnavailableReason(); r != "" {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: r}
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	st, err := aptQuery(ctx, pkg)
+	pctx, release := e.bound(ctx, probeTimeout)
+	defer release()
+	st, err := aptQuery(pctx, pkg)
+	if err != nil && ctx.Err() == nil && pctx.Err() != nil && e.shuttingDown() {
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: fmt.Errorf("probe stopped: %w", ErrShuttingDown).Error()}
+	}
 	if err != nil {
 		failure, _ := errors.AsType[*outputError](err)
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: err.Error(), failure: failure}
@@ -520,17 +523,20 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 // (so a launcher's `#!/usr/bin/env node` shebang resolves against the
 // engine's own bin dir), bounded output and a bounded lifetime. A
 // non-zero exit is an answer, not an error; a failure to execute, to finish
-// in time or to close its output (errOutputCut) is, and so is ctx ending,
-// reported as ctx's error.
+// in time, to finish before Shutdown (ErrShuttingDown) or to close its output
+// (errOutputCut) is, and so is ctx ending, reported as ctx's error.
 func (e *Engine) execProbe(ctx context.Context, target string, args []string) (string, error) {
-	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
+	pctx, release := e.bound(ctx, probeTimeout)
+	defer release()
 	cmd := exec.CommandContext(pctx, target, args...)
 	cmd.Env = e.inst.pmEnv()
 	var out cappedBuffer
 	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
 	if cerr := ctx.Err(); cerr != nil {
 		return out.String(), cerr
+	}
+	if pctx.Err() != nil && e.shuttingDown() {
+		return out.String(), fmt.Errorf("probe stopped: %w", ErrShuttingDown)
 	}
 	if pctx.Err() != nil {
 		return out.String(), fmt.Errorf("probe did not answer within %s", probeTimeout)

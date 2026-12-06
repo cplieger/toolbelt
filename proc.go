@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -65,6 +66,61 @@ const (
 	stopLeader
 )
 
+// killSwitch ends the stop grace of the runs whose ctx carries it (withKill):
+// after fire no run spawns, and each running one's cleanup owner sends its
+// group SIGKILL at once, the owner being the one that knows the leader is
+// still unreaped. fire returns once every run has sent it or returned.
+type killSwitch struct {
+	fired  chan struct{}
+	unsent sync.WaitGroup // armed runs that have not sent their SIGKILL or returned
+	mu     sync.Mutex     // orders arm's Add before fire's Wait
+}
+
+func newKillSwitch() *killSwitch { return &killSwitch{fired: make(chan struct{})} }
+
+// noKill is the switch of a run whose ctx carries none; it never fires.
+var noKill = newKillSwitch()
+
+type killKey struct{}
+
+func withKill(ctx context.Context, k *killSwitch) context.Context {
+	return context.WithValue(ctx, killKey{}, k)
+}
+
+func killFrom(ctx context.Context) *killSwitch {
+	if k, ok := ctx.Value(killKey{}).(*killSwitch); ok {
+		return k
+	}
+	return noKill
+}
+
+// arm counts a run about to spawn and returns the call that uncounts it,
+// which later calls ignore; false once fire has run.
+func (k *killSwitch) arm() (func(), bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	select {
+	case <-k.fired:
+		return nil, false
+	default:
+	}
+	k.unsent.Add(1)
+	return sync.OnceFunc(k.unsent.Done), true
+}
+
+// fire ends every armed run's grace and waits for each to send its group
+// SIGKILL or return; a later call only waits.
+func (k *killSwitch) fire() {
+	k.mu.Lock()
+	select {
+	case <-k.fired:
+	default:
+		close(k.fired)
+	}
+	k.mu.Unlock()
+	k.unsent.Wait()
+}
+
 // sysKill is kill(2); a test replaces it to watch which signals are sent.
 var sysKill = syscall.Kill
 
@@ -105,6 +161,10 @@ var errGroupOutlived = errors.New("outlived SIGKILL")
 // stays unreaped while it is signalled (leaderExit).
 type ownedGroup struct {
 	exited <-chan error
+	// kill ends the grace early (killSwitch); killSent, when set, is called
+	// once the group SIGKILL is sent.
+	kill     <-chan struct{}
+	killSent func()
 	// failed is leaderExit's error. Under ECHILD another waiter reaped the
 	// leader, so pgid may name a new group; any other failure leaves the
 	// leader unreaped and pgid ours, with its exit unseen.
@@ -113,14 +173,14 @@ type ownedGroup struct {
 	leaderGone bool
 }
 
-// endGroup starts the group's shutdown once, when the leader exits, ctx ends
-// or leaderExit fails, whichever is first: group SIGTERM, or under stopLeader
-// with the leader still running the leader's SIGINT and group SIGTERM once it
-// exits; then group SIGKILL at grace after that start unless the group is
-// seen gone, then outputDrain for the group to go. It returns whether the
-// leader exited, so cmd.Wait will not block, and an error naming any process
-// left (wrapping syscall.EPERM when it may not be signalled) or leaderExit's
-// failure. After ECHILD nothing is signalled.
+// endGroup starts the group's shutdown once, when the leader exits, ctx ends,
+// kill closes or leaderExit fails: group SIGTERM, or under stopLeader with the
+// leader running its SIGINT and group SIGTERM once it exits; then group SIGKILL
+// at grace, or once kill closes, unless the group is seen gone, then
+// outputDrain for the group to go. It returns whether the leader exited, so
+// cmd.Wait will not block, and an error naming any process left (wrapping
+// syscall.EPERM when it may not be signalled) or leaderExit's failure. After
+// ECHILD nothing is signalled.
 func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
 	if err := g.awaitStart(ctx); err != nil {
 		return false, err
@@ -136,19 +196,28 @@ func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop sto
 			return g.leaderGone, err
 		}
 	}
-	if gone, err := g.waitGone(killAt); gone || err != nil {
+	if gone, err := g.waitGone(killAt, g.kill); gone || err != nil {
 		return g.leaderGone, err
 	}
-	if err := g.signal(-g.pgid, syscall.SIGKILL); err != nil {
+	if err := g.killGroup(); err != nil {
 		return g.leaderGone, err
 	}
 	if g.failed != nil {
 		return false, fmt.Errorf("process group %d: watching the leader: %w", g.pgid, g.failed)
 	}
-	if gone, err := g.waitGone(time.Now().Add(outputDrain)); gone || err != nil {
+	if gone, err := g.waitGone(time.Now().Add(outputDrain), nil); gone || err != nil {
 		return g.leaderGone, err
 	}
 	return g.leaderGone, g.survivors()
+}
+
+// killGroup sends the group SIGKILL, then reports it sent (killSent).
+func (g *ownedGroup) killGroup() error {
+	err := g.signal(-g.pgid, syscall.SIGKILL)
+	if g.killSent != nil {
+		g.killSent()
+	}
+	return err
 }
 
 // signal sends sig to target, the group (-pgid) or its leader (pgid), after
@@ -167,15 +236,16 @@ func (g *ownedGroup) signal(target int, sig syscall.Signal) error {
 	return nil
 }
 
-// awaitStart waits until leaderExit reports or ctx ends. A report queued
-// when ctx won still decides how the shutdown starts.
+// awaitStart waits until leaderExit reports, ctx ends or kill closes. A
+// report queued when ctx or kill won still decides how the shutdown starts.
 func (g *ownedGroup) awaitStart(ctx context.Context) error {
 	select {
 	case err := <-g.exited:
 		return g.exit(err)
 	case <-ctx.Done():
-		return g.observe()
+	case <-g.kill:
 	}
+	return g.observe()
 }
 
 // observe records leaderExit's report if one is queued.
@@ -188,8 +258,8 @@ func (g *ownedGroup) observe() error {
 	}
 }
 
-// interruptLeader sends the leader SIGINT and waits until it exits or
-// deadline.
+// interruptLeader sends the leader SIGINT and waits until it exits, deadline
+// or g.kill closes.
 func (g *ownedGroup) interruptLeader(deadline time.Time) error {
 	if err := g.signal(g.pgid, syscall.SIGINT); err != nil || g.leaderGone {
 		return err
@@ -200,8 +270,9 @@ func (g *ownedGroup) interruptLeader(deadline time.Time) error {
 	case err := <-g.exited:
 		return g.exit(err)
 	case <-timer.C:
-		return nil
+	case <-g.kill:
 	}
+	return nil
 }
 
 // exit records leaderExit's report, nil when the leader exited, and returns
@@ -219,17 +290,22 @@ func (g *ownedGroup) exit(err error) error {
 }
 
 // waitGone polls until the leader has exited and a scan finds no live member
-// (true), or deadline (false). A failed scan is no proof the group is gone.
-func (g *ownedGroup) waitGone(deadline time.Time) (bool, error) {
+// (true), or deadline or kill closing (false); a closed kill wins over a scan,
+// so the group is signalled while the unreaped leader still pins its number.
+// A failed scan is no proof the group is gone.
+func (g *ownedGroup) waitGone(deadline time.Time, kill <-chan struct{}) (bool, error) {
 	tick := time.NewTicker(groupPoll)
 	defer tick.Stop()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	for {
-		if g.leaderGone {
-			if members, err := groupMembers(g.pgid); err == nil && len(members) == 0 {
-				return true, nil
-			}
+		select {
+		case <-kill:
+			return false, nil
+		default:
+		}
+		if members, err := groupMembers(g.pgid); g.leaderGone && err == nil && len(members) == 0 {
+			return true, nil
 		}
 		select {
 		case err := <-g.exited:
@@ -238,6 +314,8 @@ func (g *ownedGroup) waitGone(deadline time.Time) (bool, error) {
 			}
 		case <-tick.C:
 		case <-timer.C:
+			return false, nil
+		case <-kill:
 			return false, nil
 		}
 	}
@@ -269,8 +347,10 @@ func (g *ownedGroup) survivors() error {
 var procRoot = "/proc"
 
 // groupMembers lists the live processes in group pgid other than its
-// leader; a zombie is dead and not listed. A process whose stat cannot be
-// read, unless it has exited, fails the scan.
+// leader; a zombie whose threads have all exited is dead and not listed.
+// A process that exited since the listing is skipped. Doubt fails the scan:
+// a stat that cannot be read or parsed, or a zombie of the group whose
+// threads cannot be counted.
 func groupMembers(pgid int) ([]int, error) {
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
@@ -282,45 +362,76 @@ func groupMembers(pgid int) ([]int, error) {
 		if err != nil || pid == pgid {
 			continue
 		}
-		b, err := os.ReadFile(procRoot + "/" + e.Name() + "/stat")
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-			continue // exited since the listing
-		}
+		live, err := liveMember(procRoot+"/"+e.Name(), pgid)
 		if err != nil {
 			return nil, err
 		}
-		if g, ok := liveGroup(b); ok && g == pgid {
+		if live {
 			out = append(out, pid)
 		}
 	}
 	return out, nil
 }
 
-// liveGroup is the process group a /proc/<pid>/stat names; false for a
-// zombie or a dead process.
-func liveGroup(stat []byte) (int, bool) {
+// liveMember reports whether the process at dir, a /proc entry, is a live
+// member of group pgid; one that exited since the listing is not.
+func liveMember(dir string, pgid int) (bool, error) {
+	b, err := os.ReadFile(dir + "/stat")
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	state, g, err := statGroup(b)
+	if err != nil {
+		return false, fmt.Errorf("%s/stat: %w", dir, err)
+	}
+	if g != pgid || state == "X" {
+		return false, nil
+	}
+	if state != "Z" {
+		return true, nil
+	}
+	// A dead thread-group leader stays a zombie while its other threads
+	// run, each listed beside it under task/.
+	tasks, err := os.ReadDir(dir + "/task")
+	if err != nil {
+		return false, err
+	}
+	return len(tasks) > 1, nil
+}
+
+// statGroup is the state and process group a /proc/<pid>/stat names.
+func statGroup(stat []byte) (state string, pgrp int, err error) {
 	// Fields after the parenthesised name: state, ppid, pgrp.
 	i := bytes.LastIndexByte(stat, ')')
 	f := strings.Fields(string(stat[i+1:]))
-	if len(f) < 3 || f[0] == "Z" || f[0] == "X" {
-		return 0, false
+	if len(f) < 3 {
+		return "", 0, errors.New("no process group field")
 	}
-	g, err := strconv.Atoi(f[2])
-	return g, err == nil
+	pgrp, err = strconv.Atoi(f[2])
+	return f[0], pgrp, err
 }
 
 // runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
 // and process group with stdin on /dev/null. On every return, a panic
 // included, the group is ended (ownedGroup.endGroup), the leader reaped once
-// and the output pipes closed. A ctx already done spawns nothing and returns
-// ctx.Err(); a ctx ending before runOwned returns, cleanup and drain
-// included, makes the error wrap ctx.Err(). A process left in the group fails
-// the run, and so does a leader whose exit is unseen, which a goroutine then
-// reaps.
+// and the output pipes closed; ctx's killSwitch (withKill) cuts the grace
+// short. A done ctx spawns nothing and returns ctx.Err(), a fired switch
+// ErrShuttingDown; a ctx ending before runOwned returns makes the error wrap
+// ctx.Err(). A process left in the group fails the run, and so does a leader
+// whose exit is unseen, which a goroutine then reaps.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	kill := killFrom(ctx)
+	killSent, armed := kill.arm()
+	if !armed {
+		return ErrShuttingDown
+	}
+	defer killSent()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	pipes, err := attachOutput(cmd, pio)
 	if err != nil {
@@ -334,7 +445,10 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 		pipes.closeAll()
 		return err
 	}
-	g := &ownedGroup{pgid: cmd.Process.Pid, exited: leaderExit(cmd.Process.Pid)}
+	g := &ownedGroup{
+		pgid: cmd.Process.Pid, exited: leaderExit(cmd.Process.Pid),
+		kill: kill.fired, killSent: killSent,
+	}
 	ended := false
 	defer func() {
 		pipes.closeAll()

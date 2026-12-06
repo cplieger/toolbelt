@@ -46,7 +46,8 @@ var (
 	// cap of waiting jobs. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
 	ErrQueueFull = errors.New("too many queued tool jobs")
-	// ErrShuttingDown marks a job refused because Close has begun.
+	// ErrShuttingDown marks a job refused, or a probe cut short, because
+	// Shutdown has begun.
 	ErrShuttingDown = errors.New("engine shutting down")
 	// ErrDpkgInterrupted marks an apt job apt-get refused because an earlier
 	// dpkg run was interrupted. The engine never repairs dpkg: an operator
@@ -110,7 +111,9 @@ func DefaultBackends() map[string]string {
 // --- read side ---
 
 // Inventory assembles the full read-side snapshot: every manifest entry
-// joined with install state, the system group, and the active job.
+// joined with install state, the system group, and the active job. Once
+// Shutdown has begun it returns an error matching ErrShuttingDown instead,
+// since a check Shutdown cut short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
 	ctx := context.Background()
 	m, err := e.store.LoadManifest()
@@ -136,6 +139,9 @@ func (e *Engine) Inventory() (*Inventory, error) {
 		t := m.Tools[n]
 		s := st.Tools[n]
 		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
+	}
+	if e.shuttingDown() {
+		return nil, fmt.Errorf("inventory: %w", ErrShuttingDown)
 	}
 	return res, nil
 }
@@ -382,7 +388,7 @@ func (e *Engine) searchApt(query string) (hits []AptHit, matched int, state AptS
 		return nil, 0, AptStateUnavailable
 	}
 	if e.aptIdx.stale() {
-		e.aptIdx.refresh()
+		e.aptIdx.refresh(e.life)
 	}
 	hits, matched, consulted := e.aptIdx.Search(query)
 	if !consulted {
@@ -397,7 +403,7 @@ func (e *Engine) searchApt(query string) (hits []AptHit, matched int, state AptS
 // so even the first reply carries the hits.
 func (e *Engine) searchAptUnavailable(query string) (hits []AptHit, matched int) {
 	if e.aptIdx.stale() {
-		e.aptIdx.refresh()
+		e.aptIdx.refresh(e.life)
 		e.aptIdx.refreshing.Wait()
 	}
 	hits, matched, _ = e.aptIdx.Search(query)
@@ -413,8 +419,8 @@ func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 	if len(hits) == 0 {
 		return hits
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), aptCandidateBudget)
-	defer cancel()
+	ctx, release := e.bound(context.Background(), aptCandidateBudget)
+	defer release()
 	for i := range hits {
 		// Validated with the same grammar the install path applies, so
 		// the two readers of one apt-cache candidate cannot disagree
@@ -457,7 +463,7 @@ func (e *Engine) Jobs() (active *Job, recent []*Job) { return e.queue.Snapshot()
 // CancelJob aborts a queued or running job. The cancellation is
 // attributed to the caller: the job's CancelCause reports CancelCaller,
 // distinguishing a deliberate cancel (this call, including the httpapi
-// cancel route) from the CancelShutdown cancellations Close produces.
+// cancel route) from the CancelShutdown cancellations Shutdown produces.
 func (e *Engine) CancelJob(id string) bool { return e.queue.Cancel(id) }
 
 // Wait blocks until the job reaches a terminal state and returns its
@@ -503,6 +509,11 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	var res *job
 	err = e.store.MutateManifest(func(m *Manifest) error {
 		if _, exists := m.Tools[name]; exists {
@@ -702,6 +713,11 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		out patchOutcome
 		res *job
 	)
+	done, aerr := e.admit()
+	if aerr != nil {
+		return nil, aerr
+	}
+	defer done()
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
@@ -970,6 +986,11 @@ func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
 		res        *job
 	)
 	removed := map[string]Tool{}
+	done, aerr := e.admit()
+	if aerr != nil {
+		return nil, nil, aerr
+	}
+	defer done()
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		// One catalog snapshot per removal: a swap partway through a cascade
 		// would otherwise change the rules mid-decision.
@@ -1070,7 +1091,13 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	// The fast path judges rows as the install job would, after hydration.
-	if err := e.hydrateStatic(); err != nil {
+	done, err := e.admit()
+	if err != nil {
+		return err
+	}
+	err = e.hydrateStatic()
+	done()
+	if err != nil {
 		return err
 	}
 	m, err := e.store.LoadManifest()
@@ -1140,6 +1167,7 @@ func orDefault(s, def string) string {
 // a legacy unmanaged binary satisfying the probe would otherwise leave
 // a sparse entry source-less and wedge the update path).
 func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) error {
+	ctx = withKill(ctx, e.kill)
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
 	switch j.kind {
@@ -2218,8 +2246,8 @@ func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Too
 	if !ok || !AptAvailable() {
 		return e.probeInstalled(ctx, name, t, s)
 	}
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
+	ctx, release := e.bound(ctx, probeTimeout)
+	defer release()
 	st, err := aptQuery(ctx, pkg)
 	want := aptRequest(t)
 	return err == nil && st.installed && st.held == t.Pin && (want == "" || st.version == want) &&
@@ -2457,6 +2485,8 @@ func (e *Engine) discoveredApt(ctx context.Context, m *Manifest) []AptPackage {
 	if e.aptSeen == nil {
 		return nil
 	}
+	ctx, release := e.bound(ctx, aptDiscoverTimeout)
+	defer release()
 	all := e.aptSeen.List(ctx)
 	if len(all) == 0 {
 		return nil

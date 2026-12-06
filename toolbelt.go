@@ -154,7 +154,6 @@ type Engine struct {
 	aptIdx          *aptIndex
 	refresh         *CatalogRefresh
 	refreshURL      weburl.URL
-	stopRefresh     context.CancelFunc
 	client          *http.Client
 	queue           *jobQueue
 	inst            *installer
@@ -164,11 +163,22 @@ type Engine struct {
 	system          []string
 	configDir       string
 	toolsDir        string
+	// life ends, cause ErrShuttingDown, when Shutdown begins; it carries kill.
+	life    context.Context
+	endLife context.CancelCauseFunc
+	// kill ends the stop grace of every run the engine started (Shutdown).
+	kill *killSwitch
+	// shutDown closes once Shutdown's cleanup is done.
+	shutDown chan struct{}
 	// probes memoizes install probes: presence is always re-checked, the
 	// execution verdict is cached per binary fingerprint.
-	probes    probeCache
-	catState  catalogState
-	refreshWG sync.WaitGroup
+	probes   probeCache
+	catState catalogState
+	// active counts the catalog schedule, every bound scope and every
+	// admitted manifest change; lifeMu orders their Add before Shutdown's Wait.
+	active       sync.WaitGroup
+	lifeMu       sync.Mutex
+	shutdownOnce sync.Once
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }
@@ -276,7 +286,7 @@ func New(cfg *Config) (*Engine, error) {
 	// resolves every ancestor component by name (only the leaf mkdir refuses
 	// a symlink). And before newJobQueue, whose worker goroutine an error
 	// returned afterwards would leak (the caller gets a nil Engine and can
-	// never Close it).
+	// never shut it down).
 	if cfg.VerifyRootIntegrity {
 		if err := verifyRootIntegrity(log, cfg.ConfigDir, cfg.ToolsDir, trust); err != nil {
 			return nil, fmt.Errorf("toolbelt: %w", err)
@@ -319,6 +329,7 @@ func New(cfg *Config) (*Engine, error) {
 		system:          cfg.System,
 		keepVersions:    cfg.KeepVersions,
 	}
+	e.initLife()
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
 	// One index, shared by the three things that need a package list: the
@@ -340,20 +351,85 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Close stops the catalog-refresh schedule and any apt-index refresh a
-// search started, then the job worker (cancelling any running job and
-// draining the queued ones), and returns once those three have exited.
-// Every job it cancels reports CancelShutdown as its CancelCause, so a
-// consumer can tell an ordinary shutdown from an operator's deliberate
-// cancel.
-func (e *Engine) Close() {
-	if e.stopRefresh != nil {
-		e.stopRefresh()
+// Shutdown stops admitting jobs and manifest changes, then signals every
+// participant before waiting on any: the catalog-refresh schedule, an apt
+// index refresh, the job worker (each job it cancels has CancelCause
+// CancelShutdown) and the probes and apt reads of calls in flight, an
+// Inventory call's included, which then returns ErrShuttingDown. It waits for
+// a manifest write already begun. It returns nil once all have stopped; when
+// ctx ends while that cleanup is incomplete, it sends SIGKILL to the group of
+// each command the engine started that still runs and returns ctx.Err(). Add's
+// version lookup ends with Add's ctx. A host stopping sooner than the 2-minute
+// apt grace may leave dpkg interrupted (ErrDpkgInterrupted). A later call waits
+// for the same cleanup, under its ctx.
+func (e *Engine) Shutdown(ctx context.Context) error {
+	e.shutdownOnce.Do(func() {
+		e.queue.stop()
+		e.aptIdx.stop()
+		e.lifeMu.Lock()
+		e.endLife(ErrShuttingDown)
+		e.lifeMu.Unlock()
+		go func() {
+			e.queue.wait()
+			e.aptIdx.wait()
+			e.active.Wait()
+			close(e.shutDown)
+		}()
+	})
+	select {
+	case <-e.shutDown:
+	case <-ctx.Done():
+		select {
+		case <-e.shutDown:
+		default:
+			e.kill.fire()
+			return ctx.Err()
+		}
 	}
-	e.refreshWG.Wait()
-	e.aptIdx.Close()
-	e.queue.Close()
+	return nil
 }
+
+// initLife gives e what Shutdown ends: its life, kill switch and done channel.
+func (e *Engine) initLife() {
+	e.kill, e.shutDown = newKillSwitch(), make(chan struct{})
+	life, endLife := context.WithCancelCause(context.Background())
+	e.life, e.endLife = withKill(life, e.kill), endLife
+}
+
+// bound is the context of engine work outside a job: it ends after d, with
+// parent, or when Shutdown begins, which waits until release is called.
+func (e *Engine) bound(parent context.Context, d time.Duration) (ctx context.Context, release func()) {
+	ctx, cancel := context.WithTimeout(withKill(parent, e.kill), d)
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	if e.shuttingDown() {
+		cancel()
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(e.life, cancel)
+	e.active.Add(1)
+	return ctx, func() {
+		stop()
+		cancel()
+		e.active.Done()
+	}
+}
+
+// admit counts a manifest change in active until done is called, so Shutdown
+// returns only after its write and job publication; ErrShuttingDown once
+// Shutdown has begun.
+func (e *Engine) admit() (done func(), err error) {
+	e.lifeMu.Lock()
+	defer e.lifeMu.Unlock()
+	if e.shuttingDown() {
+		return nil, ErrShuttingDown
+	}
+	e.active.Add(1)
+	return e.active.Done, nil
+}
+
+// shuttingDown reports whether Shutdown has begun.
+func (e *Engine) shuttingDown() bool { return errors.Is(context.Cause(e.life), ErrShuttingDown) }
 
 // DefaultSeed returns a fresh copy of the shared starter manifest: the
 // officially supported language servers for Go, TypeScript, Python and

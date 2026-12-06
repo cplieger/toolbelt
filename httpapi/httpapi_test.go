@@ -32,7 +32,7 @@ func newServer(t *testing.T) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	h := Handler(e, "/api/tools")
 	mux := http.NewServeMux()
 	mux.Handle("/api/tools", h)
@@ -40,6 +40,17 @@ func newServer(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// shutdownForTest shuts e down under a bound of its own: t's context is
+// already cancelled when a cleanup runs.
+func shutdownForTest(t *testing.T, e *toolbelt.Engine) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := e.Shutdown(ctx); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
 }
 
 // call issues a JSON request and decodes the response body into out
@@ -338,7 +349,7 @@ func newRefreshServerAt(t *testing.T, refreshURL string) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	h := Handler(e, "/api/tools")
 	mux := http.NewServeMux()
 	mux.Handle("/api/tools", h)
@@ -454,13 +465,24 @@ func TestQueueRefusals(t *testing.T) {
 	})
 	t.Run("a closed engine is 503 shutting_down", func(t *testing.T) {
 		e, h := newHandler(t)
-		e.Close()
+		shutdownForTest(t, e)
 		if _, err := e.Update(); !errors.Is(err, toolbelt.ErrShuttingDown) {
-			t.Errorf("Update after Close = %v, want ErrShuttingDown", err)
+			t.Errorf("Update after Shutdown = %v, want ErrShuttingDown", err)
 		}
 
 		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "shutting_down" {
-			t.Errorf("POST update after Close = %d %q, want 503 shutting_down", code, errCode)
+			t.Errorf("POST update after Shutdown = %d %q, want 503 shutting_down", code, errCode)
+		}
+		if _, err := e.Inventory(); !errors.Is(err, toolbelt.ErrShuttingDown) {
+			t.Errorf("Inventory after Shutdown = %v, want ErrShuttingDown", err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/tools", http.NoBody))
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Code != "shutting_down" {
+			t.Errorf("GET inventory after Shutdown = %d %q (%v), want 503 shutting_down", rec.Code, body.Code, err)
 		}
 	})
 }
@@ -501,7 +523,7 @@ func newHandlerWithCatalog(t *testing.T, doc string) (*toolbelt.Engine, http.Han
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	return e, Handler(e, "/api/tools")
 }
 
@@ -782,7 +804,7 @@ func newServerWithCatalog(t *testing.T, doc string) (*toolbelt.Engine, *httptest
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	h := Handler(e, "/api/tools")
 	mux := http.NewServeMux()
 	mux.Handle("/api/tools", h)
@@ -1187,7 +1209,7 @@ func rateLimitedServer(t *testing.T, reset time.Time) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	h := Handler(e, "/api/tools")
 	mux := http.NewServeMux()
 	mux.Handle("/api/tools", h)
@@ -1266,7 +1288,7 @@ func TestPatchRoute_VersionArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "m", Source: "manual", Version: "1", Disabled: true}); err != nil {
 		t.Fatalf("Setup: add m: %v", err)
 	}
@@ -1355,7 +1377,7 @@ func TestAddRoute_TokenProviderErrorIsNotEchoed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
 	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), marker) ||
 		!strings.Contains(rec.Body.String(), "github token provider failed") {

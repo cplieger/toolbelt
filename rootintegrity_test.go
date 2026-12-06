@@ -232,7 +232,7 @@ func TestNew_VerifyRootIntegrityRefusesUnfitRoots(t *testing.T) {
 				VerifyRootIntegrity: true, Logger: quietLogger(),
 			})
 			if e != nil {
-				t.Cleanup(e.Close)
+				t.Cleanup(func() { shutdownForTest(t, e) })
 			}
 			assertFindings(t, err, want)
 		})
@@ -275,7 +275,7 @@ func TestNew_VerifyRootIntegrityAcceptsFreshVolume(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New refused a clean volume: %v", err)
 			}
-			t.Cleanup(e.Close)
+			t.Cleanup(func() { shutdownForTest(t, e) })
 			if _, serr := os.Stat(filepath.Join(toolsDir, "bin")); serr != nil {
 				t.Errorf("New did not create the bin dir: %v", serr)
 			}
@@ -304,7 +304,7 @@ func TestNew_VerifyRootIntegrityOffAcceptsUnfitRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New refused an unfit root with the check off: %v", err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	// The MkdirAll of bin/ follows the symlinked ToolsDir at every
 	// component, which is exactly the behavior the check exists to gate.
 	if _, serr := os.Stat(filepath.Join(elsewhere, "bin")); serr != nil {
@@ -401,7 +401,7 @@ func TestNew_VerifyRootIntegrityLogsRefusal(t *testing.T) {
 // writes tools.json, so an unfit existing ConfigDir is refused before
 // anything is written through it), before bin/ is created, and before
 // newJobQueue, whose worker goroutine a later error would leak because
-// the caller gets a nil Engine and can never Close it.
+// the caller gets a nil Engine and can never shut it down.
 func TestNew_VerifyRootIntegrityLeavesNothingBehind(t *testing.T) {
 	root := t.TempDir()
 	configDir := filepath.Join(root, "config")
@@ -478,7 +478,7 @@ func TestNew_VerifyRootIntegrityJudgesTheRootsItCreates(t *testing.T) {
 				VerifyRootIntegrity: true, Logger: quietLogger(),
 			})
 			if e != nil {
-				e.Close()
+				shutdownForTest(t, e)
 				t.Fatal("New returned an Engine over a root it created group-writable")
 			}
 			assertFindings(t, err, []wantFinding{{path: widened, reason: "mode 0770, can be modified by gid"}})
@@ -604,7 +604,7 @@ func TestNew_VerifyRootIntegrityHonoursTrustedUIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New refused a writer TrustedUIDs declares: %v", err)
 	}
-	e.Close()
+	shutdownForTest(t, e)
 }
 
 // grantUserWrite sets path's access list to u::rwx, u:uid:rwx, g::r-x,

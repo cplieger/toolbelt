@@ -53,7 +53,7 @@ func TestChildFailureTailNeverReachesTheLogger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 
 	job, err := e.Add(t.Context(), &AddRequest{
 		Name: "leaky", Source: SourceManual, Version: "1.0.0",
@@ -120,7 +120,7 @@ func TestProbeOutputNeverReachesTheLogger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	for name, script := range map[string]string{
 		"version mismatch": "#!/bin/sh\necho TOKEN=PROBEMARK\n",
 		"cannot execute":   "#!/bin/sh\necho TOKEN=PROBEMARK >&2\nexit 127\n",
@@ -158,7 +158,7 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(e.Close)
+			t.Cleanup(func() { shutdownForTest(t, e) })
 			job, err := e.Add(t.Context(), &AddRequest{
 				Name: "leaky", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
 				Install: `printf '#!/bin/sh\n` + tc.script + `\n' > "$BIN/leaky"; chmod +x "$BIN/leaky"`,
@@ -193,7 +193,7 @@ func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(e.Close)
+	t.Cleanup(func() { shutdownForTest(t, e) })
 	job, err := e.Add(t.Context(), &AddRequest{
 		Name: "nostart", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
 		Install: `printf '#!/nonexistent/interpreter\n' > "$BIN/nostart"; chmod +x "$BIN/nostart"`,
