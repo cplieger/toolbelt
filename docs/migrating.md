@@ -53,9 +53,10 @@ Steps:
 ### From the release after v3.16.0-dev.28: no `TOOLBELT_JOB` marker and no apt lock retry
 
 - The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
-- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to retry 3 times, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
+- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to make up to 3 attempts, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
+- When the engine cannot read `/proc`, or the `/proc/<pid>/stat` of a process that has not exited, it no longer counts the command's group as ended. It waits out the grace, sends the group SIGKILL, and the command fails with the read error. When it cannot watch the command's first process (a `waitid` error), it ends the group the same way instead of leaving it running.
 
 Steps:
 
 1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
-2. Do not run apt in the container while the engine installs an `apt:` entry. Install again once your own apt run has finished.
+2. If an `apt:` install fails because `/var/cache/apt/archives/lock` is held, install again once the other apt run has finished.
