@@ -978,8 +978,8 @@ func TestAdd_DuplicateRejected(t *testing.T) {
 	if _, err := e.Add(t.Context(), &req); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Add(t.Context(), &req); err == nil {
-		t.Fatal("duplicate add should fail")
+	if _, err := e.Add(t.Context(), &req); !errors.Is(err, ErrExists) {
+		t.Fatalf("duplicate add = %v, want ErrExists", err)
 	}
 }
 

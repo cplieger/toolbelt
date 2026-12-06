@@ -428,7 +428,7 @@ func TestQueueRefusals(t *testing.T) {
 	post := func(t *testing.T, h http.Handler) (int, string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", http.NoBody))
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader("{}")))
 		var body struct {
 			Code string `json:"code"`
 		}
@@ -676,7 +676,7 @@ func TestCachePolicy_EveryWriterClass(t *testing.T) {
 		"200 catalog":              {http.MethodGet, "/api/tools/catalog", "", http.StatusOK},
 		"202 template add":         {http.MethodPost, "/api/tools", `{"name":"tmpl2","source":"manual","version":"1","disabled":true}`, http.StatusAccepted},
 		"202 patch":                {http.MethodPatch, "/api/tools/base", `{"pin":true}`, http.StatusAccepted},
-		"202 update":               {http.MethodPost, "/api/tools/update", "", http.StatusAccepted},
+		"202 update":               {http.MethodPost, "/api/tools/update", "{}", http.StatusAccepted},
 		"400 decode failure":       {http.MethodPost, "/api/tools", `{"name": bogus`, http.StatusBadRequest},
 		"404 unknown tool":         {http.MethodPatch, "/api/tools/nope", `{"pin":true}`, http.StatusNotFound},
 		"404 unknown job":          {http.MethodPost, "/api/tools/jobs/tj-nope/cancel", "", http.StatusNotFound},

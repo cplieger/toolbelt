@@ -21,6 +21,8 @@ import (
 var (
 	// ErrNotFound marks an operation on a tool the manifest doesn't have.
 	ErrNotFound = errors.New("tool not found")
+	// ErrExists marks an Add of a name the manifest already holds.
+	ErrExists = errors.New("tool already exists")
 	// ErrHasDependents marks a refused remove/disable: enabled entries
 	// still require the tool (directly or as an implied backend).
 	ErrHasDependents = errors.New("tool has dependents")
@@ -517,7 +519,7 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	var res *job
 	err = e.store.MutateManifest(func(m *Manifest) error {
 		if _, exists := m.Tools[name]; exists {
-			return fmt.Errorf("tool %q already exists", name)
+			return fmt.Errorf("%w: %s", ErrExists, name)
 		}
 		m.Tools[name] = t
 		if t.Disabled {

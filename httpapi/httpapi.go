@@ -1,11 +1,16 @@
 // Package httpapi is the HTTP projection of a toolbelt Engine: one REST
 // route per Engine method, JSON in and out, no auth and no SSE. Consumers
-// wrap the handler in their own stack and follow jobs through the Engine's
-// Config callbacks or the jobs route.
+// wrap the handler in their own stack, behind their own origin and CSRF
+// guard, which this package does not apply, and follow jobs through the
+// Engine's Config callbacks or the jobs route.
+//
+// A route with a request type takes exactly one JSON value with no unknown
+// member: anything else is 400 bad_request, and a body over 64 KiB is 413
+// tool_body_too_large. A route without one ignores any body.
 //
 // Mutations return 202 with the enqueued job (null when none was needed).
-// A refusal is 409 coded tool_has_dependents, tool_essential, tool_disabled,
-// tool_not_configured or tool_apt_unavailable. A GitHub API rate limit is 503
+// A refusal is 409 coded tool_exists, tool_has_dependents, tool_essential,
+// tool_disabled, tool_not_configured or tool_apt_unavailable. A GitHub API rate limit is 503
 // coded github_rate_limited with a rate_limit object; a job it failed carries
 // error_code and rate_limit. A job the queue cannot take is 503 coded
 // tool_queue_full or tool_shutting_down, and once the engine is shutting down
@@ -20,7 +25,9 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -163,8 +170,8 @@ type RemoveResponse struct {
 	Dependents []string      `json:"dependents,omitempty"`
 }
 
-// UpdateRequest is the optional body of the update route: the tools to
-// update, every enabled tool when empty.
+// UpdateRequest is the update route's body: the tools to update, or, when
+// Names is empty ({}), every unpinned, enabled tool.
 type UpdateRequest struct {
 	Names []string `json:"names,omitempty"`
 }
@@ -227,8 +234,10 @@ var (
 	codeInventoryFailed = codeOf("tool_inventory_failed")
 	codeNotFound        = codeOf("not_found")
 	codeShuttingDown    = codeOf("tool_shutting_down")
+	codeBodyTooLarge    = codeOf("tool_body_too_large")
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
+		codeOf("tool_exists"),
 		codeOf("tool_has_dependents"),
 		codeOf(toolbelt.ErrorCodeGitHubRateLimited),
 		codeOf("tool_essential"),
@@ -288,11 +297,16 @@ type route struct {
 	status int
 }
 
-// engineRoute is a mutation: 202 with resp, refused through writeEngineError.
+// engineRoute is a mutation: 202 with resp, refused through writeEngineError
+// and, when it takes req, through decodeBody (whose 400 engineCodes holds).
 func engineRoute(method, suffix string, h routeHandler, params, req, resp reflect.Type) route {
+	codes := engineCodes
+	if req != nil {
+		codes = append(slices.Clone(engineCodes), codeBodyTooLarge)
+	}
 	return route{
 		method: method, suffix: suffix, h: h, params: params, request: req, response: resp,
-		codes: engineCodes, status: http.StatusAccepted,
+		codes: codes, status: http.StatusAccepted,
 	}
 }
 
@@ -573,8 +587,7 @@ func postCatalogRefresh(s *server, w http.ResponseWriter, r *http.Request) {
 func postAdd(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req toolbelt.AddRequest
-	if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	job, err := e.Add(r.Context(), &req)
@@ -588,11 +601,8 @@ func postAdd(s *server, w http.ResponseWriter, r *http.Request) {
 func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req UpdateRequest
-	if r.ContentLength != 0 {
-		if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-			s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
-			return
-		}
+	if !s.decodeBody(w, r, &req) {
+		return
 	}
 	job, err := e.Update(req.Names...)
 	if err != nil {
@@ -605,8 +615,7 @@ func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 func patchTool(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req toolbelt.PatchRequest
-	if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	job, err := e.Patch(r.PathValue("name"), req)
@@ -653,6 +662,31 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, OKResponse{OK: true})
 }
 
+// decodeBody decodes the body into v as exactly one JSON value with no unknown
+// member, answering the refusal itself; it reports whether v holds the body.
+// The size cap is judged on the bytes read, so a body with no Content-Length
+// is held to it too.
+func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	httpserver.LimitBody(w, r, maxBodyBytes)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(v)
+	if err == nil {
+		if _, err = dec.Token(); errors.Is(err, io.EOF) {
+			return true
+		}
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
+			err = httpserver.ErrTrailingData
+		}
+	}
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		s.errs(w, r, http.StatusRequestEntityTooLarge, "tool_body_too_large", "request body exceeds 64 KiB")
+		return false
+	}
+	s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	return false
+}
+
 // writeEngineError maps engine sentinels onto wire responses. A store
 // failure is checked first: its text names host paths, whatever it wraps.
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
@@ -681,6 +715,8 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 		})
 	case errors.Is(err, toolbelt.ErrNotFound):
 		s.errs(w, r, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, toolbelt.ErrExists):
+		s.errs(w, r, http.StatusConflict, "tool_exists", err.Error())
 	case errors.Is(err, toolbelt.ErrDisabled):
 		s.errs(w, r, http.StatusConflict, "tool_disabled", err.Error())
 	case errors.Is(err, toolbelt.ErrRefreshNotConfigured):
