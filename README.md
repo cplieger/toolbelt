@@ -111,7 +111,7 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 
 ## Credits
 
-- The catalog is compiled from the [mise registry](https://github.com/jdx/mise) and the [aqua registry](https://github.com/aquaproj/aqua-registry). The `aqua:` source reads aqua's package definitions directly, templates and expressions included.
+- The catalog is compiled from the [mise registry](https://github.com/jdx/mise) and the [aqua registry](https://github.com/aquaproj/aqua-registry). The `aqua:` source reads aqua's package definitions directly, templates, expressions, overrides and checksum formats included.
 - The `release:` source picks a release asset in the order [ubi](https://github.com/houseabsolute/ubi) uses, a GitHub and GitLab release installer.
 - [tool-catalog](https://github.com/cplieger/tool-catalog), by the same author, publishes the compiled catalog that `DefaultCatalogURL` points at.
 

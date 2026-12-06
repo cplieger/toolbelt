@@ -48,7 +48,7 @@ Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/`
 
 A source names where a tool comes from.
 
-- `aqua:owner/repo` downloads a binary artifact from an aqua registry definition and checks the upstream checksum the definition declares.
+- `aqua:owner/repo` downloads an artifact from an aqua registry definition, whether a release asset, a file or the repository's tag archive, and checks the upstream checksum the definition declares. A version the definition refuses with an `error_message` fails to install, and the error carries upstream's message.
 - `release:github/owner/repo` or `release:gitlab/owner/repo` downloads a forge release asset, chosen from the release's file names.
 - `apt:package` installs a Debian package. It needs a Debian-based image, root, and a writable root filesystem: dpkg writes `/usr` and `/var/lib/dpkg`. The engine checks root and those directories once at start. Where apt cannot work, every `apt:` entry fails at once with the reason (`AptUnavailableReason`), no `apt-get update` runs, and a search lists the packages it finds on disk as unavailable.
 - `npm:pkg`, `pip:pkg`, `cargo:crate` and `go:<package path>` install through each language's package tool. `pip:` uses uv.

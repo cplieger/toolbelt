@@ -60,3 +60,12 @@ Steps:
 
 1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
 2. If an `apt:` install fails because `/var/cache/apt/archives/lock` is held, install again once the other apt run has finished.
+
+### From the release after v3.16.0-dev.31: verify checks every version of an aqua definition
+
+No API changes, but `VerifyCatalog`, `toolcatalog verify` and a runtime refresh's check of `Refresh.Require` are stricter for an `aqua:` entry. Each resolves the root and every version override of the entry's definition on Linux amd64 and arm64, and fails the entry when any of them names a package type, archive format, template, checksum algorithm or checksum file format the engine does not implement. The error names the override, such as `(version_overrides[2] on linux/arm64)`. Such an entry used to pass and then fail at install. The `tar.lz4`, `tar.sz` and `tar.br` formats and their short names are no longer recognised, because the engine cannot unpack them. The compiler lists a definition that fails this check as unavailable with the reason, so a catalog it compiles passes, and an overlay naming one fails the compile.
+
+Steps:
+
+1. Run `toolcatalog verify` with your required list against the catalog you ship, and fix or drop each overlay entry it names.
+2. A required tool the compiler now lists as unavailable fails `verify` with its reason. Install it from another source, or drop it from the list. Until then, a runtime refresh whose fetched catalog fails the check keeps the last good catalog.

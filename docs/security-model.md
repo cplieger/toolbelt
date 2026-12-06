@@ -6,6 +6,8 @@ This page describes what the engine checks before it installs or runs a tool, an
 
 An `aqua:` artifact is checked against the checksum source its registry definition declares, such as an upstream `checksums.txt`. When a declared checksum cannot be fetched, read or matched, the install is refused, and there is no fallback to an unverified install. Only a definition that declares no checksum, or whose upstream turned checksums off, installs unverified. The engine logs a warning and records `"checksum": "unverified"` in `tools-state.json`.
 
+The definition names the algorithm: SHA-256, SHA-512, SHA-1 or MD5. Some upstreams publish only SHA-1 or MD5 digests. Those still catch a corrupt or swapped download, but a collision can be crafted for either, so they protect less than the SHA-2 pair. An algorithm outside these four fails the install before anything is fetched. The definition's `file_format` says how to read the checksum file. `raw` takes the whole file as the digest. `regexp` takes the first capture group of `pattern.checksum`, on the line whose `pattern.file` capture is the asset's name, or on the first line that matches when there is no `pattern.file`. Without a format, the engine finds the asset's line in a `sha256sum`-style or BSD-style list, or reads a file that holds a single digest.
+
 A `release:` install checks the release's own checksum file when the release publishes one. A release without one installs unverified, and its state says so.
 
 ## Install checks
