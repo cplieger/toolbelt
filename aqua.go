@@ -47,6 +47,7 @@ type AquaPackage struct {
 	URL              string                `json:"url,omitempty" yaml:"url"`
 	Path             string                `json:"path,omitempty" yaml:"path"`
 	Crate            string                `json:"crate,omitempty" yaml:"crate"`
+	Name             string                `json:"name,omitempty" yaml:"name"`
 	Format           string                `json:"format,omitempty" yaml:"format"`
 	RepoOwner        string                `json:"repo_owner,omitempty" yaml:"repo_owner"`
 	RepoName         string                `json:"repo_name,omitempty" yaml:"repo_name"`
@@ -370,12 +371,18 @@ func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSp
 	return spec, nil
 }
 
-// resolveFiles renders the declared binary files into spec, defaulting
-// to a single binary named after the repo when none are declared.
+// resolveFiles renders the declared binary files into spec. With none
+// declared it is one binary named as aqua's defaultCmdName does: the last
+// segment of the package name, else the variant's repository name
+// (pkg/config/registry/package_info.go in aquaproj/aqua).
 func (d *flatDef) resolveFiles(p *AquaPackage, spec *InstallSpec, vars *templateVars) error {
 	files := d.files
 	if len(files) == 0 {
-		files = []AquaFile{{Name: p.RepoName}}
+		name := d.repoName
+		if p.Name != "" {
+			name = p.Name[strings.LastIndex(p.Name, "/")+1:]
+		}
+		files = []AquaFile{{Name: name}}
 	}
 	spec.fromURL = make([]bool, len(files))
 	for i, f := range files {

@@ -414,6 +414,23 @@ func TestLoadAquaDef_KeepsTheVersionErrorMessage(t *testing.T) {
 	}
 }
 
+func TestLoadAquaDef_KeepsThePackageName(t *testing.T) {
+	dir := writeAquaDef(t, "cloudflare/cfssl/cfssljson", `packages:
+  - type: github_release
+    name: cloudflare/cfssl/cfssljson
+    repo_owner: cloudflare
+    repo_name: cfssl
+    asset: cfssljson_{{trimV .Version}}_{{.OS}}_{{.Arch}}
+`)
+	p, err := loadAquaDef(dir, "cloudflare/cfssl/cfssljson")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "cloudflare/cfssl/cfssljson" {
+		t.Errorf("name = %q, want cloudflare/cfssl/cfssljson", p.Name)
+	}
+}
+
 // TestResolveBackend_AquaPackageTypes: go_install and cargo packages become
 // the go: and cargo: sources that build them, a github_archive package stays
 // an aqua: entry with its definition, and any other type is unavailable with

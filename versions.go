@@ -281,9 +281,10 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 }
 
 // aquaRepo is the repository latestAqua reads for the package ref: the
-// definition's when it names one, since ref is the package name and can name
-// a package inside the repository (concourse/concourse/fly). ok is false for
-// a ref without an owner.
+// definition's when both repo_owner and repo_name are set, since ref is the
+// package name and can name a package inside the repository
+// (concourse/concourse/fly); otherwise ref split at its first "/". ok
+// reports whether ref contains a "/".
 func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
 	owner, repo, ok = strings.Cut(ref, "/")
 	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {

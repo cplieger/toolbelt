@@ -207,11 +207,52 @@ func TestResolveSpec_OverrideSwitchesTheRepository(t *testing.T) {
 	if want := "https://github.com/slimtoolkit/slim/releases/download/1.40.11/sums.txt"; spec.ChecksumURL != want {
 		t.Errorf("1.40.11 checksum URL = %s, want %s", spec.ChecksumURL, want)
 	}
-	if spec := resolveOrFatal(t, p, "1.41.0", "amd64"); spec.URL != "https://github.com/mintoolkit/mint/releases/download/1.41.0/dist_linux.tar.gz" {
-		t.Errorf("1.41.0 URL = %s, want the root repository", spec.URL)
+	if len(spec.Files) != 1 || spec.Files[0].Name != "slim" {
+		t.Errorf("1.40.11 files = %+v, want one binary named slim", spec.Files)
+	}
+	root := resolveOrFatal(t, p, "1.41.0", "amd64")
+	if root.URL != "https://github.com/mintoolkit/mint/releases/download/1.41.0/dist_linux.tar.gz" {
+		t.Errorf("1.41.0 URL = %s, want the root repository", root.URL)
+	}
+	if len(root.Files) != 1 || root.Files[0].Name != "mint" {
+		t.Errorf("1.41.0 files = %+v, want one binary named mint", root.Files)
 	}
 	if _, err := p.resolveSpecFor("1.40.10", "amd64"); err == nil || !strings.Contains(err.Error(), "aqua: slimtoolkit/mint 1.40.10 is refused upstream") {
 		t.Errorf("resolve 1.40.10 error = %v, want the refusal to name slimtoolkit/mint", err)
+	}
+}
+
+// TestResolveSpec_DefaultFileNameIsThePackagesCommand: with no files declared,
+// the one binary takes the last segment of the package name, as aqua's
+// defaultCmdName does, so a package inside a repository is not published
+// under the repository's name.
+func TestResolveSpec_DefaultFileNameIsThePackagesCommand(t *testing.T) {
+	outside := newTestEngine(t, &Catalog{}).aquaDef("aqua:kubernetes/kubernetes/kubectl")
+	outside.Asset = "kubectl"
+	for _, tc := range []struct {
+		p    *AquaPackage
+		name string
+		want string
+	}{
+		{name: "a package inside a repository", want: "cfssljson", p: &AquaPackage{
+			Type: aquaTypeGitHubRelease, Name: "cloudflare/cfssl/cfssljson", RepoOwner: "cloudflare", RepoName: "cfssl",
+			Asset: "cfssljson_{{.OS}}_{{.Arch}}",
+		}},
+		{name: "an http package", want: "kubectl", p: &AquaPackage{
+			Type: aquaTypeHTTP, Name: "kubernetes/kubernetes/kubectl", RepoOwner: "kubernetes", RepoName: "kubernetes",
+			URL: "https://dl.k8s.io/{{.Version}}/bin/{{.OS}}/{{.Arch}}/kubectl",
+		}},
+		{name: "no package name", want: "r", p: &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r_{{.OS}}_{{.Arch}}",
+		}},
+		{name: "a ref outside the catalog", want: "kubectl", p: outside},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := resolveOrFatal(t, tc.p, "v1.2.3", "amd64")
+			if len(spec.Files) != 1 || spec.Files[0].Name != tc.want {
+				t.Errorf("files = %+v, want one binary named %s", spec.Files, tc.want)
+			}
+		})
 	}
 }
 

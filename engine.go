@@ -2293,7 +2293,7 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 		return nil
 	}
 	repo, _, _ := strings.Cut(rest, "/")
-	return &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: owner, RepoName: repo}
+	return &AquaPackage{Type: aquaTypeGitHubRelease, Name: ref, RepoOwner: owner, RepoName: repo}
 }
 
 // toolNameGrammar states validToolName's rule for refusal text.
