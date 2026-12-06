@@ -92,7 +92,7 @@ func TestAptIndexLogsNoCommandOutput(t *testing.T) {
 		t.Fatalf("sh exit = %v, want an *exec.ExitError", exitErr)
 	}
 	logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-	a := newAptIndex(slog.New(logs), newProcNonce())
+	a := newAptIndex(slog.New(logs))
 	cause := commandFailed("apt-get update", exitErr, "E: https://user:SECRETMARK@mirror.invalid/ failed")
 	a.finishRefresh(nil, fmt.Errorf("wrapped: %w", cause), true)
 
