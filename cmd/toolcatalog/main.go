@@ -21,6 +21,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -30,16 +31,43 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"go.yaml.in/yaml/v4"
 )
 
 func main() {
+	log.SetOutput(stderr)
 	if len(os.Args) > 1 && os.Args[1] == "verify" {
 		runVerify(os.Args[2:])
 		return
 	}
 	runCompile(os.Args[1:])
+}
+
+// stderr and stdout are the program's only writers. Operator paths, registry
+// and overlay data and decoder text reach them, so each line is cleaned
+// before it reaches the terminal.
+var (
+	stderr io.Writer = terminalWriter{os.Stderr}
+	stdout io.Writer = terminalWriter{os.Stdout}
+)
+
+// terminalWriter replaces every control, bidi and line-separator rune but the
+// newline and the tab (flag's usage layout) with a space.
+type terminalWriter struct{ w io.Writer }
+
+func (t terminalWriter) Write(p []byte) (int, error) {
+	clean := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !textsafe.IsUnsafeSingleLine(r) {
+			return r
+		}
+		return ' '
+	}, string(p))
+	if _, err := io.WriteString(t.w, clean); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // multiFlag collects repeated -overlay values.
@@ -49,14 +77,14 @@ func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func runCompile(args []string) {
-	fl := flag.NewFlagSet("compile", flag.ExitOnError)
+	fl := flag.NewFlagSet("compile", flag.ContinueOnError)
 	miseDir := fl.String("mise", "", "path to the mise registry dir that holds registry/*.toml")
 	aquaDir := fl.String("aqua", "", "path to the aqua-registry pkgs dir")
 	var overlays multiFlag
 	fl.Var(&overlays, "overlay", "bundled-tools JSON path, repeatable, merged in order over the registry data")
 	refsFlag := fl.String("refs", "", "comma-separated name=ref pairs recorded in the catalog")
 	outPath := fl.String("out", "tool-catalog.json", "output path")
-	_ = fl.Parse(args)
+	parseFlags(fl, args)
 	if *miseDir == "" || *aquaDir == "" {
 		log.Fatal("toolcatalog: -mise and -aqua are required")
 	}
@@ -75,14 +103,16 @@ func runCompile(args []string) {
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {
-			log.Fatalf("toolcatalog: overlay %s: %v", ov, err)
+			fatalf("toolcatalog: overlay %s: %v", ov, err)
 		}
 		if err := toolbelt.ApplyOverlay(catalog, data, resolver); err != nil {
-			log.Fatalf("toolcatalog: overlay %s: %v", ov, err)
+			fatalf("toolcatalog: overlay %s: %v", ov, err)
 		}
 	}
 
-	checkCatalogInvariants(catalog)
+	if err := catalogInvariants(catalog); err != nil {
+		fatalf("toolcatalog: %v", err)
+	}
 	writeCatalog(catalog, *outPath, stats)
 }
 
@@ -95,7 +125,7 @@ func loadRegistryLicenses(miseDir, aquaDir string) map[string]string {
 	for name, dir := range map[string]string{"mise": miseDir, "aqua-registry": aquaDir} {
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Clean(dir)), "LICENSE"))
 		if err != nil {
-			log.Fatalf("toolcatalog: %s LICENSE: %v (MIT notices must travel with the compiled catalog)", name, err)
+			fatalf("toolcatalog: %s LICENSE: %v (MIT notices must travel with the compiled catalog)", name, err)
 		}
 		out[name] = string(data)
 	}
@@ -103,12 +133,12 @@ func loadRegistryLicenses(miseDir, aquaDir string) map[string]string {
 }
 
 func runVerify(args []string) {
-	fl := flag.NewFlagSet("verify", flag.ExitOnError)
+	fl := flag.NewFlagSet("verify", flag.ContinueOnError)
 	catalogPath := fl.String("catalog", "tool-catalog.json", "compiled catalog to verify")
 	requirePath := fl.String("require", "", "requirements file with one tool name per line and # comments")
 	var overlays multiFlag
 	fl.Var(&overlays, "overlay", "bundled-tools JSON to merge before verifying, repeatable")
-	_ = fl.Parse(args)
+	parseFlags(fl, args)
 	if *requirePath == "" {
 		log.Fatal("toolcatalog verify: -require is required")
 	}
@@ -119,31 +149,31 @@ func runVerify(args []string) {
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {
-			log.Fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
+			fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
 		}
 		if err := toolbelt.ApplyOverlay(catalog, data, nil); err != nil {
-			log.Fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
+			fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
 		}
 	}
 	names := readRequirements(*requirePath)
 	if errs := toolbelt.VerifyCatalog(catalog, names); len(errs) > 0 {
 		for _, e := range errs {
-			fmt.Fprintf(os.Stderr, "toolcatalog verify: %v\n", e)
+			fmt.Fprintf(stderr, "toolcatalog verify: %v\n", e)
 		}
 		os.Exit(1)
 	}
-	fmt.Printf("toolcatalog verify: %d required tools resolve in %s, which has %d entries\n",
+	fmt.Fprintf(stdout, "toolcatalog verify: %d required tools resolve in %s, which has %d entries\n",
 		len(names), *catalogPath, len(catalog.Entries))
 }
 
 func readCatalog(path string) *toolbelt.Catalog {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("toolcatalog verify: read catalog: %v", err)
+		fatalf("toolcatalog verify: read catalog: %v", err)
 	}
 	var c toolbelt.Catalog
 	if err := json.Unmarshal(data, &c); err != nil {
-		log.Fatalf("toolcatalog verify: parse catalog: %v", err)
+		fatalf("toolcatalog verify: parse catalog: %v", err)
 	}
 	if c.Entries == nil {
 		log.Fatal("toolcatalog verify: catalog has no entries")
@@ -154,7 +184,7 @@ func readCatalog(path string) *toolbelt.Catalog {
 func readRequirements(path string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		log.Fatalf("toolcatalog verify: read requirements: %v", err)
+		fatalf("toolcatalog verify: read requirements: %v", err)
 	}
 	var names []string
 	// A leading byte-order mark is not a name: an editor may save one.
@@ -187,7 +217,7 @@ func compileMiseEntries(catalog *toolbelt.Catalog, miseDir, aquaDir string) comp
 	var stats compileStats
 	entries, err := os.ReadDir(miseDir)
 	if err != nil {
-		log.Fatalf("toolcatalog: read mise registry: %v", err)
+		fatalf("toolcatalog: read mise registry: %v", err)
 	}
 	for _, de := range entries {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".toml") {
@@ -196,7 +226,7 @@ func compileMiseEntries(catalog *toolbelt.Catalog, miseDir, aquaDir string) comp
 		name := strings.TrimSuffix(de.Name(), ".toml")
 		entry, outcome, cerr := compileEntry(miseDir, aquaDir, name)
 		if cerr != nil {
-			log.Fatalf("toolcatalog: %s: %v", name, cerr)
+			fatalf("toolcatalog: %s: %v", name, cerr)
 		}
 		switch outcome.kind {
 		case outcomeCompiled:
@@ -216,15 +246,20 @@ func compileMiseEntries(catalog *toolbelt.Catalog, miseDir, aquaDir string) comp
 	return stats
 }
 
-// checkCatalogInvariants fails the build if the compiled catalog is
-// implausibly small or self-contradictory.
-func checkCatalogInvariants(catalog *toolbelt.Catalog) {
+// catalogInvariants reports why the compiled catalog is implausibly small or
+// self-contradictory, or nil when it holds.
+func catalogInvariants(catalog *toolbelt.Catalog) error {
+	// The engine's own load check, first: the messages below name entry
+	// keys, which it guarantees are tool names.
+	if errs := toolbelt.VerifyCatalog(catalog, nil); len(errs) > 0 {
+		return errors.Join(errs...)
+	}
 	// Build invariants: a Renovate ref bump that guts the catalog must
 	// fail loudly, not ship. Floor chosen well under the current ~720
 	// but far above any plausible healthy shrink.
 	const minEntries = 400
 	if len(catalog.Entries) < minEntries {
-		log.Fatalf("toolcatalog: only %d installable entries compiled (< %d): registry format drift?",
+		return fmt.Errorf("only %d installable entries compiled (< %d): registry format drift?",
 			len(catalog.Entries), minEntries)
 	}
 	// The other direction is a real failure too, and it is the one a naive
@@ -233,49 +268,70 @@ func checkCatalogInvariants(catalog *toolbelt.Catalog) {
 	// fell into one bucket. ~200 tools have no install source on any
 	// healthy day.
 	if len(catalog.Backends) == 0 {
-		log.Fatal("toolcatalog: catalog carries no backends map: the engine would fall back " +
+		return errors.New("catalog carries no backends map: the engine would fall back " +
 			"to its built-in defaults, which is the coupling this field exists to remove")
 	}
 	const minUnavailable = 50
 	if len(catalog.Unavailable) < minUnavailable {
-		log.Fatalf("toolcatalog: only %d unavailable entries recorded (< %d): backend classification drift?",
+		return fmt.Errorf("only %d unavailable entries recorded (< %d): backend classification drift?",
 			len(catalog.Unavailable), minUnavailable)
 	}
 	for name := range catalog.Entries {
 		e := catalog.Entries[name]
 		if e.Source == "" {
-			log.Fatalf("toolcatalog: installable entry %q has no source", name)
+			return fmt.Errorf("installable entry %q has no source", name)
 		}
 		// Disjointness. An overlay supplying a source for a skipped tool
 		// must evict it from the other map (ApplyOverlay does); a name in
 		// both makes Search and SearchUnavailable disagree about one tool
 		// with no way for a consumer to tell which answer is true.
 		if _, dup := catalog.Unavailable[name]; dup {
-			log.Fatalf("toolcatalog: %q is in both entries and unavailable", name)
+			return fmt.Errorf("%q is in both entries and unavailable", name)
 		}
 	}
 	for name := range catalog.Unavailable {
 		u := catalog.Unavailable[name]
-		if u.Source != "" {
-			log.Fatalf("toolcatalog: unavailable entry %q carries source %q", name, u.Source)
-		}
 		if u.Reason == "" {
-			log.Fatalf("toolcatalog: unavailable entry %q carries no reason", name)
+			return fmt.Errorf("unavailable entry %q carries no reason", name)
 		}
 	}
+	return nil
 }
 
 // writeCatalog marshals the catalog to outPath and prints a summary.
 func writeCatalog(catalog *toolbelt.Catalog, outPath string, stats compileStats) {
 	data, err := json.Marshal(catalog)
 	if err != nil {
-		log.Fatalf("toolcatalog: marshal: %v", err)
+		fatalf("toolcatalog: marshal: %v", err)
 	}
 	if err := os.WriteFile(outPath, data, 0o600); err != nil {
-		log.Fatalf("toolcatalog: write: %v", err)
+		fatalf("toolcatalog: write: %v", err)
 	}
-	fmt.Printf("toolcatalog: %d tools, %d of them aqua-backed, %d unavailable, %d non-linux, written to %s (%d KB)\n",
+	fmt.Fprintf(stdout, "toolcatalog: %d tools, %d of them aqua-backed, %d unavailable, %d non-linux, written to %s (%d KB)\n",
 		stats.tools, stats.aquaBacked, stats.unavailable, stats.foreign, outPath, len(data)/1024)
+}
+
+// parseFlags parses args as flag.ExitOnError does.
+func parseFlags(fl *flag.FlagSet, args []string) {
+	fl.SetOutput(io.Discard)
+	err := fl.Parse(args)
+	if err == nil {
+		return
+	}
+	fl.SetOutput(stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		fl.Usage()
+		os.Exit(0)
+	}
+	// flag's own text quotes the argument, which can hold anything.
+	fmt.Fprintln(stderr, "toolcatalog: invalid flag or missing flag argument")
+	fl.Usage()
+	os.Exit(2)
+}
+
+// fatalf exits with the formatted line on one line of stderr.
+func fatalf(format string, args ...any) {
+	log.Fatal(strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", " "))
 }
 
 func parseRefs(s string) map[string]string {
@@ -343,7 +399,7 @@ func linuxCapable(list []string) bool {
 func compileEntry(miseDir, aquaDir, name string) (toolbelt.CatalogEntry, outcome, error) {
 	var mt miseTool
 	if _, err := toml.DecodeFile(filepath.Join(miseDir, name+".toml"), &mt); err != nil {
-		return toolbelt.CatalogEntry{}, outcome{}, err
+		return toolbelt.CatalogEntry{}, outcome{}, &defError{err, "mise registry file does not parse" + tomlLine(err)}
 	}
 	if !linuxCapable(mt.OS) {
 		return toolbelt.CatalogEntry{}, outcome{kind: outcomeForeign}, nil
@@ -372,7 +428,7 @@ func compileEntry(miseDir, aquaDir, name string) (toolbelt.CatalogEntry, outcome
 			// Unreadable/unparseable definition = registry format
 			// drift. FAIL the build so a Renovate ref bump can't ship
 			// a silently shrunken catalog.
-			return toolbelt.CatalogEntry{}, outcome{}, fmt.Errorf("backend %s: %w", backend, err)
+			return toolbelt.CatalogEntry{}, outcome{}, fmt.Errorf("backend %s: %w", backendLabel(backend), err)
 		}
 		entry.Source = source
 		entry.Aqua = aq
@@ -398,15 +454,43 @@ func backendSkip(backend string, err error) (skip bool, reason string) {
 	switch {
 	case errors.Is(err, errUnsupported):
 		// A deliberately unsupported backend kind or type.
-		return true, backend
+		return true, backendLabel(backend)
 	case errors.Is(err, fs.ErrNotExist):
 		// The mise entry references an aqua package the pinned
 		// aqua-registry ref doesn't have (the two registries move
 		// independently).
-		return true, backend + " (not in the pinned aqua registry)"
+		return true, backendLabel(backend) + " (not in the pinned aqua registry)"
 	default:
 		return false, ""
 	}
+}
+
+// backendKinds are the mise backend kinds a displayed backend may name.
+var backendKinds = []string{
+	"aqua", "asdf", "cargo", "conda", "core", "dotnet", "gem", "github",
+	"gitlab", "go", "http", "npm", "pipx", "spm", "ubi", "vfox",
+}
+
+// backendLabel is a mise backend as a reason or diagnostic shows it: an
+// allowlisted kind and its ref without options, the ref only when it is
+// plain path text. Registry and overlay data can carry a URL with a
+// credential in a backend's options or ref.
+func backendLabel(backend string) string {
+	kind, ref, _ := strings.Cut(backend, ":")
+	if !slices.Contains(backendKinds, kind) {
+		return "unsupported backend"
+	}
+	if i := strings.IndexByte(ref, '['); i >= 0 {
+		ref = ref[:i]
+	}
+	if ref == "" || len(ref) > 128 || strings.ContainsFunc(ref, notRefRune) {
+		return kind + " backend with an unprintable ref"
+	}
+	return kind + ":" + ref
+}
+
+func notRefRune(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("-._/@", r)
 }
 
 // backendOptions returns a table-form backend's options map, or nil for
@@ -590,20 +674,25 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 }
 
 // loadAquaDef parses pkgs/<ref>/registry.yaml and keeps definitions the
-// runtime evaluator supports on linux.
+// runtime evaluator supports on linux. A failure is a fixed class: an
+// overlay's ref is unvalidated, and the path or parser text quoting it is
+// never printed.
 func loadAquaDef(aquaDir, ref string) (*toolbelt.AquaPackage, error) {
 	data, err := os.ReadFile(filepath.Join(aquaDir, filepath.FromSlash(ref), "registry.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, &defError{err, "aqua definition not found"}
+	}
 	if err != nil {
-		return nil, err
+		return nil, &defError{err, "aqua definition unreadable"}
 	}
 	var doc struct {
 		Packages []toolbelt.AquaPackage `yaml:"packages"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
+		return nil, &defError{err, "aqua definition does not parse" + yamlLine(err)}
 	}
 	if len(doc.Packages) == 0 {
-		return nil, fmt.Errorf("no packages in %s", ref)
+		return nil, errors.New("aqua definition has no packages")
 	}
 	p := doc.Packages[0]
 	switch p.Type {
@@ -617,6 +706,33 @@ func loadAquaDef(aquaDir, ref string) (*toolbelt.AquaPackage, error) {
 	// The description travels on the catalog entry, not the def.
 	p.Description = ""
 	return &p, nil
+}
+
+// defError is an aqua definition failure printed as its fixed message, with
+// the cause kept for errors.Is.
+type defError struct {
+	err error
+	msg string
+}
+
+func (e *defError) Error() string { return e.msg }
+func (e *defError) Unwrap() error { return e.err }
+
+// tomlLine names the line of a TOML decode error, or "" when it has none.
+func tomlLine(err error) string {
+	if pe, ok := errors.AsType[toml.ParseError](err); ok && pe.Position.Line > 0 {
+		return fmt.Sprintf(" at line %d", pe.Position.Line)
+	}
+	return ""
+}
+
+// yamlLine names the line of a YAML load error, or "" when the decoder
+// reports none.
+func yamlLine(err error) string {
+	if le, ok := errors.AsType[*yaml.LoadError](err); ok && le.Mark.Line > 0 {
+		return fmt.Sprintf(" at line %d", le.Mark.Line)
+	}
+	return ""
 }
 
 // Overlay application (document shape, replace-vs-patch semantics, and

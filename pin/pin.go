@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cplieger/toolbelt/v3/internal/custody"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // Layout and protocol constants.
@@ -146,7 +147,7 @@ type selection struct {
 //nolint:govet // fieldalignment: the field order IS this struct's lock-ownership documentation (seams, then the resolved facts, then each lock immediately above what it guards). Packing it for the ~48 bytes fieldalignment can reclaim separates both mutexes from the fields they protect, which is the wrong trade for a struct allocated exactly once per manager.
 type Manager struct {
 	// Seams the tests replace; a consumer configures behaviour through Config.
-	fetch func(ctx context.Context, url string, dst io.Writer) error
+	fetch func(ctx context.Context, u weburl.URL, dst io.Writer) error
 	run   runCommand
 	fsync func(path string) error
 	// rename is root-RELATIVE, so every rename this package performs is confined
@@ -172,7 +173,7 @@ type Manager struct {
 	// archiveURL is the pinned archive's absolute URL, both placeholders
 	// substituted. The version is pinned rather than a floating "latest" so a
 	// deployment is reproducible and the digest check is meaningful.
-	archiveURL  string
+	archiveURL  weburl.URL
 	format      string
 	digest      string
 	primary     string
@@ -246,8 +247,8 @@ func New(cfg *Config) (*Manager, error) {
 	resolved := strings.NewReplacer(versionPlaceholder, c.Version, archPlaceholder, token).Replace(c.URLTemplate)
 	format, ok := formatOf(resolved)
 	if !ok {
-		return nil, fmt.Errorf("pin: URLTemplate resolves to %q for %s, whose last path segment must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2 or .tbz",
-			resolved, goarch)
+		return nil, fmt.Errorf("pin: URLTemplate's last path segment for %s must end in .zip, .tar, .tar.gz, .tgz, .tar.bz2, .tbz2 or .tbz",
+			goarch)
 	}
 	c.goarch = goarch
 	if c.MaxAttempts <= 0 {
@@ -267,7 +268,7 @@ func New(cfg *Config) (*Manager, error) {
 		log:         cmp.Or(c.Logger, slog.Default()),
 		format:      format,
 		digest:      digest,
-		archiveURL:  resolved,
+		archiveURL:  weburl.New(resolved),
 		primary:     c.Name,
 		versionsDir: filepath.Join(c.Root, c.Name+versionsSuffix),
 		stateName:   c.Name + stateSuffix,

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 	"text/template"
 
+	"github.com/cplieger/go/textsafe"
 	"github.com/expr-lang/expr"
 	goversion "github.com/hashicorp/go-version"
 )
@@ -107,6 +109,9 @@ type InstallSpec struct {
 	ChecksumURL string // empty = nothing to fetch; see ChecksumDeclared
 	ChecksumAlg string
 	Files       []AquaFile
+	// fromURL[i] marks Files[i].Src as rendered from the artifact's file
+	// name, which is the artifact URL's last path segment.
+	fromURL []bool
 	// SearchFiles marks the Files paths as GUESSES: when one is missing,
 	// the install dir is searched for a same-named file instead of
 	// failing. Only the release source sets it — an aqua definition is
@@ -122,6 +127,10 @@ type InstallSpec struct {
 	// second must refuse the install, never install unverified.
 	ChecksumDeclared bool
 }
+
+// fileFromURL reports whether Files[i].Src was rendered from the artifact
+// URL.
+func (s *InstallSpec) fileFromURL(i int) bool { return i < len(s.fromURL) && s.fromURL[i] }
 
 // templateVars is the variable set aqua templates reference.
 type templateVars struct {
@@ -167,6 +176,11 @@ func (p *AquaPackage) ResolveSpec(version string) (*InstallSpec, error) {
 	return p.resolveSpecFor(version, runtime.GOARCH)
 }
 
+// displayRef renders owner/repo and version, catalog text, for an error.
+func (p *AquaPackage) displayRef(version string) string {
+	return textsafe.SanitizeSingleLine(p.RepoOwner + "/" + p.RepoName + " " + version)
+}
+
 // resolveSpecFor is ResolveSpec with the arch injectable for tests.
 func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, error) {
 	d, err := p.flatten(version)
@@ -174,10 +188,10 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 		return nil, err
 	}
 	if d.noAsset {
-		return nil, fmt.Errorf("aqua: %s/%s %s ships no asset", p.RepoOwner, p.RepoName, version)
+		return nil, fmt.Errorf("aqua: %s ships no asset", p.displayRef(version))
 	}
 	if !envSupported(d.supportedEnvs, goarch) {
-		return nil, fmt.Errorf("aqua: %s/%s %s not available for linux/%s", p.RepoOwner, p.RepoName, version, goarch)
+		return nil, fmt.Errorf("aqua: %s not available for linux/%s", p.displayRef(version), goarch)
 	}
 	d.applyOverride(goarch)
 
@@ -189,14 +203,14 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 		Format:  formatExt(d.format),
 	}
 
-	url, err := d.artifactURL(p, &vars)
+	artifact, err := d.artifactURL(p, &vars)
 	if err != nil {
 		return nil, err
 	}
-	vars.Asset = lastPathSegment(url)
+	vars.Asset = lastPathSegment(artifact)
 	stem, inferred := splitAssetFormat(vars.Asset)
 	vars.AssetWithoutExt = stem
-	spec := &InstallSpec{URL: url, Format: cmp.Or(canonicalFormat(d.format), inferred)}
+	spec := &InstallSpec{URL: artifact, Format: cmp.Or(canonicalFormat(d.format), inferred)}
 
 	if err := d.resolveFiles(p, spec, &vars); err != nil {
 		return nil, err
@@ -216,10 +230,20 @@ type flatDef struct {
 	url           string
 	format        string
 	versionPrefix string
-	files         []AquaFile
-	overrides     []AquaOverride
-	supportedEnvs []string
-	noAsset       bool
+	// The scope fields name the override that set each template field
+	// ("version_overrides[2].", "version_overrides[2].overrides[0]."),
+	// empty for the root, so a template error names the field without
+	// quoting its text.
+	scope          string
+	assetScope     string
+	urlScope       string
+	filesScope     string
+	checksumScope  string
+	overridesScope string
+	files          []AquaFile
+	overrides      []AquaOverride
+	supportedEnvs  []string
+	noAsset        bool
 }
 
 // resolveFiles renders the declared binary files into spec, defaulting
@@ -229,18 +253,35 @@ func (d *flatDef) resolveFiles(p *AquaPackage, spec *InstallSpec, vars *template
 	if len(files) == 0 {
 		files = []AquaFile{{Name: p.RepoName}}
 	}
-	for _, f := range files {
+	spec.fromURL = make([]bool, len(files))
+	for i, f := range files {
 		src := f.Src
 		if src != "" {
-			s, err := renderTemplate(src, vars)
+			field := d.filesScope + "files[].src"
+			s, err := renderTemplate(field, src, vars)
 			if err != nil {
-				return fmt.Errorf("file src template: %w", err)
+				return err
 			}
-			src = s
+			src, spec.fromURL[i] = s, rendersAsset(src, vars, s)
 		}
 		spec.Files = append(spec.Files, AquaFile{Name: f.Name, Src: src})
 	}
 	return nil
+}
+
+// rendersAsset reports whether tmpl, which rendered as got, may carry any part
+// of the artifact's file name: it renders tmpl again with that name emptied.
+// The template funcs are pure, so an equal result was computed without the
+// name, and a failed render counts as carrying it. Emptying rather than
+// altering the name catches a template that keeps only a prefix of it.
+func rendersAsset(tmpl string, vars *templateVars, got string) bool {
+	if vars.Asset == "" && vars.AssetWithoutExt == "" {
+		return false
+	}
+	probe := *vars
+	probe.Asset, probe.AssetWithoutExt = "", ""
+	again, err := renderTemplate("", tmpl, &probe)
+	return err != nil || again != got
 }
 
 // resolveChecksum fills spec's checksum fields from a configured, enabled
@@ -262,15 +303,9 @@ func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templ
 	if c.Algorithm == "" {
 		return errors.New("aqua: checksum configured without an algorithm")
 	}
-	cu, err := checksumURL(p, c, vars)
+	cu, err := checksumURL(p, c, d.checksumScope, vars)
 	if err != nil {
-		return fmt.Errorf("aqua: checksum url: %w", err)
-	}
-	if cu == "" {
-		// Defensive: checksumURL errors on every empty case, so this can
-		// only fire if a future type is added without one. Refuse rather
-		// than hand the install path a declared-but-empty source.
-		return fmt.Errorf("aqua: checksum source resolved to no URL (type %q)", c.Type)
+		return err
 	}
 	spec.ChecksumURL = cu
 	spec.ChecksumAlg = c.Algorithm
@@ -302,38 +337,39 @@ func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 		if !evalConstraint(vo.VersionConstr, version, d.versionPrefix) {
 			continue
 		}
+		d.scope = fmt.Sprintf("version_overrides[%d].", i)
 		d.applyVersionOverride(vo)
 		return d, nil
 	}
-	return nil, fmt.Errorf("aqua: no version_override matches %q", version)
+	return nil, fmt.Errorf("aqua: no version_override matches %q", textsafe.SanitizeSingleLine(version))
 }
 
 // applyVersionOverride overlays a matched version_override's non-nil
 // fields onto the flat definition.
 func (d *flatDef) applyVersionOverride(vo *AquaVersionOverride) {
 	if vo.Asset != nil {
-		d.asset = *vo.Asset
+		d.asset, d.assetScope = *vo.Asset, d.scope
 	}
 	if vo.URL != nil {
-		d.url = *vo.URL
+		d.url, d.urlScope = *vo.URL, d.scope
 	}
 	if vo.Format != nil {
 		d.format = *vo.Format
 	}
 	if vo.Files != nil {
-		d.files = vo.Files
+		d.files, d.filesScope = vo.Files, d.scope
 	}
 	if vo.Replacements != nil {
 		d.replacements = *vo.Replacements
 	}
 	if vo.Overrides != nil {
-		d.overrides = vo.Overrides
+		d.overrides, d.overridesScope = vo.Overrides, d.scope
 	}
 	if vo.SupportedEnvs != nil {
 		d.supportedEnvs = vo.SupportedEnvs
 	}
 	if vo.Checksum != nil {
-		d.checksum = vo.Checksum
+		d.checksum, d.checksumScope = vo.Checksum, d.scope
 	}
 	if vo.NoAsset != nil {
 		d.noAsset = *vo.NoAsset
@@ -354,25 +390,26 @@ func (d *flatDef) applyOverride(goarch string) {
 		if o.GOArch != "" && o.GOArch != goarch {
 			continue
 		}
-		d.mergeOverride(o)
+		d.mergeOverride(o, fmt.Sprintf("%soverrides[%d].", d.overridesScope, i))
 		return
 	}
 }
 
 // mergeOverride overlays a matched goos/goarch override's set fields
 // onto the flat definition; replacement maps merge rather than replace.
-func (d *flatDef) mergeOverride(o *AquaOverride) {
+// scope names the override for the template fields it sets.
+func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
 	if o.Asset != "" {
-		d.asset = o.Asset
+		d.asset, d.assetScope = o.Asset, scope
 	}
 	if o.URL != "" {
-		d.url = o.URL
+		d.url, d.urlScope = o.URL, scope
 	}
 	if o.Format != "" {
 		d.format = o.Format
 	}
 	if o.Files != nil {
-		d.files = o.Files
+		d.files, d.filesScope = o.Files, scope
 	}
 	if o.Replacements != nil {
 		// Override replacements MERGE onto the base map (aqua
@@ -384,7 +421,7 @@ func (d *flatDef) mergeOverride(o *AquaOverride) {
 		d.replacements = merged
 	}
 	if o.Checksum != nil {
-		d.checksum = o.Checksum
+		d.checksum, d.checksumScope = o.Checksum, scope
 	}
 }
 
@@ -398,12 +435,12 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		if d.url == "" {
 			return "", errors.New("aqua: http package without url")
 		}
-		return renderTemplate(d.url, vars)
+		return renderTemplate(d.urlScope+"url", d.url, vars)
 	case aquaTypeGitHubRelease:
 		if d.asset == "" {
 			return "", errors.New("aqua: github_release package without asset")
 		}
-		asset, err := renderTemplate(d.asset, vars)
+		asset, err := renderTemplate(d.assetScope+"asset", d.asset, vars)
 		if err != nil {
 			return "", err
 		}
@@ -413,14 +450,14 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
 		}
-		path, err := renderTemplate(p.Path, vars)
+		path, err := renderTemplate("path", p.Path, vars)
 		if err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
 			p.RepoOwner, p.RepoName, vars.Version, path), nil
 	default:
-		return "", fmt.Errorf("aqua: unsupported package type %q", p.Type)
+		return "", fmt.Errorf("aqua: unsupported package type %q", textsafe.SanitizeSingleLine(p.Type))
 	}
 }
 
@@ -428,42 +465,44 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 // an unsupported type, a template error, a template that renders empty —
 // is an error, never an empty URL the install path could read as "this
 // artifact needs no verification".
-func checksumURL(p *AquaPackage, c *AquaChecksum, vars *templateVars) (string, error) {
+func checksumURL(p *AquaPackage, c *AquaChecksum, scope string, vars *templateVars) (string, error) {
 	switch c.Type {
 	case aquaTypeGitHubRelease:
-		asset, err := renderTemplate(c.Asset, vars)
+		asset, err := renderTemplate(scope+"checksum.asset", c.Asset, vars)
 		if err != nil {
 			return "", err
 		}
 		if asset == "" {
-			return "", errors.New("checksum asset template rendered empty")
+			return "", fmt.Errorf("aqua: %schecksum.asset template rendered empty", scope)
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
 			p.RepoOwner, p.RepoName, vars.Version, asset), nil
 	case aquaTypeHTTP:
-		u, err := renderTemplate(c.URL, vars)
+		u, err := renderTemplate(scope+"checksum.url", c.URL, vars)
 		if err != nil {
 			return "", err
 		}
 		if u == "" {
-			return "", errors.New("checksum url template rendered empty")
+			return "", fmt.Errorf("aqua: %schecksum.url template rendered empty", scope)
 		}
 		return u, nil
 	default:
-		return "", fmt.Errorf("unsupported checksum type %q", c.Type)
+		return "", fmt.Errorf("aqua: unsupported checksum type %q", textsafe.SanitizeSingleLine(c.Type))
 	}
 }
 
 // renderTemplate executes an aqua Go template with the standard vars
-// and helper funcs.
-func renderTemplate(tmpl string, vars *templateVars) (string, error) {
+// and helper funcs. A template can be a URL carrying a credential, and the
+// parser's and executor's messages quote it, so a failure names only the
+// field and the operation.
+func renderTemplate(field, tmpl string, vars *templateVars) (string, error) {
 	t, err := template.New("aqua").Funcs(aquaTemplateFuncs).Parse(tmpl)
 	if err != nil {
-		return "", fmt.Errorf("parse template %q: %w", tmpl, err)
+		return "", fmt.Errorf("aqua: %s template does not parse", field)
 	}
 	var b strings.Builder
 	if err := t.Execute(&b, vars); err != nil {
-		return "", fmt.Errorf("execute template %q: %w", tmpl, err)
+		return "", fmt.Errorf("aqua: %s template failed to execute", field)
 	}
 	return b.String(), nil
 }
@@ -616,8 +655,12 @@ func formatExt(format string) string {
 	return format
 }
 
-// lastPathSegment returns the final /-separated segment of a URL.
+// lastPathSegment returns the final segment of a URL's path, the asset name a
+// checksum list keys on; the query and fragment are not part of it.
 func lastPathSegment(u string) string {
+	if pu, err := url.Parse(u); err == nil {
+		u = pu.Path
+	}
 	if _, seg, found := strings.CutLast(u, "/"); found {
 		return seg
 	}
@@ -634,43 +677,61 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 
 // CheckTemplates parses (without executing) every Go template the
 // definition carries — asset, url, path, checksum asset/url, file
-// srcs, across version overrides — so catalog verification can catch
-// template syntax drift offline. Returns the first parse error.
+// srcs, across version overrides and the platform overrides at both
+// levels — so catalog verification can catch template syntax drift
+// offline. Returns the first parse error.
 func (p *AquaPackage) CheckTemplates() error {
-	pairs := [][2]string{
-		{"asset", p.Asset}, {"url", p.URL}, {"path", p.Path},
-	}
-	if p.Checksum != nil {
-		pairs = append(pairs, [2]string{"checksum asset", p.Checksum.Asset}, [2]string{"checksum url", p.Checksum.URL})
-	}
-	for _, f := range p.Files {
-		pairs = append(pairs, [2]string{"file src", f.Src})
-	}
+	pairs := make([][2]string, 0, 1+len(p.Overrides)+len(p.VersionOverrides))
+	pairs = append(pairs, [2]string{"path", p.Path})
+	pairs = append(pairs, templatePairs("", &p.Asset, &p.URL, p.Checksum, p.Files)...)
+	pairs = append(pairs, platformOverridePairs("", p.Overrides)...)
 	for i := range p.VersionOverrides {
-		pairs = append(pairs, overrideTemplatePairs(&p.VersionOverrides[i])...)
+		pairs = append(pairs, overrideTemplatePairs(i, &p.VersionOverrides[i])...)
 	}
 	for _, pr := range pairs {
 		if pr[1] == "" {
 			continue
 		}
 		if _, err := template.New("aqua").Funcs(aquaTemplateFuncs).Parse(pr[1]); err != nil {
-			return fmt.Errorf("%s template: %w", pr[0], err)
+			return fmt.Errorf("aqua: %s template does not parse", pr[0])
 		}
 	}
 	return nil
 }
 
-// overrideTemplatePairs collects a version override's template fields.
-func overrideTemplatePairs(vo *AquaVersionOverride) [][2]string {
-	var pairs [][2]string
-	if vo.Asset != nil {
-		pairs = append(pairs, [2]string{"override asset", *vo.Asset})
+// overrideTemplatePairs collects the template fields of version override i
+// and of its platform overrides.
+func overrideTemplatePairs(i int, vo *AquaVersionOverride) [][2]string {
+	scope := fmt.Sprintf("version_overrides[%d].", i)
+	pairs := templatePairs(scope, vo.Asset, vo.URL, vo.Checksum, vo.Files)
+	return append(pairs, platformOverridePairs(scope, vo.Overrides)...)
+}
+
+// platformOverridePairs collects the template fields of each platform
+// override under scope.
+func platformOverridePairs(scope string, overrides []AquaOverride) [][2]string {
+	pairs := make([][2]string, 0, len(overrides))
+	for i := range overrides {
+		o := &overrides[i]
+		pairs = append(pairs, templatePairs(fmt.Sprintf("%soverrides[%d].", scope, i), &o.Asset, &o.URL, o.Checksum, o.Files)...)
 	}
-	if vo.URL != nil {
-		pairs = append(pairs, [2]string{"override url", *vo.URL})
+	return pairs
+}
+
+// templatePairs names each template field under scope; a nil field is unset.
+func templatePairs(scope string, asset, rawURL *string, c *AquaChecksum, files []AquaFile) [][2]string {
+	pairs := make([][2]string, 0, 4+len(files))
+	if asset != nil {
+		pairs = append(pairs, [2]string{scope + "asset", *asset})
 	}
-	for _, f := range vo.Files {
-		pairs = append(pairs, [2]string{"override file src", f.Src})
+	if rawURL != nil {
+		pairs = append(pairs, [2]string{scope + "url", *rawURL})
+	}
+	if c != nil {
+		pairs = append(pairs, [2]string{scope + "checksum.asset", c.Asset}, [2]string{scope + "checksum.url", c.URL})
+	}
+	for _, f := range files {
+		pairs = append(pairs, [2]string{scope + "files[].src", f.Src})
 	}
 	return pairs
 }

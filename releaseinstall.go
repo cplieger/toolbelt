@@ -2,11 +2,14 @@ package toolbelt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
 	"runtime"
 	"strings"
+
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // The release source's install path. Selection is release.go's job;
@@ -41,14 +44,14 @@ type releaseRef struct {
 func parseReleaseRef(ref string) (releaseRef, error) {
 	parts := strings.Split(ref, "/")
 	if len(parts) != 3 {
-		return releaseRef{}, fmt.Errorf("release source must be release:<github|gitlab>/<owner>/<repo>, got %q", ref)
+		return releaseRef{}, errors.New("release source must be release:<github|gitlab>/<owner>/<repo>")
 	}
 	host, owner, repo := parts[0], parts[1], parts[2]
 	if host != releaseHostGitHub && host != releaseHostGitLab {
-		return releaseRef{}, fmt.Errorf("unknown release host %q, want %s or %s", host, releaseHostGitHub, releaseHostGitLab)
+		return releaseRef{}, fmt.Errorf("unknown release host, want %s or %s", releaseHostGitHub, releaseHostGitLab)
 	}
 	if owner == "" || repo == "" {
-		return releaseRef{}, fmt.Errorf("release source %q names no owner or repository", ref)
+		return releaseRef{}, errors.New("release source names no owner or repository")
 	}
 	return releaseRef{Host: host, Owner: owner, Repo: repo}, nil
 }
@@ -171,7 +174,7 @@ func (in *installer) listGitHubAssets(ctx context.Context, rr releaseRef, versio
 			Name string `json:"name"`
 		} `json:"assets"`
 	}
-	if err := in.getJSON(ctx, api, &doc); err != nil {
+	if err := in.getJSON(ctx, weburl.New(api), &doc); err != nil {
 		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
 	}
 	names := make([]string, 0, len(doc.Assets))
@@ -193,7 +196,7 @@ func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, versio
 			} `json:"links"`
 		} `json:"assets"`
 	}
-	if err := in.getJSON(ctx, api, &doc); err != nil {
+	if err := in.getJSON(ctx, weburl.New(api), &doc); err != nil {
 		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
 	}
 	names := make([]string, 0, len(doc.Assets.Links))
@@ -205,8 +208,8 @@ func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, versio
 	return names, nil
 }
 
-func (in *installer) getJSON(ctx context.Context, rawURL string, out any) error {
-	return fetchJSON(ctx, in.client, rawURL, releaseListingCap, out)
+func (in *installer) getJSON(ctx context.Context, u weburl.URL, out any) error {
+	return fetchJSON(ctx, in.client, u, releaseListingCap, out)
 }
 
 // releaseListingCap bounds a release listing. A release with hundreds of

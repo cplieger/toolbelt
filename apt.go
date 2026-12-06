@@ -58,7 +58,7 @@ func (in *installer) syncAptHold(ctx context.Context, pkg string, hold bool) err
 	// but the grammar gate still runs: a name this engine would refuse to
 	// install is a name it must not mark either.
 	if !aptValidName(pkg) {
-		return fmt.Errorf("refusing to hold %q: not a valid package name", pkg)
+		return errors.New("refusing to hold: not a valid package name")
 	}
 	ctx, cancel := context.WithTimeout(ctx, aptHoldTimeout)
 	defer cancel()
@@ -135,11 +135,21 @@ func aptQuery(ctx context.Context, pkg string) (aptStatus, error) {
 		return aptStatus{}, commandFailed("dpkg-query "+pkg, err, stderr)
 	}
 	st, err := aptStatusFrom(out, func() (string, error) { return dpkgNativeArch(ctx) })
-	if err != nil {
+	switch {
+	case errors.Is(err, errUnreadableStatus):
+		return aptStatus{}, &outputError{
+			op: "dpkg-query " + pkg, text: fmt.Sprintf("dpkg-query %s: %v", pkg, err),
+			cause: err, class: "unreadable status",
+		}
+	case err != nil:
 		return aptStatus{}, fmt.Errorf("dpkg-query %s: %w", pkg, err)
 	}
 	return st, nil
 }
+
+// errUnreadableStatus marks an aptStatusFrom error that quotes dpkg-query's
+// output, which the process logger never receives.
+var errUnreadableStatus = errors.New("unreadable dpkg status")
 
 // aptStatusFormat is the dpkg-query format aptStatusFrom parses. Tabs because
 // a record that is not installed has an empty version and may have an empty
@@ -160,7 +170,7 @@ func aptStatusFrom(out string, nativeArch func() (string, error)) (aptStatus, er
 	for line := range strings.Lines(out) {
 		fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
 		if len(fields) != 4 {
-			return aptStatus{}, fmt.Errorf("unreadable dpkg status %q", strings.TrimSpace(out))
+			return aptStatus{}, fmt.Errorf("%w %q", errUnreadableStatus, strings.TrimSpace(out))
 		}
 		records = append(records, fields)
 	}

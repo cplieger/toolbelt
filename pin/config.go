@@ -225,7 +225,7 @@ func (c *Config) validateRelease() error {
 // validateDeployment checks the deployment half: the pin, the root and policy.
 func (c *Config) validateDeployment() error {
 	if err := validateVersion(c.Version); err != nil {
-		return fmt.Errorf("pin: Version %q: %w", c.Version, err)
+		return fmt.Errorf("pin: Version: %w", err)
 	}
 	if len(c.Digests) == 0 {
 		return errors.New("pin: Digests is required. Map a GOARCH to that archive's lowercase hex SHA-256")
@@ -288,9 +288,9 @@ func (c *Config) validateLists() error {
 	if err := validateEnv(c.Env); err != nil {
 		return err
 	}
-	for _, uid := range c.TrustedUIDs {
+	for i, uid := range c.TrustedUIDs {
 		if uid < 0 {
-			return fmt.Errorf("pin: TrustedUIDs entry %d is not a uid", uid)
+			return fmt.Errorf("pin: TrustedUIDs[%d] is not a uid, which is a non-negative integer", i)
 		}
 	}
 	return nil
@@ -303,7 +303,7 @@ func validateEnv(env []string) error {
 		name, _, ok := strings.Cut(kv, "=")
 		switch {
 		case !ok || name == "":
-			return fmt.Errorf("pin: Env[%d] %q is not NAME=value", i, kv)
+			return fmt.Errorf("pin: Env[%d] is not NAME=value", i)
 		case strings.IndexByte(kv, 0) >= 0:
 			return fmt.Errorf("pin: Env[%d] holds a NUL byte", i)
 		case name == "PATH":
@@ -365,16 +365,16 @@ func validateURLTemplate(field, tmpl string) error {
 		return fmt.Errorf("pin: %s is required", field)
 	}
 	if !strings.Contains(tmpl, versionPlaceholder) {
-		return fmt.Errorf("pin: %s %q must carry the %s placeholder", field, tmpl, versionPlaceholder)
+		return fmt.Errorf("pin: %s must carry the %s placeholder", field, versionPlaceholder)
 	}
 	u, err := url.Parse(strings.ReplaceAll(tmpl, versionPlaceholder, "0"))
 	switch {
 	case err != nil:
-		return fmt.Errorf("pin: %s %q is not a URL: %w", field, tmpl, err)
+		return fmt.Errorf("pin: %s is not a URL", field)
 	case u.Scheme != "http" && u.Scheme != "https":
-		return fmt.Errorf("pin: %s %q must be an http or https URL", field, tmpl)
+		return fmt.Errorf("pin: %s must be an http or https URL", field)
 	case u.Host == "":
-		return fmt.Errorf("pin: %s %q has no host", field, tmpl)
+		return fmt.Errorf("pin: %s has no host", field)
 	}
 	return nil
 }

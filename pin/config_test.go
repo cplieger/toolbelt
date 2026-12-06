@@ -90,6 +90,75 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 	}
 }
 
+// TestConfigValidationOmitsTheRefusedValue keeps a credential pasted into
+// the wrong environment variable out of New's error text.
+func TestConfigValidationOmitsTheRefusedValue(t *testing.T) {
+	const secret = "ghp_notARealToken123"
+	tests := map[string]struct {
+		mutate func(*Config)
+		field  string
+	}{
+		"env entry with no separator": {mutate: func(c *Config) { c.Env = []string{secret} }, field: "Env[0]"},
+		"version with a separator":    {mutate: func(c *Config) { c.Version = secret + "/x" }, field: "Version"},
+		"template without a version": {
+			mutate: func(c *Config) { c.URLTemplate = "https://" + secret + "@x.example/{arch}.zip?token=" + secret },
+			field:  "URLTemplate",
+		},
+		"template with no scheme": {
+			mutate: func(c *Config) { c.URLTemplate = secret + "@x.example/{version}/{arch}.zip" },
+			field:  "URLTemplate",
+		},
+		"template that is not a URL": {
+			mutate: func(c *Config) { c.URLTemplate = "https://x.example/{version}/%zz?token=" + secret },
+			field:  "URLTemplate",
+		},
+		"template with a slash typed for the userinfo @": {
+			mutate: func(c *Config) { c.URLTemplate = "https://user:" + secret + "/x.example/{version}/{arch}.zip" },
+			field:  "URLTemplate",
+		},
+		"template without a version and a token in the path": {
+			mutate: func(c *Config) { c.URLTemplate = "https://x.example/dl/" + secret + "/{arch}.zip" },
+			field:  "URLTemplate",
+		},
+		"resolved URL with a token in the path that is not an archive": {
+			mutate: func(c *Config) { c.URLTemplate = "https://x.example/" + secret + "/{version}/{arch}" },
+			field:  "URLTemplate",
+		},
+		"template without a version and a token in the host": {
+			mutate: func(c *Config) { c.URLTemplate = "https://" + secret + ".example/{arch}.zip" },
+			field:  "URLTemplate",
+		},
+		"template with a token for a scheme": {
+			mutate: func(c *Config) { c.URLTemplate = secret + "://x.example/{version}/{arch}.zip" },
+			field:  "URLTemplate",
+		},
+		"resolved URL with a token in the host that is not an archive": {
+			mutate: func(c *Config) { c.URLTemplate = "https://" + secret + ".example/{version}/{arch}" },
+			field:  "URLTemplate",
+		},
+		"resolved URL that is not an archive": {
+			mutate: func(c *Config) { c.URLTemplate = "https://" + secret + "@x.example/{version}/{arch}?token=" + secret },
+			field:  "URLTemplate",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := newFakeEnv(t).config()
+			tc.mutate(c)
+			_, err := New(c)
+			if err == nil {
+				t.Fatalf("New accepted a config with %s", name)
+			}
+			if !strings.Contains(err.Error(), tc.field) {
+				t.Errorf("error = %v, want it to name %s", err, tc.field)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error = %v, must not contain the refused value", err)
+			}
+		})
+	}
+}
+
 // TestFormatOfReadsTheURLExtension pins R12: the archive format comes from the
 // last path segment of the URL New resolves, never its query or fragment.
 func TestFormatOfReadsTheURLExtension(t *testing.T) {
@@ -128,8 +197,8 @@ func TestNewJudgesTheFormatOnTheResolvedURL(t *testing.T) {
 		c.URLTemplate = "https://x.example/dl/{version}/{arch}.zip"
 		c.ArchTokens["amd64"] = "kiro.tar.gz?v="
 	})
-	if want := "https://x.example/dl/2.14.2/kiro.tar.gz?v=.zip"; m.archiveURL != want {
-		t.Errorf("archiveURL = %q, want %q", m.archiveURL, want)
+	if want := "https://x.example/dl/2.14.2/kiro.tar.gz?v=.zip"; m.archiveURL.Raw() != want {
+		t.Errorf("archiveURL = %q, want %q", m.archiveURL.Raw(), want)
 	}
 	if m.format != formatTarGz {
 		t.Errorf("format = %q, want %q: the fetched path ends in .tar.gz", m.format, formatTarGz)

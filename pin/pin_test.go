@@ -50,9 +50,9 @@ func TestNewValidatesItsPins(t *testing.T) {
 				if err != nil {
 					t.Fatalf("New: %v", err)
 				}
-				if m.cfg.MaxAttempts <= 0 || m.archiveURL == "" || m.format != "zip" {
+				if m.cfg.MaxAttempts <= 0 || m.archiveURL.Raw() == "" || m.format != "zip" {
 					t.Errorf("New left a default unset: attempts=%d url=%q format=%q",
-						m.cfg.MaxAttempts, m.archiveURL, m.format)
+						m.cfg.MaxAttempts, m.archiveURL.Raw(), m.format)
 				}
 			case err == nil:
 				t.Fatalf("New accepted %s", name)
@@ -569,6 +569,7 @@ func TestSleepCtxHonoursCancellation(t *testing.T) {
 // directory, the PATH a consumer gives it through PathEnv, so what the probe
 // and the assertions prove holds where the consumer runs it.
 func TestProbeAndAssertionsLeadPATHWithTheBinaryDir(t *testing.T) {
+	t.Setenv("PATH", "/synthetic/bin")
 	env := newFakeEnv(t)
 	m := env.manager()
 
@@ -601,7 +602,7 @@ func TestProbeAndAssertionsLeadPATHWithTheBinaryDir(t *testing.T) {
 			}
 		}
 		if !found {
-			t.Errorf("command against %s ran without its directory leading PATH; env = %v", bin, cmdEnv)
+			t.Errorf("command against %s ran without its directory leading PATH", bin)
 		}
 	}
 }
@@ -611,6 +612,7 @@ func TestProbeAndAssertionsLeadPATHWithTheBinaryDir(t *testing.T) {
 // needs in every process running the artifact reaches the ones pin spawns.
 func TestEveryCommandCarriesTheConfiguredEnv(t *testing.T) {
 	const want = "TOOLKIT_NO_UPDATE=1"
+	t.Setenv("PATH", "/synthetic/bin")
 	env := newFakeEnv(t)
 	m := env.manager(func(c *Config) { c.Env = []string{want} })
 
@@ -626,7 +628,11 @@ func TestEveryCommandCarriesTheConfiguredEnv(t *testing.T) {
 			asserts++
 		}
 		if !slices.Contains(c.Env, want) {
-			missing = append(missing, fmt.Sprintf("%s %v: %v", c.Path, c.Args, c.Env))
+			role := "assertion"
+			if slices.Equal(c.Args, env.release.ProbeArgs) {
+				role = "probe"
+			}
+			missing = append(missing, role+" against "+c.Path)
 		}
 		mu.Unlock()
 		return inner(ctx, c)
@@ -642,7 +648,7 @@ func TestEveryCommandCarriesTheConfiguredEnv(t *testing.T) {
 		t.Fatalf("probes = %d, assertions = %d; want each run against the staged and the published artifact", probes, asserts)
 	}
 	for _, cmd := range missing {
-		t.Errorf("command ran without %s: %s", want, cmd)
+		t.Errorf("%s ran without %s", cmd, want)
 	}
 }
 

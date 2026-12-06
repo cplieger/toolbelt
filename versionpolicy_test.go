@@ -1,11 +1,13 @@
 package toolbelt
 
 import (
+	"context"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,15 +79,92 @@ func TestVersionRejectedNamesTheGrammar(t *testing.T) {
 		{"", "legal version string"},
 	}
 	for _, c := range cases {
-		err := versionRejected(c.source, "bad value")
+		err := versionRejected(c.source)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("versionRejected(%q, …) = %v, want it to name %q", c.source, err, c.want)
-		}
-		if err == nil || !strings.Contains(err.Error(), `"bad value"`) {
-			t.Errorf("versionRejected(%q, …) = %v, want it to quote the value", c.source, err)
+			t.Errorf("versionRejected(%q) = %v, want it to name %q", c.source, err, c.want)
 		}
 	}
 }
+
+// TestRefusedVersionAndPythonOmitTheValue keeps a credential typed into a
+// version or python field out of the refusal, which reaches job output.
+func TestRefusedVersionAndPythonOmitTheValue(t *testing.T) {
+	const secret = "ghp_notARealToken123/x"
+	cases := map[string]struct {
+		tool Tool
+		want string
+	}{
+		"version":            {tool: Tool{Source: "aqua:cli/cli", Version: secret}, want: "release tag"},
+		"python":             {tool: Tool{Source: "pip:ruff", Python: secret}, want: "python is not a version"},
+		"python on a source": {tool: Tool{Source: "npm:pyright", Python: secret}, want: "python is not a version"},
+		"source":             {tool: Tool{Source: secret, Python: "3.14"}, want: "source must be <kind>:<ref> or manual"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := validateTool(&tc.tool)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("validateTool = %v, want it to name %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "ghp_") {
+				t.Errorf("validateTool = %v, must not contain the refused value", err)
+			}
+		})
+	}
+}
+
+// TestRefusedSourceTextIsNotEchoed pins that a source ref which failed its
+// grammar is named by the grammar it broke, never quoted.
+func TestRefusedSourceTextIsNotEchoed(t *testing.T) {
+	const secret = "ghp_notARealToken123"
+	ctx := context.Background()
+	v := newTestVersionResolver(http.DefaultClient)
+	in := &installer{}
+	deep := secret + strings.Repeat("/x", maxGoModulePrefixes)
+	cases := map[string]struct {
+		err  error
+		want string
+	}{
+		"apt source":       {err: validateSource("apt:"+secret+"=1", ""), want: "valid Debian package name"},
+		"unknown kind":     {err: validateSource(secret+":x", ""), want: "source kind must be one of"},
+		"release shape":    {err: validateSource("release:"+secret, ""), want: "release:<github|gitlab>/<owner>/<repo>"},
+		"release host":     {err: validateSource("release:"+secret+"/o/r", ""), want: "unknown release host"},
+		"release owner":    {err: validateSource("release:github//"+secret, ""), want: "names no owner or repository"},
+		"install kind":     {err: installErr(in.install(ctx, "widget", &Tool{Source: secret + ":x"}, nil, &ToolStatus{})), want: "unknown source kind"},
+		"version source":   {err: resolveErr(v.resolve(ctx, secret+":x", false, nil)), want: "no version source"},
+		"aqua ref":         {err: resolveErr(v.latestAqua(ctx, secret, nil, false)), want: "aqua ref must be owner/repo"},
+		"go path elements": {err: resolveErr(v.latestGoModule(ctx, deep, false)), want: "elements, more than"},
+		"go path grammar":  {err: resolveErr(v.latestGoModule(ctx, secret+"/a b", false)), want: "invalid go package path"},
+		"apt hold":         {err: in.syncAptHold(ctx, secret+"=1", true), want: "not a valid package name"},
+		"apt index name":   {err: (*aptIndex)(nil).knownName(ctx, secret+"=1"), want: "invalid package name"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if tc.err == nil || !strings.Contains(tc.err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to name %q", tc.err, tc.want)
+			}
+			if strings.Contains(tc.err.Error(), secret) {
+				t.Errorf("error = %v, must not contain the refused source text", tc.err)
+			}
+		})
+	}
+}
+
+// TestAddNamesTheToolOnARefusedSource pins that Add's source refusal carries
+// the tool name, since the refused text itself is omitted.
+func TestAddNamesTheToolOnARefusedSource(t *testing.T) {
+	e := newTestEngine(t, nil)
+	_, err := e.Add(context.Background(), &AddRequest{Name: "widget", Source: "ghp_notARealToken123:x"})
+	if err == nil || !strings.HasPrefix(err.Error(), "widget: ") {
+		t.Fatalf("Add = %v, want it prefixed with the tool name", err)
+	}
+	if strings.Contains(err.Error(), "ghp_") {
+		t.Errorf("Add = %v, must not contain the refused source text", err)
+	}
+}
+
+func installErr(_ installOutcome, err error) error { return err }
+
+func resolveErr(_ string, err error) error { return err }
 
 // TestSourceVersionGrammarIsTotal fails when a Source* constant is added
 // without deciding its version alphabet. The constants are read out of
@@ -200,8 +279,8 @@ func TestStore_VersionOnTheReadPath(t *testing.T) {
 			if err == nil {
 				t.Fatalf("LoadManifest() accepted %s %q: %+v", c.source, c.version, m)
 			}
-			if !strings.Contains(err.Error(), c.version) {
-				t.Errorf("error %q does not name the refused version", err)
+			if !strings.Contains(err.Error(), "tools.tool.version: version is not") {
+				t.Errorf("error %q does not name the refused row and field", err)
 			}
 		})
 	}

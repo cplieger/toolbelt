@@ -22,7 +22,9 @@ import (
 	"strings"
 
 	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // maxBodyBytes caps request bodies: tool definitions are small.
@@ -354,6 +356,9 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 		s.errs(w, r, http.StatusInternalServerError, "inventory_failed", err.Error())
 		return
 	}
+	for i := range inv.Tools {
+		inv.Tools[i].Description = textsafe.SanitizeSingleLine(inv.Tools[i].Description)
+	}
 	httpserver.WriteJSON(w, inv)
 }
 
@@ -393,6 +398,10 @@ func searchReply(sc *toolbelt.SearchCounts, q string, withUnavailable bool) Sear
 		res.Matched += sc.UnavailableMatched + sc.AptUnavailableMatched
 		res.Truncated = res.Truncated || sc.UnavailableMatched > len(sc.Unavailable) ||
 			sc.AptUnavailableMatched > len(sc.AptUnavailable)
+	}
+	for i := range res.Results {
+		res.Results[i].Description = textsafe.SanitizeSingleLine(res.Results[i].Description)
+		res.Results[i].Reason = textsafe.SanitizeSingleLine(res.Results[i].Reason)
 	}
 	return res
 }
@@ -501,7 +510,30 @@ func getJobs(e *toolbelt.Engine, w http.ResponseWriter) {
 }
 
 func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
-	httpserver.WriteJSON(w, e.CatalogInfo())
+	info := e.CatalogInfo()
+	info.URL, _ = weburl.New(info.URL).Origin()
+	info.Refs = displayRefs(info.Refs)
+	httpserver.WriteJSON(w, info)
+}
+
+// displayRefs cleans each ref key and value. Keys that clean to the same text
+// are all dropped, since no one of them is the right answer.
+func displayRefs(refs map[string]string) map[string]string {
+	if refs == nil {
+		return nil
+	}
+	out := make(map[string]string, len(refs))
+	collided := map[string]bool{}
+	for k, v := range refs {
+		key := textsafe.SanitizeSingleLine(k)
+		if _, dup := out[key]; dup || collided[key] {
+			delete(out, key)
+			collided[key] = true
+			continue
+		}
+		out[key] = textsafe.SanitizeSingleLine(v)
+	}
+	return out
 }
 
 func postCatalogRefresh(s *server, w http.ResponseWriter, r *http.Request) {

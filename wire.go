@@ -211,8 +211,8 @@ const (
 // Engine.CatalogInfo return and the httpapi GET catalog body).
 type CatalogInfo struct {
 	// Refs are the upstream registry refs the catalog was compiled
-	// from; Generated its compile timestamp (RFC 3339 UTC). Both are
-	// informational pass-throughs of the catalog document.
+	// from; Generated its compile timestamp (RFC 3339), empty when the
+	// document's does not parse. Both are informational.
 	Refs      map[string]string `json:"refs,omitempty"`
 	Generated string            `json:"generated,omitempty"`
 	// Source is where the live catalog came from: baked (the image
@@ -220,7 +220,7 @@ type CatalogInfo struct {
 	// (fetched this process lifetime), or none (degraded, no catalog).
 	Source string `json:"source"`
 	// URL is the configured refresh source (empty when refresh is not
-	// configured).
+	// configured). The REST projection serves only its scheme and host.
 	URL string `json:"url,omitempty"`
 	// LastError is the most recent refresh failure ("" after a
 	// successful refresh).

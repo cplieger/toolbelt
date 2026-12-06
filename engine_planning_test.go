@@ -122,8 +122,8 @@ func TestInstall_FailedRootLeavesTemplateOnItsPathDisabled(t *testing.T) {
 		t.Error("install [tsls] with unresolvable node enabled template pyright, want it still disabled")
 	}
 	byName := inventoryByName(t, e)
-	if got := byName["tsls"].LastError; !strings.Contains(got, `dependency "node" failed`) {
-		t.Errorf("install [tsls]: tsls last_error = %q, want it to say dependency \"node\" failed", got)
+	if got := byName["tsls"].LastError; !strings.Contains(got, `dependency "node" failed`) || strings.Contains(got, "failed: node:") {
+		t.Errorf("install [tsls]: tsls last_error = %q, want it to say dependency \"node\" failed, naming node once", got)
 	}
 	if got := byName["pyright"].LastError; got != "" {
 		t.Errorf("install [tsls]: pyright last_error = %q, want none on a template the failed plan left disabled", got)
@@ -160,8 +160,8 @@ func TestInstall_FailedRootDoesNotStrandSharedNewDependency(t *testing.T) {
 					t.Errorf("install %v: %s installed = false (last_error %q), want true", order, n, byName[n].LastError)
 				}
 			}
-			if got := byName["a"].LastError; !strings.Contains(got, `dependency "x" failed`) {
-				t.Errorf("install %v: a last_error = %q, want it to say dependency \"x\" failed", order, got)
+			if got := byName["a"].LastError; !strings.Contains(got, `dependency "x" failed`) || strings.Count(got, `"x"`) != 1 {
+				t.Errorf("install %v: a last_error = %q, want it to say dependency \"x\" failed, naming x once", order, got)
 			}
 			for n, st := range e.store.State().Tools {
 				if _, ok := m.Tools[n]; st.InstalledVersion != "" && !ok {

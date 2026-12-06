@@ -22,6 +22,7 @@ The engine reads `tools.json` again on every operation, so a valid hand edit tak
 
 - A read (an inventory, a reconcile plan) gets the applied manifest. An absent or broken `tools.json` is never read as an empty manifest, so a reconcile never removes every installed tool because the file was missing for a moment. An editor that saves by renaming the old file away leaves exactly that moment.
 - An engine write (an install, a patch) over an absent file builds on the applied manifest. Over a file it cannot read, it is refused and writes nothing, so the person's bytes are kept.
+- A file `ParseManifest` refuses counts as one the engine cannot read, a row whose source its kind's grammar refuses included. The error names the field, such as `tools.<name>.source`, and the grammar it wants, never the value, and no tool from that file is installed until it is fixed.
 
 The applied manifest moves only when the engine writes the file or when you call `SyncManifest`:
 

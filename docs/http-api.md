@@ -31,7 +31,7 @@ The handler has no authentication and adds no middleware except its own cache po
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `essential` whatever `force` says |
 | `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, or `dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
-| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is |
+| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `url` carries only the refresh URL's scheme and host |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `not_configured` without `Config.Refresh` |
 
 `POST {prefix}` takes `name` and the optional `source` (required when the catalog does not know the name), `version`, `description`, `origin`, `install`, `uninstall`, `probe`, `python`, `requires`, `version_args`, `pin` and `disabled`. An empty `version_args` takes the catalog's.

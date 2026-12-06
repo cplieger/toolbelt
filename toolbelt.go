@@ -16,6 +16,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/cplieger/go/ssrf"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // Source prefixes for Tool.Source. A source is "<kind>:<ref>" except
@@ -146,6 +148,7 @@ type Engine struct {
 	// aptIndex).
 	aptIdx          *aptIndex
 	refresh         *CatalogRefresh
+	refreshURL      weburl.URL
 	stopRefresh     context.CancelFunc
 	client          *http.Client
 	queue           *jobQueue
@@ -218,6 +221,14 @@ func newEngineClient(token func(context.Context) (string, error)) *http.Client {
 	}
 }
 
+// refreshURL is the configured refresh source, empty without one.
+func refreshURL(r *CatalogRefresh) weburl.URL {
+	if r == nil {
+		return weburl.URL{}
+	}
+	return weburl.New(r.URL)
+}
+
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
@@ -230,9 +241,14 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("toolbelt: %s %q must not contain a \"..\" component", f.name, f.dir)
 		}
 	}
-	for _, uid := range cfg.TrustedUIDs {
+	for i, b := range cfg.System {
+		if strings.Contains(b, "/") || !validToolName(b) {
+			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is at most 80 letters, digits or '.', '-', '_', '+', '@'", i)
+		}
+	}
+	for i, uid := range cfg.TrustedUIDs {
 		if uid < 0 {
-			return fmt.Errorf("toolbelt: TrustedUIDs entry %d is not a uid", uid)
+			return fmt.Errorf("toolbelt: TrustedUIDs[%d] is not a uid, which is a non-negative integer", i)
 		}
 	}
 	return nil
@@ -250,10 +266,7 @@ func New(cfg *Config) (*Engine, error) {
 		return nil, err
 	}
 	trust := custody.Trust{UIDs: slices.Clone(cfg.TrustedUIDs)}
-	log := cfg.Logger
-	if log == nil {
-		log = slog.Default()
-	}
+	log := cmp.Or(cfg.Logger, slog.Default())
 	// Before newStore: initFiles writes tools.json and CREATES ConfigDir, so
 	// an unfit root that already exists (a symlinked ConfigDir) is refused
 	// before anything is written through it. Before the bin/ creation, which
@@ -294,6 +307,7 @@ func New(cfg *Config) (*Engine, error) {
 	e := &Engine{
 		store:           st,
 		refresh:         cfg.Refresh,
+		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
 		log:             log,

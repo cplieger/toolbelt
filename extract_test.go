@@ -212,7 +212,7 @@ func TestResolveDeclaredFiles_RefusesSymlinkEscape(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			bins, err := in.resolveDeclaredFiles(versDir, []AquaFile{{Name: "rg", Src: "bin/rg"}}, false)
+			bins, err := in.resolveDeclaredFiles(versDir, &InstallSpec{Files: []AquaFile{{Name: "rg", Src: "bin/rg"}}})
 			if err == nil {
 				t.Fatalf("resolveDeclaredFiles = %v, want the symlink refused", bins)
 			}
@@ -577,11 +577,11 @@ func TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode(t *testing.T) {
 			"exists to correct is not present on this filesystem", wfi.Mode().Perm())
 	}
 
-	resolved, err := in.resolveDeclaredFiles(versDir, []AquaFile{{Name: "rg", Src: "bin/rg"}}, false)
+	resolved, err := in.resolveDeclaredFiles(versDir, &InstallSpec{Files: []AquaFile{{Name: "rg", Src: "bin/rg"}}})
 	if err != nil {
 		t.Fatalf("resolveDeclaredFiles: %v", err)
 	}
-	if want := []declaredBin{{name: "rg", rel: "bin/rg"}}; !slices.Equal(resolved, want) {
+	if want := []declaredBin{{name: "rg", rel: "bin/rg", file: fileRef{label: "bin/rg"}}}; !slices.Equal(resolved, want) {
 		t.Fatalf("resolveDeclaredFiles = %v, want %v", resolved, want)
 	}
 	bins, err := in.linkDeclaredBins(versDir, resolved)
@@ -659,11 +659,14 @@ func TestResolveDeclaredFiles_SearchSkipsAbsentNames(t *testing.T) {
 
 	t.Run("some present", func(t *testing.T) {
 		in, versDir := searchFixture(t, []string{"llama-cli", "sub/llama-server"}, nil)
-		bins, err := in.resolveDeclaredFiles(versDir, declared, true)
+		bins, err := in.resolveDeclaredFiles(versDir, &InstallSpec{Files: declared, SearchFiles: true})
 		if err != nil {
 			t.Fatalf("resolveDeclaredFiles(3 declared, 2 present) = %v, want the present two resolved", err)
 		}
-		want := []declaredBin{{name: "llama-cli", rel: "llama-cli"}, {name: "llama-server", rel: "sub/llama-server"}}
+		want := []declaredBin{
+			{name: "llama-cli", rel: "llama-cli", file: fileRef{label: "llama-cli"}},
+			{name: "llama-server", rel: "sub/llama-server", file: fileRef{label: "llama-server"}},
+		}
 		if !slices.Equal(bins, want) {
 			t.Errorf("resolveDeclaredFiles(3 declared, 2 present) = %v, want %v", bins, want)
 		}
@@ -674,7 +677,7 @@ func TestResolveDeclaredFiles_SearchSkipsAbsentNames(t *testing.T) {
 		// to take either: with exactly one it would resolve every declared
 		// name onto it, which is the SwiftFormat shape, not this one.
 		in, versDir := searchFixture(t, nil, []string{"README.md", "LICENSE"})
-		bins, err := in.resolveDeclaredFiles(versDir, declared, true)
+		bins, err := in.resolveDeclaredFiles(versDir, &InstallSpec{Files: declared, SearchFiles: true})
 		if err == nil {
 			t.Fatalf("resolveDeclaredFiles(3 declared, 0 present) = %v, want an error", bins)
 		}
@@ -688,7 +691,7 @@ func TestResolveDeclaredFiles_SearchSkipsAbsentNames(t *testing.T) {
 	// would bury a registry bug, or link a same-named file from elsewhere.
 	t.Run("no search keeps a miss fatal", func(t *testing.T) {
 		in, versDir := searchFixture(t, []string{"sub/llama-cli"}, nil)
-		if bins, err := in.resolveDeclaredFiles(versDir, declared[:1], false); err == nil {
+		if bins, err := in.resolveDeclaredFiles(versDir, &InstallSpec{Files: declared[:1]}); err == nil {
 			t.Errorf("resolveDeclaredFiles(declared but nested, search off) = %v, want an error", bins)
 		}
 	})

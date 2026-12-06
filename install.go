@@ -27,6 +27,7 @@ import (
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // installer executes install/uninstall plans for every source kind.
@@ -217,7 +218,7 @@ func (in *installer) install(ctx context.Context, name string, t *Tool, aq *Aqua
 	case SourceManual:
 		out.bins, err = in.installManual(ctx, name, t, prev.Bins)
 	default:
-		return installOutcome{}, fmt.Errorf("unknown source %q", t.Source)
+		return installOutcome{}, errors.New("unknown source kind")
 	}
 	if err != nil {
 		return installOutcome{}, err
@@ -233,7 +234,7 @@ func (in *installer) install(ctx context.Context, name string, t *Tool, aq *Aqua
 // symlink declared files into bin. Shared by the aqua and release
 // sources so the verify-then-swap ordering is not duplicated.
 func (in *installer) installFromSpec(ctx context.Context, name, version string, spec *InstallSpec) (bins []string, checksum string, err error) {
-	in.logf("downloading %s", spec.URL)
+	in.logf("downloading %s %s", name, version)
 
 	tmp, err := os.MkdirTemp(in.toolsDir, ".dl-"+name+"-*")
 	if err != nil {
@@ -241,8 +242,9 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 	}
 	defer os.RemoveAll(tmp)
 
-	dl := filepath.Join(tmp, lastPathSegment(spec.URL))
-	if derr := in.download(ctx, spec.URL, dl); derr != nil {
+	dl := filepath.Join(tmp, "artifact")
+	artifact := weburl.New(spec.URL)
+	if derr := in.download(ctx, artifact, dl); derr != nil {
 		return nil, "", derr
 	}
 	f, err := os.Open(dl)
@@ -256,7 +258,7 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 	}
 	// One descriptor for the digest and the extraction: what is unpacked is
 	// what was verified, whatever happens to the name in between.
-	art := downloaded{data: io.NewSectionReader(f, 0, fi.Size()), asset: filepath.Base(dl)}
+	art := downloaded{data: io.NewSectionReader(f, 0, fi.Size()), asset: lastPathSegment(artifact.Raw())}
 	checksum, err = in.verifyArtifact(ctx, name, version, art, spec)
 	if err != nil {
 		return nil, "", err
@@ -296,35 +298,35 @@ type downloaded struct {
 // extracted or published, and reports how integrity was established. A
 // declared checksum source that fails to resolve, fetch, parse or match
 // REFUSES the install; a definition declaring none still installs, but
-// logs the tool/version/URL at Warn so the gap is observable rather than
+// logs the tool and version at Warn so the gap is observable rather than
 // inferred.
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
 	case spec.ChecksumURL != "":
-		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
-			return "", in.refuseUnverified(name, version, spec.URL, verr)
+		if verr := in.verifyChecksum(ctx, art, weburl.New(spec.ChecksumURL), spec.ChecksumAlg); verr != nil {
+			return "", in.refuseUnverified(name, version, verr)
 		}
 		in.logf("checksum verified (%s)", spec.ChecksumAlg)
 		return checksumVerified, nil
 	case spec.ChecksumDeclared:
 		// Declared but unobtainable: resolution produced no source to
 		// fetch. Never downgrade to an unverified install.
-		return "", in.refuseUnverified(name, version, spec.URL,
+		return "", in.refuseUnverified(name, version,
 			errors.New("the definition declares a checksum source but it resolved to no URL"))
 	default:
 		in.logger().Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source",
-			"tool", name, "version", version, "url", spec.URL)
-		in.logf("No checksum source is declared for %s %s, so it is installed without verification from %s",
-			name, version, spec.URL)
+			"tool", name, "version", version)
+		in.logf("No checksum source is declared for %s %s, so it is installed without verification",
+			name, version)
 		return checksumUnverified, nil
 	}
 }
 
 // refuseUnverified logs the refusal where an operator will see it and
 // returns the error that fails the install.
-func (in *installer) refuseUnverified(name, version, url string, cause error) error {
+func (in *installer) refuseUnverified(name, version string, cause error) error {
 	in.logger().Error("toolbelt: REFUSING install: declared checksum not verified",
-		"tool", name, "version", version, "url", url, "error", cause)
+		"tool", name, "version", version, "error", cause)
 	in.logf("REFUSING to install %s %s: declared checksum not verified: %v", name, version, cause)
 	return fmt.Errorf("refusing to install %s %s unverified: %w", name, version, cause)
 }
@@ -366,7 +368,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	// which the publish clears before linking.
 	for _, f := range spec.Files {
 		if !pathComponent(f.Name) {
-			return nil, fmt.Errorf("declared file name %q is not a path component", f.Name)
+			return nil, fmt.Errorf("declared file name %q is not a path component", textsafe.SanitizeSingleLine(f.Name))
 		}
 	}
 	if err := os.RemoveAll(staging); err != nil {
@@ -384,7 +386,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := extractArtifact(ctx, artifact, spec.Format, staging, binName); err != nil {
 		return nil, err
 	}
-	declared, err := in.resolveDeclaredFiles(staging, spec.Files, spec.SearchFiles)
+	declared, err := in.resolveDeclaredFiles(staging, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -444,25 +446,56 @@ func restoreBackup(versDir, backup string) {
 type declaredBin struct {
 	name string
 	rel  string
+	file fileRef
+}
+
+// fileRef names one declared file in an error.
+type fileRef struct {
+	// label is the file's path, or "files[i]" when the path was rendered
+	// from the artifact's file name, which comes from the artifact URL.
+	label   string
+	fromURL bool
+}
+
+func newFileRef(i int, src string, fromURL bool) fileRef {
+	if fromURL {
+		return fileRef{label: fmt.Sprintf("files[%d]", i), fromURL: true}
+	}
+	return fileRef{label: src}
+}
+
+// fail reports op failing for the file, with err kept for errors.Is and
+// errors.As. A URL-derived file shows only its index and op, since err's
+// text quotes the path; any other shows err's text through textsafe.
+func (r fileRef) fail(op string, err error) error {
+	msg := "declared file " + r.label + " " + op
+	if r.fromURL {
+		return weburl.Fixed(msg, err)
+	}
+	if err != nil {
+		msg += ": " + err.Error()
+	}
+	return weburl.Fixed(textsafe.SanitizeSingleLine(msg), err)
 }
 
 // resolveDeclaredFiles locates each declared binary inside tree, proves it
-// sits inside it and leaves it executable. When search is set the
+// sits inside it and leaves it executable. When spec.SearchFiles is set the
 // declared paths are guesses and a miss falls back to finding the file in
-// the tree (see InstallSpec.SearchFiles).
-func (in *installer) resolveDeclaredFiles(tree string, files []AquaFile, search bool) ([]declaredBin, error) {
+// the tree.
+func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
 	// The tree IS the confinement boundary for every declared file, so
 	// the Root is constructed once here rather than at each check:
 	// pathinside/v2 buys its misuse-resistance at the construction site.
 	installRoot := pathinside.Root(tree)
 	var bins []declaredBin
-	for _, f := range files {
+	for i, f := range spec.Files {
 		src := cmp.Or(f.Src, f.Name)
+		ref := newFileRef(i, src, spec.fileFromURL(i))
 		target, err := safeJoin(installRoot, src)
 		if err != nil {
-			return nil, err
+			return nil, ref.fail("is not a path inside the install dir", err)
 		}
-		if search {
+		if spec.SearchFiles {
 			found, ferr := searchInstallTree(tree, target, path.Base(src))
 			if ferr != nil {
 				// One name of a guessed set going missing is upstream's
@@ -470,27 +503,27 @@ func (in *installer) resolveDeclaredFiles(tree string, files []AquaFile, search 
 				// list that outran the release still installs everything
 				// the artifact does contain. The empty check below is
 				// what keeps that from degrading into a silent no-op.
-				in.logf("skipping %s: %v", f.Name, ferr)
+				in.logf("skipping %s: %v", f.Name, ref.fail("was not found", ferr))
 				continue
 			}
 			target = found
 		}
-		resolved, err := resolveInsideInstall(installRoot, target, src)
-		if err != nil {
-			return nil, err
+		resolved, op, err := resolveInsideInstall(installRoot, target)
+		if op != "" {
+			return nil, ref.fail(op, err)
 		}
 		rel, err := filepath.Rel(tree, resolved)
 		if err != nil {
-			return nil, err
+			return nil, ref.fail("could not be located", err)
 		}
-		bins = append(bins, declaredBin{name: f.Name, rel: rel})
+		bins = append(bins, declaredBin{name: f.Name, rel: rel, file: ref})
 	}
 	if len(bins) == 0 {
 		// Reachable only through the search path, where a miss is
 		// tolerated per name. An install that published nothing is a
 		// failed install however many names it skipped, or the tool
 		// would read as present with no way to run it.
-		return nil, fmt.Errorf("the artifact contains none of the %d declared executables", len(files))
+		return nil, fmt.Errorf("the artifact contains none of the %d declared executables", len(spec.Files))
 	}
 	return bins, nil
 }
@@ -501,7 +534,7 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 	names := make([]string, 0, len(bins))
 	for _, b := range bins {
 		if err := in.linkBin(b.name, filepath.Join(versDir, b.rel)); err != nil {
-			return nil, err
+			return nil, b.file.fail("could not be linked", err)
 		}
 		names = append(names, b.name)
 	}
@@ -514,18 +547,19 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 // in-tree symlink members and a declared name can be one.
 // Residual gap: containment is a name-based TOCTOU, since no inode
 // identity carries into enforceExecutable's open or linkBin's publish.
-func resolveInsideInstall(installRoot pathinside.Root, target, src string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(target)
+// A failure returns the failed operation as fixed text, with its cause.
+func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved, op string, err error) {
+	resolved, err = filepath.EvalSymlinks(target)
 	if err != nil {
-		return "", fmt.Errorf("declared file %s missing after extract: %w", src, err)
+		return "", "missing after extract", err
 	}
 	if !insideStrictly(installRoot, resolved) {
-		return "", fmt.Errorf("declared file %s escapes the install dir via symlink", src)
+		return "", "escapes the install dir via symlink", nil
 	}
 	if err := enforceExecutable(resolved); err != nil {
-		return "", err
+		return "", "could not be made executable", err
 	}
-	return resolved, nil
+	return resolved, "", nil
 }
 
 // searchInstallTree resolves a GUESSED path: returns guess unchanged when
@@ -555,8 +589,8 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		// abstains, because guessing which of several binaries the caller
 		// meant is how the wrong tool ends up on PATH.
 		if len(executable) != 1 {
-			return "", fmt.Errorf("%s is not in the artifact: no file named %s was extracted, "+
-				"and it holds %d executables rather than one", base, base, len(executable))
+			return "", fmt.Errorf("%[1]s is not in the artifact: no file named %[1]s was extracted, "+
+				"and it holds %[2]d executables rather than one", textsafe.SanitizeSingleLine(base), len(executable))
 		}
 		cands = executable
 	}
@@ -603,7 +637,7 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("search the install tree for %s: %w", base, err)
+		return nil, nil, fmt.Errorf("search the install tree for %s: %w", textsafe.SanitizeSingleLine(base), err)
 	}
 	return named, executable, nil
 }
@@ -636,30 +670,30 @@ func binDirRank(p string) int {
 	return 0
 }
 
-// download fetches url to dest with a size cap, retrying transient
-// failures (a fresh attempt truncates and rewrites dest).
-func (in *installer) download(ctx context.Context, rawURL, dest string) error {
+// download fetches u to dest with a size cap, retrying transient failures (a
+// fresh attempt truncates and rewrites dest).
+func (in *installer) download(ctx context.Context, u weburl.URL, dest string) error {
 	_, err := httpclient.Do(ctx, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, in.downloadOnce(ctx, rawURL, dest)
-	}, httpclient.WithMaxAttempts(2), httpclient.WithLabel("download "+lastPathSegment(rawURL)))
+		return struct{}{}, in.downloadOnce(ctx, u, dest)
+	}, httpclient.WithMaxAttempts(2), httpclient.WithLabel("download"))
 	return err
 }
 
-func (in *installer) downloadOnce(ctx context.Context, rawURL, dest string) error {
+func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string) error {
 	ctx, cancel := context.WithTimeout(ctx, downloadAttemptBudget)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
-		return err
+		return requestError("download", err)
 	}
 	res, err := in.client.Do(req)
 	if err != nil {
-		return err
+		return requestError("download", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		if statusErr := httpclient.CheckStatus(res); statusErr != nil {
-			return statusErr
+			return requestError("download", statusErr)
 		}
 		// CheckStatus is nil for every 2xx; only a 200 carries the artifact,
 		// and the same answer would come back on a retry.
@@ -669,12 +703,16 @@ func (in *installer) downloadOnce(ctx context.Context, rawURL, dest string) erro
 	if err != nil {
 		return err
 	}
-	n, err := io.Copy(f, io.LimitReader(res.Body, maxArtifactSize+1))
+	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1)}
+	n, err := io.Copy(f, body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	if body.err != nil {
+		return requestError("read artifact", body.err)
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("write artifact: %w", err)
 	}
 	if n > maxArtifactSize {
 		return httpclient.Permanent(fmt.Errorf("artifact exceeds %d byte cap", int64(maxArtifactSize)))
@@ -683,28 +721,43 @@ func (in *installer) downloadOnce(ctx context.Context, rawURL, dest string) erro
 	return nil
 }
 
+// readTracker keeps the first error its reader returned, so a transfer
+// failure, which can quote server bytes, is told apart from a local write.
+type readTracker struct {
+	r   io.Reader
+	err error
+}
+
+func (t *readTracker) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if err != nil && err != io.EOF && t.err == nil {
+		t.err = err
+	}
+	return n, err
+}
+
 // verifyChecksum fetches the checksum artifact and compares the
 // download's digest. The checksum file may be a bare digest or the
 // standard "digest  filename" list (sha256sum style).
-func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *InstallSpec) error {
-	body, err := httpclient.GetBytes(ctx, in.client, spec.ChecksumURL,
+func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums weburl.URL, alg string) error {
+	body, err := httpclient.GetBytes(ctx, in.client, sums.Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20))
 	if err != nil {
-		return fmt.Errorf("fetch checksum: %w", err)
+		return requestError("fetch checksum", err)
 	}
-	want := findChecksum(string(body), art.asset, spec.ChecksumAlg)
+	want := findChecksum(string(body), art.asset, alg)
 	if want == "" {
-		return fmt.Errorf("checksum file has no entry for %s", art.asset)
+		return errors.New("checksum file has no entry for the artifact")
 	}
 
 	var h hash.Hash
-	switch spec.ChecksumAlg {
+	switch alg {
 	case algSHA256:
 		h = sha256.New()
 	case "sha512":
 		h = sha512.New()
 	default:
-		return fmt.Errorf("unsupported checksum algorithm %q", spec.ChecksumAlg)
+		return fmt.Errorf("unsupported checksum algorithm %q", alg)
 	}
 	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
 		return err
@@ -848,7 +901,7 @@ func (in *installer) linkBin(name, target string) error {
 		if hadPrev == nil {
 			_ = os.Symlink(prev, link)
 		}
-		return fmt.Errorf("commit bin link %s: %w", name, err)
+		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), err)
 	}
 	return nil
 }
@@ -974,12 +1027,54 @@ func commandFailed(label string, err error, output string) error {
 	}
 	msg := textsafe.SanitizeSingleLine(strings.Join(lines, " | "))
 	if msg == "" {
-		return fmt.Errorf("%s failed: %w", label, err)
+		return &outputError{op: label, text: label + " failed: " + err.Error(), cause: err}
 	}
 	if tail := textsafe.CapBytesTail(msg, maxCommandOutput); len(tail) < len(msg) {
 		msg = "..." + tail
 	}
-	return fmt.Errorf("%s failed: %w (%s)", label, err, msg)
+	return &outputError{op: label, text: label + " failed: " + err.Error() + " (" + msg + ")", cause: err}
+}
+
+// outputError is a failed child process whose text quotes what the child
+// printed. That text is for the job and the stored status, which the caller
+// is authorized to read; the process logger gets only LogValue, because the
+// child's output can hold whatever the script echoed, a credential included.
+type outputError struct {
+	cause error
+	op    string
+	text  string
+	// class is the fixed failure class logged when cause holds no exit
+	// status; empty logs as "did not complete".
+	class string
+}
+
+func (e *outputError) Error() string { return e.text }
+
+func (e *outputError) Unwrap() error { return e.cause }
+
+// LogValue names the operation, the exit status when the child exited, and a
+// fixed failure class. A wrapped outputError reaches it through loggedError.
+func (e *outputError) LogValue() slog.Value {
+	attrs := []slog.Attr{slog.String("operation", e.op)}
+	exitErr, ok := errors.AsType[*exec.ExitError](e.cause)
+	switch {
+	case !ok:
+		attrs = append(attrs, slog.String("class", cmp.Or(e.class, "did not complete")))
+	case exitErr.ExitCode() < 0:
+		attrs = append(attrs, slog.String("class", "killed by a signal"))
+	default:
+		attrs = append(attrs, slog.Int("exit_status", exitErr.ExitCode()), slog.String("class", "exited non-zero"))
+	}
+	return slog.GroupValue(attrs...)
+}
+
+// loggedError is err as a log attribute: the outputError in its chain when
+// there is one, so the logger receives its LogValue and not the child's output.
+func loggedError(err error) any {
+	if oe, ok := errors.AsType[*outputError](err); ok {
+		return oe
+	}
+	return err
 }
 
 // binDiff snapshots dir before fn and returns entries added by fn.

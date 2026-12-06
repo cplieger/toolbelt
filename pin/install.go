@@ -10,12 +10,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
 
+	"github.com/cplieger/go/httpclient"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // The placeholders a URL template carries.
@@ -75,32 +78,76 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 }
 
 // httpFetch is the production archive fetcher: a bounded body and a stall
-// watchdog instead of an absolute deadline.
-func httpFetch(ctx context.Context, url string, dst io.Writer) error {
+// watchdog instead of an absolute deadline. Its errors carry no part of the
+// URL or of the server's answer beyond the status code: net/http quotes the
+// URL, a redirect's Location and a reason phrase, any of which can carry a
+// credential.
+func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
-		return fmt.Errorf("building the archive request: %w", err)
+		return weburl.Fixed("building the archive request failed", withoutURL(err))
 	}
-	client := &http.Client{
-		Transport: &http.Transport{
-			TLSHandshakeTimeout:   connectTimeout,
-			ResponseHeaderTimeout: connectTimeout,
-			ForceAttemptHTTP2:     true,
-		},
-	}
+	transport := &lastTripTransport{next: &http.Transport{
+		TLSHandshakeTimeout:   connectTimeout,
+		ResponseHeaderTimeout: connectTimeout,
+		ForceAttemptHTTP2:     true,
+	}}
+	client := &http.Client{Transport: transport}
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetching the archive: %w", err)
+		if transport.err == nil {
+			// Every round trip answered, so the client refused a redirect.
+			return weburl.Fixed("fetching the archive failed at a redirect", withoutURL(err))
+		}
+		return transferError("fetching the archive", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("fetching the archive: unexpected status %s", resp.Status)
+		return fmt.Errorf("fetching the archive: unexpected status %d", resp.StatusCode)
 	}
 	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes), stallWindow)
+}
+
+// lastTripTransport records the last round trip's error, so a failed request
+// can be told apart as a transport failure or a refused redirect.
+type lastTripTransport struct {
+	next *http.Transport
+	err  error
+}
+
+func (t *lastTripTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	t.err = err
+	return resp, err
+}
+
+func (t *lastTripTransport) CloseIdleConnections() { t.next.CloseIdleConnections() }
+
+// transferError renders a failed transfer as op with its cancellation or its
+// failure's class. The cause's own text can quote the URL or a server's GOAWAY
+// debug data, so it is never shown.
+func transferError(op string, err error) error {
+	cause := withoutURL(err)
+	msg := op + " failed"
+	if errors.Is(cause, context.Canceled) {
+		msg = op + " canceled"
+	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
+		msg = fmt.Sprintf("%s failed: %s", op, c)
+	}
+	return weburl.Fixed(msg, cause)
+}
+
+// withoutURL unwraps a *url.Error, which renders the raw request URL with
+// its userinfo username and query intact, to its cause.
+func withoutURL(err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		return urlErr.Err
+	}
+	return err
 }
 
 // copyWithStallGuard streams src into dst, cancelling the transfer when no bytes
@@ -146,7 +193,7 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 	default:
 	}
 	if err != nil {
-		return fmt.Errorf("reading the archive body: %w", err)
+		return transferError("reading the archive body", err)
 	}
 	if written == 0 {
 		return errors.New("archive body was empty, which suggests a partial download")

@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/keyenc"
+	"github.com/cplieger/go/textsafe"
 )
 
 // probeTimeout bounds one probe execution: generous enough for a
@@ -56,6 +59,9 @@ const exitCouldNotExecute = 127
 // still exits — which is all the exec-only probe asserts.
 var defaultVersionArgs = []string{"--version"}
 
+// probeOp is the operation a probe's outputError names.
+const probeOp = "probe"
+
 // Probe modes: what a probe actually established about an install.
 const (
 	// probeModeVersion: the tool ran and reported the recorded version
@@ -75,10 +81,16 @@ const (
 
 // probeVerdict is what one probe established.
 type probeVerdict struct {
+	// failure is set when Reason quotes a child's output: the failure as
+	// the logger may see it, carried into the install check's error.
+	failure *outputError
 	// Mode is the strongest check that actually ran (probeMode*).
 	Mode string
-	// Reason explains a failure or a downgrade, for the log line.
+	// Reason explains a failure or a downgrade, for the stored status.
 	Reason string
+	// LogReason replaces Reason in the log line when Reason quotes the
+	// probed binary's own output, which the process logger never receives.
+	LogReason string
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
 	OK bool
@@ -244,7 +256,8 @@ func probeApt(ctx context.Context, pkg, want string, s *ToolStatus) probeVerdict
 	defer cancel()
 	st, err := aptQuery(ctx, pkg)
 	if err != nil {
-		return probeVerdict{OK: false, Mode: probeModePresence, Reason: err.Error()}
+		failure, _ := errors.AsType[*outputError](err)
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: err.Error(), failure: failure}
 	}
 	if !st.installed {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: "dpkg reports " + pkg + " is not installed"}
@@ -267,9 +280,8 @@ const npmPackageCap = 1 << 20
 // version in its installed package.json. ok is false when the bin probe
 // must decide instead: the package declares a bin, or its package.json is
 // missing or unreadable, which the verdict's Reason then names. The read
-// goes through os.Root because npm refs are not validated, so a ".." ref
-// must not reach outside node_modules. Like probeApt it is not cached: a
-// file read notices a removal at once.
+// goes through os.Root, which keeps it inside node_modules whatever the ref.
+// Like probeApt it is not cached: a file read notices a removal at once.
 func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	unread := func(cause string) (probeVerdict, bool) {
 		return probeVerdict{Reason: "the package.json of " + ref + " " + cause}, false
@@ -302,10 +314,13 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 		} `json:"directories"`
 	}
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
-		return unread("is not valid JSON: " + err.Error())
+		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())
 	}
 	if pkg.Version == "" {
 		return unread("carries no version")
+	}
+	if !validVersion(SourceNpm+":", pkg.Version) {
+		return unread("carries an invalid version")
 	}
 	if declaresBin(pkg.Bin) || pkg.Directories.Bin != "" {
 		return probeVerdict{}, false
@@ -313,7 +328,7 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	if want != "" && strings.TrimPrefix(pkg.Version, "v") != strings.TrimPrefix(want, "v") {
 		return probeVerdict{
 			OK: false, Mode: probeModePackage,
-			Reason: fmt.Sprintf("package.json reports %q, recorded version is %q", pkg.Version, want),
+			Reason: "package.json reports " + pkg.Version + ", recorded version is " + want,
 		}, true
 	}
 	return probeVerdict{OK: true, Mode: probeModePackage}, true
@@ -452,10 +467,10 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 	switch {
 	case !v.OK:
 		e.log.Warn("toolbelt: install probe failed; tool will be reinstalled",
-			"tool", name, "reason", v.Reason)
+			"tool", name, "reason", cmp.Or(v.LogReason, v.Reason))
 	case v.Mode == probeModePresence:
 		e.log.Warn("toolbelt: install NOT verified by execution, presence only",
-			"tool", name, "reason", v.Reason)
+			"tool", name, "reason", cmp.Or(v.LogReason, v.Reason))
 	default:
 		e.log.Debug("toolbelt: install probe passed", "tool", name, "mode", v.Mode)
 	}
@@ -481,15 +496,21 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 	}
 	out, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
-		return probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error()}
+		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error()}
+		if failure, ok := errors.AsType[*outputError](runErr); ok {
+			v.failure, v.LogReason = failure, "the probe did not run"
+		}
+		return v
 	}
 	if !declared || want == "" {
 		return probeVerdict{OK: true, Mode: probeModeExec}
 	}
 	if !versionAnswered(out, want) {
+		reason := fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want)
 		return probeVerdict{
-			OK: false, Mode: probeModeVersion,
-			Reason: fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want),
+			OK: false, Mode: probeModeVersion, Reason: reason,
+			LogReason: "the probe did not report the recorded version " + strconv.Quote(want),
+			failure:   &outputError{op: probeOp, text: reason, class: "reported another version"},
 		}
 	}
 	return probeVerdict{OK: true, Mode: probeModeVersion}
@@ -524,7 +545,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.
 	if isExit && exit.ExitCode() == exitCouldNotExecute {
-		return out.String(), fmt.Errorf("cannot execute: %s", probeFailureDetail(out.String()))
+		return out.String(), &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(out.String()), cause: exit}
 	}
 	return out.String(), nil
 }
@@ -625,14 +646,12 @@ func versionContinues(side string, before bool) bool {
 	return digitAt(0) || len(side) >= 2 && side[0] == '.' && digitAt(1)
 }
 
-// firstLine is the reportable head of a probe answer (bounded, so a
-// chatty tool cannot flood a log line).
+// firstLine is the reportable head of a probe answer: sanitized, since it
+// reaches the stored error, and capped rune-safe at 120 bytes, so a chatty
+// tool cannot flood a log line.
 func firstLine(out string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
-	if len(line) > 120 {
-		return line[:120]
-	}
-	return line
+	return textsafe.CapBytes(textsafe.SanitizeSingleLine(line), 120)
 }
 
 // cappedBuffer collects at most probeOutputCap bytes and discards the

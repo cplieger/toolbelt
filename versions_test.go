@@ -1254,3 +1254,20 @@ func TestLatest_AptIsOutsideTheResolutionBudget(t *testing.T) {
 		t.Errorf("Latest = %q, %v; want the stub's candidate 1.7.1-1", got, err)
 	}
 }
+
+// TestGoModParseErrorIsFixedText pins that a go.mod the proxy serves, which
+// the parser quotes on failure, reaches the error only as fixed text.
+func TestGoModParseErrorIsFixedText(t *testing.T) {
+	const marker = "MODMARKER"
+	v, _ := goProxy(t, map[string]string{
+		"/example.com/m/@v/list":       "v1.4.0\nv2.0.0+incompatible\n",
+		"/example.com/m/@v/v1.4.0.mod": "module example.com/m\ngo https://h.invalid/" + marker + "\n",
+	})
+	_, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+	if err == nil {
+		t.Fatal("Latest = nil error, want the go.mod parse failure")
+	}
+	if strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "does not parse") {
+		t.Errorf("error = %q, want the fixed parse text without the go.mod content", err)
+	}
+}

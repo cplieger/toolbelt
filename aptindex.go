@@ -253,11 +253,11 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 // refuses any name holding an expansion character: false negatives only.
 func (a *aptIndex) knownName(ctx context.Context, pkg string) error {
 	if !aptValidName(pkg) {
-		return fmt.Errorf("invalid package name %q", pkg)
+		return errors.New("invalid package name")
 	}
 	if a != nil {
 		if err := a.ensure(ctx); err != nil {
-			a.log.Warn("toolbelt: apt package index unavailable, falling back to the conservative name check", "error", err)
+			a.log.Warn("toolbelt: apt package index unavailable, falling back to the conservative name check", "error", loggedError(err))
 		}
 	}
 	if a == nil || !a.ready() {
@@ -321,7 +321,7 @@ func (a *aptIndex) finishRefresh(names map[string]string, err error, updated boo
 	a.cancelRefresh = nil
 	if err != nil {
 		if !a.closed && updated {
-			a.log.Warn("toolbelt: apt package index refresh failed", "error", err)
+			a.log.Warn("toolbelt: apt package index refresh failed", "error", loggedError(err))
 		}
 		return
 	}
@@ -353,7 +353,7 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 	if err := a.ensureLists(ctx); err != nil && !errors.Is(err, ErrAptUnavailable) {
 		// Not fatal to the parse: an index from a previous run may still
 		// be on disk, and a stale one yields false negatives only.
-		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "error", err)
+		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "error", loggedError(err))
 	}
 	cmd, err := systemCommand(ctx, "apt-cache", "dumpavail")
 	if err != nil {

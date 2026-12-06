@@ -1,10 +1,19 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3"
 )
 
 // writeAquaDef writes ref's registry.yaml under a fresh aqua directory.
@@ -79,4 +88,277 @@ func TestReadRequirements_IgnoresOneLeadingBOM(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestHelperMain is not a test: runMain re-runs the test binary with only
+// this test selected and the command's arguments after "--", so a log.Fatal
+// or os.Exit is observable. A plain run has no arguments there and returns.
+func TestHelperMain(t *testing.T) {
+	args := flag.Args()
+	if len(args) == 0 {
+		return
+	}
+	os.Args = append([]string{"toolcatalog"}, args...)
+	main()
+	os.Exit(0)
+}
+
+// runMain runs the command in a child process and returns what it wrote and
+// its exit code.
+func runMain(t *testing.T, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestHelperMain$", "--"}, args...)...)
+	var out, errOut strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = exitErr.ExitCode()
+	} else if err != nil {
+		t.Fatalf("run the command: %v", err)
+	}
+	return out.String(), errOut.String(), code
+}
+
+// writeFile writes body at dir/rel, creating its parents.
+func writeFile(t *testing.T, dir, rel, body string) string {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// registries lays out empty mise and aqua checkouts with their LICENSE files.
+func registries(t *testing.T) (root, miseDir, aquaDir string) {
+	t.Helper()
+	root = t.TempDir()
+	writeFile(t, root, "mise/LICENSE", "MIT")
+	writeFile(t, root, "aqua/LICENSE", "MIT")
+	miseDir, aquaDir = filepath.Join(root, "mise", "registry"), filepath.Join(root, "aqua", "pkgs")
+	for _, d := range []string{miseDir, aquaDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, miseDir, aquaDir
+}
+
+const (
+	esc    = "\x1b"
+	marker = "MARKER"
+)
+
+// TestTerminalOutputCarriesNoControlByteOrResolverCause pins that compile
+// and verify print every line through one cleaning writer, and print an aqua definition failure as its fixed class, never the
+// unvalidated ref, path or decoder text behind it.
+func TestTerminalOutputCarriesNoControlByteOrResolverCause(t *testing.T) {
+	clean := func(t *testing.T, stdout, stderr string, absent ...string) {
+		t.Helper()
+		for _, s := range absent {
+			if strings.Contains(stdout, s) || strings.Contains(stderr, s) {
+				t.Errorf("output carries %q:\nstdout: %q\nstderr: %q", s, stdout, stderr)
+			}
+		}
+		if strings.ContainsFunc(stdout+stderr, unsafeOnTerminal) {
+			t.Errorf("output carries a control or bidi rune:\nstdout: %q\nstderr: %q", stdout, stderr)
+		}
+	}
+	for name, args := range map[string][]string{
+		"compile unknown flag": {"-x" + esc + "[2J"},
+		"verify unknown flag":  {"verify", "-x" + esc + "[2J"},
+		"bidi in a flag":       {"-x\u202egnp.exe"},
+		"missing argument":     {"-refs"},
+		"URL as a flag":        {"---https://h.invalid/" + marker},
+		"URL as a verify flag": {"verify", "-https://h.invalid/" + marker + "=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stdout, stderr, code := runMain(t, args...)
+			clean(t, stdout, stderr, marker, "h.invalid")
+			if code != 2 {
+				t.Errorf("exit code = %d, want 2", code)
+			}
+			if !strings.Contains(stderr, "toolcatalog: invalid flag or missing flag argument") {
+				t.Errorf("stderr = %q, want the fixed parse error", stderr)
+			}
+			if !strings.Contains(stderr, "Usage of") {
+				t.Errorf("stderr = %q, want the usage", stderr)
+			}
+		})
+	}
+	t.Run("verify read failure names a sanitized path", func(t *testing.T) {
+		dir := t.TempDir()
+		req := writeFile(t, dir, "req.txt", "jq\n")
+		stdout, stderr, code := runMain(t, "verify", "-catalog", filepath.Join(dir, "cat"+esc+"[2J\u202e.json"), "-require", req)
+		clean(t, stdout, stderr)
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "read catalog") {
+			t.Errorf("stderr = %q, want the read failure", stderr)
+		}
+	})
+	t.Run("verify keeps catalog reason prose sanitized", func(t *testing.T) {
+		dir := t.TempDir()
+		cat := writeFile(t, dir, "cat.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}},`+
+			`"unavailable":{"widget":{"name":"widget","reason":"MARKER\u001b[2J\nsecond line"}}}`)
+		req := writeFile(t, dir, "req.txt", "widget\nwid"+esc+"get\n")
+		stdout, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req)
+		clean(t, stdout, stderr, "\nsecond line")
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, marker) {
+			t.Errorf("stderr = %q, want the reason prose kept", stderr)
+		}
+	})
+	t.Run("verify success names a sanitized path", func(t *testing.T) {
+		dir := t.TempDir()
+		cat := writeFile(t, dir, "cat"+esc+"[2J.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}}}`)
+		req := writeFile(t, dir, "req.txt", "jq\n")
+		stdout, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req)
+		clean(t, stdout, stderr)
+		wantCode(t, code, 0)
+		if !strings.Contains(stdout, "1 required tools resolve") {
+			t.Errorf("stdout = %q, want the success line", stdout)
+		}
+	})
+	t.Run("compile overlay read failure names a sanitized path", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir,
+			"-overlay", filepath.Join(root, "ov"+esc+"[2J.json"), "-out", filepath.Join(root, "out.json"))
+		clean(t, stdout, stderr)
+		wantCode(t, code, 1)
+	})
+	for name, def := range map[string]string{
+		"missing definition":             "",
+		"definition with no packages":    "packages: []\n",
+		"definition that does not parse": "packages: [" + marker + "\n",
+		"definition of the wrong shape":  "packages: " + marker + "\n",
+	} {
+		t.Run("compile overlay resolver "+name, func(t *testing.T) {
+			root, miseDir, aquaDir := registries(t)
+			if def != "" {
+				writeFile(t, aquaDir, "owner/"+marker+"/registry.yaml", def)
+			}
+			ov := writeFile(t, root, "ov.json", `{"entries":{"x":{"source":"aqua:owner/`+marker+`"}}}`)
+			stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-overlay", ov,
+				"-out", filepath.Join(root, "out.json"))
+			clean(t, stdout, stderr, marker)
+			wantCode(t, code, 1)
+			if !strings.Contains(stderr, "aqua definition") {
+				t.Errorf("stderr = %q, want the definition failure class", stderr)
+			}
+		})
+	}
+	t.Run("compile drift names a sanitized registry entry", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		writeFile(t, miseDir, "to"+esc+"[2Jol.toml", `backends = ["aqua:owner/repo"]`+"\n")
+		writeFile(t, aquaDir, "owner/repo/registry.yaml", "packages: []\n")
+		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-out", filepath.Join(root, "out.json"))
+		clean(t, stdout, stderr)
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "aqua definition has no packages") {
+			t.Errorf("stderr = %q, want the drift failure", stderr)
+		}
+	})
+	t.Run("compile success names a sanitized out path", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		for i := range 400 {
+			writeFile(t, miseDir, fmt.Sprintf("tool%d.toml", i), fmt.Sprintf("backends = [\"npm:tool%d\"]\n", i))
+		}
+		for i := range 50 {
+			writeFile(t, miseDir, fmt.Sprintf("gone%d.toml", i), "backends = [\"asdf:gone\"]\n")
+		}
+		out := filepath.Join(root, "out"+esc+"[2J.json")
+		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-out", out)
+		clean(t, stdout, stderr)
+		wantCode(t, code, 0)
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatalf("compiled catalog not written: %v\nstderr: %q", err, stderr)
+		}
+		var c toolbelt.Catalog
+		if err := json.Unmarshal(data, &c); err != nil || len(c.Entries) != 400 || len(c.Unavailable) != 50 {
+			t.Errorf("compiled catalog = %d entries, %d unavailable, err %v; want 400, 50, nil",
+				len(c.Entries), len(c.Unavailable), err)
+		}
+	})
+}
+
+func wantCode(t *testing.T, got, want int) {
+	t.Helper()
+	if got != want {
+		t.Errorf("exit code = %d, want %d", got, want)
+	}
+}
+
+// unsafeOnTerminal is every rune the cleaning writer replaces.
+func unsafeOnTerminal(r rune) bool {
+	return r != '\n' && r != '\t' && textsafe.IsUnsafeSingleLine(r)
+}
+
+// TestCatalogInvariantsOmitTheSource pins that an unavailable entry carrying
+// a source is reported by name only, since an overlay source can hold a URL.
+func TestCatalogInvariantsOmitTheSource(t *testing.T) {
+	c := &toolbelt.Catalog{
+		Entries:     map[string]toolbelt.CatalogEntry{},
+		Unavailable: map[string]toolbelt.CatalogEntry{},
+		Backends:    toolbelt.DefaultBackends(),
+	}
+	for i := range 400 {
+		c.Entries[fmt.Sprintf("tool%d", i)] = toolbelt.CatalogEntry{Source: "npm:tool"}
+	}
+	for i := range 50 {
+		c.Unavailable[fmt.Sprintf("gone%d", i)] = toolbelt.CatalogEntry{Reason: "asdf:gone"}
+	}
+	c.Unavailable["gone0"] = toolbelt.CatalogEntry{Reason: "asdf:gone", Source: "npm:https://u:" + marker + "@host/x"}
+	err := catalogInvariants(c)
+	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "unavailable.gone0.source: an unavailable entry carries no source") {
+		t.Errorf("catalogInvariants = %v, want the name without the source", err)
+	}
+}
+
+// TestToolcatalogNeverPrintsTheBackendString pins that a reason or drift
+// failure names an allowlisted backend kind and a plain ref, never the
+// registry's backend text, whose options or ref can carry a URL.
+func TestToolcatalogNeverPrintsTheBackendString(t *testing.T) {
+	for _, tc := range []struct{ backend, want string }{
+		{"aqua:o/r[url=https://h.invalid/" + marker + "]", "aqua:o/r"},
+		{"vfox:https://h.invalid/" + marker, "vfox backend with an unprintable ref"},
+		{"https://h.invalid/" + marker + ":x", "unsupported backend"},
+		{"asdf:gone", "asdf:gone"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			if got := backendLabel(tc.backend); got != tc.want {
+				t.Errorf("backendLabel(%q) = %q, want %q", tc.backend, got, tc.want)
+			}
+		})
+	}
+	t.Run("unavailable reason", func(t *testing.T) {
+		_, miseDir, aquaDir := registries(t)
+		writeFile(t, miseDir, "x.toml", `backends = ["vfox:https://h.invalid/`+marker+`"]`+"\n")
+		_, oc, err := compileEntry(miseDir, aquaDir, "x")
+		if err != nil || oc.kind != outcomeUnavailable || strings.Contains(oc.reason, marker) {
+			t.Errorf("compileEntry = %+v, %v; want unavailable with no backend text", oc, err)
+		}
+	})
+	t.Run("drift failure", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		writeFile(t, miseDir, "x.toml", `backends = ["aqua:o/r[url=https://h.invalid/`+marker+`]"]`+"\n")
+		writeFile(t, aquaDir, "o/r/registry.yaml", "packages: []\n")
+		_, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-out", filepath.Join(root, "out.json"))
+		wantCode(t, code, 1)
+		if strings.Contains(stderr, marker) || !strings.Contains(stderr, "backend aqua:o/r: aqua definition has no packages") {
+			t.Errorf("stderr = %q, want the backend label without its options", stderr)
+		}
+	})
+	t.Run("registry file that does not parse", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		writeFile(t, miseDir, "x.toml", "backends = [\"https://h.invalid/"+marker+"\n")
+		_, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-out", filepath.Join(root, "out.json"))
+		wantCode(t, code, 1)
+		if strings.Contains(stderr, marker) || !strings.Contains(stderr, "mise registry file does not parse") {
+			t.Errorf("stderr = %q, want the fixed parse class", stderr)
+		}
+	})
 }

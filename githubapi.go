@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -89,7 +88,7 @@ func (t githubAPITransport) RoundTrip(req *http.Request) (*http.Response, error)
 		var err error
 		if tok, err = t.token(req.Context()); err != nil {
 			closeRequestBody(req)
-			return nil, fmt.Errorf("github token: %w", err)
+			return nil, &providerError{err: err}
 		}
 	}
 	// A digest, so the gate never holds the token itself.
@@ -115,6 +114,16 @@ func (t githubAPITransport) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	return resp, nil
 }
+
+// providerError carries a token provider's failure across the HTTP client
+// with no Unwrap method: httpclient's log reduction replaces each *url.Error
+// in a chain by its cause and drops the wrappers above it, so a provider's
+// own *url.Error would bring its text into a retry line and lose its
+// identity. requestError restores the cause behind fixed text. The provider's
+// text can name the credential or its store, so none of it is shown.
+type providerError struct{ err error }
+
+func (*providerError) Error() string { return "github token provider failed" }
 
 // closeRequestBody closes req's body on a path that never sends it:
 // RoundTrip owns the body on every path (http.RoundTripper).

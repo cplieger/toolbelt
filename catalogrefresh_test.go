@@ -2,15 +2,19 @@ package toolbelt
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -50,10 +54,7 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 	t.Helper()
 	dir := cfg.ConfigDir
 	// Same rule as production: a nil Logger means slog.Default().
-	log := cfg.Logger
-	if log == nil {
-		log = slog.Default()
-	}
+	log := cmp.Or(cfg.Logger, slog.Default())
 	st := newStore(dir, nil, log)
 	if err := st.initFiles(); err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 	e := &Engine{
 		store:           st,
 		refresh:         cfg.Refresh,
+		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          http.DefaultClient,
 		versions:        newTestVersionResolver(http.DefaultClient),
@@ -407,6 +409,70 @@ func TestCatalogRefreshJob(t *testing.T) {
 		}
 		if !bytes.Equal(cachedBytes, catalogJSON(t, fresh)) {
 			t.Error("cache is not a faithful copy of the fetched bytes")
+		}
+	})
+
+	t.Run("the job output and last error omit the URL's credential", func(t *testing.T) {
+		const marker = "notARealToken123"
+		var calls atomic.Int32
+		body := catalogJSON(t, bigCatalog("new-marker", "gen-new"))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write(body)
+		}))
+		t.Cleanup(srv.Close)
+		url := "http://" + marker + "@" + strings.TrimPrefix(srv.URL, "http://") + "/" + marker + "/catalog.json?token=" + marker
+		e, _ := setup(t, url, nil)
+		for _, want := range []string{JobFailed, JobDone} {
+			final := refreshAndWait(t, e)
+			if final.State != want {
+				t.Fatalf("job = %s (%s), want %s", final.State, final.Error, want)
+			}
+			if !slices.ContainsFunc(final.OutputTail, func(l string) bool { return strings.Contains(l, "fetching") }) {
+				t.Errorf("%s job output = %q, want a fetching line", want, final.OutputTail)
+			}
+			if tail := strings.Join(final.OutputTail, "\n"); strings.Contains(tail+final.Error, marker) {
+				t.Errorf("%s job output %q or error %q carries the URL's credential", want, tail, final.Error)
+			}
+			if want == JobFailed {
+				lastErr := e.CatalogInfo().LastError
+				if lastErr == "" || strings.Contains(lastErr, marker) {
+					t.Errorf("LastError = %q, want a failure that omits the URL's credential", lastErr)
+				}
+			}
+		}
+	})
+
+	t.Run("a policy-refused URL names the refusal without quoting the URL", func(t *testing.T) {
+		const marker = "notARealToken123"
+		e, _ := setup(t, "http://example.com/"+marker+"/catalog.json", nil)
+		e.client = newEngineClient(nil)
+		final := refreshAndWait(t, e)
+		if final.State != JobFailed {
+			t.Fatalf("job = %s, want failed", final.State)
+		}
+		lastErr := e.CatalogInfo().LastError
+		if !strings.Contains(lastErr, "refused: scheme") {
+			t.Errorf("LastError = %q, want the scheme refusal named", lastErr)
+		}
+		if tail := strings.Join(final.OutputTail, "\n"); strings.Contains(tail+final.Error+lastErr, marker) {
+			t.Errorf("job output %q, error %q or LastError %q quotes the URL", tail, final.Error, lastErr)
+		}
+	})
+
+	t.Run("a URL that does not parse fails without quoting it", func(t *testing.T) {
+		const marker = "notARealToken123"
+		e, _ := setup(t, "http://user:"+marker+"/catalog.json", nil)
+		final := refreshAndWait(t, e)
+		if final.State != JobFailed {
+			t.Fatalf("job = %s, want failed", final.State)
+		}
+		lastErr := e.CatalogInfo().LastError
+		if lastErr == "" || strings.Contains(final.Error+lastErr, marker) {
+			t.Errorf("job error %q or LastError %q, want a failure that omits the URL", final.Error, lastErr)
 		}
 	})
 
@@ -799,6 +865,55 @@ func TestParseCatalogRefresh(t *testing.T) {
 	}
 }
 
+// TestParseCatalogRefresh_WarningsOmitValue swaps slog.Default, so it
+// stays serial. slog.SetDefault also redirects the standard log package, and
+// restoring slog does not undo that, so the log writer and flags are restored
+// after it.
+func TestParseCatalogRefresh_WarningsOmitValue(t *testing.T) {
+	cases := map[string]struct {
+		raw    RefreshEnv
+		want   time.Duration
+		absent []string
+	}{
+		"an unparseable secret falls back": {
+			raw: "ghp_notARealToken123", want: DefaultCatalogRefresh, absent: []string{"ghp_notARealToken123"},
+		},
+		"a negative value falls back": {
+			raw: "-36h", want: DefaultCatalogRefresh, absent: []string{"-36h", "36h0m0s"},
+		},
+		"a sub-floor value clamps up": {
+			raw: "10m", want: MinCatalogRefresh, absent: []string{"10m"},
+		},
+		"an above-ceiling value clamps down": {
+			raw: "2400h", want: MaxCatalogRefresh, absent: []string{"2400h"},
+		},
+	}
+	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		log.SetOutput(prevWriter)
+		log.SetFlags(prevFlags)
+	})
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			if got := ParseCatalogRefresh(tc.raw, "TEST_CATALOG_REFRESH"); got != tc.want {
+				t.Errorf("ParseCatalogRefresh(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+			out := buf.String()
+			if !strings.Contains(out, "TEST_CATALOG_REFRESH") {
+				t.Errorf("log = %q, want a warning naming the variable", out)
+			}
+			for _, s := range tc.absent {
+				if strings.Contains(out, s) {
+					t.Errorf("log = %q, must not contain the supplied value %q", out, s)
+				}
+			}
+		})
+	}
+}
+
 // TestParseCatalogRefresh_NameIsNotParsed pins the reason the two
 // arguments carry distinct types: the variable's NAME is
 // never read as a duration. A transposed call does not compile, so the
@@ -807,5 +922,32 @@ func TestParseCatalogRefresh(t *testing.T) {
 func TestParseCatalogRefresh_NameIsNotParsed(t *testing.T) {
 	if got := ParseCatalogRefresh("TOOLS_CATALOG_REFRESH", "TOOLS_CATALOG_REFRESH"); got != DefaultCatalogRefresh {
 		t.Errorf("ParseCatalogRefresh(name-shaped value) = %v, want the default %v", got, DefaultCatalogRefresh)
+	}
+}
+
+// TestOverlayPatchWithInvalidKeyIsNotEchoed pins that a display patch whose
+// key is not a tool name is skipped with a warning that does not carry the
+// key.
+func TestOverlayPatchWithInvalidKeyIsNotEchoed(t *testing.T) {
+	dir := t.TempDir()
+	baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
+	ovPath := filepath.Join(dir, "overlay.json")
+	ov := `{"entries":{"ghost\u001b[31mMARKER":{"description":"patch"}}}`
+	if err := os.WriteFile(ovPath, []byte(ov), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logCapture{}
+	newRefreshEngine(t, &Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+		CatalogOverlays: []string{ovPath},
+		Logger:          slog.New(logs),
+	})
+	if !logs.has("WARN", "not a valid tool name, skipping") {
+		t.Fatalf("no skip warning: %v", logs.lines)
+	}
+	for _, line := range logs.lines {
+		if strings.ContainsRune(line, 0x1b) || strings.Contains(line, "MARKER") {
+			t.Errorf("warning carries the key: %q", line)
+		}
 	}
 }

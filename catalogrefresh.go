@@ -79,15 +79,13 @@ type RefreshEnvName string
 // empty or unparseable falls back to DefaultCatalogRefresh, positive
 // durations clamp to [MinCatalogRefresh, MaxCatalogRefresh], and
 // "off"/"disabled"/"0" return zero (schedule disabled; on-demand
-// refresh stays available).
-//
-// Call it with both arguments converted at the call site, which is what
-// makes the direction readable:
-//
-//	toolbelt.ParseCatalogRefresh(toolbelt.RefreshEnv(os.Getenv(name)), toolbelt.RefreshEnvName(name))
+// refresh stays available). Fallback and clamp warnings go to
+// slog.Default and name the variable, never its value: a compose
+// expansion typo can put a secret there.
 func ParseCatalogRefresh(raw RefreshEnv, name RefreshEnvName) time.Duration {
 	sched := scheduler.ParseInterval(string(raw), DefaultCatalogRefresh,
 		scheduler.WithName(string(name)),
+		scheduler.WithRedactedValue(true),
 		scheduler.WithBounds(MinCatalogRefresh, MaxCatalogRefresh))
 	if sched.Mode != scheduler.ModeBuiltin {
 		return 0
@@ -140,7 +138,7 @@ func (s *catalogState) set(fn func(*catalogState)) {
 // (tolerant load, lenient overlay application, no floor — boot must not
 // brick) and, with Refresh configured, the cached copy of the last
 // successful refresh (full acceptance pipeline). NEWEST WINS by the
-// Generated stamp (RFC 3339 UTC strings compare chronologically), so a
+// Generated stamp's parsed instant (bakedIsNewer), so a
 // freshly upgraded image whose baked catalog is newer than a stale
 // cache is not downgraded at boot. Cache corruption or a failed
 // pipeline falls back to baked rather than failing the boot.
@@ -161,9 +159,9 @@ func (e *Engine) initCatalog(cfg *Config) {
 	if cfg.Refresh != nil {
 		if cached, err := loadCatalogFile(e.cachedCatalogPath()); err == nil {
 			switch {
-			case cached.Generated < baked.Generated:
+			case bakedIsNewer(baked.Generated, cached.Generated):
 				e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
-					"baked_generated", baked.Generated, "cached_generated", cached.Generated)
+					"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
 			default:
 				if prepared, perr := e.prepareCatalog(cached); perr == nil {
 					chosen, source = prepared, CatalogSourceCached
@@ -201,7 +199,7 @@ func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 		return nil, err
 	}
 	if e.refresh != nil {
-		if errs := VerifyCatalog(prepared, e.refresh.Require); len(errs) > 0 {
+		if errs := verifyRequired(prepared, e.refresh.Require); len(errs) > 0 {
 			return nil, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
 		}
 	}
@@ -256,7 +254,8 @@ func readOverlayDoc(path string) (overlayDoc, error) {
 
 // dropUnknownPatches removes the display patches naming a tool this
 // catalog does not carry, warning once per drop. A patch WITH a source
-// defines its own entry and is never unknown.
+// defines its own entry and is never unknown. A key outside the tool-name
+// grammar can name no catalog entry, so it is dropped without being echoed.
 //
 // A display patch may target either map: an unavailable entry's
 // description is what a consumer shows beside its reason.
@@ -265,11 +264,16 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 		if ov.Entries[name].Source != "" {
 			continue
 		}
+		if !validToolName(name) {
+			e.log.Warn("toolbelt: overlay patches an entry whose key is not a valid tool name, skipping",
+				"overlay", path)
+			delete(ov.Entries, name)
+			continue
+		}
 		_, installable := cp.Entries[name]
 		_, unavailable := cp.Unavailable[name]
 		if !installable && !unavailable {
-			e.log.Warn("toolbelt: overlay patches unknown tool, skipping",
-				"overlay", path, "tool", name)
+			e.log.Warn("toolbelt: overlay patches unknown tool, skipping", "overlay", path, "tool", name)
 			delete(ov.Entries, name)
 		}
 	}
@@ -299,13 +303,13 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 	c := e.cat()
 	info := CatalogInfo{
 		Refs:        maps.Clone(c.Refs),
-		Generated:   c.Generated,
+		Generated:   catalogStamp(c.Generated),
 		Entries:     len(c.Entries),
 		Unavailable: len(c.Unavailable),
 		Scheduled:   e.refresh != nil && e.refresh.Interval > 0,
 	}
 	if e.refresh != nil {
-		info.URL = e.refresh.URL
+		info.URL = e.refreshURL.Raw()
 	}
 	e.catState.set(func(s *catalogState) {
 		info.Source = s.source
@@ -327,23 +331,22 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	defer func() {
 		e.catState.set(func(s *catalogState) {
 			if err != nil {
-				s.lastError = err.Error()
+				s.lastError = storedError(err)
 			} else {
 				s.lastError = ""
 			}
 		})
 	}()
-	cfg := e.refresh
-	output("fetching " + cfg.URL)
+	output("fetching the published catalog")
 	// Own deadline, far under jobTimeout: the refresh runs on the SAME
 	// single-flight worker as installs, so a slow-drip response must not
 	// monopolize the queue. Two minutes is generous for a ~1 MB document.
 	fetchCtx, cancel := context.WithTimeout(ctx, catalogFetchBudget)
 	defer cancel()
-	body, err := httpclient.GetBytes(fetchCtx, e.client, cfg.URL,
+	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refreshURL.Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes))
 	if err != nil {
-		return fmt.Errorf("fetch catalog: %w", err)
+		return requestError("fetch catalog", err)
 	}
 	fetched, err := parseCatalog(body)
 	if err != nil {
@@ -359,7 +362,11 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	// cache falls through to the full pipeline, which re-persists it.
 	if cached, cerr := os.ReadFile(e.cachedCatalogPath()); cerr == nil && bytes.Equal(cached, body) {
 		e.catState.set(func(s *catalogState) { s.fetchedAt = time.Now() })
-		output(fmt.Sprintf("already current, generated %s with %d entries", cur.Generated, len(cur.Entries)))
+		if g := catalogStamp(cur.Generated); g != "" {
+			output(fmt.Sprintf("already current, generated %s with %d entries", g, len(cur.Entries)))
+		} else {
+			output(fmt.Sprintf("already current with %d entries", len(cur.Entries)))
+		}
 		return nil
 	}
 	prepared, err := e.prepareCatalog(fetched)
@@ -383,8 +390,25 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, to %d entries, refs %v",
 		len(cur.Entries), cur.Refs, len(prepared.Entries), prepared.Refs))
 	e.log.Info("toolbelt: catalog refreshed",
-		"entries", len(prepared.Entries), "refs", prepared.Refs, "generated", prepared.Generated)
+		"entries", len(prepared.Entries), "refs", prepared.Refs, "generated", catalogStamp(prepared.Generated))
 	return nil
+}
+
+// bakedIsNewer reports whether the baked catalog's stamp is a later instant
+// than the cached one's. A stamp that does not parse loses to one that does.
+func bakedIsNewer(baked, cached string) bool {
+	b, berr := time.Parse(time.RFC3339, baked)
+	c, cerr := time.Parse(time.RFC3339, cached)
+	return berr == nil && (cerr != nil || b.After(c))
+}
+
+// catalogStamp is a catalog's generated stamp as toolbelt shows it: the
+// document's text when it parses as RFC 3339, else "".
+func catalogStamp(s string) string {
+	if _, err := time.Parse(time.RFC3339, s); err != nil {
+		return ""
+	}
+	return s
 }
 
 // startCatalogSchedule launches the loop for CatalogRefresh.Interval

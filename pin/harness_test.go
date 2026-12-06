@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // The pin under test and the two versions used as "already on the volume".
@@ -423,11 +425,11 @@ func (e *fakeEnv) countCalls(substr string) int {
 	return n
 }
 
-func (e *fakeEnv) fetch(_ context.Context, url string, dst io.Writer) error {
+func (e *fakeEnv) fetch(_ context.Context, u weburl.URL, dst io.Writer) error {
 	e.mu.Lock()
 	e.fetches++
 	e.mu.Unlock()
-	e.record("fetch %s", url)
+	e.record("fetch %s", u.Raw())
 	if e.onFetch != nil {
 		return e.onFetch(dst)
 	}
