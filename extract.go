@@ -26,22 +26,18 @@ const (
 	formatTarBz2 = "tar.bz2"
 	formatTarXz  = "tar.xz"
 	formatTarZst = "tar.zst"
-	formatTarLz4 = "tar.lz4"
-	formatTarSz  = "tar.sz"
-	formatTarBr  = "tar.br"
 	formatTar    = "tar"
 	formatZip    = "zip"
 	formatGz     = "gz"
 	formatBz2    = "bz2"
 	formatXz     = "xz"
 	formatZst    = "zst"
-	formatLz4    = "lz4"
-	formatSz     = "sz"
-	formatBr     = "br"
 )
 
 // assetFormats maps an asset name's extension onto aqua's format name, the
-// tar forms first so tar.gz is matched before gz. The table is aqua's own:
+// tar forms first so tar.gz is matched before gz. It holds the names of
+// aqua's table that extractArtifact extracts, and no other, so a declared
+// lz4, sz or br stays unknown and is refused by its own name:
 // https://aquaproj.github.io/docs/reference/registry-config/format
 var assetFormats = []struct{ ext, format string }{
 	{formatTarGz, formatTarGz},
@@ -52,21 +48,12 @@ var assetFormats = []struct{ ext, format string }{
 	{formatTarXz, formatTarXz},
 	{"txz", formatTarXz},
 	{formatTarZst, formatTarZst},
-	{formatTarLz4, formatTarLz4},
-	{"tlz4", formatTarLz4},
-	{formatTarSz, formatTarSz},
-	{"tsz", formatTarSz},
-	{formatTarBr, formatTarBr},
-	{"tbr", formatTarBr},
 	{formatTar, formatTar},
 	{formatZip, formatZip},
 	{formatGz, formatGz},
 	{formatBz2, formatBz2},
 	{formatXz, formatXz},
 	{formatZst, formatZst},
-	{formatLz4, formatLz4},
-	{formatSz, formatSz},
-	{formatBr, formatBr},
 }
 
 // splitAssetFormat returns an asset name without its archive extension and

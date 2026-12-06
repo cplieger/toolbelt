@@ -783,10 +783,10 @@ func TestInstallFromSpec_ExtractsADeclaredShortFormat(t *testing.T) {
 	}
 }
 
-// TestInstallFromSpec_RefusesADeclaredShortFormatByItsLongName pins the
-// error a definition declaring tlz4 produces on an image with no lz4: it
-// names tar.lz4, the format aqua documents, not the spelling.
-func TestInstallFromSpec_RefusesADeclaredShortFormatByItsLongName(t *testing.T) {
+// TestInstallFromSpec_RefusesAnUnextractableFormatByItsDeclaredName pins
+// the error a definition declaring tlz4 produces: the extractor has no lz4,
+// so the format is unknown and the refusal names the declared spelling.
+func TestInstallFromSpec_RefusesAnUnextractableFormatByItsDeclaredName(t *testing.T) {
 	in, aq := shortFormatPackage(t, "tlz4", []byte("not really an archive"))
 	spec, err := aq.ResolveSpec("v1.0.0")
 	if err != nil {
@@ -794,8 +794,8 @@ func TestInstallFromSpec_RefusesADeclaredShortFormatByItsLongName(t *testing.T) 
 	}
 
 	_, _, err = in.installFromSpec(t.Context(), "tool", "v1.0.0", spec)
-	if err == nil || !strings.Contains(err.Error(), `unsupported archive format "tar.lz4"`) {
-		t.Fatalf("installFromSpec with a declared tlz4 = %v, want the refusal to name tar.lz4", err)
+	if err == nil || !strings.Contains(err.Error(), `unsupported archive format "tlz4"`) {
+		t.Fatalf("installFromSpec with a declared tlz4 = %v, want the refusal to name tlz4", err)
 	}
 	if got := dirNames(t, filepath.Join(in.optDir(), "tool")); len(got) != 0 {
 		t.Errorf("opt/tool holds %v after a refused format, want nothing", got)

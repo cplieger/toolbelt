@@ -255,11 +255,10 @@ func TestResolveSpec_InfersTheFormatFromTheAssetName(t *testing.T) {
 // the two readers of a declared format: {{.Format}} renders the spelling the
 // definition chose, because that spelling is part of the asset name upstream
 // published, while InstallSpec.Format carries the long name the extractor
-// switches on, so an explicit tlz4 fails as tar.lz4 rather than as a spelling
-// the extractor has never heard of.
+// switches on.
 func TestResolveSpec_CanonicalisesADeclaredShortFormat(t *testing.T) {
 	cases := map[string]string{
-		"tgz": "tar.gz", "tbz": "tar.bz2", "tbz2": "tar.bz2", "txz": "tar.xz", "tlz4": "tar.lz4",
+		"tgz": "tar.gz", "tbz": "tar.bz2", "tbz2": "tar.bz2", "txz": "tar.xz",
 	}
 	for declared, want := range cases {
 		t.Run(declared, func(t *testing.T) {
