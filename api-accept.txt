@@ -10,3 +10,12 @@ github.com/cplieger/toolbelt/v3/httpapi: Routes: changed from func() []Route to 
 github.com/cplieger/toolbelt/v3: AquaChecksum: old is comparable, new is not
 # Engine.Close replaced by Engine.Shutdown(ctx) (cplieger/toolbelt#873).
 github.com/cplieger/toolbelt/v3: (*Engine).Close: removed
+# The duplicate search, refresh and purge helpers removed (cplieger/toolbelt#880).
+github.com/cplieger/toolbelt/v3: (*Engine).Search: removed
+github.com/cplieger/toolbelt/v3: (*Engine).SearchApt: removed
+github.com/cplieger/toolbelt/v3: (*Engine).SearchUnavailable: removed
+github.com/cplieger/toolbelt/v3: ParseCatalogRefresh: removed
+github.com/cplieger/toolbelt/v3: RefreshEnv: removed
+github.com/cplieger/toolbelt/v3: RefreshEnvName: removed
+github.com/cplieger/toolbelt/v3/pin: Config.Purge: removed
+github.com/cplieger/toolbelt/v3/pin: Purge: removed
