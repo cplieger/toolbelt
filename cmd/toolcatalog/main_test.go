@@ -389,3 +389,26 @@ func TestLoadAquaDef_KeepsTheChecksumFileFormat(t *testing.T) {
 		t.Errorf("checksum = %+v, want file_format regexp and pattern %+v", c, want)
 	}
 }
+
+// TestLoadAquaDef_KeepsTheVersionErrorMessage: a version override's
+// error_message reaches the compiled definition.
+func TestLoadAquaDef_KeepsTheVersionErrorMessage(t *testing.T) {
+	dir := writeAquaDef(t, "sharkdp/fd", `packages:
+  - type: github_release
+    repo_owner: sharkdp
+    repo_name: fd
+    asset: fd-{{.Version}}.tar.gz
+    version_constraint: "false"
+    version_overrides:
+      - version_constraint: semver("<= 3.1.0")
+        error_message: The version is too old. Please upgrade to a newer version.
+`)
+	p, err := loadAquaDef(dir, "sharkdp/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "The version is too old. Please upgrade to a newer version."
+	if len(p.VersionOverrides) != 1 || p.VersionOverrides[0].ErrorMessage == nil || *p.VersionOverrides[0].ErrorMessage != want {
+		t.Errorf("version_overrides = %+v, want one carrying error_message %q", p.VersionOverrides, want)
+	}
+}

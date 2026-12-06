@@ -72,7 +72,11 @@ type AquaOverride struct {
 }
 
 // AquaVersionOverride switches definition fields per version range. A
-// nil pointer field means "inherit from the package root".
+// nil pointer field means "inherit from the package root". ErrorMessage
+// fences the range off: upstream's text for why its versions must not be
+// installed. aqua reads it only here: its package root field is yaml:"-"
+// (https://aquaproj.github.io/docs/reference/registry-config/error_message,
+// pkg/config/registry/package_info.go in aquaproj/aqua).
 type AquaVersionOverride struct {
 	Asset         *string            `json:"asset,omitempty" yaml:"asset"`
 	URL           *string            `json:"url,omitempty" yaml:"url"`
@@ -81,6 +85,7 @@ type AquaVersionOverride struct {
 	Checksum      *AquaChecksum      `json:"checksum,omitempty" yaml:"checksum"`
 	NoAsset       *bool              `json:"no_asset,omitempty" yaml:"no_asset"`
 	VersionPrefix *string            `json:"version_prefix,omitempty" yaml:"version_prefix"`
+	ErrorMessage  *string            `json:"error_message,omitempty" yaml:"error_message"`
 	VersionConstr string             `json:"version_constraint,omitempty" yaml:"version_constraint"`
 	Files         []AquaFile         `json:"files,omitempty" yaml:"files"`
 	Overrides     []AquaOverride     `json:"overrides,omitempty" yaml:"overrides"`
@@ -211,6 +216,10 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 	if d.noAsset {
 		return nil, fmt.Errorf("aqua: %s ships no asset", p.displayRef(version))
 	}
+	if d.errorMessage != "" {
+		return nil, fmt.Errorf("aqua: %s is refused upstream: %s", p.displayRef(version),
+			strings.TrimSpace(textsafe.SanitizeSingleLine(d.errorMessage)))
+	}
 	if !envSupported(d.supportedEnvs, goarch) {
 		return nil, fmt.Errorf("aqua: %s not available for linux/%s", p.displayRef(version), goarch)
 	}
@@ -251,6 +260,7 @@ type flatDef struct {
 	url           string
 	format        string
 	versionPrefix string
+	errorMessage  string
 	// The scope fields name the override that set each template field
 	// ("version_overrides[2].", "version_overrides[2].overrides[0]."),
 	// empty for the root, so a template error names the field without
@@ -446,6 +456,9 @@ func (d *flatDef) applyVersionOverride(vo *AquaVersionOverride) {
 	}
 	if vo.VersionPrefix != nil {
 		d.versionPrefix = *vo.VersionPrefix
+	}
+	if vo.ErrorMessage != nil {
+		d.errorMessage = *vo.ErrorMessage
 	}
 }
 

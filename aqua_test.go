@@ -104,6 +104,29 @@ func TestResolveSpec_Shellcheck_NoAssetRange(t *testing.T) {
 	}
 }
 
+// TestResolveSpec_ErrorMessageRefusesTheRange: a version override carrying
+// error_message refuses its range with upstream's text on one clean line,
+// and leaves the root's versions resolvable.
+func TestResolveSpec_ErrorMessageRefusesTheRange(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "sharkdp", RepoName: "fd",
+		Asset:         "fd-{{.Version}}-{{.Arch}}-{{.OS}}.tar.gz",
+		VersionConstr: `semver(">= 8.3.0")`,
+		VersionOverrides: []AquaVersionOverride{{
+			VersionConstr: `semver("<= 3.1.0")`,
+			ErrorMessage:  new("The version is too old.\nPlease \x1b[31mupgrade.\n"),
+		}},
+	}
+	_, err := p.resolveSpecFor("v3.0.0", "amd64")
+	want := "aqua: sharkdp/fd v3.0.0 is refused upstream: The version is too old. Please  [31mupgrade."
+	if err == nil || err.Error() != want {
+		t.Errorf("resolve v3.0.0 error = %v, want %q", err, want)
+	}
+	if _, err := p.resolveSpecFor("v8.3.0", "amd64"); err != nil {
+		t.Errorf("resolve v8.3.0 = %v, want the root asset", err)
+	}
+}
+
 func TestResolveSpec_Shellcheck_OldRange_SupportedEnvs(t *testing.T) {
 	p := loadFixture(t, "shellcheck.json")
 	// v0.5.0 sits in the <= 0.6.0 override whose supported_envs are
