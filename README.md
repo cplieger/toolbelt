@@ -85,7 +85,7 @@ Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows
 - `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
 - `SyncManifest` applies a `tools.json` another process changed. A consumer that polls the file calls it with what it read; see [How toolbelt works](docs/how-it-works.md#editing-toolsjson).
 - `Jobs`, `Wait` and `CancelJob` follow the job queue. `RefreshCatalog` and `CatalogInfo` refresh and describe the catalog.
-- `ErrNotFound`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited` and `ErrDpkgInterrupted` match with `errors.Is`. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, and an apt job apt refused because an earlier dpkg run was interrupted carries `dpkg_interrupted`.
+- `ErrNotFound`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited` and `ErrDpkgInterrupted` match with `errors.Is`. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, and an apt job apt refused because an earlier dpkg run was interrupted carries `tool_dpkg_interrupted`.
 - `httpapi.Handler` serves the engine over HTTP, and `cmd/toolcatalog` compiles and checks a catalog.
 - `pin` installs and runs one release at a pinned version and SHA-256.
 

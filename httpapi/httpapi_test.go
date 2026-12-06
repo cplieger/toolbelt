@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/toolbelt/v3"
 )
 
@@ -158,7 +160,7 @@ func TestRoutes_EndToEnd(t *testing.T) {
 	var errBody struct {
 		Code string `json:"code"`
 	}
-	if code := call(t, srv, http.MethodPost, "/api/tools/t1/install", "", &errBody); code != http.StatusConflict || errBody.Code != "disabled" {
+	if code := call(t, srv, http.MethodPost, "/api/tools/t1/install", "", &errBody); code != http.StatusConflict || errBody.Code != "tool_disabled" {
 		t.Fatalf("install disabled = %d code=%q", code, errBody.Code)
 	}
 
@@ -298,7 +300,7 @@ func TestRoutes_DependentsConflict(t *testing.T) {
 	if code := call(t, srv, http.MethodDelete, "/api/tools/base", "", &conflict); code != http.StatusConflict {
 		t.Fatalf("DELETE with dependents = %d", code)
 	}
-	if conflict.Code != "has_dependents" || len(conflict.Dependents) != 1 || conflict.Dependents[0] != "dep" {
+	if conflict.Code != "tool_has_dependents" || len(conflict.Dependents) != 1 || conflict.Dependents[0] != "dep" {
 		t.Fatalf("conflict body = %+v", conflict)
 	}
 
@@ -395,14 +397,14 @@ func TestCatalogInfoRoute_ServesOnlyTheURLOrigin(t *testing.T) {
 }
 
 func TestCatalogRefreshRoute(t *testing.T) {
-	t.Run("unconfigured refuses with not_configured", func(t *testing.T) {
+	t.Run("unconfigured refuses with tool_not_configured", func(t *testing.T) {
 		srv := newServer(t)
 		var errBody struct {
 			Code string `json:"code"`
 		}
 		code := call(t, srv, http.MethodPost, "/api/tools/catalog/refresh", "", &errBody)
-		if code != http.StatusConflict || errBody.Code != "not_configured" {
-			t.Errorf("POST refresh = %d code=%q, want 409 not_configured", code, errBody.Code)
+		if code != http.StatusConflict || errBody.Code != "tool_not_configured" {
+			t.Errorf("POST refresh = %d code=%q, want 409 tool_not_configured", code, errBody.Code)
 		}
 	})
 
@@ -459,8 +461,8 @@ func TestQueueRefusals(t *testing.T) {
 			t.Fatalf("Setup: Update on a full queue = %v, want ErrQueueFull", err)
 		}
 
-		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "queue_full" {
-			t.Errorf("POST update on a full queue = %d %q, want 503 queue_full", code, errCode)
+		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "tool_queue_full" {
+			t.Errorf("POST update on a full queue = %d %q, want 503 tool_queue_full", code, errCode)
 		}
 	})
 	t.Run("a closed engine is 503 shutting_down", func(t *testing.T) {
@@ -470,8 +472,8 @@ func TestQueueRefusals(t *testing.T) {
 			t.Errorf("Update after Shutdown = %v, want ErrShuttingDown", err)
 		}
 
-		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "shutting_down" {
-			t.Errorf("POST update after Shutdown = %d %q, want 503 shutting_down", code, errCode)
+		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "tool_shutting_down" {
+			t.Errorf("POST update after Shutdown = %d %q, want 503 tool_shutting_down", code, errCode)
 		}
 		if _, err := e.Inventory(); !errors.Is(err, toolbelt.ErrShuttingDown) {
 			t.Errorf("Inventory after Shutdown = %v, want ErrShuttingDown", err)
@@ -481,8 +483,8 @@ func TestQueueRefusals(t *testing.T) {
 		var body struct {
 			Code string `json:"code"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Code != "shutting_down" {
-			t.Errorf("GET inventory after Shutdown = %d %q (%v), want 503 shutting_down", rec.Code, body.Code, err)
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Code != "tool_shutting_down" {
+			t.Errorf("GET inventory after Shutdown = %d %q (%v), want 503 tool_shutting_down", rec.Code, body.Code, err)
 		}
 	})
 }
@@ -723,8 +725,8 @@ func TestRoutes_EssentialRemovalIsACodedRefusal(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 				t.Fatalf("DELETE %s: decode %s: %v", path, rec.Body.String(), err)
 			}
-			if env.Code != "essential" {
-				t.Errorf("DELETE %s code = %q, want %q", path, env.Code, "essential")
+			if env.Code != "tool_essential" {
+				t.Errorf("DELETE %s code = %q, want %q", path, env.Code, "tool_essential")
 			}
 			if !strings.Contains(env.Message, "gh") {
 				t.Errorf("DELETE %s message = %q, want it to name the tool", path, env.Message)
@@ -1321,7 +1323,7 @@ func TestPatchRoute_VersionArgs(t *testing.T) {
 	}
 }
 
-// The two extended refusals carry the standard envelope's four fields beside
+// The extended refusals carry the standard envelope's four fields beside
 // their own, and the body's request_id is the X-Request-ID header.
 func TestWriteEngineError_ExtendedEnvelopesCarryRequestID(t *testing.T) {
 	cases := map[string]struct {
@@ -1330,8 +1332,9 @@ func TestWriteEngineError_ExtendedEnvelopesCarryRequestID(t *testing.T) {
 		code   string
 		extra  string
 	}{
-		"dependents": {&toolbelt.DependentsError{Dependents: []string{"dep"}}, http.StatusConflict, "has_dependents", "dependents"},
+		"dependents": {&toolbelt.DependentsError{Dependents: []string{"dep"}}, http.StatusConflict, "tool_has_dependents", "dependents"},
 		"rate limit": {&toolbelt.GitHubRateLimitError{}, http.StatusServiceUnavailable, toolbelt.ErrorCodeGitHubRateLimited, "rate_limit"},
+		"essential":  {fmt.Errorf("wrapped: %w", &toolbelt.EssentialError{Tool: "base", Dependent: "top"}), http.StatusConflict, "tool_essential", "dependent"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -1381,5 +1384,57 @@ func TestAddRoute_TokenProviderErrorIsNotEchoed(t *testing.T) {
 	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), marker) ||
 		!strings.Contains(rec.Body.String(), "github token provider failed") {
 		t.Errorf("POST /api/tools = %d %s, want 400 with the fixed provider text and no part of the provider's", rec.Code, rec.Body.String())
+	}
+}
+
+// An apt refusal answers its own code with the reason as its message.
+func TestWriteEngineError_AptUnavailable(t *testing.T) {
+	rec := httptest.NewRecorder()
+	err := fmt.Errorf("jq: resolve latest version: %w", toolbelt.ErrAptUnavailable)
+	newRouteServer(nil, nil).writeEngineError(rec, httptest.NewRequest(http.MethodPost, "/api/tools", http.NoBody), err)
+	var body httpserver.ErrorResponse
+	if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusConflict ||
+		body.Code != toolbelt.ErrorCodeAptUnavailable || body.Message != err.Error() || body.Remediation == "" {
+		t.Errorf("apt unavailable = %d %s, want 409 %s with the reason and a remediation", rec.Code, rec.Body.String(), toolbelt.ErrorCodeAptUnavailable)
+	}
+}
+
+// A tools.json the store cannot read answers a mutation 500 with fixed text,
+// and the detail, which names the host path, reaches only the host's access
+// log line beside the request id. (A read keeps answering from the last
+// manifest the store applied.)
+func TestStoreFailure_Is500WithTheDetailInTheLog(t *testing.T) {
+	dir := t.TempDir()
+	e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	if err := os.WriteFile(filepath.Join(dir, "tools.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
+	cases := map[string]struct {
+		method, path, body, code string
+	}{
+		"add":   {http.MethodPost, "/api/tools", `{"name":"t","source":"manual","install":"true","version":"1"}`, "internal_error"},
+		"patch": {http.MethodPatch, "/api/tools/t", `{"description":"d"}`, "internal_error"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			logs.Reset()
+			rec, _ := serve(t, h, tc.method, tc.path, tc.body)
+			var body httpserver.ErrorResponse
+			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusInternalServerError || body.Code != httpserver.ErrorCode(tc.code) {
+				t.Errorf("%s %s = %d %s, want 500 %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.code)
+			}
+			if strings.Contains(rec.Body.String(), dir) {
+				t.Errorf("body %s names the config dir", rec.Body.String())
+			}
+			if line := logs.String(); !strings.Contains(line, "tools.json") || !strings.Contains(line, "request_id="+body.RequestID) {
+				t.Errorf("access line %q lacks the detail or request id %q", line, body.RequestID)
+			}
+		})
 	}
 }

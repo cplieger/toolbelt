@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
 // Tool is one manifest entry: the user's intent for a single tool.
@@ -360,7 +361,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 func (s *store) commitManifestLocked(data []byte) error {
 	durable, err := atomicWrite(s.manifestPath, data)
 	if err != nil {
-		return err
+		return storefault.Wrap(err)
 	}
 	s.applied = manifestRead{kind: SeenValid, data: data}
 	if !durable {
@@ -439,7 +440,8 @@ func (s *store) LoadManifest() (*Manifest, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.readManifestLocked()
-	return s.base(&r, false)
+	m, err := s.base(&r, false)
+	return m, storefault.Wrap(err)
 }
 
 // MutateManifest applies fn to the manifest a merge builds on (store.base)
@@ -451,7 +453,7 @@ func (s *store) MutateManifest(fn func(*Manifest) error) error {
 	r := s.readManifestLocked()
 	m, err := s.base(&r, true)
 	if err != nil {
-		return err
+		return storefault.Wrap(err)
 	}
 	if err := fn(m); err != nil {
 		return err
@@ -504,10 +506,10 @@ func (s *store) MutateState(fn func(*State)) error {
 	}
 	durable, err := atomicWrite(s.statePath, append(data, '\n'))
 	if err != nil {
-		return fmt.Errorf("write %s: %w", s.statePath, err)
+		return storefault.Wrap(fmt.Errorf("write %s: %w", s.statePath, err))
 	}
 	if !durable {
-		return fmt.Errorf("write %s: %w", s.statePath, errNotDurable)
+		return storefault.Wrap(fmt.Errorf("write %s: %w", s.statePath, errNotDurable))
 	}
 	return nil
 }

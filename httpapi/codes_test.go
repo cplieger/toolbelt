@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cplieger/go/httpserver/v2"
@@ -25,7 +26,7 @@ func TestCodeSpecs_matchSource(t *testing.T) {
 	maps.Copy(all, own)
 	written := maps.Clone(all)
 	for code := range httpserver.CodeSpecs() {
-		if code != "bad_request" && code != "not_found" {
+		if code != "bad_request" && code != "not_found" && code != "internal_error" {
 			delete(written, code)
 		}
 	}
@@ -47,19 +48,30 @@ func TestRoutesCodes_matchSpecs(t *testing.T) {
 	}
 }
 
+// Every code this package owns carries the tool_ prefix, so a catalog that
+// merges several libraries' codes takes them without a clash; the GitHub code
+// is shared with the Job wire and keeps its name.
+func TestCodeSpecs_OwnedCodesArePrefixed(t *testing.T) {
+	for code := range CodeSpecs() {
+		if code != toolbelt.ErrorCodeGitHubRateLimited && !strings.HasPrefix(string(code), "tool_") {
+			t.Errorf("code %q lacks the tool_ prefix", code)
+		}
+	}
+}
+
 // Without WithErrors a refusal of this package's own code carries its
 // remediation; with it, every plain refusal goes through the given writer, and
-// the two refusals with extra fields keep their remediation either way.
+// the refusals with extra fields keep their remediation either way.
 func TestRefusalsCarryRemediation(t *testing.T) {
 	const doc = `{"entries":{"gh":{"name":"gh","source":"manual","version":"1","install":"true","essential":true}}}`
 	e, h := newHandlerWithCatalog(t, doc)
 	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "gh", Disabled: true}); err != nil {
 		t.Fatalf("Setup: add gh: %v", err)
 	}
-	rec, _ := serve(t, h, http.MethodDelete, "/api/tools/gh", "")
+	rec, _ := serve(t, h, http.MethodPost, "/api/tools/gh/install", "")
 	var body httpserver.ErrorResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "essential" || body.Remediation != codeSpecs["essential"].Remediation {
-		t.Errorf("default writer answered %s, want essential with its remediation", rec.Body.String())
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "tool_disabled" || body.Remediation != codeSpecs["tool_disabled"].Remediation {
+		t.Errorf("default writer answered %s, want tool_disabled with its remediation", rec.Body.String())
 	}
 
 	var got []httpserver.ErrorCode
@@ -67,13 +79,19 @@ func TestRefusalsCarryRemediation(t *testing.T) {
 		got = append(got, code)
 		httpserver.WriteError(w, r, status, code, msg)
 	}))
-	serve(t, custom, http.MethodDelete, "/api/tools/gh", "")
-	if len(got) != 1 || got[0] != "essential" {
-		t.Errorf("WithErrors writer saw %v, want [essential]", got)
+	serve(t, custom, http.MethodPost, "/api/tools/gh/install", "")
+	rec, _ = serve(t, custom, http.MethodDelete, "/api/tools/gh", "")
+	if len(got) != 1 || got[0] != "tool_disabled" {
+		t.Errorf("WithErrors writer saw %v, want [tool_disabled]", got)
+	}
+	var ess EssentialResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &ess); err != nil || rec.Code != http.StatusConflict || ess.Code != "tool_essential" ||
+		ess.Tool != "gh" || ess.Remediation != codeSpecs["tool_essential"].Remediation {
+		t.Errorf("DELETE essential under WithErrors = %d %s, want 409 tool_essential naming gh with its remediation", rec.Code, rec.Body.String())
 	}
 
-	env := newErrorResponse(nil, "has_dependents", "tool has dependents: x")
-	if env.Remediation != codeSpecs["has_dependents"].Remediation || env.RequestID == "" {
+	env := newErrorResponse(nil, "tool_has_dependents", "tool has dependents: x")
+	if env.Remediation != codeSpecs["tool_has_dependents"].Remediation || env.RequestID == "" {
 		t.Errorf("has_dependents envelope = %+v, want its remediation and a request id", env)
 	}
 }

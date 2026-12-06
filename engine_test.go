@@ -1143,8 +1143,10 @@ func TestRemoveWithDependents_EssentialDeepInTheChainRefusesTheCall(t *testing.T
 			e.catalog.Store(&Catalog{Entries: map[string]CatalogEntry{
 				"top": {Name: "top", Source: SourceManual, Essential: true},
 			}})
-			if _, _, err := e.RemoveWithDependents("base"); !errors.Is(err, ErrEssential) || !strings.Contains(err.Error(), "top") {
-				t.Errorf("RemoveWithDependents(base) = %v, want ErrEssential naming top", err)
+			_, _, err := e.RemoveWithDependents("base")
+			ess, ok := errors.AsType[*EssentialError](err)
+			if !errors.Is(err, ErrEssential) || !ok || ess.Tool != "base" || ess.Dependent != "top" || !strings.Contains(err.Error(), "top") {
+				t.Errorf("RemoveWithDependents(base) = %v, want an *EssentialError for base naming its dependent top", err)
 			}
 			m, err := e.store.LoadManifest()
 			if err != nil {
@@ -4511,8 +4513,8 @@ func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
 	}
 	got := waitJob(t, e, jv.ID)
 
-	if got.State != JobFailed || !errors.Is(got.Err(), ErrAptUnavailable) {
-		t.Errorf("job = %s (%v), want %s wrapping ErrAptUnavailable", got.State, got.Err(), JobFailed)
+	if got.State != JobFailed || !errors.Is(got.Err(), ErrAptUnavailable) || got.ErrorCode != ErrorCodeAptUnavailable {
+		t.Errorf("job = %s (%v, code %q), want %s wrapping ErrAptUnavailable coded %s", got.State, got.Err(), got.ErrorCode, JobFailed, ErrorCodeAptUnavailable)
 	}
 	if calls := s.lines(t); calls != nil {
 		t.Errorf("apt calls = %q, want none", calls)

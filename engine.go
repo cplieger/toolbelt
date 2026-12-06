@@ -16,8 +16,8 @@ import (
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
-// carries the dependent names and *RootIntegrityError the offending roots
-// (errors.As).
+// carries the dependent names, *EssentialError the essential tool and
+// *RootIntegrityError the offending roots (errors.As).
 var (
 	// ErrNotFound marks an operation on a tool the manifest doesn't have.
 	ErrNotFound = errors.New("tool not found")
@@ -56,6 +56,25 @@ var (
 	// Job.ErrorCode is ErrorCodeDpkgInterrupted.
 	ErrDpkgInterrupted = errors.New("dpkg was interrupted: an operator must run dpkg --configure -a")
 )
+
+// EssentialError is the ErrEssential shape. Tool is the tool a removal or a
+// manifest replacement would drop; Dependent, when set, is the essential tool
+// that requires it, which the cascade would remove, and when empty Tool itself
+// is essential.
+type EssentialError struct {
+	Tool      string
+	Dependent string
+}
+
+func (e *EssentialError) Error() string {
+	if e.Dependent != "" {
+		return fmt.Sprintf("%v: %s, which needs %s", ErrEssential, e.Dependent, e.Tool)
+	}
+	return fmt.Sprintf("%v: %s", ErrEssential, e.Tool)
+}
+
+// Is makes errors.Is(err, ErrEssential) match.
+func (*EssentialError) Is(target error) bool { return target == ErrEssential }
 
 // DependentsError is the ErrHasDependents shape that names the enabled
 // entries blocking a remove/disable, directly or through another entry.
@@ -1020,7 +1039,7 @@ func removeFromManifest(m *Manifest, name string, cascade bool, dependents *[]st
 	// whether anything happens to require it, and so RemoveWithDependents
 	// cannot delete it as somebody else's collateral.
 	if essential(c, name) {
-		return fmt.Errorf("%w: %s", ErrEssential, name)
+		return &EssentialError{Tool: name}
 	}
 	*dependents = enabledDependents(m, dependentsIndex(m, c), name)
 	if len(*dependents) > 0 && !cascade {
@@ -1032,7 +1051,7 @@ func removeFromManifest(m *Manifest, name string, cascade bool, dependents *[]st
 	if cascade {
 		for _, d := range *dependents {
 			if essential(c, d) {
-				return fmt.Errorf("%w: %s, which needs %s", ErrEssential, d, name)
+				return &EssentialError{Tool: name, Dependent: d}
 			}
 		}
 	}

@@ -3,12 +3,12 @@ package toolbelt
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
 // ErrManifestInvalid is wrapped by every refusal of a tools.json document:
@@ -61,7 +61,7 @@ func WriteManifest(configDir string, content []byte) error {
 // file is absent or not a regular file), when check is set and a file there
 // cannot be read (the read's error), when ParseManifest refuses content, or
 // when content drops a row the current manifest holds and the live catalog
-// marks essential (ErrEssential, naming the tool).
+// marks essential (an *EssentialError naming the tool).
 func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) error) error {
 	done, err := e.admit()
 	if err != nil {
@@ -160,7 +160,7 @@ func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) er
 	r := s.readManifestLocked()
 	if check != nil {
 		if r.kind == SeenUnreadable && r.data == nil && !errors.Is(r.err, filesafe.ErrNotRegular) {
-			return r.err
+			return storefault.Wrap(r.err)
 		}
 		if err := check(r.data); err != nil {
 			return err
@@ -169,7 +169,7 @@ func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) er
 	if cur, err := s.base(&r, false); err == nil {
 		for _, name := range slices.Sorted(maps.Keys(cur.Tools)) {
 			if _, kept := next.Tools[name]; !kept && essential(c, name) {
-				return fmt.Errorf("%w: %s", ErrEssential, name)
+				return &EssentialError{Tool: name}
 			}
 		}
 	}

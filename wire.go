@@ -62,7 +62,11 @@ const ErrorCodeGitHubRateLimited = "github_rate_limited"
 
 // ErrorCodeDpkgInterrupted is Job.ErrorCode for an apt job failed with
 // [ErrDpkgInterrupted].
-const ErrorCodeDpkgInterrupted = "dpkg_interrupted"
+const ErrorCodeDpkgInterrupted = "tool_dpkg_interrupted"
+
+// ErrorCodeAptUnavailable is Job.ErrorCode for a job failed with
+// [ErrAptUnavailable]; Job.Error is then the reason.
+const ErrorCodeAptUnavailable = "tool_apt_unavailable"
 
 // GitHubRateLimit is the wire form of a [GitHubRateLimitError].
 type GitHubRateLimit struct {
@@ -87,8 +91,7 @@ type Job struct {
 	State     string           `json:"state"`
 	Error     string           `json:"error,omitempty"`
 	// ErrorCode classifies Error for a client; empty when the failure has
-	// no code (ErrorCodeGitHubRateLimited and ErrorCodeDpkgInterrupted are
-	// the ones defined).
+	// no code (the ErrorCode constants are the ones defined).
 	ErrorCode string   `json:"error_code,omitempty"`
 	Names     []string `json:"names,omitempty"`
 	// CancelCause names who cancelled the job (State JobCancelled only).
@@ -109,7 +112,8 @@ type Job struct {
 
 // Err returns the error that failed the job: nil unless State is JobFailed,
 // and nil for a timeout, which Error alone describes. errors.As reaches a
-// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted]. Err is not on the wire; a client reads
+// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted] and
+// [ErrAptUnavailable]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }
 

@@ -4,11 +4,15 @@
 // Config callbacks or the jobs route.
 //
 // Mutations return 202 with the enqueued job (null when none was needed).
-// A refusal is 409 coded has_dependents, essential, disabled or
-// not_configured. A GitHub API rate limit is 503 coded github_rate_limited
-// with a rate_limit object; a job it failed carries error_code and rate_limit.
-// A job the queue cannot take is 503 coded queue_full or shutting_down, and
-// once the engine is shutting down GET {prefix} is 503 shutting_down too.
+// A refusal is 409 coded tool_has_dependents, tool_essential, tool_disabled,
+// tool_not_configured or tool_apt_unavailable. A GitHub API rate limit is 503
+// coded github_rate_limited with a rate_limit object; a job it failed carries
+// error_code and rate_limit. A job the queue cannot take is 503 coded
+// tool_queue_full or tool_shutting_down, and once the engine is shutting down
+// GET {prefix} is 503 tool_shutting_down too. A failure of the engine's own
+// files is 500 with fixed text (tool_inventory_failed on GET {prefix},
+// internal_error elsewhere); its detail goes onto the host's access log line
+// through httpserver.AddLogAttrs, beside the request id.
 //
 // GET /search returns installable hits, and with &unavailable=1 the catalog
 // entries nothing can install (see [SearchResponse]). Every response carries
@@ -17,6 +21,7 @@ package httpapi
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -25,6 +30,7 @@ import (
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -133,6 +139,15 @@ type DependentsResponse struct {
 	Dependents []string `json:"dependents"`
 }
 
+// EssentialResponse is the 409 envelope for a removal the product's essential
+// tool refuses: the standard error envelope plus [toolbelt.EssentialError]'s
+// fields.
+type EssentialResponse struct {
+	httpserver.ErrorResponse
+	Tool      string `json:"tool"`
+	Dependent string `json:"dependent,omitempty"`
+}
+
 // RateLimitResponse is the 503 envelope for a request GitHub's API rate
 // limit refused: the standard error envelope plus the limit's detail.
 type RateLimitResponse struct {
@@ -209,20 +224,22 @@ type Route struct {
 }
 
 var (
-	codeInventoryFailed = codeOf("inventory_failed")
+	codeInventoryFailed = codeOf("tool_inventory_failed")
 	codeNotFound        = codeOf("not_found")
-	codeShuttingDown    = codeOf("shutting_down")
+	codeShuttingDown    = codeOf("tool_shutting_down")
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
-		codeOf("has_dependents"),
+		codeOf("tool_has_dependents"),
 		codeOf(toolbelt.ErrorCodeGitHubRateLimited),
-		codeOf("essential"),
+		codeOf("tool_essential"),
 		codeNotFound,
-		codeOf("disabled"),
-		codeOf("not_configured"),
-		codeOf("queue_full"),
+		codeOf("tool_disabled"),
+		codeOf("tool_not_configured"),
+		codeOf(toolbelt.ErrorCodeAptUnavailable),
+		codeOf("tool_queue_full"),
 		codeShuttingDown,
 		codeOf("bad_request"),
+		codeOf("internal_error"),
 	}
 )
 
@@ -355,11 +372,12 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	inv, err := e.Inventory()
 	if errors.Is(err, toolbelt.ErrShuttingDown) {
-		s.errs(w, r, http.StatusServiceUnavailable, "shutting_down", err.Error())
+		s.errs(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
 		return
 	}
 	if err != nil {
-		s.errs(w, r, http.StatusInternalServerError, "inventory_failed", err.Error())
+		logDetail(r, err)
+		s.errs(w, r, http.StatusInternalServerError, "tool_inventory_failed", "the tool inventory could not be read")
 		return
 	}
 	for i := range inv.Tools {
@@ -635,14 +653,19 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, OKResponse{OK: true})
 }
 
-// writeEngineError maps engine sentinels onto wire responses.
+// writeEngineError maps engine sentinels onto wire responses. A store
+// failure is checked first: its text names host paths, whatever it wraps.
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
 	var dep *toolbelt.DependentsError
+	var ess *toolbelt.EssentialError
 	var rl *toolbelt.GitHubRateLimitError
 	switch {
+	case storefault.Is(err):
+		logDetail(r, err)
+		s.errs(w, r, http.StatusInternalServerError, "internal_error", "internal error")
 	case errors.As(err, &dep):
 		httpserver.WriteErrorBody(w, http.StatusConflict, DependentsResponse{
-			ErrorResponse: newErrorResponse(r, "has_dependents", dep.Error()),
+			ErrorResponse: newErrorResponse(r, "tool_has_dependents", dep.Error()),
 			Dependents:    dep.Dependents,
 		})
 	case errors.As(err, &rl):
@@ -650,19 +673,31 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeGitHubRateLimited, err.Error()),
 			RateLimit:     rl.Wire(),
 		})
-	case errors.Is(err, toolbelt.ErrEssential):
-		s.errs(w, r, http.StatusConflict, "essential", err.Error())
+	case errors.As(err, &ess):
+		httpserver.WriteErrorBody(w, http.StatusConflict, EssentialResponse{
+			ErrorResponse: newErrorResponse(r, "tool_essential", ess.Error()),
+			Tool:          ess.Tool,
+			Dependent:     ess.Dependent,
+		})
 	case errors.Is(err, toolbelt.ErrNotFound):
 		s.errs(w, r, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, toolbelt.ErrDisabled):
-		s.errs(w, r, http.StatusConflict, "disabled", err.Error())
+		s.errs(w, r, http.StatusConflict, "tool_disabled", err.Error())
 	case errors.Is(err, toolbelt.ErrRefreshNotConfigured):
-		s.errs(w, r, http.StatusConflict, "not_configured", err.Error())
+		s.errs(w, r, http.StatusConflict, "tool_not_configured", err.Error())
+	case errors.Is(err, toolbelt.ErrAptUnavailable):
+		s.errs(w, r, http.StatusConflict, toolbelt.ErrorCodeAptUnavailable, err.Error())
 	case errors.Is(err, toolbelt.ErrQueueFull):
-		s.errs(w, r, http.StatusServiceUnavailable, "queue_full", err.Error())
+		s.errs(w, r, http.StatusServiceUnavailable, "tool_queue_full", err.Error())
 	case errors.Is(err, toolbelt.ErrShuttingDown):
-		s.errs(w, r, http.StatusServiceUnavailable, "shutting_down", err.Error())
+		s.errs(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
 	default:
 		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
 	}
+}
+
+// logDetail puts a server fault's text on the host's access log line, which
+// carries the request id the refusal answers with.
+func logDetail(r *http.Request, err error) {
+	httpserver.AddLogAttrs(r.Context(), slog.String("error", err.Error()))
 }

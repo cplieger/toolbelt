@@ -14,7 +14,7 @@ import (
 // TestCodeSpecs_matchSource holds that set to the source, so the table is
 // compared against its keys rather than a second scan.
 func TestRoutes_CodesAreTheCodesWritten(t *testing.T) {
-	written := []string{"bad_request", "not_found"}
+	written := []string{"bad_request", "internal_error", "not_found"}
 	for c := range CodeSpecs() {
 		written = append(written, string(c))
 	}

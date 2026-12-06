@@ -128,6 +128,8 @@ func (j *job) view(withTail bool) *Job {
 		v.ErrorCode, v.RateLimit = ErrorCodeGitHubRateLimited, &w
 	} else if errors.Is(j.failure, ErrDpkgInterrupted) {
 		v.ErrorCode = ErrorCodeDpkgInterrupted
+	} else if errors.Is(j.failure, ErrAptUnavailable) {
+		v.ErrorCode = ErrorCodeAptUnavailable
 	}
 	if !j.started.IsZero() {
 		v.StartedAt = j.started.UnixMilli()
