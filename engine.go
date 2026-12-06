@@ -174,11 +174,21 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	if v.Installed {
 		v.Checksum = s.Checksum
 		v.Commands = e.rowCommands(t, s)
+		v.InstalledAt = unixMilli(s.InstalledAt)
+		v.UpdatedAt = unixMilli(s.UpdatedAt)
 	}
 	if latest := e.versions.Cached(t, e.aquaDef(t.Source)); latest != "" && latest != t.Version {
 		v.Latest = latest
 	}
 	return v
+}
+
+// unixMilli is t in Unix milliseconds, 0 for the zero time.
+func unixMilli(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
 }
 
 // rowCommands is ToolInfo.Commands for an installed row.
@@ -1933,6 +1943,7 @@ func (e *Engine) unhydratedError(name string, t *Tool) error {
 func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error {
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
+		s.InstalledAt = time.Now().UTC()
 		s.Python = t.Python
 		s.Bins = res.bins
 		s.PMBins = res.pmBins

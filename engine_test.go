@@ -3189,6 +3189,38 @@ func TestToolInfo_CarriesChecksumOnlyWhileInstalled(t *testing.T) {
 	}
 }
 
+// TestToolInfo_CarriesInstallTimesOnlyWhileInstalled checks installed_at
+// comes from the install and stays absent on a row recorded without one.
+func TestToolInfo_CarriesInstallTimesOnlyWhileInstalled(t *testing.T) {
+	e := newTestEngine(t, nil)
+	addManual(t, e, "hello", nil)
+	st := e.store.State().Tools["hello"]
+	if st.InstalledAt.IsZero() {
+		t.Fatalf("state after install = %+v, want an install time", st)
+	}
+	row := inventoryRow(t, e, "hello")
+	if row.InstalledAt != st.InstalledAt.UnixMilli() || row.UpdatedAt != st.UpdatedAt.UnixMilli() {
+		t.Errorf("Inventory row times = %d, %d; want %d, %d", row.InstalledAt, row.UpdatedAt, st.InstalledAt.UnixMilli(), st.UpdatedAt.UnixMilli())
+	}
+
+	if err := e.store.setToolStatus("hello", func(s *ToolStatus) { s.InstalledAt = time.Time{} }); err != nil {
+		t.Fatal(err)
+	}
+	row = inventoryRow(t, e, "hello")
+	if row.InstalledAt != 0 || row.UpdatedAt == 0 {
+		t.Errorf("Inventory row with no recorded install time = installed_at %d, updated_at %d; want 0 and a time", row.InstalledAt, row.UpdatedAt)
+	}
+
+	if err := os.Remove(filepath.Join(e.toolsDir, "bin", "hello")); err != nil {
+		t.Fatal(err)
+	}
+	e.probes.forget("hello")
+	row = inventoryRow(t, e, "hello")
+	if row.InstalledAt != 0 || row.UpdatedAt != 0 {
+		t.Errorf("Inventory row with the binary gone = installed_at %d, updated_at %d; want both 0", row.InstalledAt, row.UpdatedAt)
+	}
+}
+
 // inventoryRow returns the named inventory row, failing the test when it
 // is absent.
 func inventoryRow(t *testing.T, e *Engine, name string) ToolInfo {

@@ -31,8 +31,8 @@ func jsonDecodeError(root reflect.Type, err error) error {
 		}
 	} else if _, ok := errors.AsType[*time.ParseError](err); ok {
 		msg = "a timestamp is not RFC 3339"
-		if paths := jsonTimeFields(reflect.TypeFor[time.Time](), root, nil); len(paths) == 1 {
-			msg = fmt.Sprintf("field %s: want %s", paths[0], jsonKind(reflect.TypeFor[time.Time]()))
+		if paths := jsonTimeFields(reflect.TypeFor[time.Time](), root, nil); len(paths) > 0 {
+			msg = fmt.Sprintf("field %s: want %s", strings.Join(paths, " or "), jsonKind(reflect.TypeFor[time.Time]()))
 		}
 	}
 	return weburl.Fixed(msg, err)
@@ -89,7 +89,7 @@ func jsonStructFieldPath(t reflect.Type, segs []string) ([]string, bool) {
 
 // jsonTimeFields lists the JSON paths of t's fields of type want, a map key
 // as "*". time.Time's decoder reports a malformed string without the field,
-// so a root with one such field names it this way.
+// so the message names every candidate this way.
 func jsonTimeFields(want, t reflect.Type, prefix []string) []string {
 	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array {
 		t = t.Elem()

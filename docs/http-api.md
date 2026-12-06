@@ -22,7 +22,7 @@ The handler has no authentication and adds no middleware except its own cache po
 
 | Route | Engine call | Notes |
 | --- | --- | --- |
-| `GET {prefix}` | `Inventory` | |
+| `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install |
 | `GET {prefix}/search?q=` | `SearchWithCounts` | Add `&unavailable=1` to include tools the catalog cannot install and, from the package list already on disk, Debian packages apt cannot install here, each with the reason. See below |
 | `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template |
 | `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A source, version or python change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `has_dependents` with the names |
