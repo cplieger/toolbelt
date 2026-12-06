@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // aptIndex is the searchable Debian package list and the name oracle the
@@ -76,7 +78,7 @@ func (a *aptIndex) ensureLists(ctx context.Context) error {
 		}
 		uctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
 		defer cancel()
-		cmd, err := systemCommand(uctx, "apt-get", "-qq", "update")
+		cmd, err := systembin.Command(uctx, "apt-get", "-qq", "update")
 		if err != nil {
 			a.updateErr = err
 			return
@@ -287,7 +289,7 @@ func (a *aptIndex) refresh(ctx context.Context) {
 		return
 	}
 	update := AptAvailable()
-	if !update && !hasSystemBin("apt-cache") {
+	if !update && !systembin.Has("apt-cache") {
 		return
 	}
 	a.mu.Lock()
@@ -350,7 +352,7 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 		// be on disk, and a stale one yields false negatives only.
 		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "error", loggedError(err))
 	}
-	cmd, err := systemCommand(ctx, "apt-cache", "dumpavail")
+	cmd, err := systembin.Command(ctx, "apt-cache", "dumpavail")
 	if err != nil {
 		return nil, err
 	}

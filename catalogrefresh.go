@@ -36,8 +36,9 @@ type CatalogRefresh struct {
 	// Interval between background refreshes. Positive starts the
 	// engine-owned schedule (one refresh per interval, with jitter;
 	// deliberately no fire-on-start — consumers trigger the boot
-	// fetch via RefreshCatalog once their boot work is enqueued);
-	// zero disables the schedule while keeping on-demand refresh
+	// fetch via RefreshCatalog once their boot work is enqueued), and
+	// New holds it to [MinCatalogRefresh, MaxCatalogRefresh]. Zero or
+	// negative disables the schedule while keeping on-demand refresh
 	// (RefreshCatalog / the httpapi route) available.
 	Interval time.Duration
 }
@@ -60,37 +61,18 @@ const (
 	MaxCatalogRefresh     = 30 * 24 * time.Hour
 )
 
-// RefreshEnv is the RAW VALUE a consumer read from its catalog-refresh
-// env variable — "24h", "off", or "" when the variable is unset.
-//
-// It is a distinct type from [RefreshEnvName] because ParseCatalogRefresh
-// takes both: as two adjacent strings, a transposed call would parse the
-// variable's NAME as a duration and silently fall back to
-// DefaultCatalogRefresh while the warning named the value.
-type RefreshEnv string
-
-// RefreshEnvName is the NAME of that env variable ("TOOLS_CATALOG_REFRESH").
-// It is carried for one reason only: so a fallback or clamp warning can
-// tell the operator which variable to fix.
-type RefreshEnvName string
-
-// ParseCatalogRefresh interprets a consumer's refresh env value into
-// the CatalogRefresh.Interval duration under the canonical policy:
-// empty or unparseable falls back to DefaultCatalogRefresh, positive
-// durations clamp to [MinCatalogRefresh, MaxCatalogRefresh], and
-// "off"/"disabled"/"0" return zero (schedule disabled; on-demand
-// refresh stays available). Fallback and clamp warnings go to
-// slog.Default and name the variable, never its value: a compose
-// expansion typo can put a secret there.
-func ParseCatalogRefresh(raw RefreshEnv, name RefreshEnvName) time.Duration {
-	sched := scheduler.ParseInterval(string(raw), DefaultCatalogRefresh,
-		scheduler.WithName(string(name)),
-		scheduler.WithRedactedValue(true),
-		scheduler.WithBounds(MinCatalogRefresh, MaxCatalogRefresh))
-	if sched.Mode != scheduler.ModeBuiltin {
-		return 0
+// clampRefresh returns a copy of r with a positive Interval held to
+// [MinCatalogRefresh, MaxCatalogRefresh]; zero or negative stays as given,
+// which disables the schedule.
+func clampRefresh(r *CatalogRefresh) *CatalogRefresh {
+	if r == nil {
+		return nil
 	}
-	return sched.Interval
+	c := *r
+	if c.Interval > 0 {
+		c.Interval = min(max(c.Interval, MinCatalogRefresh), MaxCatalogRefresh)
+	}
+	return &c
 }
 
 // Catalog sources reported by CatalogInfo.

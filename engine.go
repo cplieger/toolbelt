@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
@@ -174,11 +175,21 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	if v.Installed {
 		v.Checksum = s.Checksum
 		v.Commands = e.rowCommands(t, s)
+		v.InstalledAt = unixMilli(s.InstalledAt)
+		v.UpdatedAt = unixMilli(s.UpdatedAt)
 	}
 	if latest := e.versions.Cached(t, e.aquaDef(t.Source)); latest != "" && latest != t.Version {
 		v.Latest = latest
 	}
 	return v
+}
+
+// unixMilli is t in Unix milliseconds, 0 for the zero time.
+func unixMilli(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
 }
 
 // rowCommands is ToolInfo.Commands for an installed row.
@@ -212,7 +223,7 @@ func (e *Engine) installedFor(ctx context.Context, name string, t *Tool, s *Tool
 func (e *Engine) systemTools() []SystemTool {
 	out := make([]SystemTool, 0, len(e.system))
 	for _, b := range e.system {
-		out = append(out, SystemTool{Name: b, Installed: hasSystemBin(b)})
+		out = append(out, SystemTool{Name: b, Installed: systembin.Has(b)})
 	}
 	return out
 }
@@ -233,13 +244,14 @@ type SearchCounts struct {
 	// AptReason is [AptUnavailableReason] when AptState is
 	// [AptStateUnavailable], else empty.
 	AptReason string
-	// Installable is what [Engine.Search] returns: catalog entries with
-	// an install source, minus those already in the manifest.
+	// Installable is the catalog entries with an install source, minus
+	// those already in the manifest (empty query = featured set).
 	Installable []CatalogEntry
-	// Unavailable is what [Engine.SearchUnavailable] returns.
+	// Unavailable is the catalog entries no install source exists for (see
+	// [Catalog.Unavailable]), filtered like Installable so a name the user
+	// already has by some other route is not offered as uninstallable.
 	Unavailable []CatalogEntry
-	// Apt is what [Engine.SearchApt] returns; empty when AptAvailable is
-	// false.
+	// Apt ranks the Debian packages; empty when AptAvailable is false.
 	Apt []AptHit
 	// AptUnavailable ranks the packages apt would offer from the list
 	// already on disk, where apt cannot install them: the Apt block's
@@ -257,7 +269,7 @@ type SearchCounts struct {
 	AptUnavailableMatched int
 	// AptMatched is how many packages Apt would hold had nothing cut it.
 	AptMatched int
-	// AptAvailable is the bool [Engine.SearchApt] returns: false means
+	// AptAvailable is AptState narrowed to a bool: false means
 	// the package list could not be consulted, which a consumer must
 	// render differently from an empty Apt.
 	AptAvailable bool
@@ -265,8 +277,10 @@ type SearchCounts struct {
 
 // SearchWithCounts answers one query from every corpus at once. It is
 // what a consumer building one reply calls, so the per-package work behind
-// Apt (see aptHitsWithCandidate) runs once per request; [Engine.Search],
-// [Engine.SearchUnavailable] and [Engine.SearchApt] are its projections.
+// Apt (see aptHitsWithCandidate) runs once per request. The first search
+// starts a background refresh of the package list and answers from what is
+// loaded, nothing on a cold engine, so a search never blocks on the network
+// and a consumer that never searches never fetches the index.
 func (e *Engine) SearchWithCounts(query string) SearchCounts {
 	var sc SearchCounts
 	sc.Installable, sc.InstallableMatched = e.searchInstallable(query)
@@ -280,29 +294,8 @@ func (e *Engine) SearchWithCounts(query string) SearchCounts {
 	return sc
 }
 
-// Search queries the catalog (empty query = featured set), hiding
-// entries already in the manifest.
-//
-// The returned entries alias the catalog: do not mutate their slice fields
-// (see [CatalogEntry]).
-func (e *Engine) Search(query string) []CatalogEntry {
-	hits, _ := e.searchInstallable(query)
-	return hits
-}
-
 func (e *Engine) searchInstallable(query string) (hits []CatalogEntry, matched int) {
 	return cutSearch(e.filterInstalled(e.cat().Search(query)))
-}
-
-// SearchUnavailable ranks the catalog entries no install source exists
-// for (see [Catalog.Unavailable]), filtered like Search so a name the
-// user already has by some other route is not offered as uninstallable.
-//
-// The returned entries alias the catalog: do not mutate their slice fields
-// (see [CatalogEntry]).
-func (e *Engine) SearchUnavailable(query string) []CatalogEntry {
-	hits, _ := e.searchUnavailable(query)
-	return hits
 }
 
 func (e *Engine) searchUnavailable(query string) (hits []CatalogEntry, matched int) {
@@ -325,7 +318,7 @@ func cutSearch(hits []CatalogEntry) (cut []CatalogEntry, matched int) {
 // the user already has, and the Add path refuses a duplicate anyway.
 //
 // It filters in place over the caller's slice, which aliases nothing the
-// catalog owns because Search allocated it.
+// catalog owns because Catalog.Search allocated it.
 func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	if len(hits) == 0 {
 		return hits
@@ -344,21 +337,9 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	return out
 }
 
-// SearchApt ranks Debian packages against a query.
-//
-// ok=false means no package list is available, which a consumer must
-// render differently from an empty result; [AptState] on [SearchCounts]
-// says why. The first call starts a background refresh and returns what
-// is loaded, nothing on a cold engine, so a search never blocks on the
-// network and a consumer that never searches never fetches the index.
-func (e *Engine) SearchApt(query string) ([]AptHit, bool) {
-	hits, _, state := e.searchApt(query)
-	return hits, state == AptStateAvailable
-}
-
 // AptState says what one search could learn from the Debian package
-// corpus. It splits the false half of the bool [Engine.SearchApt]
-// returns, which covers two facts that mean opposite things to a reader:
+// corpus. It splits the false half of [SearchCounts].AptAvailable,
+// which covers two facts that mean opposite things to a reader:
 // a host where apt cannot be used at all, and a host whose index has not
 // been read yet.
 //
@@ -673,6 +654,11 @@ type PatchRequest struct {
 	Requires    *[]string `json:"requires,omitempty"`
 	Install     *string   `json:"install,omitempty"`
 	Uninstall   *string   `json:"uninstall,omitempty"`
+	// Origin sets Tool.Origin; "" clears it.
+	Origin *string `json:"origin,omitempty"`
+	// Probe sets Tool.Probe, taking effect at the next probe with no job;
+	// "" clears it.
+	Probe *string `json:"probe,omitempty"`
 	// Python sets Tool.Python; "" clears it. A change on an enabled entry
 	// reinstalls it.
 	Python *string `json:"python,omitempty"`
@@ -700,12 +686,12 @@ type patchOutcome struct {
 	unmetDeps bool
 }
 
-// Patch merges fields into an existing tool and enqueues the job the
-// transition needs: enable → install (when missing); disable → footprint
-// uninstall (template kept); on an enabled tool, a version or python change
-// → reinstall, an apt: pin change where apt is available → install (applies
-// the dpkg hold), a requires change naming a dependency with no enabled row
-// → install (adopts or enables it). Returns nil when no job is needed.
+// Patch merges fields into an existing tool (PatchRequest says what each
+// does) and enqueues the job the transition needs: an install on enable or,
+// on an enabled tool, a version or python change, an apt: pin change where
+// apt is available, or a requires change naming a dependency with no enabled
+// row; a footprint uninstall on disable. Returns nil without a job. To change
+// a tool's source, remove it and add it again.
 //
 //nolint:gocritic // hugeParam: v3 takes a value; a pointer breaks the API.
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
@@ -847,6 +833,12 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 	}
 	if req.Uninstall != nil {
 		t.Uninstall = *req.Uninstall
+	}
+	if req.Origin != nil {
+		t.Origin = *req.Origin
+	}
+	if req.Probe != nil {
+		t.Probe = strings.TrimSpace(*req.Probe)
 	}
 	if req.VersionArgs != nil {
 		t.VersionArgs = *req.VersionArgs
@@ -1887,6 +1879,7 @@ func (e *Engine) unhydratedError(name string, t *Tool) error {
 func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error {
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
+		s.InstalledAt = time.Now().UTC()
 		s.Python = t.Python
 		s.Bins = res.bins
 		s.PMBins = res.pmBins

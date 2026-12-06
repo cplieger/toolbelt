@@ -1,6 +1,6 @@
 # Configuration
 
-This page lists every `Config` field, the helpers that fill `Config.Refresh` from an environment value, and every field a manifest entry can carry. It is for a developer calling `toolbelt.New`.
+This page lists every `Config` field, the helpers that fill `Config.Refresh`, and every field a manifest entry can carry. It is for a developer calling `toolbelt.New`.
 
 ## Config fields
 
@@ -11,7 +11,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh` fro
 | `ConfigDir` | The directory that holds `tools.json` and `tools-state.json`. Required |
 | `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/` and `python/`. Required |
 | `CatalogPath` | The catalog baked into your image, and the first-boot or offline fallback when `Refresh` is set |
-| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only) and the names checked before each swap. Nil keeps the baked catalog |
+| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only; `New` keeps a positive one between `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d) and the names checked before each swap. Nil keeps the baked catalog |
 | `CatalogOverlays` | Your overlay files, applied again to every catalog the engine loads, so the patches survive a refresh |
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
 | `System` | Binaries baked into your image, reported read-only in `Inventory` |
@@ -43,7 +43,6 @@ The check only reports. It changes no mode, owner or list, and creates or repair
 ## Catalog refresh helpers
 
 - `DefaultCatalogURL` is the latest-download URL of the published catalog.
-- `ParseCatalogRefresh(RefreshEnv(raw), RefreshEnvName(name))` turns an environment value into `Refresh.Interval`. An empty or unreadable value gives the default of 24h. Other durations are kept between 1h and 30d. `off`, `disabled` and `0` turn the schedule off, and an on-demand refresh still works.
 - `ParseRequireList(raw)` reads a list of tool names for `Refresh.Require`, one per line. Lines starting with `#` and blank lines are skipped.
 
 ## Manifest entry fields
@@ -59,7 +58,8 @@ Every field except the name is optional, and the catalog fills in the rest.
 | `requires` | Other tools this one needs, installed first. A name with no enabled entry is added from the catalog or enabled at the entry's next install or reconcile, including after a hand edit |
 | `python` | For a `pip:` entry, the Python version uv builds the tool on, such as `3.14`. Empty takes the newest. A change through `Patch` reinstalls an enabled tool, and a hand edit applies at its next install or reconcile |
 | `version_args` | The arguments that make the tool print its version, for example `["--version"]`. The install check then compares the printed version. When unset, an entry the catalog completes takes the catalog's, and otherwise the check runs `--version` and only requires an answer. An argument may not contain a NUL byte |
-| `install`, `uninstall`, `probe` | The bash scripts for a `manual` source |
+| `install`, `uninstall` | The bash scripts for a `manual` source |
+| `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. Empty means the tool name, or the name its package's conventional binary takes |
 
 A `_comment` array at the top of `tools.json` survives the engine's rewrites.
 

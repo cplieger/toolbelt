@@ -28,6 +28,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a
@@ -1842,16 +1844,16 @@ func TestSearch_HidesManifestEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feat := e.Search("")
+	feat, _ := e.searchInstallable("")
 	for _, h := range feat {
 		if h.Name == "jq" {
 			t.Error("featured list should hide installed jq")
 		}
 	}
-	if hits := e.Search("json"); len(hits) == 0 {
+	if hits, _ := e.searchInstallable("json"); len(hits) == 0 {
 		t.Error("description search found nothing")
 	}
-	if hits := e.Search("rg"); len(hits) == 0 || hits[0].Name != "ripgrep" {
+	if hits, _ := e.searchInstallable("rg"); len(hits) == 0 || hits[0].Name != "ripgrep" {
 		t.Errorf("alias search = %+v", hits)
 	}
 }
@@ -3189,6 +3191,38 @@ func TestToolInfo_CarriesChecksumOnlyWhileInstalled(t *testing.T) {
 	}
 }
 
+// TestToolInfo_CarriesInstallTimesOnlyWhileInstalled checks installed_at
+// comes from the install and stays absent on a row recorded without one.
+func TestToolInfo_CarriesInstallTimesOnlyWhileInstalled(t *testing.T) {
+	e := newTestEngine(t, nil)
+	addManual(t, e, "hello", nil)
+	st := e.store.State().Tools["hello"]
+	if st.InstalledAt.IsZero() {
+		t.Fatalf("state after install = %+v, want an install time", st)
+	}
+	row := inventoryRow(t, e, "hello")
+	if row.InstalledAt != st.InstalledAt.UnixMilli() || row.UpdatedAt != st.UpdatedAt.UnixMilli() {
+		t.Errorf("Inventory row times = %d, %d; want %d, %d", row.InstalledAt, row.UpdatedAt, st.InstalledAt.UnixMilli(), st.UpdatedAt.UnixMilli())
+	}
+
+	if err := e.store.setToolStatus("hello", func(s *ToolStatus) { s.InstalledAt = time.Time{} }); err != nil {
+		t.Fatal(err)
+	}
+	row = inventoryRow(t, e, "hello")
+	if row.InstalledAt != 0 || row.UpdatedAt == 0 {
+		t.Errorf("Inventory row with no recorded install time = installed_at %d, updated_at %d; want 0 and a time", row.InstalledAt, row.UpdatedAt)
+	}
+
+	if err := os.Remove(filepath.Join(e.toolsDir, "bin", "hello")); err != nil {
+		t.Fatal(err)
+	}
+	e.probes.forget("hello")
+	row = inventoryRow(t, e, "hello")
+	if row.InstalledAt != 0 || row.UpdatedAt != 0 {
+		t.Errorf("Inventory row with the binary gone = installed_at %d, updated_at %d; want both 0", row.InstalledAt, row.UpdatedAt)
+	}
+}
+
 // inventoryRow returns the named inventory row, failing the test when it
 // is absent.
 func inventoryRow(t *testing.T, e *Engine, name string) ToolInfo {
@@ -3862,24 +3896,21 @@ func assertPatchFields(t *testing.T, got, want Tool) {
 	}
 }
 
-// fakeRoot makes AptAvailable answer as it does for root on a writable root
-// filesystem, so the apt paths run against stubs unprivileged (fakeAptHost).
+// fakeRoot makes AptAvailable answer as it does for root, so the apt paths
+// run against stubs unprivileged (fakeAptHost).
 func fakeRoot(t *testing.T) {
 	t.Helper()
-	fakeAptHost(t, 0, func(string) error { return nil })
+	fakeAptHost(t, 0)
 }
 
-// fakeAptHost makes the apt capability check see euid and writable as this
-// host's, and forgets the cached verdict so the next read detects again. Call
+// fakeAptHost makes the apt capability check see euid as this host's. Call
 // it before newTestEngine: cleanups run last in, first out, so the engine's
-// worker stops before the seams are restored.
-func fakeAptHost(t *testing.T, euid int, writable func(dir string) error) {
+// worker stops before the seam is restored.
+func fakeAptHost(t *testing.T, euid int) {
 	t.Helper()
-	prevEuid, prevWritable, prevSupport := geteuid, aptDirWritable, aptSupport
+	prevEuid := geteuid
 	geteuid = func() int { return euid }
-	aptDirWritable = writable
-	aptSupport = sync.OnceValue(detectAptSupport)
-	t.Cleanup(func() { geteuid, aptDirWritable, aptSupport = prevEuid, prevWritable, prevSupport })
+	t.Cleanup(func() { geteuid = prevEuid })
 }
 
 // aptStub models dpkg for one amd64 jq with logging apt-mark, apt-get,
@@ -3961,9 +3992,9 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			t.Fatalf("Setup: %v", err)
 		}
 	}
-	prev := systemBinDirs
-	systemBinDirs = append([]string{s.dir}, prev...)
-	t.Cleanup(func() { systemBinDirs = prev })
+	prev := systembin.Dirs
+	systembin.Dirs = append([]string{s.dir}, prev...)
+	t.Cleanup(func() { systembin.Dirs = prev })
 	return s
 }
 
@@ -4176,7 +4207,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		}
 	})
 	t.Run("a pin where apt is unavailable queues no job", func(t *testing.T) {
-		fakeAptHost(t, 1000, func(string) error { return nil })
+		fakeAptHost(t, 1000)
 		s := stubApt(t)
 		e := newTestEngine(t, nil)
 		setAptRow(t, e, false, true)
@@ -4469,7 +4500,7 @@ func TestAptInstall_DpkgInterruptedFailsWithItsCode(t *testing.T) {
 // non-root server), an apt: install fails with ErrAptUnavailable and starts
 // no apt-family process.
 func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
-	fakeAptHost(t, 1000, func(string) error { return nil })
+	fakeAptHost(t, 1000)
 	s := stubApt(t)
 	e := newTestEngine(t, nil)
 	setAptRow(t, e, false, false)
@@ -4955,6 +4986,46 @@ func TestPatch_VersionArgs(t *testing.T) {
 		}
 		if m, _ := e.store.LoadManifest(); m.Tools["m"].VersionArgs != nil {
 			t.Errorf("stored version_args = %q, want nil unchanged", m.Tools["m"].VersionArgs)
+		}
+	})
+}
+
+func TestPatch_OriginAndProbe(t *testing.T) {
+	t.Run("origin is set and cleared with no job", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		for _, want := range []string{"mcp:srv", ""} {
+			origin := want
+
+			job, err := e.Patch("m", PatchRequest{Origin: &origin})
+
+			if err != nil || job != nil {
+				t.Errorf("Patch(origin %q) = %v, %v, want nil, nil", want, job, err)
+			}
+			if m, _ := e.store.LoadManifest(); m.Tools["m"].Origin != want {
+				t.Errorf("stored origin = %q, want %q", m.Tools["m"].Origin, want)
+			}
+		}
+	})
+	t.Run("a probe change applies at the next check and an empty one clears it", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		probe := "other"
+
+		job, err := e.Patch("m", PatchRequest{Probe: &probe})
+
+		if err != nil || job != nil {
+			t.Fatalf("Patch(probe) = %v, %v, want nil, nil", job, err)
+		}
+		if inventoryRow(t, e, "m").Installed {
+			t.Error("row probes a missing bin other, want not installed")
+		}
+		cleared := ""
+		if _, err := e.Patch("m", PatchRequest{Probe: &cleared}); err != nil {
+			t.Fatal(err)
+		}
+		if !inventoryRow(t, e, "m").Installed {
+			t.Error("row with the probe cleared, want installed")
 		}
 	})
 }

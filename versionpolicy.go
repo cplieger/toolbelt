@@ -85,7 +85,7 @@ func sourceKind(source string) string {
 //
 // An empty or unrecognised source names no grammar, so the union of all
 // three applies. Such a row cannot install (resolveInstallTarget refuses
-// a source-less entry) and its source is not patchable, so the version
+// a source-less entry) and Patch cannot set its source, so the version
 // stays inert; refusing a legal Debian version on a not-yet-hydrated apt
 // template would be this function's own defect one door over.
 func validVersion(source, v string) bool {

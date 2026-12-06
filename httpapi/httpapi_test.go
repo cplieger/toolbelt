@@ -1057,7 +1057,6 @@ func TestRoutes_SearchStatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 		"",
 		"apt packages need a Debian-derived image with apt-get",
 		"apt packages need the container to run as root",
-		"apt packages need a writable root filesystem",
 	}
 	if unavailable := toolbelt.AptState(sr.AptState) == toolbelt.AptStateUnavailable; sr.AptReason == "" == unavailable || !slices.Contains(reasons, sr.AptReason) {
 		t.Errorf("apt_reason = %q beside apt_state %q, want one of %q exactly when unavailable", sr.AptReason, sr.AptState, reasons[1:])
@@ -1069,7 +1068,7 @@ func TestRoutes_SearchStatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 // disk join the opt-in unavailable block flagged with that reason, counted in
 // matched and in the cut.
 func TestSearchReply_ListsAptPackagesAsUnavailableOnlyWhenAsked(t *testing.T) {
-	const reason = "apt packages need a writable root filesystem"
+	const reason = "apt packages need the container to run as root"
 	sc := toolbelt.SearchCounts{
 		AptState:  toolbelt.AptStateUnavailable,
 		AptReason: reason,

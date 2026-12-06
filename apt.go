@@ -11,13 +11,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // apt writes into /usr, the container layer, so an apt entry dies with the
 // container and the boot converge re-applies it. Hence: detection reads the
 // dpkg status word, never a binary (aptQuery); uninstall drops the entry and
-// leaves the package (installer.uninstall); and a host where apt cannot write
-// reports apt as a capability (AptAvailable).
+// leaves the package (installer.uninstall); and a host where apt cannot install
+// (not root, or no apt-get) reports it as a capability (AptAvailable).
 
 // aptNamePattern is the anchored package-name grammar. It is the first
 // of two gates and it exists to stop anything that is not shaped like a
@@ -73,7 +75,7 @@ func (in *installer) syncAptHold(ctx context.Context, pkg string, hold bool) err
 	if hold {
 		action = "hold"
 	}
-	cmd, err := systemCommand(ctx, "apt-mark", action, "--", pkg)
+	cmd, err := systembin.Command(ctx, "apt-mark", action, "--", pkg)
 	if err != nil {
 		return err
 	}
@@ -119,7 +121,7 @@ const aptUnknownPackage = "dpkg-query: no packages found matching "
 // reads as the zero aptStatus; every other failure is an error, so a caller
 // never takes an unread record for an absent one.
 func aptQuery(ctx context.Context, pkg string) (aptStatus, error) {
-	cmd, err := systemCommand(ctx, "dpkg-query", "-W", aptStatusFormat, "--", pkg)
+	cmd, err := systembin.Command(ctx, "dpkg-query", "-W", aptStatusFormat, "--", pkg)
 	if err != nil {
 		return aptStatus{}, err
 	}
@@ -222,7 +224,7 @@ func archIndependent(arch string) bool { return arch == "all" || arch == "" }
 
 // dpkgNativeArch is dpkg's native architecture (dpkg(1), --print-architecture).
 func dpkgNativeArch(ctx context.Context) (string, error) {
-	cmd, err := systemCommand(ctx, "dpkg", "--print-architecture")
+	cmd, err := systembin.Command(ctx, "dpkg", "--print-architecture")
 	if err != nil {
 		return "", err
 	}
@@ -254,7 +256,7 @@ func aptPolicyCandidate(ctx context.Context, idx *aptIndex, pkg string) (string,
 	if err := idx.knownName(ctx, pkg); err != nil {
 		return "", err
 	}
-	cmd, err := systemCommand(ctx, "apt-cache", "policy", "--", pkg)
+	cmd, err := systembin.Command(ctx, "apt-cache", "policy", "--", pkg)
 	if err != nil {
 		return "", err
 	}
@@ -404,7 +406,7 @@ func foreignHoldError(err error, pkg string, foreignHeld []string) error {
 // error carries the end of stdout, then of stderr (commandFailed).
 func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...string) error {
 	args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-	cmd, err := systemCommand(ctx, "apt-get", args...)
+	cmd, err := systembin.Command(ctx, "apt-get", args...)
 	if err != nil {
 		return err
 	}
@@ -450,14 +452,14 @@ func dpkgInterrupted(line string) bool {
 
 // aptEnv is the environment every apt-family spawn runs under: the inherited
 // PATH with the trusted directories prepended, so bin/ cannot precede them for
-// whatever apt or a dpkg maintainer script resolves for itself (systemPATHFirst).
+// whatever apt or a dpkg maintainer script resolves for itself (systembin.PATHFirst).
 //
 // DEBIAN_FRONTEND=noninteractive is not optional: a package whose
 // maintainer script asks debconf a question would otherwise block on a
 // prompt no operator can see, and the job would hang until its context
 // expired rather than failing. Nothing here reads a terminal.
 func aptEnv() []string {
-	return systemPATHFirst(append(os.Environ(),
+	return systembin.PATHFirst(append(os.Environ(),
 		"DEBIAN_FRONTEND=noninteractive",
 		"DEBCONF_NONINTERACTIVE_SEEN=true",
 		// The engine matches apt and dpkg messages, which both translate. The

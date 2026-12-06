@@ -27,7 +27,7 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 		"url with no host":         {mutate: func(c *Config) { c.URLTemplate = "https:///{version}.zip" }, wantErr: "no host"},
 		"url of an unknown format": {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}" }, wantErr: "must end in .zip"},
 		"url of a raw binary":      {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.exe" }, wantErr: "must end in .zip"},
-		"url of an xz tarball":     {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.tar.xz" }, wantErr: "must end in .zip"},
+		"url of a bare xz stream":  {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/tool-{arch}.xz" }, wantErr: "must end in .zip"},
 		"url of a bare extension":  {mutate: func(c *Config) { c.URLTemplate = "https://x/{version}/.zip" }, wantErr: "must end in .zip"},
 		"token hiding the extension": {mutate: func(c *Config) {
 			c.URLTemplate = "https://x/{version}/tool-{arch}.zip"
@@ -172,7 +172,10 @@ func TestFormatOfReadsTheURLExtension(t *testing.T) {
 		"https://x/1.0/a-amd64.tbz2":        "tar.bz2",
 		"https://x/1.0/a-amd64.tbz":         "tar.bz2",
 		"https://x/1.0/a-amd64.zip?sig=1":   "zip",
-		"https://x/1.0/a-amd64.tar.zst":     "",
+		"https://x/1.0/a-amd64.tar.xz":      "tar.xz",
+		"https://x/1.0/a-amd64.txz":         "tar.xz",
+		"https://x/1.0/a-amd64.tar.zst":     "tar.zst",
+		"https://x/1.0/a-amd64.zst":         "",
 		"https://x/1.0/a-amd64.gz":          "",
 		"https://x/1.0.zip/a-amd64":         "",
 		"https://x/1.0/a-amd64.tar.gz#frag": "tar.gz",
@@ -202,44 +205,6 @@ func TestNewJudgesTheFormatOnTheResolvedURL(t *testing.T) {
 	}
 	if m.format != formatTarGz {
 		t.Errorf("format = %q, want %q: the fetched path ends in .tar.gz", m.format, formatTarGz)
-	}
-}
-
-// TestPurgeValidationRejectsAnEscapingSweep pins the guard on the one parameter that
-// only ever deletes. The deletes are already confined by an os.Root, so this refuses
-// at construction to report the profile's mistake instead of sweeping nothing.
-func TestPurgeValidationRejectsAnEscapingSweep(t *testing.T) {
-	tests := map[string]struct {
-		purge   Purge
-		linkDir string
-		wantErr string
-	}{
-		"absolute artifact":       {purge: Purge{Artifacts: []string{"/etc/passwd"}}, wantErr: "must be relative"},
-		"escaping artifact":       {purge: Purge{Artifacts: []string{"../../etc/passwd"}}, wantErr: "escape"},
-		"empty artifact":          {purge: Purge{Artifacts: []string{""}}, wantErr: "is required"},
-		"name with a separator":   {purge: Purge{Names: []string{"a/b"}}, linkDir: "bin", wantErr: "single path component"},
-		"parent name":             {purge: Purge{Names: []string{".."}}, linkDir: "bin", wantErr: `must not be ".."`},
-		"names without a linkdir": {purge: Purge{Names: []string{"tool"}}, wantErr: "which is empty"},
-		"undotted stage prefix":   {purge: Purge{StagePrefix: "stage-"}, wantErr: "must start with a dot"},
-		"undotted marker":         {purge: Purge{Marker: "purged"}, wantErr: "must start with a dot"},
-		"marker with a separator": {purge: Purge{Marker: ".a/b"}, wantErr: "single path component"},
-		"a valid sweep":           {purge: Purge{Artifacts: []string{"bin/.x.prev"}, Names: []string{"tool"}, StagePrefix: ".s.", Marker: ".done"}, linkDir: "bin"},
-		"an empty sweep is legal": {purge: Purge{}},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			err := tc.purge.validate(tc.linkDir)
-			switch {
-			case tc.wantErr == "":
-				if err != nil {
-					t.Fatalf("validate: %v", err)
-				}
-			case err == nil:
-				t.Fatalf("validate accepted %s", name)
-			case !strings.Contains(err.Error(), tc.wantErr):
-				t.Errorf("error = %v, want one mentioning %q", err, tc.wantErr)
-			}
-		})
 	}
 }
 

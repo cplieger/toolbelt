@@ -9,7 +9,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 `Manager.Ensure` runs these steps in order, and `EnsureWithRetry` repeats it with a backoff from 30 seconds, doubling up to 10 minutes, for `MaxAttempts` attempts, 4 by default.
 
 1. It checks who can write the versions directory, `<Root>/<Name>-versions`, and every directory above it. Nothing on the volume is deleted or written before this check, and a tree it refuses is never changed.
-2. It runs the one-shot `Purge` of a previous installer's layout and removes version directories an interrupted install left.
+2. It removes version directories an interrupted install left.
 3. It picks the version to run. That is the pinned version when its directory is complete, else the most recently activated other complete version. Each candidate's binary must answer `ProbeArgs` with the version its directory claims. A directory whose binary answers another version was replaced after it was installed, so it is logged as an error and removed.
 4. When the pinned version is not usable, it installs it. The archive is downloaded to an unlinked file, its SHA-256 is checked against `Digests`, and it is unpacked from that same file. The staged binary must answer the probe with the pinned version and pass every `Required` assertion before the directory is renamed into place.
 5. It runs every assertion against the selected binary, publishes the convenience link in `LinkDir` and removes old versions.
@@ -30,7 +30,7 @@ The check passes when only root, the user the process runs as and the users in `
 
 No group can be trusted, because a group grant reaches every current and future member. Each entry in `TrustedUIDs` states that the user is already as privileged as your server. `ParseIdentities` reads such a list from an environment variable and returns how many entries it refused, never their text.
 
-When the check refuses the tree, no version on it is activated. The purge, the sweep, the links, the pruning and the state file are all skipped, and the error names the directory and the writer. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
+When the check refuses the tree, no version on it is activated. The sweep, the links, the pruning and the state file are all skipped, and the error names the directory and the writer. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
 
 `Untrusted` is for a volume you know another host user can write. Only a version this process installed from a verified archive is activated, so every start downloads the archive again.
 
@@ -44,11 +44,10 @@ The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for a
 
 ## Archives
 
-The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2` or `.tbz`. The archive is unpacked with the engine's own unpacker, with the limits [Security](security-model.md#unpacking-archives) describes. Only the binary named `Name` under `ArtifactDir` is installed.
+The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image, which pin runs with a `PATH` of those two directories alone, as the engine does. The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's: one archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
 ## Unsupported by design
 
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.
 - Running an installer script from the archive.
-- `.tar.xz` and `.tar.zst`, which need a system decompressor.
 - Trusting a group, or installing into a tree another user can write.

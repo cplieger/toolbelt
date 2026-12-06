@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -750,7 +749,7 @@ func TestCatalogSwapIsRaceSafe(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = e.Search("marker")
+					_, _ = e.searchInstallable("marker")
 					_ = e.CatalogInfo()
 					_, _ = e.cat().Lookup("race-marker")
 				}
@@ -840,89 +839,46 @@ func TestParseRequireList(t *testing.T) {
 	}
 }
 
-func TestParseCatalogRefresh(t *testing.T) {
+func TestClampRefresh(t *testing.T) {
 	cases := map[string]struct {
-		raw  RefreshEnv
-		want time.Duration
+		in, want time.Duration
 	}{
-		"unset env falls back to the canonical default": {raw: "", want: DefaultCatalogRefresh},
-		"the off sentinel disables the schedule":        {raw: "off", want: 0},
-		"sentinels are case-insensitive":                {raw: "OFF", want: 0},
-		"disabled is the second sentinel":               {raw: "disabled", want: 0},
-		"a zero duration disables too":                  {raw: "0", want: 0},
-		"an explicit cadence passes through":            {raw: "12h", want: 12 * time.Hour},
-		"a sub-floor typo clamps up":                    {raw: "10m", want: MinCatalogRefresh},
-		"an above-ceiling typo clamps down":             {raw: "2400h", want: MaxCatalogRefresh},
-		"unparseable falls back, not off":               {raw: "weekly", want: DefaultCatalogRefresh},
-		"a negative typo falls back, not off":           {raw: "-24h", want: DefaultCatalogRefresh},
+		"zero stays off":                 {in: 0, want: 0},
+		"negative stays off":             {in: -time.Hour, want: -time.Hour},
+		"an in-range cadence passes":     {in: 12 * time.Hour, want: 12 * time.Hour},
+		"a sub-floor interval clamps up": {in: 10 * time.Minute, want: MinCatalogRefresh},
+		"an above-ceiling one clamps":    {in: 2400 * time.Hour, want: MaxCatalogRefresh},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := ParseCatalogRefresh(tc.raw, "TEST_CATALOG_REFRESH"); got != tc.want {
-				t.Errorf("ParseCatalogRefresh(%q) = %v, want %v", tc.raw, got, tc.want)
+			in := &CatalogRefresh{URL: "https://example.test/c.json", Interval: tc.in}
+			got := clampRefresh(in)
+			if got.Interval != tc.want {
+				t.Errorf("clampRefresh(%v).Interval = %v, want %v", tc.in, got.Interval, tc.want)
+			}
+			if got.URL != in.URL {
+				t.Errorf("clampRefresh dropped the URL: %q", got.URL)
+			}
+			if in.Interval != tc.in {
+				t.Errorf("clampRefresh changed the caller's Interval to %v", in.Interval)
 			}
 		})
 	}
-}
-
-// TestParseCatalogRefresh_WarningsOmitValue swaps slog.Default, so it
-// stays serial. slog.SetDefault also redirects the standard log package, and
-// restoring slog does not undo that, so the log writer and flags are restored
-// after it.
-func TestParseCatalogRefresh_WarningsOmitValue(t *testing.T) {
-	cases := map[string]struct {
-		raw    RefreshEnv
-		want   time.Duration
-		absent []string
-	}{
-		"an unparseable secret falls back": {
-			raw: "ghp_notARealToken123", want: DefaultCatalogRefresh, absent: []string{"ghp_notARealToken123"},
-		},
-		"a negative value falls back": {
-			raw: "-36h", want: DefaultCatalogRefresh, absent: []string{"-36h", "36h0m0s"},
-		},
-		"a sub-floor value clamps up": {
-			raw: "10m", want: MinCatalogRefresh, absent: []string{"10m"},
-		},
-		"an above-ceiling value clamps down": {
-			raw: "2400h", want: MaxCatalogRefresh, absent: []string{"2400h"},
-		},
+	if clampRefresh(nil) != nil {
+		t.Error("clampRefresh(nil) is not nil")
 	}
-	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
-	t.Cleanup(func() {
-		slog.SetDefault(prev)
-		log.SetOutput(prevWriter)
-		log.SetFlags(prevFlags)
+	t.Run("New applies the clamp", func(t *testing.T) {
+		dir := t.TempDir()
+		in := &CatalogRefresh{URL: "https://example.test/c.json", Interval: 10 * time.Minute}
+		e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Refresh: in})
+		if err != nil {
+			t.Fatal(err)
+		}
+		shutdownForTest(t, e)
+		if e.refresh.Interval != MinCatalogRefresh || in.Interval != 10*time.Minute {
+			t.Errorf("engine interval %v, caller's %v, want %v and 10m", e.refresh.Interval, in.Interval, MinCatalogRefresh)
+		}
 	})
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			var buf bytes.Buffer
-			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-			if got := ParseCatalogRefresh(tc.raw, "TEST_CATALOG_REFRESH"); got != tc.want {
-				t.Errorf("ParseCatalogRefresh(%q) = %v, want %v", tc.raw, got, tc.want)
-			}
-			out := buf.String()
-			if !strings.Contains(out, "TEST_CATALOG_REFRESH") {
-				t.Errorf("log = %q, want a warning naming the variable", out)
-			}
-			for _, s := range tc.absent {
-				if strings.Contains(out, s) {
-					t.Errorf("log = %q, must not contain the supplied value %q", out, s)
-				}
-			}
-		})
-	}
-}
-
-// TestParseCatalogRefresh_NameIsNotParsed pins the reason the two
-// arguments carry distinct types: the variable's NAME is
-// never read as a duration. A transposed call does not compile, so the
-// only remaining way to state the property is that a name-shaped VALUE
-// falls back rather than being interpreted.
-func TestParseCatalogRefresh_NameIsNotParsed(t *testing.T) {
-	if got := ParseCatalogRefresh("TOOLS_CATALOG_REFRESH", "TOOLS_CATALOG_REFRESH"); got != DefaultCatalogRefresh {
-		t.Errorf("ParseCatalogRefresh(name-shaped value) = %v, want the default %v", got, DefaultCatalogRefresh)
-	}
 }
 
 // TestOverlayPatchWithInvalidKeyIsNotEchoed pins that a display patch whose

@@ -48,7 +48,7 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 func TestStateDecodeWarningOmitsTheValue(t *testing.T) {
 	const marker = "MARKER-ts"
 	for name, tc := range map[string]struct{ doc, want string }{
-		"timestamp":      {`{"tools":{"jq":{"updated_at":"` + marker + `"}}}`, "field tools.*.updated_at: want an RFC 3339 timestamp string"},
+		"timestamp":      {`{"tools":{"jq":{"installed_at":"` + marker + `"}}}`, "field tools.*.updated_at or tools.*.installed_at: want an RFC 3339 timestamp string"},
 		"timestamp type": {`{"tools":{"` + marker + `":{"updated_at":false}}}`, "field tools.*.updated_at: want an RFC 3339 timestamp string"},
 		"wrong type":     {`{"tools":{"` + marker + `":{"bins":"` + marker + `"}}}`, "field tools.*.bins: want an array"},
 	} {

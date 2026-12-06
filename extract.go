@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
@@ -110,12 +110,12 @@ func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, de
 	switch format {
 	case formatTarGz, formatTarXz, formatTarBz2, formatTarZst, formatTar, formatZip:
 		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Archive(ctx, artifact, format, root, lim, filterCommand)
+			return unpack.Archive(ctx, artifact, format, root, lim, systembin.Filter)
 		})
 	case formatRaw, formatGz, formatBz2, formatXz, formatZst:
 		name := filepath.Base(binName)
 		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Single(ctx, artifact, format, root, name, lim, filterCommand)
+			return unpack.Single(ctx, artifact, format, root, name, lim, systembin.Filter)
 		})
 	default:
 		return fmt.Errorf("unsupported archive format %q", textsafe.SanitizeSingleLine(format))
@@ -129,16 +129,6 @@ func withRoot(dir string, fn func(*os.Root) error) error {
 	}
 	defer root.Close()
 	return fn(root)
-}
-
-// filterCommand is the decompressor internal/unpack runs for xz and zstd.
-func filterCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
-	cmd, err := systemCommand(ctx, name, args...)
-	if err != nil {
-		return nil, err
-	}
-	cmd.Env = systemEnvPATH()
-	return cmd, nil
 }
 
 // binExecMode is the mode an installed binary is pinned to: runnable by

@@ -30,6 +30,7 @@ import (
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -1051,7 +1052,7 @@ func (in *installer) pmEnv() []string {
 // runPM runs a package-manager command, streaming its combined output
 // line by line into the job log.
 //
-// Not a systemCommand pin: this engine installs these runtimes, so bin/<name>
+// Not a systembin.Command pin: this engine installs these runtimes, so bin/<name>
 // is the feature, and the server's PATH is the fallback for one it has not
 // installed. exec resolves a bare name against this process's PATH, not
 // cmd.Env's, so bin/ is tried explicitly first.
@@ -1370,7 +1371,7 @@ func (in *installer) installManual(ctx context.Context, name string, t *Tool, pr
 func (in *installer) runShell(ctx context.Context, command, version, optDir string) error {
 	// The interpreter is pinned; the script's own PATH is not, because reaching
 	// the managed tools is what the escape hatch is for.
-	cmd, err := systemCommand(ctx, "bash", "-c", command)
+	cmd, err := systembin.Command(ctx, "bash", "-c", command)
 	if err != nil {
 		return err
 	}

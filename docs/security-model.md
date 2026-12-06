@@ -53,6 +53,8 @@ Two host settings are preconditions, because the engine does not detect them:
 
 The engine signals only process groups it created, so it never needs more privilege than the account it runs as, and the same rules hold when your server runs as a non-root user. A member of the group that switched to another user ID, such as a helper that drops to another account, is out of that account's reach: the engine cannot signal it, and once the grace runs out the command fails with an error naming it and `operation not permitted`.
 
+A command the engine starts inherits your server's environment, like every other child process your server starts, minus the few variables the engine sets or drops for a package manager. `xz` and `zstd` are the exception, with `PATH` alone. A secret in your server's environment therefore reaches every package manager, `manual` script and package install hook. When the engine's children are not your users' own shells, keep secrets your server does not need to pass on out of its environment, for example by reading them from a file. When your users already run shells as the same user ID, those shells can read your server's environment anyway, and keeping a token there for them is a choice the engine does not change.
+
 The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
 
 ## Job output
@@ -61,7 +63,7 @@ A job's output carries what the installer prints, the operator's own `manual` sc
 
 ## Binaries the engine runs
 
-The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself.
+The engine starts system binaries by absolute path from `/usr/bin` and `/bin`, never through `PATH`. They are `xz` and `zstd` to decompress those two formats, `bash` for `manual` scripts, and `apt-get`, `apt-cache`, `apt-mark`, `dpkg` and `dpkg-query` for `apt:` entries. A missing one fails the install that needs it. The engine reads zip, tar, gzip and bzip2 itself. `pin` starts `xz` and `zstd` the same way for a `.tar.xz`, `.txz` or `.tar.zst` archive.
 
 This matters because the engine's own `bin/` comes before the system directories on `PATH` and lives on the volume. A `PATH` lookup would let a file written there replace those binaries on paths the engine runs with no user present, and as root for the apt binaries.
 
@@ -90,4 +92,4 @@ A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, i
 
 ## Pinned releases
 
-The `pin` package checks who can write its tree before it fetches anything, and never repairs a tree it refuses, as [Who may write the tree](pin.md#who-may-write-the-tree) describes. Each archive is checked against the pinned SHA-256 and unpacked from the same file, with the limits above.
+The `pin` package checks who can write its tree before it fetches anything, and never repairs a tree it refuses, as [Who may write the tree](pin.md#who-may-write-the-tree) describes. Each archive is checked against the pinned SHA-256 and unpacked from the same file, with the rules above and pin's own limits of 3 GiB and 20,000 files, links and directories.

@@ -99,6 +99,9 @@ type Manifest struct {
 type ToolStatus struct {
 	// UpdatedAt is when this status last changed.
 	UpdatedAt time.Time `json:"updated_at"`
+	// InstalledAt is when InstalledVersion was installed; zero on a row
+	// recorded before the field existed, until its next install.
+	InstalledAt time.Time `json:"installed_at,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built

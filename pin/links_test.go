@@ -4,9 +4,12 @@ package pin
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -270,4 +273,372 @@ func TestConvenienceLinksRetractWhatADroppedReleaseNoLongerShips(t *testing.T) {
 			t.Errorf("%s outside Root -> %q, want it untouched at %q", toolSidecar, got, want)
 		}
 	})
+}
+
+// TestConvenienceLinkPointsAtTheActiveArtifact pins the operator path: the link is
+// republished as a symlink at the active version's artifact, so a bare-name lookup
+// keeps resolving after the version-addressed move.
+func TestConvenienceLinkPointsAtTheActiveArtifact(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager()
+
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	link := filepath.Join(env.root, testLinkDir, toolName)
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatalf("Lstat(%s): %v", link, err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("%s is not a symlink (mode %v)", link, fi.Mode())
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatalf("Readlink: %v", err)
+	}
+	if target != m.Path() {
+		t.Errorf("symlink target = %q, want the active artifact %q", target, m.Path())
+	}
+	// No temp link may be left behind by the atomic publish.
+	if exists(filepath.Join(env.root, testLinkDir, "."+toolName+".newlink")) {
+		t.Error("the staged temp link survived publication")
+	}
+}
+
+// TestEmptyLinkDirPublishesNoLink pins the off switch by ABSENCE: with no LinkDir the
+// directory is never created and the install is ready anyway, because the link was
+// never an input to anything.
+func TestEmptyLinkDirPublishesNoLink(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager(func(c *Config) { c.LinkDir = "" })
+
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if ready, why := m.Ready(); !ready {
+		t.Errorf("Ready() = false (%s), want true", why)
+	}
+	if exists(filepath.Join(env.root, testLinkDir)) {
+		t.Error("a link directory was created although LinkDir is empty")
+	}
+	for _, e := range mustReadDir(t, env.root) {
+		if e == toolName {
+			t.Error("a bare artifact name was published under Root although LinkDir is empty")
+		}
+	}
+}
+
+// TestConvenienceLinkIsNeverConsultedForReadiness pins the other half: the link is
+// CONVENIENCE ONLY. A failed publish, a dangling link, and a link replaced by a plain
+// file must all leave readiness and Path untouched, because the manager never reads
+// it.
+func TestConvenienceLinkIsNeverConsultedForReadiness(t *testing.T) {
+	t.Run("a failed publish does not withhold readiness", func(t *testing.T) {
+		env := newFakeEnv(t)
+		link := filepath.Join(env.root, testLinkDir, toolName)
+		env.onRename = failRenameTo(link)
+		m := env.manager()
+
+		if err := m.Ensure(t.Context()); err != nil {
+			t.Fatalf("Ensure error = %v, want nil: a convenience-link failure must not fail the install", err)
+		}
+		if ready, why := m.Ready(); !ready {
+			t.Errorf("Ready() = false (%s), want true despite the link failure", why)
+		}
+		if exists(link) {
+			t.Error("the link exists although its publish rename failed")
+		}
+		// And the failed publish leaves no debris in a directory this package does not
+		// own: the staged temp is removed on the failure path too, or a co-owner's
+		// directory collects one per start.
+		if exists(filepath.Join(env.root, testLinkDir, "."+toolName+".newlink")) {
+			t.Error("the staged temp link survived the failed publish")
+		}
+	})
+
+	t.Run("a sabotaged link does not affect a rescan", func(t *testing.T) {
+		env := newFakeEnv(t)
+		m := env.manager()
+		if err := m.Ensure(t.Context()); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+		want := m.Path()
+		link := filepath.Join(env.root, testLinkDir, toolName)
+		if err := os.Remove(link); err != nil {
+			t.Fatalf("Remove: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(env.root, "nowhere"), link); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+
+		ok, err := m.Rescan(t.Context())
+		if !ok || err != nil {
+			t.Fatalf("Rescan = (%v, %v), want (true, nil)", ok, err)
+		}
+		if ready, why := m.Ready(); !ready {
+			t.Errorf("Ready() = false (%s), want true: the link is not an integrity input", why)
+		}
+		if got := m.Path(); got != want {
+			t.Errorf("Path() = %q, want the version-directory path %q", got, want)
+		}
+	})
+}
+
+// TestConvenienceLinkSyncFailureWarns pins the last step of the convenience publish.
+// The link is already in place by then, so an unsynced parent costs only the link's
+// survival across a crash — a warning, never a withheld verdict, and never silence.
+func TestConvenienceLinkSyncFailureWarns(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	linkDir := filepath.Join(env.root, testLinkDir)
+	env.onSync = func(path string) error {
+		if path == linkDir {
+			return errors.New("injected sync failure")
+		}
+		return nil
+	}
+	m := env.manager()
+
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure error = %v, want nil: the convenience link is never an integrity input", err)
+	}
+	if ready, why := m.Ready(); !ready {
+		t.Errorf("Ready() = false (%s), want true", why)
+	}
+	if got := logs.at(slog.LevelWarn, "error"); len(got) != 1 {
+		t.Errorf("Warn records carrying an error = %d, want 1 for the unsynced link directory; got %v",
+			len(got), logs.messages(slog.LevelWarn))
+	}
+}
+
+func mustReadDir(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", dir, err)
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
+}
+
+// TestConvenienceLinkPublishStaysUnderRoot pins the link publish inside Root.
+// LinkDir is a sibling of the installation root, so the custody walk never judges
+// it, and the README says it is commonly co-owned: a symlink planted at its name is
+// a shape to expect. An unconfined publish follows it and writes outside Root,
+// which the package says is the only tree it writes.
+func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
+	env := newFakeEnv(t)
+	outside := filepath.Join(filepath.Dir(env.root), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("MkdirAll the directory outside Root: %v", err)
+	}
+	if err := os.MkdirAll(env.root, 0o755); err != nil {
+		t.Fatalf("MkdirAll Root: %v", err)
+	}
+	// Another owner of the tree puts a pointer out of Root at the link directory's
+	// name, which sticky permits: it restricts removal and renaming, never CREATE.
+	if err := os.Symlink(outside, filepath.Join(env.root, testLinkDir)); err != nil {
+		t.Fatalf("Symlink the link dir out of Root: %v", err)
+	}
+
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	if entries := mustReadDir(t, outside); len(entries) != 0 {
+		t.Errorf("the publish wrote %v outside Root, want nothing", entries)
+	}
+	// And the failure is a warning, not a withheld verdict: the link is not an
+	// integrity input, so an unpublishable one must not cost readiness.
+	if ready, why := m.Ready(); !ready {
+		t.Errorf("Ready() = false (%s), want true: the convenience link is never an integrity input", why)
+	}
+	if got, want := m.Path(), filepath.Join(env.versionDir(pinnedVersion), toolName); got != want {
+		t.Errorf("Path() = %q, want %q", got, want)
+	}
+}
+
+// TestStateWriteStaysUnderRoot pins the durable write inside Root. The state
+// record is written directly under Root through a temp name derivable from the
+// profile, and Root reaches the custody walk only as an
+// ancestor, so a sticky Root passes while letting another principal create entries
+// in it. An unconfined os.WriteFile follows a symlink planted at the temp name:
+// measured, it truncated a file outside Root and left the record a symlink to it.
+func TestStateWriteStaysUnderRoot(t *testing.T) {
+	env := newFakeEnv(t)
+	outside := filepath.Join(filepath.Dir(env.root), "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("MkdirAll the directory outside Root: %v", err)
+	}
+	if err := os.MkdirAll(env.root, 0o755); err != nil {
+		t.Fatalf("MkdirAll Root: %v", err)
+	}
+	victim := filepath.Join(outside, "victim")
+	const want = "ORIGINAL\n"
+	if err := os.WriteFile(victim, []byte(want), 0o600); err != nil {
+		t.Fatalf("seed the file outside Root: %v", err)
+	}
+	if err := os.Symlink(victim, filepath.Join(env.root, "."+toolName+stateSuffix+".tmp")); err != nil {
+		t.Fatalf("Symlink at the temp name: %v", err)
+	}
+
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	got, err := os.ReadFile(victim)
+	switch {
+	case err != nil:
+		t.Fatalf("the file outside Root is gone: %v", err)
+	case string(got) != want:
+		t.Errorf("the file outside Root now holds %q, want it untouched at %q", string(got), want)
+	}
+}
+
+// readLink returns the text of the symlink at path, failing the test when path is
+// anything else.
+func readLink(t *testing.T, path string) string {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat(%s): %v", path, err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("%s is not a symlink (mode %v)", path, fi.Mode())
+	}
+	text, err := os.Readlink(path)
+	if err != nil {
+		t.Fatalf("Readlink(%s): %v", path, err)
+	}
+	return text
+}
+
+// TestConvenienceLinksPublishOnlyThePrimary pins the link set: one link, for the
+// primary, into the active version directory, with no staged temp link left. The
+// archive's sidecar gets none, because pin never installs it.
+func TestConvenienceLinksPublishOnlyThePrimary(t *testing.T) {
+	env := newFakeEnv(t)
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	linkDir := filepath.Join(env.root, testLinkDir)
+	if got, want := dirNames(t, linkDir), []string{toolName}; !slices.Equal(got, want) {
+		t.Errorf("the link dir holds %v, want %v", got, want)
+	}
+	if got, want := readLink(t, filepath.Join(linkDir, toolName)), filepath.Join(env.versionDir(pinnedVersion), toolName); got != want {
+		t.Errorf("%s -> %q, want %q", toolName, got, want)
+	}
+}
+
+// TestConvenienceLinksFollowAVersionSwitch pins that the primary's link moves to
+// the newly activated version rather than staying on the old one, where it would
+// dangle once retention prunes it.
+func TestConvenienceLinksFollowAVersionSwitch(t *testing.T) {
+	const nextVersion = "2.14.3"
+	env := newFakeEnv(t)
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure %s: %v", pinnedVersion, err)
+	}
+	env.placeVersion(nextVersion)
+
+	m := env.manager(func(c *Config) { c.Version = nextVersion })
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure %s: %v", nextVersion, err)
+	}
+	if got := m.Version(); got != nextVersion {
+		t.Fatalf("active version = %q, want %q", got, nextVersion)
+	}
+	if got, want := readLink(t, filepath.Join(env.root, testLinkDir, toolName)), filepath.Join(env.versionDir(nextVersion), toolName); got != want {
+		t.Errorf("%s -> %q, want %q", toolName, got, want)
+	}
+}
+
+// TestConvenienceLinksRetractADanglingOwnedLink pins that ownership is read from the
+// link text and never from its target: a link of this manager's shape into a version
+// directory retention already pruned is still its own, so it is removed.
+func TestConvenienceLinksRetractADanglingOwnedLink(t *testing.T) {
+	env := newFakeEnv(t)
+	linkDir := filepath.Join(env.root, testLinkDir)
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	pruned := filepath.Join(env.versionDir("2.0.0"), toolExtra)
+	if exists(pruned) {
+		t.Fatalf("%s exists, so the planted link would not dangle", pruned)
+	}
+	link := filepath.Join(linkDir, toolExtra)
+	if err := os.Symlink(pruned, link); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lstat(%s) error = %v, want not-exist: a dangling link of this manager's shape must be retracted", toolExtra, err)
+	}
+}
+
+// TestConvenienceLinksLeaveAForeignEntryAlone pins the ownership rule in the
+// co-owned link directory, through the publish and a rescan. Another
+// installer's entry at the primary's name is not replaced, one at another name is
+// not retracted, and neither stops the rest: only an empty slot or a link of this
+// manager's own shape is ever touched.
+func TestConvenienceLinksLeaveAForeignEntryAlone(t *testing.T) {
+	other := map[string]string{toolName: toolSidecar, toolExtra: toolName}
+	foreign := map[string]func(env *fakeEnv, at string) string{
+		"a link into another tool tree": func(env *fakeEnv, at string) string {
+			return filepath.Join(env.root, "opt", at, "1.0.0", at)
+		},
+		"a link into this tree at another artifact": func(env *fakeEnv, at string) string {
+			return filepath.Join(env.versionDir(pinnedVersion), other[at])
+		},
+		"a relative link": func(_ *fakeEnv, at string) string {
+			return filepath.Join("..", toolName+versionsSuffix, pinnedVersion, at)
+		},
+	}
+	for name, targetOf := range foreign {
+		for _, at := range []string{toolName, toolExtra} {
+			t.Run(fmt.Sprintf("%s, at %s", name, at), func(t *testing.T) {
+				env := newFakeEnv(t)
+				linkDir := filepath.Join(env.root, testLinkDir)
+				if err := os.MkdirAll(linkDir, 0o755); err != nil {
+					t.Fatalf("MkdirAll: %v", err)
+				}
+				planted := map[string]string{
+					at:          targetOf(env, at),
+					"othertool": filepath.Join(env.root, "opt", "othertool", "2.0.0", "othertool"),
+				}
+				for link, target := range planted {
+					if err := os.Symlink(target, filepath.Join(linkDir, link)); err != nil {
+						t.Fatalf("Symlink(%s): %v", link, err)
+					}
+				}
+				m := env.manager()
+
+				if err := m.Ensure(t.Context()); err != nil {
+					t.Fatalf("Ensure: %v", err)
+				}
+				if _, err := m.Rescan(t.Context()); err != nil {
+					t.Fatalf("Rescan: %v", err)
+				}
+				for link, want := range planted {
+					if got := readLink(t, filepath.Join(linkDir, link)); got != want {
+						t.Errorf("foreign %s -> %q, want it untouched at %q", link, got, want)
+					}
+				}
+				if at == toolName {
+					return
+				}
+				if got, want := readLink(t, filepath.Join(linkDir, toolName)), filepath.Join(env.versionDir(pinnedVersion), toolName); got != want {
+					t.Errorf("%s -> %q, want %q: a foreign entry must not stop the primary's link", toolName, got, want)
+				}
+			})
+		}
+	}
 }
