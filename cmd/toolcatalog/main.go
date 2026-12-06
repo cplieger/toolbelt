@@ -790,7 +790,7 @@ func readAquaDef(aquaDir, ref string) (toolbelt.AquaPackage, error) {
 type typeError struct{ reason string }
 
 func (e *typeError) Error() string { return e.reason }
-func (e *typeError) Unwrap() error { return errUnsupported }
+func (*typeError) Unwrap() error   { return errUnsupported }
 
 func unsupportedType(typ, why string) error {
 	name := "unknown aqua type"
@@ -805,7 +805,7 @@ func unsupportedType(typ, why string) error {
 type verifyError struct{ err error }
 
 func (e *verifyError) Error() string { return e.err.Error() }
-func (e *verifyError) Unwrap() error { return errUnsupported }
+func (*verifyError) Unwrap() error   { return errUnsupported }
 
 // defError is an aqua definition failure printed as its fixed message, with
 // the cause kept for errors.Is.

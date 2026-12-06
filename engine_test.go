@@ -5003,7 +5003,7 @@ func TestAdd_AquaTagWithSlashOrAt(t *testing.T) {
 			fmt.Fprint(w, `{"tag_name":"kustomize/v5.8.3"}`)
 		case "/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_" + runtime.GOARCH + ".tar.gz":
 			_, _ = w.Write(tarGz(t, map[string]string{"kustomize": payload}))
-		case "/biomejs/biome/releases/download/@biomejs/biome@2.6.10/biome-linux-" + map[string]string{"amd64": "x64"}[runtime.GOARCH]:
+		case "/biomejs/biome/releases/download/@biomejs/biome@2.6.10/biome-linux-" + biomeArch:
 			_, _ = w.Write([]byte(payload))
 		default:
 			http.NotFound(w, r)
