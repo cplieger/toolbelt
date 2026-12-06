@@ -473,6 +473,17 @@ func TestQueueRefusals(t *testing.T) {
 		if code, errCode := post(t, h); code != http.StatusServiceUnavailable || errCode != "shutting_down" {
 			t.Errorf("POST update after Shutdown = %d %q, want 503 shutting_down", code, errCode)
 		}
+		if _, err := e.Inventory(); !errors.Is(err, toolbelt.ErrShuttingDown) {
+			t.Errorf("Inventory after Shutdown = %v, want ErrShuttingDown", err)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/tools", http.NoBody))
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Code != "shutting_down" {
+			t.Errorf("GET inventory after Shutdown = %d %q (%v), want 503 shutting_down", rec.Code, body.Code, err)
+		}
 	})
 }
 

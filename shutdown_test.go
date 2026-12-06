@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -47,14 +49,42 @@ func pidFromFile(t *testing.T, path string) int {
 	return pid
 }
 
+// returnsWithin reports whether errc yields within d, and what.
+func returnsWithin(errc <-chan error, d time.Duration) (error, bool) {
+	select {
+	case err := <-errc:
+		return err, true
+	case <-time.After(d):
+		return nil, false
+	}
+}
+
 // TestShutdown_PastItsBoundKillsTheRunningJob: a job command that ignores
-// SIGTERM holds Shutdown to its ctx, which then returns ctx.Err() at once, only
-// after the command's group has been sent SIGKILL; a later call waits for the
-// same cleanup and returns nil once the job has ended. Not parallel: it
-// watches sysKill.
+// SIGTERM holds Shutdown to its ctx. Past it, Shutdown returns ctx.Err() only
+// once the command's group SIGKILL has been delivered, and a longer concurrent
+// call returns nil only once the worker has finished the job. Not parallel: it
+// replaces sysKill.
 func TestShutdown_PastItsBoundKillsTheRunningJob(t *testing.T) {
 	sent := recordSignals(t)
+	var target atomic.Int64
+	deliver := make(chan struct{})
+	recorded := sysKill
+	sysKill = func(pid int, sig syscall.Signal) error {
+		if sig == syscall.SIGKILL && int64(pid) == -target.Load() {
+			<-deliver
+		}
+		return recorded(pid, sig)
+	}
+	t.Cleanup(func() { sysKill = recorded })
 	e := newTestEngine(t, nil)
+	finalize, finalizing := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e.queue.onChanged = func(j *Job) {
+		if j.State == JobCancelled {
+			once.Do(func() { close(finalizing) })
+			<-finalize
+		}
+	}
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	jv, err := e.Add(t.Context(), &AddRequest{
 		Name: "stubborn", Source: SourceManual, Version: "1",
@@ -64,64 +94,143 @@ func TestShutdown_PastItsBoundKillsTheRunningJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := pidFromFile(t, pidFile)
+	target.Store(int64(pid))
 
-	start := time.Now()
 	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
-	if err := e.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Shutdown = %v, want context.DeadlineExceeded", err)
+	short, long := make(chan error, 1), make(chan error, 1)
+	go func() { short <- e.Shutdown(ctx) }()
+	go func() { long <- e.Shutdown(context.Background()) }()
+	if err, ok := returnsWithin(short, time.Second); ok {
+		t.Fatalf("Shutdown = %v past its bound before the group SIGKILL was delivered", err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("Shutdown took %v past a 300ms bound", d)
+	close(deliver)
+	err, ok := returnsWithin(short, 5*time.Second)
+	if !ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown = %v (returned %v), want context.DeadlineExceeded", err, ok)
 	}
 	if !slices.Contains(sent(), sentSignal{-pid, syscall.SIGKILL}) {
 		t.Errorf("Shutdown returned before the job's group %d was sent SIGKILL", pid)
 	}
-	waitFor(t, "the job's command to die", func() bool { return procDead(pid) })
-
-	later, cancelLater := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancelLater()
-	if err := e.Shutdown(later); err != nil {
-		t.Errorf("later Shutdown = %v, want nil", err)
+	<-finalizing
+	if err, ok := returnsWithin(long, 300*time.Millisecond); ok {
+		t.Fatalf("longer Shutdown = %v before the worker finished the job", err)
+	}
+	close(finalize)
+	if err, ok := returnsWithin(long, 30*time.Second); !ok || err != nil {
+		t.Errorf("longer Shutdown = %v (returned %v), want nil", err, ok)
 	}
 	if v := waitJob(t, e, jv.ID); v.State != JobCancelled || v.CancelCause != CancelShutdown {
 		t.Errorf("job = %s (%s), cause %q; want cancelled by shutdown", v.State, v.Error, v.CancelCause)
 	}
 }
 
+// TestShutdown_WaitsForAManifestWrite: a Shutdown that begins while an Add
+// is writing tools.json returns only once that write has landed, so a second
+// engine on the directory never has its edit renamed over; after it, every
+// manifest change is refused with ErrShuttingDown and writes nothing. Not
+// parallel: it replaces atomicWrite.
+func TestShutdown_WaitsForAManifestWrite(t *testing.T) {
+	e := newTestEngine(t, nil)
+	writing, rename := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	write := atomicWrite
+	atomicWrite = func(path string, data []byte) (bool, error) {
+		if filepath.Base(path) == manifestFile && strings.Contains(string(data), "held") {
+			once.Do(func() { close(writing) })
+			<-rename
+		}
+		return write(path, data)
+	}
+	t.Cleanup(func() { atomicWrite = write })
+	added := make(chan error, 1)
+	go func() {
+		_, err := e.Add(t.Context(), &AddRequest{Name: "held", Source: SourceManual, Version: "1", Install: "true"})
+		added <- err
+	}()
+	<-writing
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.Shutdown(context.Background()) }()
+	if err, ok := returnsWithin(stopped, 300*time.Millisecond); ok {
+		t.Fatalf("Shutdown = %v while the manifest write was pending", err)
+	}
+	close(rename)
+	if err, ok := returnsWithin(stopped, 30*time.Second); !ok || err != nil {
+		t.Fatalf("Shutdown = %v (returned %v), want nil", err, ok)
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Tools["held"]; !ok {
+		t.Error("Shutdown returned before the Add's manifest write landed")
+	}
+	if err := <-added; err != nil {
+		t.Errorf("Add = %v, want its job cancelled by shutdown", err)
+	}
+	before, err := os.ReadFile(filepath.Join(e.configDir, manifestFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := true
+	for name, call := range map[string]func() error{
+		"Add": func() error {
+			_, err := e.Add(t.Context(), &AddRequest{Name: "late", Source: SourceManual, Version: "1", Disabled: true})
+			return err
+		},
+		"Patch":           func() error { _, err := e.Patch("held", PatchRequest{Disabled: &f}); return err },
+		"Remove":          func() error { _, _, err := e.Remove("held"); return err },
+		"ReplaceManifest": func() error { return e.ReplaceManifest([]byte(`{"version":2,"tools":{}}`), nil) },
+		"SyncManifest":    func() error { _, err := e.SyncManifest(nil, SeenAbsent); return err },
+		"EnsureInstalled": func() error { return e.EnsureInstalled(t.Context(), "held") },
+	} {
+		if err := call(); !errors.Is(err, ErrShuttingDown) {
+			t.Errorf("%s after Shutdown = %v, want ErrShuttingDown", name, err)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(e.configDir, manifestFile)); string(after) != string(before) {
+		t.Errorf("tools.json changed after Shutdown:\n%s\nwant\n%s", after, before)
+	}
+}
+
 // TestShutdown_CancelsAProbeInFlight: Shutdown ends the probe an Inventory
 // call is running, an exec or an apt one, instead of waiting out
-// probeTimeout, and the verdict names the shutdown and is not cached. A probe
-// ignoring SIGTERM is sent SIGKILL before Shutdown returns at its bound. Not
-// parallel: it watches sysKill and stubs the apt binaries.
+// probeTimeout; that Inventory returns ErrShuttingDown rather than a row that
+// reads as not installed, and no verdict is cached. A probe ignoring SIGTERM
+// is sent SIGKILL before Shutdown returns at its bound. Not parallel: it
+// watches sysKill and stubs the apt binaries.
 func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 	cases := []struct {
 		name   string
 		source string        // an apt: source probes through a dpkg-query stub
-		script string        // the probed command, after it records its pid
+		sleep  string        // the probed command, after it records its pid
+		trap   bool          // the probed command ignores SIGTERM
 		bound  time.Duration // Shutdown's ctx
 		want   error         // Shutdown's result
 	}{
-		{name: "exec probe", source: SourceManual, script: "exec sleep 600", bound: 30 * time.Second},
-		{name: "apt probe", source: "apt:jq", script: "exec /bin/sleep 600", bound: 30 * time.Second},
+		{name: "exec probe", source: SourceManual, sleep: "sleep", bound: 30 * time.Second},
+		{name: "apt probe", source: "apt:jq", sleep: "/bin/sleep", bound: 30 * time.Second},
 		{
-			name: "probe ignoring SIGTERM past the bound", source: SourceManual,
-			script: "trap '' TERM; exec sleep 600", bound: 300 * time.Millisecond, want: context.DeadlineExceeded,
+			name: "probe ignoring SIGTERM past the bound", source: SourceManual, sleep: "sleep",
+			trap: true, bound: 300 * time.Millisecond, want: context.DeadlineExceeded,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			sent := recordSignals(t)
 			pidFile := filepath.Join(t.TempDir(), "pid")
-			body := fmt.Sprintf("echo $$ > %q; %s", pidFile, tc.script)
+			// The trap is set before the pid is published, so Shutdown never
+			// meets a stub that still dies on SIGTERM.
+			body := fmt.Sprintf("echo $$ > %q; exec %s 600", pidFile, tc.sleep)
+			if tc.trap {
+				body = "trap '' TERM; " + body
+			}
 			tool := Tool{Source: tc.source}
-			var status ToolStatus
 			var e *Engine
 			if tc.source == SourceManual {
 				e = newTestEngine(t, nil)
 				writeStub(t, e, "tool", body)
-				tool.VersionArgs = []string{"--version"}
-				status = ToolStatus{InstalledVersion: "1.0.0", Bins: []string{"tool"}}
+				tool.Version, tool.VersionArgs = "1.0.0", []string{"--version"}
 			} else {
 				s := stubApt(t)
 				fakeRoot(t)
@@ -130,8 +239,16 @@ func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 					t.Fatalf("Setup: %v", err)
 				}
 			}
-			verdict := make(chan probeVerdict, 1)
-			go func() { verdict <- e.probeTool(context.Background(), "tool", &tool, &status) }()
+			if err := e.store.MutateManifest(func(m *Manifest) error { m.Tools["tool"] = tool; return nil }); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			if err := e.store.setToolStatus("tool", func(s *ToolStatus) {
+				s.InstalledVersion, s.Bins = "1.0.0", []string{"tool"}
+			}); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			inventory := make(chan error, 1)
+			go func() { _, err := e.Inventory(); inventory <- err }()
 			pid := pidFromFile(t, pidFile)
 
 			start := time.Now()
@@ -146,9 +263,8 @@ func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 			if tc.want != nil && !slices.Contains(sent(), sentSignal{-pid, syscall.SIGKILL}) {
 				t.Errorf("Shutdown returned before the probe's group %d was sent SIGKILL", pid)
 			}
-			v := <-verdict
-			if v.OK || !strings.Contains(v.Reason, ErrShuttingDown.Error()) {
-				t.Errorf("verdict = %+v, want no answer naming the shutdown", v)
+			if err := <-inventory; !errors.Is(err, ErrShuttingDown) {
+				t.Errorf("Inventory = %v, want ErrShuttingDown", err)
 			}
 			e.probes.mu.Lock()
 			cached := len(e.probes.entries)

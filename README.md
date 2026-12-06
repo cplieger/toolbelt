@@ -46,11 +46,14 @@ if err != nil {
 }
 defer func() {
     // End the stop a few seconds before your host's stop timeout
-    // (Docker's default is 10 s). Past ctx, the engine kills what
-    // still runs and returns ctx.Err().
+    // (Docker's default is 10 s). When ctx ends before the engine's
+    // cleanup does, the engine sends SIGKILL to the commands it started
+    // that still run and returns ctx.Err().
     ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
     defer cancel()
-    _ = engine.Shutdown(ctx)
+    if err := engine.Shutdown(ctx); err != nil {
+        log.Printf("toolbelt shutdown: %v", err)
+    }
 }()
 
 // At boot, install what the manifest asks for and wait for it.

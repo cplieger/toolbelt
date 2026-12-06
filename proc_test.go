@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -80,12 +81,13 @@ func procDead(pid int) bool {
 	return i < 0 || strings.HasPrefix(strings.TrimSpace(s[i+1:]), "Z")
 }
 
+// assertDead only observes: a saved number may name another process by now,
+// so ending a survivor is left to the run that owns it.
 func assertDead(t *testing.T, pids ...int) {
 	t.Helper()
 	for _, pid := range pids {
 		if !procDead(pid) {
 			t.Errorf("pid %d still alive", pid)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	}
 }
@@ -563,19 +565,21 @@ type sentSignal struct {
 	sig    syscall.Signal
 }
 
-// recordSignals makes sysKill log every signal it sends. Not parallel-safe.
+// recordSignals makes sysKill log every signal once kill(2) has returned, so
+// a signal is listed only after it was sent. Not parallel-safe.
 func recordSignals(t *testing.T) func() []sentSignal {
 	t.Helper()
 	var mu sync.Mutex
 	var sent []sentSignal
 	prev := sysKill
 	sysKill = func(pid int, sig syscall.Signal) error {
+		err := prev(pid, sig)
 		if sig != 0 {
 			mu.Lock()
 			sent = append(sent, sentSignal{pid, sig})
 			mu.Unlock()
 		}
-		return prev(pid, sig)
+		return err
 	}
 	t.Cleanup(func() { sysKill = prev })
 	return func() []sentSignal {
@@ -725,7 +729,7 @@ func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
 		exited := make(chan error, 1)
 		awaitZombie(t, pid)
 		exited <- nil
-		members, err := groupMembers(pid)
+		members, _, err := groupMembers(pid)
 		if err != nil || len(members) != 1 {
 			t.Fatalf("Setup: group %d members = %v, %v; want the backgrounded sleep", pid, members, err)
 		}
@@ -943,23 +947,41 @@ func TestEndGroup_QueuedReportOrdering(t *testing.T) {
 	}
 }
 
-// TestEndGroup_ScanDoubtIsNotGone: a /proc scan that fails, here on /proc
-// itself or on the stat of a process that has not exited, never reads as an
-// ended group: the group gets SIGKILL at grace and the error is the scan's.
+// TestEndGroup_ScanDoubtIsNotGone: a /proc scan in doubt never reads as an
+// ended group: /proc unreadable, a stat that cannot be read, a zombie of the
+// group whose threads cannot be counted, or a process that vanished since the
+// listing (it may have forked a member the listing missed). The group gets
+// SIGKILL at grace and the error is the scan's.
 func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 	const grace = 200 * time.Millisecond
+	zombie := fmt.Sprintf("1 (sh) Z 1 %d 1", fakePgid)
 	for _, tc := range []struct {
 		name  string
-		stat  bool // root holds a pid whose stat is a directory
+		dir   bool   // root holds pid 1's directory
+		stat  string // pid 1's stat: "dir" makes it a directory
 		cause error
 	}{
 		{name: "unreadable_proc", cause: os.ErrNotExist},
-		{name: "unreadable_stat", stat: true, cause: syscall.EISDIR},
+		{name: "unreadable_stat", dir: true, stat: "dir", cause: syscall.EISDIR},
+		{name: "zombie_threads_unread", dir: true, stat: zombie, cause: os.ErrNotExist},
+		{name: "vanished_member", dir: true, cause: errGroupOutlived},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "proc")
-			if tc.stat {
-				if err := os.MkdirAll(filepath.Join(root, "1", "stat"), 0o755); err != nil {
+			pid1 := filepath.Join(root, "1")
+			if tc.dir {
+				if err := os.MkdirAll(pid1, 0o755); err != nil {
+					t.Fatalf("Setup: %v", err)
+				}
+			}
+			switch tc.stat {
+			case "":
+			case "dir":
+				if err := os.Mkdir(filepath.Join(pid1, "stat"), 0o755); err != nil {
+					t.Fatalf("Setup: %v", err)
+				}
+			default:
+				if err := os.WriteFile(filepath.Join(pid1, "stat"), []byte(tc.stat), 0o644); err != nil {
 					t.Fatalf("Setup: %v", err)
 				}
 			}
@@ -983,6 +1005,28 @@ func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 				t.Errorf("endGroup = %v, %v; want the leader gone and an error wrapping %v", gone, err, tc.cause)
 			}
 		})
+	}
+}
+
+// TestEndGroup_ForceSignalsBeforeScanning: once the kill switch has fired,
+// the group gets SIGKILL before any scan, while the unreaped leader still
+// pins its number, even where a scan would find it empty.
+func TestEndGroup_ForceSignalsBeforeScanning(t *testing.T) {
+	prev := procRoot
+	procRoot = t.TempDir() // an empty /proc: every scan finds the group gone
+	t.Cleanup(func() { procRoot = prev })
+	sent := stubSignals(t, nil)
+	exited := make(chan error, 1)
+	exited <- nil
+	fired := make(chan struct{})
+	close(fired)
+	g := &ownedGroup{pgid: fakePgid, exited: exited, kill: fired}
+	if _, err := g.endGroup(t.Context(), time.Minute, stopGroup); err != nil {
+		t.Fatalf("endGroup = %v", err)
+	}
+	want := []sentSignal{{-fakePgid, syscall.SIGTERM}, {-fakePgid, syscall.SIGKILL}}
+	if got := sent(); !slices.Equal(got, want) {
+		t.Errorf("signals = %+v, want %+v", got, want)
 	}
 }
 

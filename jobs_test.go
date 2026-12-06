@@ -394,7 +394,7 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	})
 }
 
-func TestJobQueue_PublishAfterCloseIsCancelled(t *testing.T) {
+func TestJobQueue_PublishAfterStopIsCancelled(t *testing.T) {
 	q := newLineQueue(t, func(*job, func(string)) error { return nil })
 	res, err := q.reserve(JobKindInstall, []string{"tool"}, nil)
 	if err != nil {
@@ -564,10 +564,10 @@ func TestJobQueue_WaitPrefersAJobThatEndsAsItsContextDoes(t *testing.T) {
 	}
 }
 
-// TestJobQueue_CloseReleasesAWaiterOnAQueuedJob pins that shutdown answers
+// TestJobQueue_StopReleasesAWaiterOnAQueuedJob pins that a stop answers
 // a waiter whose job never ran: it gets the job cancelled by shutdown, not
 // a block until its own context expires.
-func TestJobQueue_CloseReleasesAWaiterOnAQueuedJob(t *testing.T) {
+func TestJobQueue_StopReleasesAWaiterOnAQueuedJob(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := newJobQueue(nil, nil, slog.New(&logCapture{}),
 			func(ctx context.Context, j *job, _ func(string)) error {

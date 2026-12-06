@@ -111,7 +111,9 @@ func DefaultBackends() map[string]string {
 // --- read side ---
 
 // Inventory assembles the full read-side snapshot: every manifest entry
-// joined with install state, the system group, and the active job.
+// joined with install state, the system group, and the active job. Once
+// Shutdown has begun it returns an error matching ErrShuttingDown instead,
+// since a check Shutdown cut short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
 	ctx := context.Background()
 	m, err := e.store.LoadManifest()
@@ -137,6 +139,9 @@ func (e *Engine) Inventory() (*Inventory, error) {
 		t := m.Tools[n]
 		s := st.Tools[n]
 		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
+	}
+	if e.shuttingDown() {
+		return nil, fmt.Errorf("inventory: %w", ErrShuttingDown)
 	}
 	return res, nil
 }
@@ -504,6 +509,11 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	var res *job
 	err = e.store.MutateManifest(func(m *Manifest) error {
 		if _, exists := m.Tools[name]; exists {
@@ -703,6 +713,11 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		out patchOutcome
 		res *job
 	)
+	done, aerr := e.admit()
+	if aerr != nil {
+		return nil, aerr
+	}
+	defer done()
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
@@ -971,6 +986,11 @@ func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
 		res        *job
 	)
 	removed := map[string]Tool{}
+	done, aerr := e.admit()
+	if aerr != nil {
+		return nil, nil, aerr
+	}
+	defer done()
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		// One catalog snapshot per removal: a swap partway through a cascade
 		// would otherwise change the rules mid-decision.
@@ -1071,7 +1091,13 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	// The fast path judges rows as the install job would, after hydration.
-	if err := e.hydrateStatic(); err != nil {
+	done, err := e.admit()
+	if err != nil {
+		return err
+	}
+	err = e.hydrateStatic()
+	done()
+	if err != nil {
 		return err
 	}
 	m, err := e.store.LoadManifest()

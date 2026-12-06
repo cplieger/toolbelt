@@ -56,13 +56,18 @@ func WriteManifest(configDir string, content []byte) error {
 }
 
 // ReplaceManifest writes content verbatim as tools.json under the store lock,
-// then enqueues a ReconcileMissing pass. It writes nothing and returns the
-// refusal when check (nil accepts) refuses the bytes on disk (nil when the
+// then enqueues a ReconcileMissing pass. It writes nothing and returns
+// ErrShuttingDown once Shutdown has begun, and returns the refusal when check (nil accepts) refuses the bytes on disk (nil when the
 // file is absent or not a regular file), when check is set and a file there
 // cannot be read (the read's error), when ParseManifest refuses content, or
 // when content drops a row the current manifest holds and the live catalog
 // marks essential (ErrEssential, naming the tool).
 func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) error) error {
+	done, err := e.admit()
+	if err != nil {
+		return err
+	}
+	defer done()
 	if err := e.store.replace(content, check, e.cat()); err != nil {
 		return err
 	}
@@ -74,11 +79,17 @@ func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) erro
 // (non-nil, possibly empty) and is nil otherwise. It does nothing and reports false when the
 // file no longer holds that read. A valid file the engine did not write, or one an engine write
 // folded a hand edit into, is applied; an absent one becomes the seed, written back. Both report
-// true and enqueue a ReconcileMissing pass. A failed seed write returns its error and adopts
+// true and enqueue a ReconcileMissing pass. Once Shutdown has begun it adopts nothing and returns
+// ErrShuttingDown. A failed seed write returns its error and adopts
 // nothing, so the caller's next read retries it. An unreadable file is refused and its error
 // returned. A polling caller passes an absent or unreadable read only once two consecutive polls
 // saw it; until then reads keep the applied manifest.
 func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err error) {
+	done, err := e.admit()
+	if err != nil {
+		return false, err
+	}
+	defer done()
 	changed, err = e.store.sync(seen, kind)
 	if changed {
 		e.queueReconcile()
