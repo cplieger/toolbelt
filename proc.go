@@ -174,21 +174,20 @@ type ownedGroup struct {
 }
 
 // endGroup starts the group's shutdown once, when the leader exits, ctx ends,
-// kill closes or leaderExit fails, whichever is first: group SIGTERM, or under
-// stopLeader with the leader still running the leader's SIGINT and group
-// SIGTERM once it exits; then group SIGKILL at grace after that start, or as
-// soon as kill closes, unless the group is seen gone, then outputDrain for the
-// group to go. It returns whether the
-// leader exited, so cmd.Wait will not block, and an error naming any process
-// left (wrapping syscall.EPERM when it may not be signalled) or leaderExit's
-// failure. After ECHILD nothing is signalled.
+// kill closes or leaderExit fails: group SIGTERM, or under stopLeader with the
+// leader running its SIGINT and group SIGTERM once it exits; then group SIGKILL
+// at grace, or once kill closes, unless the group is seen gone, then
+// outputDrain for the group to go. It returns whether the leader exited, so
+// cmd.Wait will not block, and an error naming any process left (wrapping
+// syscall.EPERM when it may not be signalled) or leaderExit's failure. After
+// ECHILD nothing is signalled.
 func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
 	if err := g.awaitStart(ctx); err != nil {
 		return false, err
 	}
 	killAt := time.Now().Add(grace)
 	if stop == stopLeader && !g.leaderGone {
-		if err := g.interruptLeader(killAt, g.kill); err != nil {
+		if err := g.interruptLeader(killAt); err != nil {
 			return false, err
 		}
 	}
@@ -260,8 +259,8 @@ func (g *ownedGroup) observe() error {
 }
 
 // interruptLeader sends the leader SIGINT and waits until it exits, deadline
-// or kill closes.
-func (g *ownedGroup) interruptLeader(deadline time.Time, kill <-chan struct{}) error {
+// or g.kill closes.
+func (g *ownedGroup) interruptLeader(deadline time.Time) error {
 	if err := g.signal(g.pgid, syscall.SIGINT); err != nil || g.leaderGone {
 		return err
 	}
@@ -271,7 +270,7 @@ func (g *ownedGroup) interruptLeader(deadline time.Time, kill <-chan struct{}) e
 	case err := <-g.exited:
 		return g.exit(err)
 	case <-timer.C:
-	case <-kill:
+	case <-g.kill:
 	}
 	return nil
 }
@@ -388,9 +387,8 @@ func liveGroup(stat []byte) (int, bool) {
 // and process group with stdin on /dev/null. On every return, a panic
 // included, the group is ended (ownedGroup.endGroup), the leader reaped once
 // and the output pipes closed; ctx's killSwitch (withKill) cuts the grace
-// short. A ctx already done spawns nothing and returns ctx.Err(), and a fired
-// switch spawns nothing and returns ErrShuttingDown; a ctx ending before
-// runOwned returns, cleanup and drain included, makes the error wrap
+// short. A done ctx spawns nothing and returns ctx.Err(), a fired switch
+// ErrShuttingDown; a ctx ending before runOwned returns makes the error wrap
 // ctx.Err(). A process left in the group fails the run, and so does a leader
 // whose exit is unseen, which a goroutine then reaps.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {

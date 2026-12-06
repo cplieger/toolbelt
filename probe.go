@@ -252,9 +252,12 @@ func (e *Engine) probeApt(ctx context.Context, pkg, want string, s *ToolStatus) 
 	if r := AptUnavailableReason(); r != "" {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: r}
 	}
-	ctx, release := e.bound(ctx, probeTimeout)
+	pctx, release := e.bound(ctx, probeTimeout)
 	defer release()
-	st, err := aptQuery(ctx, pkg)
+	st, err := aptQuery(pctx, pkg)
+	if err != nil && ctx.Err() == nil && pctx.Err() != nil && e.shuttingDown() {
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: fmt.Errorf("probe stopped: %w", ErrShuttingDown).Error()}
+	}
 	if err != nil {
 		failure, _ := errors.AsType[*outputError](err)
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: err.Error(), failure: failure}

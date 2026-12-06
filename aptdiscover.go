@@ -28,7 +28,7 @@ import (
 // path, so a half-second answer is not available to it.
 const aptExtendedStatesPath = "/var/lib/apt/extended_states"
 
-// aptDiscoverTimeout bounds the dpkg dump. It is a local database read with
+// aptDiscoverTimeout bounds discoveredApt's dpkg dump. It is a local database read with
 // no network, so this is a wedge guard rather than a work budget.
 const aptDiscoverTimeout = 20 * time.Second
 
@@ -94,8 +94,6 @@ func (d *aptDiscovery) List(ctx context.Context) []AptPackage {
 
 // aptInstalledPackages enumerates the installed packages worth showing.
 func aptInstalledPackages(ctx context.Context) ([]AptPackage, error) {
-	ctx, cancel := context.WithTimeout(ctx, aptDiscoverTimeout)
-	defer cancel()
 	cmd, err := systemCommand(ctx, "dpkg-query", "-W",
 		"-f=${binary:Package}\t${Version}\t${db:Status-Status}\t${Priority}\t${Essential}\n")
 	if err != nil {

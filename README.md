@@ -45,9 +45,10 @@ if err != nil {
     log.Fatal(err)
 }
 defer func() {
-    // Bound the stop by your host's stop timeout. Past it, the engine
-    // kills what still runs and returns ctx.Err().
-    ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+    // End the stop a few seconds before your host's stop timeout
+    // (Docker's default is 10 s). Past ctx, the engine kills what
+    // still runs and returns ctx.Err().
+    ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
     defer cancel()
     _ = engine.Shutdown(ctx)
 }()

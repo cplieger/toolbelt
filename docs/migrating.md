@@ -76,7 +76,7 @@ Steps:
 
 ### From the release after v3.16.0-dev.30: `Engine.Close` is replaced by `Shutdown(ctx)`
 
-`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It returns nil once everything has stopped. When `ctx` ends first, it sends SIGKILL to every command the engine still runs and returns `ctx.Err()`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops fails with an error wrapping `ErrShuttingDown`, and its result is not kept.
+`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It returns nil once everything has stopped. When `ctx` ends first, it sends SIGKILL to every command those still run and returns `ctx.Err()`. The version lookup of an `Add` call, an `EnsureInstalled` call's included, is not stopped: it ends with that call's own `ctx`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops fails with an error wrapping `ErrShuttingDown`, and its result is not kept.
 
 Steps:
 

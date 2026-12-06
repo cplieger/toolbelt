@@ -355,10 +355,10 @@ func New(cfg *Config) (*Engine, error) {
 // waiting on any: the catalog-refresh schedule, an apt index refresh, the job
 // worker (each job it cancels has CancelCause CancelShutdown) and the probes
 // and apt reads of calls in flight, an Inventory call's included. It returns
-// nil once all have stopped, or ctx.Err() when ctx ends first, after sending
-// SIGKILL to every command still running. A host that stops sooner than the
-// two-minute apt grace may leave dpkg interrupted (ErrDpkgInterrupted). A
-// later call waits for the same cleanup, bounded by its own ctx.
+// nil once all have stopped, or ctx.Err() when ctx ends first, after SIGKILL
+// to each of their commands; Add's version lookup ends with Add's ctx. A host
+// stopping sooner than the 2-minute apt grace may leave dpkg interrupted
+// (ErrDpkgInterrupted). A later call waits for the same cleanup, under its ctx.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
 		e.queue.stop()
@@ -405,11 +405,11 @@ func (e *Engine) bound(parent context.Context, d time.Duration) (ctx context.Con
 	}
 	stop := context.AfterFunc(e.life, cancel)
 	e.active.Add(1)
-	return ctx, sync.OnceFunc(func() {
+	return ctx, func() {
 		stop()
 		cancel()
 		e.active.Done()
-	})
+	}
 }
 
 // shuttingDown reports whether Shutdown has begun.
