@@ -3,7 +3,8 @@ package toolbelt
 import (
 	"cmp"
 	"context"
-	"crypto/md5"  //nolint:gosec // G501: an upstream-published digest checked as aqua does, not a security choice made here
+	"crypto/md5" //nolint:gosec // G501: an upstream-published digest checked as aqua does, not a security choice made here
+	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // G505: as crypto/md5
 	"crypto/sha256"
 	"crypto/sha512"
@@ -551,6 +552,11 @@ func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]dec
 func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]string, error) {
 	names := make([]string, 0, len(bins))
 	for _, b := range bins {
+		if err := in.claimBin(b.name); err != nil {
+			return nil, b.file.fail("could not be linked", err)
+		}
+	}
+	for _, b := range bins {
 		if err := in.linkBin(b.name, filepath.Join(versDir, b.rel)); err != nil {
 			return nil, b.file.fail("could not be linked", err)
 		}
@@ -968,28 +974,75 @@ func legacyResidue(n string, names map[string]bool) bool {
 	return false
 }
 
-// linkBin force-replaces bin/<name> with a symlink to target and flushes
-// the bin dir's entry list, so a published PATH entry survives a crash.
-// A failed barrier restores the previous link: the install is failing, and
-// the tool that was on PATH before must stay the one on PATH.
+// claimBin is the one bin/ ownership rule: bin/<name> may be replaced only
+// when it is absent or a symlink into a tree this engine installs into, so a
+// file or link someone else put there is refused by name, never removed.
+func (in *installer) claimBin(name string) error {
+	link := filepath.Join(in.binDir(), name)
+	_, err := os.Lstat(link)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case in.engineLink(link):
+		return nil
+	}
+	return fmt.Errorf("%s in the bin dir was not installed by this engine; move it away first", textsafe.SanitizeSingleLine(name))
+}
+
+// engineLink reports whether link is a symlink whose target lies under
+// opt/, npm/ or python/, the trees every engine-made bin link points into.
+func (in *installer) engineLink(link string) bool {
+	target, err := os.Readlink(link)
+	if err != nil {
+		return false
+	}
+	for _, tree := range []string{in.optDir(), in.npmDir(), in.pythonDir()} {
+		if rel, err := filepath.Rel(tree, target); err == nil && rel != "." && filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// linkBin publishes bin/<name> as a symlink to target by renaming a
+// temp-named link over it, so PATH never lacks the name, then flushes the
+// bin dir's entry list so the link survives a crash. A failed barrier
+// restores the previous link: the install is failing, and the tool that was
+// on PATH before must stay the one on PATH.
 func (in *installer) linkBin(name, target string) error {
 	if err := ensureManagedDir(in.binDir()); err != nil {
 		return err
 	}
-	link := filepath.Join(in.binDir(), name)
-	prev, hadPrev := os.Readlink(link)
-	if err := os.RemoveAll(link); err != nil {
+	if err := in.claimBin(name); err != nil {
 		return err
 	}
-	if err := os.Symlink(target, link); err != nil {
+	link := filepath.Join(in.binDir(), name)
+	prev, hadPrev := os.Readlink(link)
+	if err := in.swapLink(link, target); err != nil {
 		return err
 	}
 	if err := fsyncDir(in.binDir()); err != nil {
-		_ = os.Remove(link)
 		if hadPrev == nil {
-			_ = os.Symlink(prev, link)
+			_ = in.swapLink(link, prev)
+		} else {
+			_ = os.Remove(link)
 		}
 		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), err)
+	}
+	return nil
+}
+
+// swapLink points link at target through a temp name and one rename.
+func (in *installer) swapLink(link, target string) error {
+	tmp := filepath.Join(filepath.Dir(link), "."+filepath.Base(link)+"."+rand.Text()+".tmp")
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	return nil
 }
@@ -1292,6 +1345,11 @@ func ownedBins(dir string, added, prev []string, fallback string) []string {
 func (in *installer) linkPMBins(pmBin string, added, prev []string, pkg string) ([]string, error) {
 	owned := ownedBins(pmBin, added, prev, pkgBinName(pkg))
 	for _, b := range owned {
+		if err := in.claimBin(b); err != nil {
+			return nil, err
+		}
+	}
+	for _, b := range owned {
 		if err := in.linkBin(b, filepath.Join(pmBin, b)); err != nil {
 			return nil, err
 		}
@@ -1399,11 +1457,51 @@ func (in *installer) runShell(ctx context.Context, command, version, optDir stri
 
 // --- uninstall ---
 
+// removeBins removes each bin/ name; one already gone counts as removed.
+func (in *installer) removeBins(bins []string) error {
+	for _, b := range bins {
+		switch err := os.Remove(filepath.Join(in.binDir(), b)); {
+		case err == nil:
+			in.logf("removed %s", b)
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+	}
+	return nil
+}
+
+// removableBins applies claimBin to every recorded bin name, except that go,
+// cargo and manual installs write regular files straight into bin/, so for
+// them a regular file is also the recorded output. The orphan sweep has no
+// definition left and passes manual, which keeps those files removable.
+func (in *installer) removableBins(kind string, st *ToolStatus) ([]string, error) {
+	direct := kind == SourceGo || kind == SourceCargo || kind == SourceManual
+	bins := slices.Concat(st.Bins, st.PMBins)
+	for _, b := range bins {
+		if !pathComponent(b) {
+			return nil, fmt.Errorf("recorded bin name %q is not a path component", textsafe.SanitizeSingleLine(b))
+		}
+		if info, err := os.Lstat(filepath.Join(in.binDir(), b)); err == nil && direct && info.Mode().IsRegular() {
+			continue
+		}
+		if err := in.claimBin(b); err != nil {
+			return nil, err
+		}
+	}
+	return bins, nil
+}
+
 // uninstall removes a tool's engine-owned footprint: recorded bin
 // symlinks, versioned opt dirs, and (for pm backends) the package
-// itself. It never touches files the engine has no record of.
+// itself. It never touches files the engine has no record of, and refuses
+// the whole removal before changing anything when a recorded bin name now
+// holds something else (removableBins).
 func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *ToolStatus) error {
 	kind, ref, _ := strings.Cut(t.Source, ":")
+	bins, err := in.removableBins(kind, st)
+	if err != nil {
+		return err
+	}
 	if kind == SourceApt {
 		// Nothing recorded to undo (its files are in /usr, not this
 		// engine's bin/opt), and removing the package could take an
@@ -1428,11 +1526,8 @@ func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *To
 			}
 		}
 	}
-	for _, b := range append(append([]string{}, st.Bins...), st.PMBins...) {
-		link := filepath.Join(in.binDir(), b)
-		if err := os.Remove(link); err == nil {
-			in.logf("removed %s", b)
-		}
+	if err := in.removeBins(bins); err != nil {
+		return err
 	}
 	if err := os.RemoveAll(filepath.Join(in.optDir(), name)); err != nil {
 		return err

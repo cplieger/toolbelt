@@ -215,11 +215,11 @@ func TestStore_MutateRoundtrip(t *testing.T) {
 		s.InstalledVersion = "1.8.1"
 		s.Bins = []string{"jq"}
 	})
-	if got := st.State().Tools["jq"].InstalledVersion; got != "1.8.1" {
+	if got := mustState(t, st).Tools["jq"].InstalledVersion; got != "1.8.1" {
 		t.Errorf("state roundtrip = %q", got)
 	}
 	st.dropToolStatus("jq")
-	if _, ok := st.State().Tools["jq"]; ok {
+	if _, ok := mustState(t, st).Tools["jq"]; ok {
 		t.Error("dropToolStatus left entry")
 	}
 }
@@ -1013,7 +1013,7 @@ func TestPatch_PinSyncAndVersionJob(t *testing.T) {
 	if final.State != JobDone {
 		t.Errorf("reinstall job = %+v", final)
 	}
-	if got := e.store.State().Tools["t"].InstalledVersion; got != "2.0.0" {
+	if got := mustState(t, e.store).Tools["t"].InstalledVersion; got != "2.0.0" {
 		t.Errorf("installed_version = %q, want 2.0.0", got)
 	}
 
@@ -1300,7 +1300,7 @@ func TestInstallAqua_EndToEnd(t *testing.T) {
 	if _, err := os.Stat(older); !os.IsNotExist(err) {
 		t.Error("version beyond the retention window not pruned")
 	}
-	st := e.store.State().Tools["mytool"]
+	st := mustState(t, e.store).Tools["mytool"]
 	if st.InstalledVersion != "v1.2.0" || len(st.Bins) != 1 {
 		t.Errorf("state = %+v", st)
 	}
@@ -1527,7 +1527,7 @@ func TestCancelJob_EndsTheVerificationProbe(t *testing.T) {
 	if final.State != JobCancelled {
 		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
 	}
-	if got := e.store.State().Tools["hangs"].LastError; strings.Contains(got, "install check failed") {
+	if got := mustState(t, e.store).Tools["hangs"].LastError; strings.Contains(got, "install check failed") {
 		t.Errorf("last_error = %q, want no probe verdict recorded for a cancel", got)
 	}
 }
@@ -1568,7 +1568,7 @@ func TestInstall_CancelledProbeKeepsAHealthyTool(t *testing.T) {
 	if final := waitJob(t, e, job.ID); final.State != JobCancelled {
 		t.Errorf("install = %s (%s), want %s", final.State, final.Error, JobCancelled)
 	}
-	if got := e.store.State().Tools["tool"].LastError; got != "" {
+	if got := mustState(t, e.store).Tools["tool"].LastError; got != "" {
 		t.Errorf("last_error = %q, want none for a cancelled probe", got)
 	}
 	if n := lines(installs); n != 1 {
@@ -2117,7 +2117,7 @@ func TestUninstall_UsesRemovedDefinitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, e, job.ID)
-	if _, ok := e.store.State().Tools["m"]; !ok {
+	if _, ok := mustState(t, e.store).Tools["m"]; !ok {
 		t.Fatal("no install state row after the install: nothing for the uninstall to drop")
 	}
 
@@ -2132,7 +2132,7 @@ func TestUninstall_UsesRemovedDefinitions(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Error("manual uninstall command did not run")
 	}
-	if st, ok := e.store.State().Tools["m"]; ok {
+	if st, ok := mustState(t, e.store).Tools["m"]; ok {
 		t.Errorf("install state row survived the uninstall: %+v", st)
 	}
 }
@@ -2644,7 +2644,7 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 				t.Fatal(err)
 			}
 			final := waitJob(t, e, job.ID)
-			st := e.store.State().Tools["tool"]
+			st := mustState(t, e.store).Tools["tool"]
 
 			if tc.wantErr != "" {
 				if final.State != JobFailed || !strings.Contains(final.Error, tc.wantErr) {
@@ -2941,11 +2941,11 @@ func TestUpdate_PinRespectsTheJobScope(t *testing.T) {
 		if got := m.Tools["held"].Version; got != "v1.0.0" {
 			t.Errorf("manifest version of the pinned tool = %q, want %q untouched", got, "v1.0.0")
 		}
-		if got := e.store.State().Tools["tool"].InstalledVersion; got != "v2.0.0" {
+		if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != "v2.0.0" {
 			t.Errorf("installed version of the unpinned tool = %q, want %q: "+
 				"the bump was recorded but never installed", got, "v2.0.0")
 		}
-		if got := e.store.State().Tools["held"].InstalledVersion; got != "v1.0.0" {
+		if got := mustState(t, e.store).Tools["held"].InstalledVersion; got != "v1.0.0" {
 			t.Errorf("installed version of the pinned tool = %q, want %q untouched", got, "v1.0.0")
 		}
 	})
@@ -2969,7 +2969,7 @@ func TestUpdate_PinRespectsTheJobScope(t *testing.T) {
 		if got := m.Tools["held"].Version; got != "v2.0.0" {
 			t.Errorf("manifest version of the explicitly named pinned tool = %q, want %q", got, "v2.0.0")
 		}
-		if got := e.store.State().Tools["held"].InstalledVersion; got != "v2.0.0" {
+		if got := mustState(t, e.store).Tools["held"].InstalledVersion; got != "v2.0.0" {
 			t.Errorf("installed version of the explicitly named pinned tool = %q, want %q", got, "v2.0.0")
 		}
 	})
@@ -3196,7 +3196,7 @@ func TestToolInfo_CarriesChecksumOnlyWhileInstalled(t *testing.T) {
 func TestToolInfo_CarriesInstallTimesOnlyWhileInstalled(t *testing.T) {
 	e := newTestEngine(t, nil)
 	addManual(t, e, "hello", nil)
-	st := e.store.State().Tools["hello"]
+	st := mustState(t, e.store).Tools["hello"]
 	if st.InstalledAt.IsZero() {
 		t.Fatalf("state after install = %+v, want an install time", st)
 	}
@@ -3378,7 +3378,7 @@ func pipEngine(t *testing.T, python string) *Engine {
 func TestInstallTool_ReinstallsWhenThePythonRequestChanged(t *testing.T) {
 	argv := fakeUV(t)
 	e := pipEngine(t, "3.14")
-	writeStub(t, e, "x", "echo x 1.0.0")
+	writePipStub(t, e)
 	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 		s.InstalledVersion = "1.0.0"
 		s.PMBins = []string{"x"}
@@ -3396,7 +3396,7 @@ func TestInstallTool_ReinstallsWhenThePythonRequestChanged(t *testing.T) {
 	if got, want := readArgv(t, argv), []string{"tool install --reinstall --python 3.14 x==1.0.0"}; !slices.Equal(got, want) {
 		t.Errorf("uv argv = %q, want %q", got, want)
 	}
-	if got := e.store.State().Tools["x"].Python; got != "3.14" {
+	if got := mustState(t, e.store).Tools["x"].Python; got != "3.14" {
 		t.Errorf("recorded python = %q, want 3.14", got)
 	}
 
@@ -3484,7 +3484,7 @@ func TestInstall_RebuildsAVenvOnAnUnmanagedInterpreter(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			argv := venvUV(t, false)
 			e := pipEngine(t, "")
-			writeStub(t, e, "x", "echo x 1.0.0")
+			writePipStub(t, e)
 			if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 				s.InstalledVersion = tc.recorded
 				s.PMBins = []string{"x"}
@@ -3529,7 +3529,7 @@ func TestInstall_RebuildsAVenvOnAnUnmanagedInterpreter(t *testing.T) {
 func TestInstall_UnresolvableRebuildKeepsTheVenv(t *testing.T) {
 	argv := venvUV(t, true)
 	e := pipEngine(t, "")
-	writeStub(t, e, "x", "echo x 1.0.0")
+	writePipStub(t, e)
 	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 		s.InstalledVersion = "1.0.0"
 		s.PMBins = []string{"x"}
@@ -3577,7 +3577,7 @@ func TestInstall_UnresolvableRebuildKeepsTheVenv(t *testing.T) {
 func TestInstall_RebuildsAVenvWhoseInterpreterIsGone(t *testing.T) {
 	argv := venvUV(t, false)
 	e := pipEngine(t, "")
-	writeStub(t, e, "x", "echo x 1.0.0")
+	writePipStub(t, e)
 	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 		s.InstalledVersion = "1.0.0"
 		s.PMBins = []string{"x"}
@@ -3622,7 +3622,7 @@ func TestInstall_RebuildsAVenvWhoseInterpreterIsGone(t *testing.T) {
 func TestInstall_ClearingThePythonRequestRebuildsOnTheNewest(t *testing.T) {
 	argv := venvUV(t, false)
 	e := pipEngine(t, "")
-	writeStub(t, e, "x", "echo x 1.0.0")
+	writePipStub(t, e)
 	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 		s.InstalledVersion = "1.0.0"
 		s.Python = "3.14"
@@ -3653,7 +3653,7 @@ func TestInstall_ClearingThePythonRequestRebuildsOnTheNewest(t *testing.T) {
 	if !strings.Contains(string(cfg), "home = "+newest+"\n") {
 		t.Errorf("pyvenv.cfg = %q, want home %s", cfg, newest)
 	}
-	if got := e.store.State().Tools["x"].Python; got != "" {
+	if got := mustState(t, e.store).Tools["x"].Python; got != "" {
 		t.Errorf("recorded python = %q, want empty", got)
 	}
 }
@@ -4295,7 +4295,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		setAptRow(t, e, true, false)
 
 		wantJobState(t, e, install(t, e), JobFailed)
-		if got := e.store.State().Tools["jq"].LastError; !strings.Contains(got, "apt-mark hold jq") {
+		if got := mustState(t, e.store).Tools["jq"].LastError; !strings.Contains(got, "apt-mark hold jq") {
 			t.Errorf("recorded error = %q, want the apt-mark failure", got)
 		}
 		s.clear(t, "mark-fail")
@@ -4304,7 +4304,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		if !s.held(t) {
 			t.Errorf("held = false after the reconcile; calls %q", s.lines(t))
 		}
-		if got := e.store.State().Tools["jq"].LastError; got != "" {
+		if got := mustState(t, e.store).Tools["jq"].LastError; got != "" {
 			t.Errorf("recorded error = %q after the repair, want none", got)
 		}
 	})
@@ -4332,7 +4332,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		s.failQueriesAfter(t, 1)
 
 		wantJobState(t, e, patch(t, e, &PatchRequest{Pin: &yes}), JobFailed)
-		if got := e.store.State().Tools["jq"].LastError; !strings.Contains(got, "parsing file") {
+		if got := mustState(t, e.store).Tools["jq"].LastError; !strings.Contains(got, "parsing file") {
 			t.Errorf("recorded error = %q, want the dpkg-query failure", got)
 		}
 		if s.ran(t, "mark") {
@@ -4344,7 +4344,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		if !s.held(t) {
 			t.Errorf("held = false after the reconcile; calls %q", s.lines(t))
 		}
-		if got := e.store.State().Tools["jq"].LastError; got != "" {
+		if got := mustState(t, e.store).Tools["jq"].LastError; got != "" {
 			t.Errorf("recorded error = %q after the repair, want none", got)
 		}
 	})
@@ -4586,7 +4586,7 @@ func TestAptInstall_PinnedRowInstallsTheExactVersion(t *testing.T) {
 	if got := s.installedVersion(t); got != "1.6-1" {
 		t.Errorf("dpkg reports jq %q, want the pinned 1.6-1", got)
 	}
-	if got := e.store.State().Tools["jq"].InstalledVersion; got != "1.6-1" {
+	if got := mustState(t, e.store).Tools["jq"].InstalledVersion; got != "1.6-1" {
 		t.Errorf("installed version = %q, want 1.6-1", got)
 	}
 	if !s.held(t) {
@@ -4650,7 +4650,7 @@ func TestAptInstall_PinnedVersionThatLandsElsewhereFailsTheJob(t *testing.T) {
 	}
 	wantJobState(t, e, jv, JobFailed)
 
-	st := e.store.State().Tools["jq"]
+	st := mustState(t, e.store).Tools["jq"]
 	if want := "dpkg reports jq " + aptStubCandidate + ", the entry pins 1.6-1"; !strings.Contains(st.LastError, want) {
 		t.Errorf("recorded error = %q, want it to carry %q", st.LastError, want)
 	}
@@ -4675,7 +4675,7 @@ func TestAptInstall_NothingInstalledRecordsNoVersion(t *testing.T) {
 	}
 	wantJobState(t, e, jv, JobFailed)
 
-	st := e.store.State().Tools["jq"]
+	st := mustState(t, e.store).Tools["jq"]
 	if !strings.Contains(st.LastError, "apt-get succeeded but dpkg reports jq is not installed") {
 		t.Errorf("recorded error = %q, want dpkg's absent package after apt-get", st.LastError)
 	}
@@ -4716,7 +4716,7 @@ func TestAptInstall_FailedReadAfterInstallIsRecordedByTheNextReconcile(t *testin
 			if !s.ran(t, "apt-get-end") || s.installedVersion(t) != aptStubCandidate {
 				t.Fatalf("calls = %q, dpkg at %q; want apt-get to have installed %s", s.lines(t), s.installedVersion(t), aptStubCandidate)
 			}
-			if got := e.store.State().Tools["jq"].LastError; !strings.Contains(got, "parsing file") {
+			if got := mustState(t, e.store).Tools["jq"].LastError; !strings.Contains(got, "parsing file") {
 				t.Fatalf("recorded error = %q, want the dpkg-query failure", got)
 			}
 
@@ -4727,7 +4727,7 @@ func TestAptInstall_FailedReadAfterInstallIsRecordedByTheNextReconcile(t *testin
 			}
 			wantJobState(t, e, rj, JobDone)
 
-			st := e.store.State().Tools["jq"]
+			st := mustState(t, e.store).Tools["jq"]
 			if st.InstalledVersion != aptStubCandidate || st.LastError != "" {
 				t.Errorf("state = %q (error %q), want dpkg's %s and no error", st.InstalledVersion, st.LastError, aptStubCandidate)
 			}
@@ -4757,7 +4757,7 @@ func TestAptInstall_UnpinnedRowRecordsWhatDpkgInstalled(t *testing.T) {
 	if !slices.Contains(s.lines(t), aptGetInstallLine("--", "jq")) {
 		t.Errorf("calls = %q, want apt-get to install the bare jq", s.lines(t))
 	}
-	if got := e.store.State().Tools["jq"].InstalledVersion; got != aptStubCandidate {
+	if got := mustState(t, e.store).Tools["jq"].InstalledVersion; got != aptStubCandidate {
 		t.Errorf("installed version = %q, want dpkg's %s", got, aptStubCandidate)
 	}
 	if m, _ := e.store.LoadManifest(); m.Tools["jq"].Version != aptStubCandidate {
@@ -4846,7 +4846,7 @@ func TestAptInstall_FailedCandidateRewriteFailsTheJob(t *testing.T) {
 	s.open(t, "-o")
 	wantJobState(t, e, jv, JobFailed)
 
-	if got := e.store.State().Tools["jq"].LastError; !strings.Contains(got, "record jq's installed version "+aptStubCandidate) {
+	if got := mustState(t, e.store).Tools["jq"].LastError; !strings.Contains(got, "record jq's installed version "+aptStubCandidate) {
 		t.Errorf("recorded error = %q, want the manifest write failure", got)
 	}
 }
@@ -4894,7 +4894,7 @@ func TestAptInstall_NamesAHeldForeignCopyWhenAptRefuses(t *testing.T) {
 	if got.State != JobFailed {
 		t.Fatalf("job = %s, want failed", got.State)
 	}
-	for name, msg := range map[string]string{"job error": got.Error, "recorded error": e.store.State().Tools["jq"].LastError} {
+	for name, msg := range map[string]string{"job error": got.Error, "recorded error": mustState(t, e.store).Tools["jq"].LastError} {
 		for _, want := range []string{"Held packages were changed", "jq:i386", "another architecture", "apt-mark unhold jq:i386"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("%s = %q, want it to contain %q", name, msg, want)
@@ -5204,7 +5204,7 @@ func TestInstall_RetiresCommandsTheNewVersionDropped(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(bin, "kubectl")); err != nil {
 		t.Errorf("bin/kubectl after the bump: %v", err)
 	}
-	if st := e.store.State().Tools["kubectl"]; !slices.Equal(st.Bins, []string{"kubectl"}) {
+	if st := mustState(t, e.store).Tools["kubectl"]; !slices.Equal(st.Bins, []string{"kubectl"}) {
 		t.Errorf("state bins = %v, want [kubectl]", st.Bins)
 	}
 }

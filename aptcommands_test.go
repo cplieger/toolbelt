@@ -77,7 +77,7 @@ func TestInventory_EngineRowCommandsAreBinsAndPMBins(t *testing.T) {
 	if err := e.store.setToolStatus("zeta", func(s *ToolStatus) { s.PMBins = []string{"alpha"} }); err != nil {
 		t.Fatal(err)
 	}
-	st := e.store.State().Tools["zeta"]
+	st := mustState(t, e.store).Tools["zeta"]
 	want := slices.Sorted(slices.Values(slices.Concat(st.Bins, st.PMBins)))
 
 	inv, err := e.Inventory()

@@ -1058,3 +1058,19 @@ func TestExecProbe_CutOutputIsNoAnswer(t *testing.T) {
 		t.Errorf("err = %v, want errOutputCut alone", err)
 	}
 }
+
+// writePipStub lays out pip:x as uv and the engine leave it: the launcher
+// under python/bin and bin/x linking to it.
+func writePipStub(t *testing.T, e *Engine) {
+	t.Helper()
+	launcher := filepath.Join(pythonBinDir(e.toolsDir), "x")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\necho x 1.0.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, filepath.Join(e.binDir(), "x")); err != nil {
+		t.Fatal(err)
+	}
+}

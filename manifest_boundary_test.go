@@ -149,7 +149,7 @@ func TestStoredRowWithBadSourceIsReportedNotEchoed(t *testing.T) {
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, bad) {
 			t.Errorf("tools.json = %q, %v, want the hand edit left as written", got, err)
 		}
-		if st := e.store.State(); len(st.Tools) != 0 {
+		if st := mustState(t, e.store); len(st.Tools) != 0 {
 			t.Errorf("state = %+v, want nothing installed", st.Tools)
 		}
 	})

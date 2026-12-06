@@ -1,0 +1,105 @@
+package toolbelt
+
+import (
+	"bytes"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+// TestStateUnreadableRefusesEveryOperation breaks tools-state.json each way
+// a read can fail and checks that readers and writers refuse with
+// ErrStateUnreadable, that nothing rewrites the file, and that a second store
+// on the same directory (the next boot) refuses it too.
+func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
+	for name, put := range map[string]func(t *testing.T, e *Engine){
+		"corrupt": func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":`)) },
+		"wrong shape": func(t *testing.T, e *Engine) {
+			writeStateFile(t, e, []byte(`{"tools":[{"bins":["a"]}]}`))
+		},
+		"fifo": func(t *testing.T, e *Engine) {
+			removeStateFile(t, e)
+			if err := syscall.Mkfifo(e.store.statePath, 0o644); err != nil {
+				t.Fatalf("Setup: mkfifo: %v", err)
+			}
+		},
+		"directory": func(t *testing.T, e *Engine) {
+			removeStateFile(t, e)
+			if err := os.Mkdir(e.store.statePath, 0o755); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		},
+		"open error": func(t *testing.T, e *Engine) {
+			e.store.open = func(path string) (*os.File, error) {
+				if path == e.store.statePath {
+					return nil, &os.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+				}
+				return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, nil)
+			addManual(t, e, "a", nil)
+			put(t, e)
+			before, beforeData := stateFileSnapshot(e)
+
+			if _, err := e.Inventory(); !errors.Is(err, ErrStateUnreadable) {
+				t.Errorf("Inventory() = %v, want ErrStateUnreadable", err)
+			}
+			if _, _, err := e.Reconcile(ReconcileMissing); !errors.Is(err, ErrStateUnreadable) {
+				t.Errorf("Reconcile() = %v, want ErrStateUnreadable", err)
+			}
+			if err := e.store.setToolStatus("a", func(s *ToolStatus) { s.LastError = "x" }); !errors.Is(err, ErrStateUnreadable) {
+				t.Errorf("setToolStatus() = %v, want ErrStateUnreadable", err)
+			}
+			if after, afterData := stateFileSnapshot(e); before != after || !bytes.Equal(beforeData, afterData) {
+				t.Errorf("state file changed from %v %q to %v %q", before, beforeData, after, afterData)
+			}
+			next := newStore(filepath.Dir(e.store.statePath), nil, slog.Default())
+			next.open = e.store.open
+			if _, err := next.State(); !errors.Is(err, ErrStateUnreadable) {
+				t.Errorf("second boot State() = %v, want ErrStateUnreadable", err)
+			}
+		})
+	}
+}
+
+// TestStateAbsentIsEmpty keeps genuine absence the one empty state.
+func TestStateAbsentIsEmpty(t *testing.T) {
+	st, err := newStore(t.TempDir(), nil, slog.Default()).State()
+	if err != nil || len(st.Tools) != 0 {
+		t.Errorf("State() = %+v, %v, want an empty state", st, err)
+	}
+}
+
+// stateFileSnapshot is the state file's type and, for a regular file, its
+// bytes; reading a FIFO would block.
+func stateFileSnapshot(e *Engine) (os.FileMode, []byte) {
+	info, err := os.Lstat(e.store.statePath)
+	if err != nil {
+		return 0, nil
+	}
+	if !info.Mode().IsRegular() {
+		return info.Mode().Type(), nil
+	}
+	data, _ := os.ReadFile(e.store.statePath)
+	return info.Mode().Type(), data
+}
+
+func writeStateFile(t *testing.T, e *Engine, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(e.store.statePath, data, 0o644); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+}
+
+func removeStateFile(t *testing.T, e *Engine) {
+	t.Helper()
+	if err := os.Remove(e.store.statePath); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+}

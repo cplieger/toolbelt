@@ -44,7 +44,7 @@ func TestStoredFailureTailCarriesNoControlByte(t *testing.T) {
 			}
 			texts := map[string]string{
 				"job error":    final.Error,
-				"stored error": e.store.State().Tools["broken"].LastError,
+				"stored error": mustState(t, e.store).Tools["broken"].LastError,
 				"inventory":    inv.Tools[0].LastError,
 			}
 			for where, text := range texts {

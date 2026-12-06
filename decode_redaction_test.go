@@ -43,9 +43,9 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 	}
 }
 
-// TestStateDecodeWarningOmitsTheValue keeps a tools-state.json value out of
-// the warning the store logs when it resets an unreadable state file.
-func TestStateDecodeWarningOmitsTheValue(t *testing.T) {
+// TestStateDecodeErrorOmitsTheValue keeps a tools-state.json value out of
+// the error a refused state file returns.
+func TestStateDecodeErrorOmitsTheValue(t *testing.T) {
 	const marker = "MARKER-ts"
 	for name, tc := range map[string]struct{ doc, want string }{
 		"timestamp":      {`{"tools":{"jq":{"installed_at":"` + marker + `"}}}`, "field tools.*.updated_at or tools.*.installed_at: want an RFC 3339 timestamp string"},
@@ -57,14 +57,9 @@ func TestStateDecodeWarningOmitsTheValue(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "tools-state.json"), []byte(tc.doc), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			logs := &lockedBuffer{}
-			st := newStore(dir, nil, slog.New(slog.NewJSONHandler(logs, nil)))
-			if got := st.State(); len(got.Tools) != 0 {
-				t.Errorf("State() = %+v, want the reset empty state", got)
-			}
-			out := logs.String()
-			if strings.Contains(out, marker) || !strings.Contains(out, tc.want) {
-				t.Errorf("log = %s, want %q and no part of the file's values", out, tc.want)
+			_, err := newStore(dir, nil, slog.Default()).State()
+			if !errors.Is(err, ErrStateUnreadable) || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("State() error = %v, want ErrStateUnreadable with %q and no part of the file's values", err, tc.want)
 			}
 		})
 	}

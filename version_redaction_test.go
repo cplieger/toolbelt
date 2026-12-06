@@ -48,7 +48,7 @@ func TestRefusedUpstreamVersionIsNeverEchoed(t *testing.T) {
 			t.Fatalf("install job = %s, want failed (tail %v)", final.State, final.OutputTail)
 		}
 		assertClean(t, "job error", final.Error)
-		assertClean(t, "stored error", e.store.State().Tools["tool"].LastError)
+		assertClean(t, "stored error", mustState(t, e.store).Tools["tool"].LastError)
 		for _, line := range final.OutputTail {
 			if strings.Contains(line, marker) {
 				t.Errorf("job output line %q must not carry the refused version", line)
