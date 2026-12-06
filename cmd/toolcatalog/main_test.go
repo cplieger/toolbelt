@@ -561,3 +561,27 @@ func TestResolveBackend_RefusesADefinitionTheEngineCannotInstall(t *testing.T) {
 		})
 	}
 }
+
+// TestVerifyRefusesCommandsInTheCatalogOnly pins that verify refuses a
+// published catalog carrying a command, while an -overlay may carry one.
+func TestVerifyRefusesCommandsInTheCatalogOnly(t *testing.T) {
+	dir := t.TempDir()
+	req := writeFile(t, dir, "req.txt", "jq\n")
+	t.Run("catalog", func(t *testing.T) {
+		cat := writeFile(t, dir, "scripted.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq","install":"true"}}}`)
+		_, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req)
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "entries.jq.install") {
+			t.Errorf("stderr = %q, want the entry and field named", stderr)
+		}
+	})
+	t.Run("overlay", func(t *testing.T) {
+		cat := writeFile(t, dir, "plain.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}}}`)
+		ov := writeFile(t, dir, "ov.json", `{"entries":{"jq":{"name":"jq","source":"manual","install":"true"}}}`)
+		stdout, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req, "-overlay", ov)
+		wantCode(t, code, 0)
+		if !strings.Contains(stdout, "1 required tools resolve") {
+			t.Errorf("stdout = %q, stderr = %q, want the success line", stdout, stderr)
+		}
+	})
+}

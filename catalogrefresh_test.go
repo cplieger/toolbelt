@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,8 +20,7 @@ import (
 )
 
 // bigCatalog builds a catalog document above the structural entry floor,
-// with a marker entry for swap assertions and a manual-source entry so
-// Require verification has something real to check.
+// with a marker entry for swap and Require assertions.
 func bigCatalog(marker, generated string) *Catalog {
 	c := &Catalog{
 		Refs:      map[string]string{"mise": marker},
@@ -31,9 +31,7 @@ func bigCatalog(marker, generated string) *Catalog {
 		name := fmt.Sprintf("filler-%03d", i)
 		c.Entries[name] = CatalogEntry{Name: name, Source: "npm:" + name}
 	}
-	c.Entries[marker] = CatalogEntry{
-		Name: marker, Source: SourceManual, Install: "true", Description: "marker",
-	}
+	c.Entries[marker] = CatalogEntry{Name: marker, Source: "npm:" + marker, Description: "marker"}
 	return c
 }
 
@@ -272,6 +270,23 @@ func TestInitCatalogBootOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("cache carrying a command falls back to baked", func(t *testing.T) {
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("baked-marker", "g1"))
+		c := bigCatalog("cached-marker", "g2")
+		c.Entries["cached-marker"] = CatalogEntry{Name: "cached-marker", Source: SourceManual, Install: "true"}
+		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), catalogJSON(t, c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: "https://example.invalid/catalog.json"},
+		})
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked {
+			t.Errorf("source = %s, want baked", info.Source)
+		}
+	})
+
 	t.Run("missing baked degrades to none", func(t *testing.T) {
 		dir := t.TempDir()
 		e := newRefreshEngine(t, &Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
@@ -501,6 +516,67 @@ func TestCatalogRefreshJob(t *testing.T) {
 		}
 		if _, ok := e.cat().Lookup("old-marker"); !ok {
 			t.Error("current catalog lost")
+		}
+	})
+
+	t.Run("a fetched catalog carrying a command is refused by field", func(t *testing.T) {
+		for field, set := range map[string]func(*CatalogEntry){
+			"source":       func(e *CatalogEntry) { e.Source = SourceManual },
+			"install":      func(e *CatalogEntry) { e.Install = "true" },
+			"uninstall":    func(e *CatalogEntry) { e.Uninstall = "true" },
+			"probe":        func(e *CatalogEntry) { e.Probe = "x" },
+			"version_args": func(e *CatalogEntry) { e.VersionArgs = []string{"--version"} },
+		} {
+			t.Run(field, func(t *testing.T) {
+				fresh := bigCatalog("new-marker", "gen-new")
+				entry := fresh.Entries["new-marker"]
+				set(&entry)
+				fresh.Entries["new-marker"] = entry
+				srv := serve(t, catalogJSON(t, fresh))
+				e, dir := setup(t, srv.URL, nil)
+				final := refreshAndWait(t, e)
+				if want := "entries.new-marker." + field; final.State != JobFailed || !strings.Contains(final.Error, want) {
+					t.Errorf("job = %s (%s), want failed naming %s", final.State, final.Error, want)
+				}
+				if _, ok := e.cat().Lookup("old-marker"); !ok {
+					t.Error("current catalog lost")
+				}
+				if _, err := os.Stat(filepath.Join(dir, cachedCatalogName)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("refused catalog cached: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("an unavailable entry carrying a command is refused", func(t *testing.T) {
+		fresh := bigCatalog("new-marker", "gen-new")
+		fresh.Unavailable = map[string]CatalogEntry{"gone": {Name: "gone", Reason: "core:gone", Probe: "x"}}
+		srv := serve(t, catalogJSON(t, fresh))
+		e, _ := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobFailed || !strings.Contains(final.Error, "unavailable.gone.probe") {
+			t.Errorf("job = %s (%s), want failed naming unavailable.gone.probe", final.State, final.Error)
+		}
+	})
+
+	t.Run("an overlay's manual recipe applies to a fetched catalog", func(t *testing.T) {
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
+		ovPath := filepath.Join(dir, "overlay.json")
+		ov := `{"entries":{"local-tool":{"name":"local-tool","source":"manual","install":"true","probe":"local-tool"}}}`
+		if err := os.WriteFile(ovPath, []byte(ov), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := serve(t, catalogJSON(t, bigCatalog("new-marker", "gen-new")))
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			CatalogOverlays: []string{ovPath},
+			Refresh:         &CatalogRefresh{URL: srv.URL, Require: []string{"local-tool"}},
+		})
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("job = %s (%s)", final.State, final.Error)
+		}
+		if got, _ := e.cat().Lookup("local-tool"); got.Install != "true" {
+			t.Errorf("overlay recipe lost: %+v", got)
 		}
 	})
 

@@ -308,7 +308,10 @@ func rowFailure(name string, err error) error {
 }
 
 // fieldSource is the source field's name in a rowError.
-const fieldSource = "source"
+const (
+	fieldSource  = "source"
+	fieldInstall = "install"
+)
 
 // rowError is a row check's refusal of one field. Its text is the refusal
 // alone; validateManifest adds the manifest path.

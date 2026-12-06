@@ -460,6 +460,49 @@ func VerifyCatalog(c *Catalog, require []string) []error {
 	return append(errs, verifyRequired(c, require)...)
 }
 
+// VerifyPublished refuses a catalog in which any entry, installable or
+// unavailable, carries a manual source or an install, uninstall, probe or
+// version_args field: the engine runs those, so only a consumer's own overlay
+// may supply them. It judges the document as published, before any overlay,
+// and the error names the entry and the field.
+func VerifyPublished(c *Catalog) error {
+	for _, m := range []struct {
+		entries map[string]CatalogEntry
+		field   string
+	}{{c.Entries, "entries"}, {c.Unavailable, "unavailable"}} {
+		for i, name := range slices.Sorted(maps.Keys(m.entries)) {
+			e := m.entries[name]
+			field := commandField(&e)
+			switch {
+			case field == "":
+			case !validToolName(name):
+				return fmt.Errorf("%s: key %d in sorted order carries %s, which only a local overlay may supply", m.field, i, field)
+			default:
+				return fmt.Errorf("%s.%s.%s: only a local overlay may supply commands", m.field, name, field)
+			}
+		}
+	}
+	return nil
+}
+
+// commandField names the first field of e that makes the engine run a
+// publisher-supplied command, or "" when it has none.
+func commandField(e *CatalogEntry) string {
+	switch {
+	case e.Source == SourceManual:
+		return fieldSource
+	case e.Install != "":
+		return fieldInstall
+	case e.Uninstall != "":
+		return "uninstall"
+	case e.Probe != "":
+		return "probe"
+	case len(e.VersionArgs) > 0:
+		return "version_args"
+	}
+	return ""
+}
+
 // verifyRequired is VerifyCatalog's per-name half, for a catalog that
 // already passed validateCatalog.
 func verifyRequired(c *Catalog, require []string) []error {

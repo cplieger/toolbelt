@@ -167,14 +167,18 @@ func (e *Engine) cachedCatalogPath() string {
 }
 
 // prepareCatalog runs the acceptance pipeline on a parsed catalog and
-// returns the prepared result: the structural entry floor on the RAW
-// document (before overlays, so consumer patches cannot mask a gutted
-// publisher artifact), then the consumer overlays applied to a COPY (a
-// failure leaves no partial mutation behind), then the consumer's
-// required-name verification. c itself is never modified.
+// returns the prepared result: the structural entry floor and
+// VerifyPublished on the RAW document (before overlays, so consumer patches
+// can neither mask a gutted publisher artifact nor be refused for their own
+// scripts), then the consumer overlays applied to a COPY (a failure leaves
+// no partial mutation behind), then the consumer's required-name
+// verification. c itself is never modified.
 func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 	if len(c.Entries) < minCatalogEntries {
 		return nil, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
+	}
+	if err := VerifyPublished(c); err != nil {
+		return nil, err
 	}
 	prepared, err := e.overlaidCopy(c)
 	if err != nil {
