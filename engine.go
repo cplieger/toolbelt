@@ -57,6 +57,11 @@ var (
 	// runs dpkg --configure -a where the engine runs, then retries the job.
 	// Job.ErrorCode is ErrorCodeDpkgInterrupted.
 	ErrDpkgInterrupted = errors.New("dpkg was interrupted: an operator must run dpkg --configure -a")
+	// ErrStateUnreadable marks an operation refused because tools-state.json,
+	// the record of what the engine installed, exists but cannot be read or
+	// decoded. The file is left as it is, so the refusal lasts until an
+	// operator repairs or deletes it; deleting it forgets every install.
+	ErrStateUnreadable = errors.New("toolbelt: install state unreadable")
 )
 
 // EssentialError is the ErrEssential shape. Tool is the tool a removal or a
@@ -142,7 +147,10 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	st := e.store.State()
+	st, err := e.store.State()
+	if err != nil {
+		return nil, err
+	}
 	installing := e.queue.InstallingSet()
 
 	res := &Inventory{Tools: []ToolInfo{}, System: e.systemTools(), Job: e.queue.Active()}
@@ -1061,8 +1069,8 @@ func removeFromManifest(m *Manifest, name string, cascade bool, dependents *[]st
 
 // Reconcile enqueues the convergence job (see ReconcileMissing and
 // ReconcileFull). A queued reconcile is returned rather than duplicated and a
-// full queue never refuses one, so err means a manifest read failure or
-// shutdown. ReconcileFull's update pass is best effort here: a refusal is only
+// full queue never refuses one, so err means a manifest or state read
+// failure or shutdown. ReconcileFull's update pass is best effort here: a refusal is only
 // logged, and ReconcileAndUpdate reports it.
 //
 // enqueued is false, with a nil job and a nil error, when the manifest is
@@ -1104,7 +1112,11 @@ func (e *Engine) reconcile() (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(m.Tools) == 0 && len(e.store.State().Tools) == 0 {
+	st, err := e.store.State()
+	if err != nil {
+		return nil, err
+	}
+	if len(m.Tools) == 0 && len(st.Tools) == 0 {
 		return nil, nil
 	}
 	return e.queue.Enqueue(JobKindReconcile, nil)
@@ -1132,8 +1144,12 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	st, err := e.store.State()
+	if err != nil {
+		return err
+	}
 	t, inManifest := m.Tools[name]
-	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, name)
+	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, &st, name)
 	// A ctx that ended, before or during the probe, proves nothing either
 	// way: return the cancellation, never nil or an install.
 	if cerr := ctx.Err(); cerr != nil {
@@ -1780,11 +1796,9 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		// WithoutCancel: installApt lifts the hold, so a cancelled job still owes it.
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
-	st := e.store.State().Tools[name]
-	present := st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
-	// A probe cut by ctx reads as missing; neither reinstall nor record it.
-	if cerr := ctx.Err(); cerr != nil {
-		return cerr
+	st, present, err := e.alreadyInstalled(ctx, name, t)
+	if err != nil {
+		return err
 	}
 	if present {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
@@ -1812,6 +1826,20 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	}
 	e.pruneSuperseded(name, t)
 	return nil
+}
+
+// alreadyInstalled returns name's state record and whether it already holds
+// t's version and Python request on disk. A probe cut by ctx reads as
+// missing, so ctx's error is returned and the job neither reinstalls nor
+// records anything.
+func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (ToolStatus, bool, error) {
+	state, err := e.store.State()
+	if err != nil {
+		return ToolStatus{}, false, err
+	}
+	st := state.Tools[name]
+	present := st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
+	return st, present, ctx.Err()
 }
 
 func (e *Engine) clearRecordedFailure(name string, st *ToolStatus) error {
@@ -1970,7 +1998,11 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // so a failed check keeps the predecessor on disk. A check ctx cut short
 // returns ctx's error and records nothing against the row.
 func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, output func(string)) error {
-	st := e.store.State().Tools[name]
+	state, err := e.store.State()
+	if err != nil {
+		return err
+	}
+	st := state.Tools[name]
 	if v := e.probeTool(ctx, name, t, &st); !v.OK {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
@@ -2015,7 +2047,10 @@ func (e *Engine) pruneSuperseded(name string, t *Tool) {
 // source-specific cleanup — npm/pip package removal, manual uninstall
 // commands — runs with the real Tool definition.
 func (e *Engine) runUninstall(ctx context.Context, j *job) error {
-	st := e.store.State()
+	st, err := e.store.State()
+	if err != nil {
+		return err
+	}
 	for _, n := range j.names {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2049,7 +2084,10 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 	if err != nil {
 		return err
 	}
-	st := e.store.State()
+	st, err := e.store.State()
+	if err != nil {
+		return err
+	}
 	for _, n := range names {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2232,7 +2270,11 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 	if err != nil {
 		return err
 	}
-	missing, extras, orphans, invalid := e.reconcilePlan(ctx, m)
+	st, err := e.store.State()
+	if err != nil {
+		return err
+	}
+	missing, extras, orphans, invalid := e.reconcilePlan(ctx, m, &st)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -2269,8 +2311,7 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 // only reinstall it. A state key that is not a valid tool name is never an
 // orphan: it is only counted in invalid, since a hand-edited key could name
 // any path.
-func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extras, orphans []string, invalid int) {
-	st := e.store.State()
+func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (missing, extras, orphans []string, invalid int) {
 	c := e.cat()
 	backends := c.Backends
 	for n := range m.Tools {
@@ -2326,8 +2367,7 @@ func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Too
 
 // closureConverged reports whether name and every row its install plan walks
 // are enabled and converged, each against its own state record.
-func (e *Engine) closureConverged(ctx context.Context, m *Manifest, name string) bool {
-	st := e.store.State()
+func (e *Engine) closureConverged(ctx context.Context, m *Manifest, st *State, name string) bool {
 	c := e.cat()
 	for n := range installClosure(m, c, []string{name}) {
 		t, ok := m.Tools[n]
@@ -2359,7 +2399,11 @@ func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func
 			return ctx.Err()
 		}
 		output(fmt.Sprintf("sweeping orphaned install state: %s", n))
-		status := e.store.State().Tools[n]
+		state, err := e.store.State()
+		if err != nil {
+			return err
+		}
+		status := state.Tools[n]
 		t := Tool{Source: SourceManual}
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err

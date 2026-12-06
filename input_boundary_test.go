@@ -50,7 +50,7 @@ func TestInvalidStateKeyIsNotEchoed(t *testing.T) {
 			if strings.Contains(text, boundaryMarker) || !strings.Contains(text, "leaving 1 tools-state.json entries alone") {
 				t.Errorf("reconcile output = %q, want the count line and no %s", text, boundaryMarker)
 			}
-			if _, ok := e.store.State().Tools[in]; !ok {
+			if _, ok := mustState(t, e.store).Tools[in]; !ok {
 				t.Error("the invalid state row was dropped")
 			}
 		})

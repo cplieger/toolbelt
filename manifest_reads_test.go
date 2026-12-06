@@ -131,7 +131,7 @@ func TestManifestReads(t *testing.T) {
 					t.Fatalf("Reconcile = %v", err)
 				}
 				settleJobs(t, e)
-				if _, kept := e.store.State().Tools["a"]; kept != w.aKept {
+				if _, kept := mustState(t, e.store).Tools["a"]; kept != w.aKept {
 					t.Errorf("a installed after the reconcile = %v, want %v", kept, w.aKept)
 				}
 				if job == nil {
@@ -144,4 +144,14 @@ func TestManifestReads(t *testing.T) {
 			})
 		})
 	}
+}
+
+// mustState reads s's install state, failing t on an unreadable file.
+func mustState(t testing.TB, s *store) State {
+	t.Helper()
+	st, err := s.State()
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	return st
 }
