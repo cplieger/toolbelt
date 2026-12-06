@@ -131,15 +131,8 @@ type ToolInfo struct {
 	// no artifact to checksum). A "no checksum" badge reads THIS, not
 	// the source kind — 252 of the catalog's aqua entries declare no
 	// checksum while the other 402 do.
-	Checksum string `json:"checksum,omitempty"`
-	// InstalledAt is when the installed version was installed and
-	// UpdatedAt when the row's install state last changed, failures
-	// included, in Unix milliseconds. Both travel only with an installed
-	// row, as Checksum does; InstalledAt is absent for a row installed
-	// before the engine recorded it, until its next install.
-	InstalledAt int64    `json:"installed_at,omitempty"`
-	UpdatedAt   int64    `json:"updated_at,omitempty"`
-	Requires    []string `json:"requires,omitempty"`
+	Checksum string   `json:"checksum,omitempty"`
+	Requires []string `json:"requires,omitempty"`
 	// Commands names what an installed row puts on PATH, sorted: the bin
 	// names the engine linked for it or, for an apt: row, the entries dpkg
 	// records it placing directly in /usr/bin, /usr/sbin, /bin or /sbin.
@@ -153,8 +146,15 @@ type ToolInfo struct {
 	// only: the engine re-derives the set under the manifest lock, so a
 	// stale inventory is still refused.
 	Dependents []string `json:"dependents,omitempty"`
-	Pin        bool     `json:"pin,omitempty"`
-	Disabled   bool     `json:"disabled,omitempty"`
+	// InstalledAt is when the installed version was installed and
+	// UpdatedAt when the row's install state last changed, failures
+	// included, in Unix milliseconds. Both travel only with an installed
+	// row, as Checksum does; InstalledAt is absent for a row installed
+	// before the engine recorded it, until its next install.
+	InstalledAt int64 `json:"installed_at,omitempty"`
+	UpdatedAt   int64 `json:"updated_at,omitempty"`
+	Pin         bool  `json:"pin,omitempty"`
+	Disabled    bool  `json:"disabled,omitempty"`
 	// Essential marks a tool this application NEEDS: the engine
 	// refuses to remove it (ErrEssential), so a consumer renders it apart
 	// from the tools a user chose and offers no delete control. Disable

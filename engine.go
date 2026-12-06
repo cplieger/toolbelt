@@ -775,23 +775,14 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	if err := validatePatch(&t, req); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	var deps []string
-	if req.Disabled != nil && *req.Disabled && !t.Disabled {
-		deps = enabledDependents(m, dependentsIndex(m, c), name)
-		if len(deps) > 0 && !req.Force {
-			return &DependentsError{Dependents: deps}
-		}
+	deps, derr := disableDependents(m, name, &t, req, c)
+	if derr != nil {
+		return derr
 	}
 	*out = applyPatch(&t, req)
 	if out.sourceChanged {
-		if ce, ok := c.Lookup(name); ok && t.Source != "" {
-			mergeCatalogDefaults(&t, &ce)
-		}
-		if err := validatePatchedSource(&t); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
-		if !before.Disabled && before.Source != "" {
-			out.prior = &before
+		if err := settleSourceChange(name, &t, &before, out, c); err != nil {
+			return err
 		}
 	}
 	if err := validateEnable(c, name, &t, out); err != nil {
@@ -802,12 +793,46 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	// A dependent left enabled would declare intent against a disabled
 	// prerequisite, and Reconcile would enable the prerequisite again.
 	if out.disabledChanged && out.nowDisabled && req.Force {
-		for _, d := range deps {
-			dt := m.Tools[d]
-			dt.Disabled = true
-			m.Tools[d] = dt
-			out.cascaded = append(out.cascaded, d)
-		}
+		out.cascaded = disableAll(m, deps)
+	}
+	return nil
+}
+
+// disableDependents lists the enabled rows a disable of t takes with it,
+// refusing the disable without Force when there are any.
+func disableDependents(m *Manifest, name string, t *Tool, req *PatchRequest, c *Catalog) ([]string, error) {
+	if req.Disabled == nil || !*req.Disabled || t.Disabled {
+		return nil, nil
+	}
+	deps := enabledDependents(m, dependentsIndex(m, c), name)
+	if len(deps) > 0 && !req.Force {
+		return nil, &DependentsError{Dependents: deps}
+	}
+	return deps, nil
+}
+
+// disableAll disables every named row and returns the names.
+func disableAll(m *Manifest, names []string) []string {
+	for _, d := range names {
+		dt := m.Tools[d]
+		dt.Disabled = true
+		m.Tools[d] = dt
+	}
+	return names
+}
+
+// settleSourceChange merges the catalog's defaults into a row whose source
+// changed, holds it to Add's boundary and, on an enabled row, records the
+// row before the change for the job's uninstall of the old footprint.
+func settleSourceChange(name string, t, before *Tool, out *patchOutcome, c *Catalog) error {
+	if ce, ok := c.Lookup(name); ok && t.Source != "" {
+		mergeCatalogDefaults(t, &ce)
+	}
+	if err := validatePatchedSource(t); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if !before.Disabled && before.Source != "" {
+		out.prior = before
 	}
 	return nil
 }
@@ -854,17 +879,7 @@ func validatePatchedSource(t *Tool) error {
 // applyPatch overlays the request's set fields onto t, reporting the
 // transitions for job selection.
 func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
-	var out patchOutcome
-	if req.Source != nil {
-		if src := strings.TrimSpace(*req.Source); src != t.Source {
-			t.Source = src
-			t.Release = nil
-			out.sourceChanged = true
-			if req.Version == nil {
-				t.Version = ""
-			}
-		}
-	}
+	out := patchOutcome{sourceChanged: applySource(t, req)}
 	if req.Version != nil && *req.Version != t.Version {
 		t.Version = *req.Version
 		out.versionChanged = true
@@ -906,6 +921,25 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 		t.VersionArgs = *req.VersionArgs
 	}
 	return out
+}
+
+// applySource sets a requested source that differs from t's, clearing the
+// release and, unless the request sets one, the version, both of which name
+// the old source's artifact. It reports whether the source changed.
+func applySource(t *Tool, req *PatchRequest) bool {
+	if req.Source == nil {
+		return false
+	}
+	src := strings.TrimSpace(*req.Source)
+	if src == t.Source {
+		return false
+	}
+	t.Source = src
+	t.Release = nil
+	if req.Version == nil {
+		t.Version = ""
+	}
+	return true
 }
 
 func (out *patchOutcome) job(name string) (kind string, names []string) {
