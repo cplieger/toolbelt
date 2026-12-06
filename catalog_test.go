@@ -278,3 +278,11 @@ func TestMergeOverlayEntry_EveryFieldHasARecordedDecision(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyPublished_DoesNotEchoAnInvalidKey(t *testing.T) {
+	c := &Catalog{Entries: map[string]CatalogEntry{"bad key\x1b": {Install: "true"}}}
+	err := VerifyPublished(c)
+	if err == nil || strings.Contains(err.Error(), "bad key") || !strings.Contains(err.Error(), "install") {
+		t.Errorf("err = %v, want the field named and the key withheld", err)
+	}
+}
