@@ -779,8 +779,8 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *I
 	default:
 		want = findChecksum(string(body), art.asset, spec.ChecksumAlg)
 	}
-	if want == "" {
-		return errors.New("checksum file has no entry for the artifact")
+	if !isHexDigest(want, ca.hexLen) {
+		return fmt.Errorf("checksum file has no %s digest for the artifact", spec.ChecksumAlg)
 	}
 
 	h := ca.newHash()

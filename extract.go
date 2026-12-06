@@ -36,9 +36,8 @@ const (
 )
 
 // assetFormats maps an asset name's extension onto aqua's format name, the
-// tar forms first so tar.gz is matched before gz. It holds the names of
-// aqua's table that extractArtifact extracts, and no other, so a declared
-// lz4, sz or br stays unknown and is refused by its own name:
+// tar forms first so tar.gz is matched before gz. extractable reads this
+// table, so it lists only the formats extractArtifact extracts:
 // https://aquaproj.github.io/docs/reference/registry-config/format
 var assetFormats = []struct{ ext, format string }{
 	{formatTarGz, formatTarGz},

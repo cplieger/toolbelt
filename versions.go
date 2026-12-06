@@ -83,6 +83,7 @@ func newVersionResolver(client *http.Client, aptIdx *aptIndex) *versionResolver 
 // latestAqua picks by, which a catalog refresh can change.
 type latestKey struct {
 	source        string
+	repo          string
 	aquaType      string
 	versionSource string
 	versionFilter string
@@ -92,6 +93,10 @@ type latestKey struct {
 
 func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
 	key := latestKey{source: t.Source, allowPre: recordedPrerelease(t, aq)}
+	if ref, ok := strings.CutPrefix(t.Source, SourceAqua+":"); ok {
+		owner, repo, _ := aquaRepo(ref, aq)
+		key.repo = owner + "/" + repo
+	}
 	if aq != nil {
 		key.aquaType, key.versionSource = aq.Type, aq.VersionSource
 		key.versionFilter, key.versionPrefix = aq.VersionFilter, aq.VersionPrefix
@@ -248,14 +253,9 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 // http, github_content and github_archive types, whose artifact needs a
 // tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
-	owner, repo, ok := strings.Cut(ref, "/")
+	owner, repo, ok := aquaRepo(ref, aq)
 	if !ok {
 		return "", errors.New("aqua ref must be owner/repo")
-	}
-	// The ref is the package name, which can name a package inside the
-	// repository (concourse/concourse/fly); the definition names the repo.
-	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
-		owner, repo = aq.RepoOwner, aq.RepoName
 	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
@@ -278,6 +278,18 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
 	return rel.TagName, nil
+}
+
+// aquaRepo is the repository latestAqua reads for the package ref: the
+// definition's when it names one, since ref is the package name and can name
+// a package inside the repository (concourse/concourse/fly). ok is false for
+// a ref without an owner.
+func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
+	owner, repo, ok = strings.Cut(ref, "/")
+	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
+		owner, repo = aq.RepoOwner, aq.RepoName
+	}
+	return owner, repo, ok
 }
 
 // runtimeVersionFeeds maps an aqua ref to the project's first-party release

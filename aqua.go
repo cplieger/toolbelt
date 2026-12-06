@@ -109,6 +109,8 @@ type AquaVersionOverride struct {
 	ErrorMessage  *string            `json:"error_message,omitempty" yaml:"error_message"`
 	VersionConstr string             `json:"version_constraint,omitempty" yaml:"version_constraint"`
 	Type          string             `json:"type,omitempty" yaml:"type"`
+	RepoOwner     string             `json:"repo_owner,omitempty" yaml:"repo_owner"`
+	RepoName      string             `json:"repo_name,omitempty" yaml:"repo_name"`
 	Files         []AquaFile         `json:"files,omitempty" yaml:"files"`
 	Overrides     []AquaOverride     `json:"overrides,omitempty" yaml:"overrides"`
 	SupportedEnvs []string           `json:"supported_envs,omitempty" yaml:"supported_envs"`
@@ -264,18 +266,13 @@ func (p *AquaPackage) ResolveSpec(version string) (*InstallSpec, error) {
 	return p.resolveSpecFor(version, runtime.GOARCH)
 }
 
-// displayRef renders owner/repo and version, catalog text, for an error.
-func (p *AquaPackage) displayRef(version string) string {
-	return textsafe.SanitizeSingleLine(p.RepoOwner + "/" + p.RepoName + " " + version)
-}
-
 // resolveSpecFor is ResolveSpec with the arch injectable for tests.
 func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, error) {
 	d, err := p.flatten(version)
 	if err != nil {
 		return nil, err
 	}
-	if err := d.fenced(p, version, goarch); err != nil {
+	if err := d.fenced(version, goarch); err != nil {
 		return nil, err
 	}
 	return d.spec(p, version, goarch, hostLibc())
@@ -287,6 +284,8 @@ type flatDef struct {
 	replacements  map[string]string
 	checksum      *AquaChecksum
 	typ           string
+	repoOwner     string
+	repoName      string
 	asset         string
 	url           string
 	format        string
@@ -308,18 +307,23 @@ type flatDef struct {
 	noAsset        bool
 }
 
+// displayRef renders owner/repo and version, catalog text, for an error.
+func (d *flatDef) displayRef(version string) string {
+	return textsafe.SanitizeSingleLine(d.repoOwner + "/" + d.repoName + " " + version)
+}
+
 // fenced reports the refusal upstream declares for this variant on
 // linux/goarch: no asset, an error message, or an arch outside
 // supported_envs.
-func (d *flatDef) fenced(p *AquaPackage, version, goarch string) error {
+func (d *flatDef) fenced(version, goarch string) error {
 	switch {
 	case d.noAsset:
-		return fmt.Errorf("aqua: %s ships no asset", p.displayRef(version))
+		return fmt.Errorf("aqua: %s ships no asset", d.displayRef(version))
 	case d.errorMessage != "":
-		return fmt.Errorf("aqua: %s is refused upstream: %s", p.displayRef(version),
+		return fmt.Errorf("aqua: %s is refused upstream: %s", d.displayRef(version),
 			strings.TrimSpace(textsafe.SanitizeSingleLine(d.errorMessage)))
 	case !envSupported(d.supportedEnvs, goarch):
-		return fmt.Errorf("aqua: %s not available for linux/%s", p.displayRef(version), goarch)
+		return fmt.Errorf("aqua: %s not available for linux/%s", d.displayRef(version), goarch)
 	}
 	return nil
 }
@@ -360,7 +364,7 @@ func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSp
 	if err := d.resolveFiles(p, spec, &vars); err != nil {
 		return nil, err
 	}
-	if err := d.resolveChecksum(p, spec, &vars); err != nil {
+	if err := d.resolveChecksum(spec, &vars); err != nil {
 		return nil, err
 	}
 	return spec, nil
@@ -413,7 +417,7 @@ func rendersAsset(tmpl string, vars *templateVars, got string) bool {
 // catch. The declaration is recorded on the spec even when resolution
 // fails, so no later stage can mistake it for an artifact that was never
 // meant to be verified.
-func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templateVars) error {
+func (d *flatDef) resolveChecksum(spec *InstallSpec, vars *templateVars) error {
 	c := d.checksum
 	if c == nil || (c.Enabled != nil && !*c.Enabled) {
 		// No declaration, or upstream explicitly disabled verification
@@ -440,7 +444,7 @@ func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templ
 		maps.Copy(repl, c.Replacements)
 		cvars.OS, cvars.Arch = replaced(repl, goosLinux), replaced(repl, vars.GOARCH)
 	}
-	cu, err := checksumURL(p, c, d.checksumScope, &cvars)
+	cu, err := d.checksumURL(c, &cvars)
 	if err != nil {
 		return err
 	}
@@ -516,6 +520,8 @@ func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 func (p *AquaPackage) rootDef() *flatDef {
 	return &flatDef{
 		typ:           p.Type,
+		repoOwner:     p.RepoOwner,
+		repoName:      p.RepoName,
 		asset:         p.Asset,
 		url:           p.URL,
 		format:        p.Format,
@@ -535,6 +541,12 @@ func (d *flatDef) applyVersionOverride(i int, vo *AquaVersionOverride) {
 	d.scope = fmt.Sprintf("version_overrides[%d].", i)
 	if vo.Type != "" {
 		d.typ = vo.Type
+	}
+	if vo.RepoOwner != "" {
+		d.repoOwner = vo.RepoOwner
+	}
+	if vo.RepoName != "" {
+		d.repoName = vo.RepoName
 	}
 	if vo.Asset != nil {
 		d.asset, d.assetScope = *vo.Asset, d.scope
@@ -684,7 +696,7 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 			return "", err
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, asset), nil
+			d.repoOwner, d.repoName, vars.Version, asset), nil
 	case aquaTypeGitHubContent:
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
@@ -694,10 +706,10 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 			return "", err
 		}
 		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, path), nil
+			d.repoOwner, d.repoName, vars.Version, path), nil
 	case aquaTypeGitHubArchive:
 		return fmt.Sprintf("https://github.com/%s/%s/archive/refs/tags/%s.tar.gz",
-			p.RepoOwner, p.RepoName, vars.Version), nil
+			d.repoOwner, d.repoName, vars.Version), nil
 	default:
 		return "", fmt.Errorf("%w %q", errPackageType, textsafe.SanitizeSingleLine(d.typ))
 	}
@@ -707,7 +719,8 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 // an unsupported type, a template error, a template that renders empty —
 // is an error, never an empty URL the install path could read as "this
 // artifact needs no verification".
-func checksumURL(p *AquaPackage, c *AquaChecksum, scope string, vars *templateVars) (string, error) {
+func (d *flatDef) checksumURL(c *AquaChecksum, vars *templateVars) (string, error) {
+	scope := d.checksumScope
 	switch c.Type {
 	case aquaTypeGitHubRelease:
 		asset, err := renderTemplate(scope+"checksum.asset", c.Asset, vars)
@@ -718,7 +731,7 @@ func checksumURL(p *AquaPackage, c *AquaChecksum, scope string, vars *templateVa
 			return "", fmt.Errorf("aqua: %schecksum.asset template rendered empty", scope)
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, asset), nil
+			d.repoOwner, d.repoName, vars.Version, asset), nil
 	case aquaTypeHTTP:
 		u, err := renderTemplate(scope+"checksum.url", c.URL, vars)
 		if err != nil {
@@ -918,14 +931,13 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 }
 
 // Verify reports, offline, why the definition cannot install on linux: a
-// variant resolves to something the installer does not implement (a
-// package type, format, template, checksum type, algorithm or checksum file
-// format), or no variant installs at all. A variant is the root fields or a
-// version override a version can select, on amd64 and arm64 (under glibc
-// and musl when an override names a libc) with its platform override,
-// resolved by ResolveSpec's code. One upstream fences off
-// (no_asset, error_message, supported_envs) is skipped, as is one an override
-// switches to a type another installer builds, such as cargo.
+// variant resolves to something the installer does not implement (a package
+// type, format, template, checksum type, algorithm or checksum file format),
+// or no variant installs. A variant is the root or a version override a
+// version can select, resolved by ResolveSpec's code on amd64 and arm64 (and
+// musl when an override names a libc). Verify skips a variant upstream fences
+// off (no_asset, error_message, supported_envs) and one whose override
+// switches to a package type the aqua source does not install.
 func (p *AquaPackage) Verify() error {
 	installs := false
 	for _, d := range p.variants() {
@@ -953,7 +965,7 @@ func (p *AquaPackage) verifyVariant(d *flatDef) (bool, error) {
 	for _, arch := range []string{goarchAMD64, goarchARM64} {
 		for _, libc := range libcs {
 			v := *d
-			if v.fenced(p, version, arch) != nil {
+			if v.fenced(version, arch) != nil {
 				continue
 			}
 			_, err := v.spec(p, version, arch, libc)

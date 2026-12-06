@@ -2537,7 +2537,17 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 				Pattern: &AquaChecksumPattern{Checksum: `^([0-9a-f]{64})`, File: `\s(\S+)$`},
 			},
 			body:    digest + "  other.raw\n",
-			wantErr: "no entry for the artifact",
+			wantErr: "checksum file has no sha256 digest for the artifact",
+		},
+		{
+			name: "a regexp file keeps the last line whose file capture is the asset",
+			checksum: &AquaChecksum{
+				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
+				Pattern: &AquaChecksumPattern{Checksum: `sha256=([0-9a-f]{64})`, File: `^file=(\S+)`},
+			},
+			body: "file=" + asset + " sha256=" + strings.Repeat("0", 64) + "\n" +
+				"file=" + asset + " sha256=" + digest + "\n",
+			wantState: checksumVerified,
 		},
 		{
 			name:      "a raw file is the digest",
@@ -2549,7 +2559,7 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 			name:     "a raw file is read whole, never as a list",
 			checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRaw},
 			body:     digest + "  " + asset + "\n",
-			wantErr:  "checksum mismatch",
+			wantErr:  "checksum file has no sha256 digest for the artifact",
 		},
 		{
 			name:     "declared but the checksum file cannot be fetched",

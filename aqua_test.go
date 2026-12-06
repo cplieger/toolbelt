@@ -186,6 +186,35 @@ func TestResolveSpec_OverrideSwitchesTheType(t *testing.T) {
 	}
 }
 
+// TestResolveSpec_OverrideSwitchesTheRepository: a version override's
+// repo_owner and repo_name replace the root's for that range, in the
+// artifact URL, the checksum URL and a refusal's name, as
+// mintoolkit/mint's 1.40.11 range moves to slimtoolkit/slim.
+func TestResolveSpec_OverrideSwitchesTheRepository(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "mintoolkit", RepoName: "mint", VersionConstr: "false",
+		Checksum: &AquaChecksum{Type: aquaTypeGitHubRelease, Asset: "sums.txt", Algorithm: "sha256"},
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `Version == "1.40.10"`, RepoOwner: "slimtoolkit", ErrorMessage: new("withdrawn")},
+			{VersionConstr: `Version == "1.40.11"`, RepoOwner: "slimtoolkit", RepoName: "slim", Asset: new("dist_{{.OS}}.tar.gz")},
+			{VersionConstr: "true", Asset: new("dist_{{.OS}}.tar.gz")},
+		},
+	}
+	spec := resolveOrFatal(t, p, "1.40.11", "amd64")
+	if want := "https://github.com/slimtoolkit/slim/releases/download/1.40.11/dist_linux.tar.gz"; spec.URL != want {
+		t.Errorf("1.40.11 URL = %s, want %s", spec.URL, want)
+	}
+	if want := "https://github.com/slimtoolkit/slim/releases/download/1.40.11/sums.txt"; spec.ChecksumURL != want {
+		t.Errorf("1.40.11 checksum URL = %s, want %s", spec.ChecksumURL, want)
+	}
+	if spec := resolveOrFatal(t, p, "1.41.0", "amd64"); spec.URL != "https://github.com/mintoolkit/mint/releases/download/1.41.0/dist_linux.tar.gz" {
+		t.Errorf("1.41.0 URL = %s, want the root repository", spec.URL)
+	}
+	if _, err := p.resolveSpecFor("1.40.10", "amd64"); err == nil || !strings.Contains(err.Error(), "aqua: slimtoolkit/mint 1.40.10 is refused upstream") {
+		t.Errorf("resolve 1.40.10 error = %v, want the refusal to name slimtoolkit/mint", err)
+	}
+}
+
 // TestAquaPackageVerify: every variant a version can select resolves on
 // both arches through the install path, so a range or platform override the
 // installer cannot handle fails naming itself; a range upstream fences off,

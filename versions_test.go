@@ -632,6 +632,8 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 		{"version_filter", func(a *AquaPackage) { a.VersionFilter = `Version != "cli-1.0.0"` }, "cli-0.9.5"},
 		{"version_source", func(a *AquaPackage) { a.VersionSource = "github_tag" }, ""},
 		{"type", func(a *AquaPackage) { a.Type = "github_release" }, ""},
+		{"repo_owner", func(a *AquaPackage) { a.RepoOwner, a.RepoName = "nodejs-renamed", "node" }, ""},
+		{"repo_name", func(a *AquaPackage) { a.RepoOwner, a.RepoName = "nodejs", "node-renamed" }, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
