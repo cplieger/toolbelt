@@ -259,6 +259,15 @@ func TestArchive_EntryRules(t *testing.T) {
 			},
 		},
 		{
+			name: "bats's sibling link written with a leading ./ kept", formats: allFmts,
+			ents: []ent{reg("t/setup_file.bats", "bats", 0o644), sym("t/setup_file1.bats", "./setup_file.bats")},
+			check: func(t *testing.T, dst string) {
+				if b, err := os.ReadFile(filepath.Join(dst, "t", "setup_file1.bats")); err != nil || string(b) != "bats" {
+					t.Errorf("ReadFile(t/setup_file1.bats) = %q, %v; want the sibling", b, err)
+				}
+			},
+		},
+		{
 			name: "write through a link to the root refused", formats: allFmts, wantErr: "parent a is a symlink",
 			ents:  []ent{sym("a", "."), reg("a/x", "x", 0o644)},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "x")) },
@@ -625,9 +634,14 @@ func TestCheckLinkTarget(t *testing.T) {
 		{"x", "..", false},
 		{"bin/x", "a/../b", false},
 		{"bin/x", "../a/../b", false},
-		{"x", "./x", false},
-		{"x", "x/", false},
-		{"x", "x//y", false},
+		{"x", "./x", true},
+		{"x", "x/", true},
+		{"x", "x//y", true},
+		{"x", "x/./y", true},
+		{"a/l", "./../x", true},
+		{"a/l", "./../../x", false},
+		{"a/l", ".//../../x", false},
+		{"bin/x", "a/./../b", false},
 		{"x", "/etc/x", false},
 		{"x", "", false},
 		{"e", "a/a/a/a/../../../../etc/cron.d/evil", false},

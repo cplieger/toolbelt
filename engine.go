@@ -1720,6 +1720,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
+	e.inst.retireLinks(name, st.Bins, res.bins)
 	if verr := e.verifyInstalled(ctx, name, t, output); verr != nil {
 		return verr
 	}
@@ -2285,12 +2286,15 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 			return c.Entries[k].Aqua
 		}
 	}
-	// Fallback: synthesize a plain github_release definition so an
-	// aqua ref outside the catalog still resolves the common shape.
-	owner, repo, ok := strings.Cut(ref, "/")
+	// Fallback: a github_release definition naming only the repository, so
+	// an aqua ref outside the catalog resolves its latest version; with no
+	// asset it cannot install. A longer ref names a package inside
+	// owner/repo, as aqua's names do.
+	owner, rest, ok := strings.Cut(ref, "/")
 	if !ok {
 		return nil
 	}
+	repo, _, _ := strings.Cut(rest, "/")
 	return &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: owner, RepoName: repo}
 }
 

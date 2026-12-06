@@ -362,3 +362,202 @@ func TestToolcatalogNeverPrintsTheBackendString(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadAquaDef_KeepsTheChecksumFileFormat: a registry checksum's
+// file_format and pattern reach the compiled definition.
+func TestLoadAquaDef_KeepsTheChecksumFileFormat(t *testing.T) {
+	dir := writeAquaDef(t, "x-motemen/ghq", `packages:
+  - type: github_release
+    repo_owner: x-motemen
+    repo_name: ghq
+    asset: ghq_{{.OS}}_{{.Arch}}.zip
+    checksum:
+      type: github_release
+      asset: SHASUMS
+      file_format: regexp
+      algorithm: sha1
+      pattern:
+        checksum: ^(\b[A-Fa-f0-9]{40}\b)
+        file: "^\\b[A-Fa-f0-9]{40}\\b\\s+(\\S+)$"
+`)
+	p, err := loadAquaDef(dir, "x-motemen/ghq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := toolbelt.AquaChecksumPattern{Checksum: `^(\b[A-Fa-f0-9]{40}\b)`, File: `^\b[A-Fa-f0-9]{40}\b\s+(\S+)$`}
+	if c := p.Checksum; c == nil || c.FileFormat != "regexp" || c.Pattern == nil || *c.Pattern != want {
+		t.Errorf("checksum = %+v, want file_format regexp and pattern %+v", c, want)
+	}
+}
+
+// TestLoadAquaDef_KeepsTheVersionErrorMessage: a version override's
+// error_message reaches the compiled definition.
+func TestLoadAquaDef_KeepsTheVersionErrorMessage(t *testing.T) {
+	dir := writeAquaDef(t, "sharkdp/fd", `packages:
+  - type: github_release
+    repo_owner: sharkdp
+    repo_name: fd
+    asset: fd-{{.Version}}.tar.gz
+    version_constraint: "false"
+    version_overrides:
+      - version_constraint: semver("<= 3.1.0")
+        error_message: The version is too old. Please upgrade to a newer version.
+      - version_constraint: "true"
+`)
+	p, err := loadAquaDef(dir, "sharkdp/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "The version is too old. Please upgrade to a newer version."
+	if len(p.VersionOverrides) != 2 || p.VersionOverrides[0].ErrorMessage == nil || *p.VersionOverrides[0].ErrorMessage != want {
+		t.Errorf("version_overrides = %+v, want one carrying error_message %q", p.VersionOverrides, want)
+	}
+}
+
+func TestLoadAquaDef_KeepsThePackageName(t *testing.T) {
+	dir := writeAquaDef(t, "cloudflare/cfssl/cfssljson", `packages:
+  - type: github_release
+    name: cloudflare/cfssl/cfssljson
+    repo_owner: cloudflare
+    repo_name: cfssl
+    asset: cfssljson_{{trimV .Version}}_{{.OS}}_{{.Arch}}
+`)
+	p, err := loadAquaDef(dir, "cloudflare/cfssl/cfssljson")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "cloudflare/cfssl/cfssljson" {
+		t.Errorf("name = %q, want cloudflare/cfssl/cfssljson", p.Name)
+	}
+}
+
+// TestResolveBackend_AquaPackageTypes: go_install and cargo packages become
+// the go: and cargo: sources that build them, a github_archive package stays
+// an aqua: entry with its definition, and any other type is unavailable with
+// a reason naming the type.
+func TestResolveBackend_AquaPackageTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantSource, wantReason string
+		wantDef                            bool
+	}{
+		{
+			name:       "go_install path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    path: golang.org/x/tools/cmd/stringer\n",
+			wantSource: "go:golang.org/x/tools/cmd/stringer",
+		},
+		{
+			name:       "go_install defaults to the repository path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n",
+			wantSource: "go:github.com/o/r",
+		},
+		{
+			name:       "cargo crate",
+			body:       "  - name: crates.io/gitu\n    type: cargo\n    repo_owner: altsem\n    repo_name: gitu\n    crate: gitu\n",
+			wantSource: "cargo:gitu",
+		},
+		{
+			name:       "github_archive",
+			body:       "  - type: github_archive\n    repo_owner: o\n    repo_name: r\n",
+			wantSource: "aqua:o/r",
+			wantDef:    true,
+		},
+		{
+			name: "go_install path by version range",
+			body: "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    version_constraint: \"false\"\n" +
+				"    version_overrides:\n      - version_constraint: \"true\"\n        path: github.com/o/r/cmd/r\n",
+			wantReason: "aqua type go_install (its definition varies by version)",
+		},
+		{
+			name:       "go_install templated path",
+			body:       "  - type: go_install\n    repo_owner: o\n    repo_name: r\n    path: github.com/o/r/v{{.Version}}\n",
+			wantReason: "aqua type go_install (its path varies by version)",
+		},
+		{
+			name:       "go_install without a path",
+			body:       "  - type: go_install\n",
+			wantReason: "aqua type go_install (names no valid package path)",
+		},
+		{
+			name:       "cargo without a crate",
+			body:       "  - type: cargo\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type cargo (names no crate)",
+		},
+		{
+			name:       "go_build",
+			body:       "  - type: go_build\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type go_build (needs a source build)",
+		},
+		{
+			name:       "another aqua type",
+			body:       "  - type: gitlab_release\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "aqua type gitlab_release (not supported)",
+		},
+		{
+			name:       "an unknown type",
+			body:       "  - type: \"evil\\e[31m\"\n    repo_owner: o\n    repo_name: r\n",
+			wantReason: "unknown aqua type (not supported)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeAquaDef(t, "o/r", "packages:\n"+tc.body)
+			source, aq, err := resolveBackend(dir, "aqua:o/r")
+			if tc.wantReason != "" {
+				skip, reason := backendSkip("aqua:o/r", err)
+				if !skip || reason != tc.wantReason {
+					t.Errorf("resolveBackend = %v, backendSkip = %v %q, want a skip with %q", err, skip, reason, tc.wantReason)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveBackend = %v", err)
+			}
+			if source != tc.wantSource || (aq != nil) != tc.wantDef {
+				t.Errorf("resolveBackend = %q, definition %v, want %q, definition %v", source, aq != nil, tc.wantSource, tc.wantDef)
+			}
+		})
+	}
+}
+
+// TestResolveBackend_RefusesADefinitionTheEngineCannotInstall: an artifact
+// definition the engine cannot install on linux leaves the tool unavailable
+// with the reason, and an overlay naming it fails; one that installs on one
+// arch only still compiles.
+func TestResolveBackend_RefusesADefinitionTheEngineCannotInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, wantReason string
+	}{
+		{
+			name: "an unsupported checksum algorithm",
+			body: "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.tar.gz\n" +
+				"    checksum:\n      type: github_release\n      asset: sums\n      algorithm: crc32\n",
+			wantReason: `aqua:o/r: unsupported checksum algorithm "crc32" (root on linux/amd64)`,
+		},
+		{
+			name:       "no linux variant",
+			body:       "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.zip\n    supported_envs: [darwin]\n",
+			wantReason: "aqua:o/r: no version installs on linux",
+		},
+		{
+			name: "amd64 only",
+			body: "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.tar.gz\n    supported_envs: [linux/amd64]\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeAquaDef(t, "o/r", "packages:\n"+tc.body)
+			source, _, err := resolveBackend(dir, "aqua:o/r")
+			_, loadErr := loadAquaDef(dir, "o/r")
+			if tc.wantReason == "" {
+				if err != nil || source != "aqua:o/r" || loadErr != nil {
+					t.Errorf("resolveBackend = %q, %v; loadAquaDef = %v; want aqua:o/r", source, err, loadErr)
+				}
+				return
+			}
+			if skip, reason := backendSkip("aqua:o/r", err); !skip || reason != tc.wantReason {
+				t.Errorf("resolveBackend = %v, backendSkip = %v %q, want a skip with %q", err, skip, reason, tc.wantReason)
+			}
+			if loadErr == nil {
+				t.Error("loadAquaDef = nil error, want the overlay refused")
+			}
+		})
+	}
+}

@@ -13,12 +13,13 @@ import (
 )
 
 // TestArtifactInstallOmitsTheURL pins that an artifact install never shows
-// the artifact or checksum URL past its host: a marker in the userinfo, the
-// path and the query stays out of the job output, both loggers and the job
+// the artifact or checksum URL past its host, nor a checksum file's text
+// that is not a digest: a marker in the userinfo, the path, the query and
+// the checksum body stays out of the job output, both loggers and the job
 // error on every path, while the checksum list still matches on the asset's
 // basename.
 func TestArtifactInstallOmitsTheURL(t *testing.T) {
-	markers := []string{"userinfoMarker", "pathMarker", "queryMarker"}
+	markers := []string{"userinfoMarker", "pathMarker", "queryMarker", "bodyMarker"}
 	payload := "#!/bin/sh\necho tool\n"
 	sum := sha256.Sum256([]byte(payload))
 	digest := hex.EncodeToString(sum[:])
@@ -26,9 +27,11 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 	cases := []struct {
 		name         string
 		checksum     string // checksum file body; "" answers 404
-		failFirst    bool   // the first artifact request answers 503
-		artifactCode int    // non-zero: every artifact request answers it
-		policy       bool   // the engine's SSRF-checked client refuses the loopback host
+		fileFormat   string
+		pattern      *AquaChecksumPattern
+		failFirst    bool // the first artifact request answers 503
+		artifactCode int  // non-zero: every artifact request answers it
+		policy       bool // the engine's SSRF-checked client refuses the loopback host
 		wantErr      string
 		wantState    string
 	}{
@@ -37,7 +40,16 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 		{name: "download status", artifactCode: http.StatusNotFound, wantErr: "download: HTTP 404"},
 		{name: "policy refusal", policy: true, wantErr: "download refused"},
 		{name: "checksum fetch fails", wantErr: "fetch checksum: HTTP 404"},
-		{name: "checksum entry missing", checksum: digest + "  other.raw\n", wantErr: "no entry for the artifact"},
+		{name: "checksum entry missing", checksum: digest + "  other.raw\n", wantErr: "checksum file has no sha256 digest for the artifact"},
+		{
+			name: "raw checksum file holding a page", checksum: "<html>\x1b[31mbodyMarker\n" + digest + "  tool.raw\n",
+			fileFormat: checksumFormatRaw, wantErr: "checksum file has no sha256 digest for the artifact",
+		},
+		{
+			name: "regexp capture that is not a digest", checksum: "bodyMarker \x1b[31m tool.raw\n",
+			fileFormat: checksumFormatRegexp, pattern: &AquaChecksumPattern{Checksum: `^(.*) tool\.raw$`},
+			wantErr: "checksum file has no sha256 digest for the artifact",
+		},
 		{name: "checksum mismatch", checksum: strings.Repeat("0", 64) + "  tool.raw\n", wantErr: "checksum mismatch"},
 	}
 	for _, tc := range cases {
@@ -67,10 +79,13 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 			base := strings.Replace(srv.URL, "://", "://u:userinfoMarker@", 1) + "/pathMarker"
 			aq := &AquaPackage{
 				Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "tool",
-				URL:      base + "/tool.raw?sig=queryMarker",
-				Format:   formatRaw,
-				Files:    []AquaFile{{Name: "tool"}},
-				Checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: base + "/sums.txt?sig=queryMarker", Algorithm: "sha256"},
+				URL:    base + "/tool.raw?sig=queryMarker",
+				Format: formatRaw,
+				Files:  []AquaFile{{Name: "tool"}},
+				Checksum: &AquaChecksum{
+					Type: aquaTypeHTTP, URL: base + "/sums.txt?sig=queryMarker", Algorithm: "sha256",
+					FileFormat: tc.fileFormat, Pattern: tc.pattern,
+				},
 			}
 			cat := &Catalog{Entries: map[string]CatalogEntry{
 				"tool": {Name: "tool", Source: "aqua:o/tool", Aqua: aq},

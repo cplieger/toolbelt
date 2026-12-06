@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -104,6 +106,29 @@ func TestResolveSpec_Shellcheck_NoAssetRange(t *testing.T) {
 	}
 }
 
+// TestResolveSpec_ErrorMessageRefusesTheRange: a version override carrying
+// error_message refuses its range with upstream's text on one clean line,
+// and leaves the root's versions resolvable.
+func TestResolveSpec_ErrorMessageRefusesTheRange(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "sharkdp", RepoName: "fd",
+		Asset:         "fd-{{.Version}}-{{.Arch}}-{{.OS}}.tar.gz",
+		VersionConstr: `semver(">= 8.3.0")`,
+		VersionOverrides: []AquaVersionOverride{{
+			VersionConstr: `semver("<= 3.1.0")`,
+			ErrorMessage:  new("The version is too old.\nPlease \x1b[31mupgrade.\n"),
+		}},
+	}
+	_, err := p.resolveSpecFor("v3.0.0", "amd64")
+	want := "aqua: sharkdp/fd v3.0.0 is refused upstream: The version is too old. Please  [31mupgrade."
+	if err == nil || err.Error() != want {
+		t.Errorf("resolve v3.0.0 error = %v, want %q", err, want)
+	}
+	if _, err := p.resolveSpecFor("v8.3.0", "amd64"); err != nil {
+		t.Errorf("resolve v8.3.0 = %v, want the root asset", err)
+	}
+}
+
 func TestResolveSpec_Shellcheck_OldRange_SupportedEnvs(t *testing.T) {
 	p := loadFixture(t, "shellcheck.json")
 	// v0.5.0 sits in the <= 0.6.0 override whose supported_envs are
@@ -115,6 +140,374 @@ func TestResolveSpec_Shellcheck_OldRange_SupportedEnvs(t *testing.T) {
 	}
 	if _, err := p.resolveSpecFor("v0.5.0", "arm64"); err == nil {
 		t.Fatal("want unsupported-env error for arm64 at v0.5.0")
+	}
+}
+
+// TestResolveSpec_GitHubArchive: a github_archive package downloads the
+// repository's tar.gz at the tag, whatever format it declares, and its files
+// sit under the archive's top directory.
+func TestResolveSpec_GitHubArchive(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubArchive, RepoOwner: "bats-core", RepoName: "bats-core", Format: "zip",
+		Files: []AquaFile{{Name: "bats", Src: "bats-core-{{trimV .Version}}/bin/bats"}},
+	}
+	spec := resolveOrFatal(t, p, "v1.11.1", "arm64")
+	if want := "https://github.com/bats-core/bats-core/archive/refs/tags/v1.11.1.tar.gz"; spec.URL != want {
+		t.Errorf("URL = %s, want %s", spec.URL, want)
+	}
+	if spec.Format != "tar.gz" {
+		t.Errorf("Format = %q, want tar.gz", spec.Format)
+	}
+	if len(spec.Files) != 1 || spec.Files[0].Src != "bats-core-1.11.1/bin/bats" {
+		t.Errorf("Files = %+v, want bats at bats-core-1.11.1/bin/bats", spec.Files)
+	}
+}
+
+// TestResolveSpec_OverrideSwitchesTheType: a version or platform override's
+// type replaces the package's, so a range aqua builds with go install is
+// refused rather than resolved as a release asset.
+func TestResolveSpec_OverrideSwitchesTheType(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "josephburnett", RepoName: "jd",
+		Asset: "jd-{{.Arch}}-{{.OS}}", VersionConstr: `semver(">= 2.0.0")`,
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `semver(">= 1.5.0")`, Overrides: []AquaOverride{{GOOS: "linux", GOArch: "arm64", Type: "go_install"}}},
+			{VersionConstr: "true", Type: aquaTypeGitHubArchive},
+		},
+	}
+	if _, err := p.resolveSpecFor("v1.6.0", "arm64"); err == nil || !strings.Contains(err.Error(), `unsupported package type "go_install"`) {
+		t.Errorf("resolve v1.6.0 linux/arm64 error = %v, want the go_install type refused", err)
+	}
+	if spec := resolveOrFatal(t, p, "v1.6.0", "amd64"); spec.URL != "https://github.com/josephburnett/jd/releases/download/v1.6.0/jd-amd64-linux" {
+		t.Errorf("v1.6.0 linux/amd64 URL = %s, want the release asset", spec.URL)
+	}
+	if spec := resolveOrFatal(t, p, "v1.0.0", "amd64"); spec.URL != "https://github.com/josephburnett/jd/archive/refs/tags/v1.0.0.tar.gz" {
+		t.Errorf("v1.0.0 URL = %s, want the repository archive", spec.URL)
+	}
+}
+
+// TestResolveSpec_OverrideSwitchesTheRepository: a version override's
+// repo_owner and repo_name replace the root's for that range, in the
+// artifact URL, the checksum URL and a refusal's name, as
+// mintoolkit/mint's 1.40.11 range moves to slimtoolkit/slim.
+func TestResolveSpec_OverrideSwitchesTheRepository(t *testing.T) {
+	p := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "mintoolkit", RepoName: "mint", VersionConstr: "false",
+		Checksum: &AquaChecksum{Type: aquaTypeGitHubRelease, Asset: "sums.txt", Algorithm: "sha256"},
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `Version == "1.40.10"`, RepoOwner: "slimtoolkit", ErrorMessage: new("withdrawn")},
+			{VersionConstr: `Version == "1.40.11"`, RepoOwner: "slimtoolkit", RepoName: "slim", Asset: new("dist_{{.OS}}.tar.gz")},
+			{VersionConstr: "true", Asset: new("dist_{{.OS}}.tar.gz")},
+		},
+	}
+	spec := resolveOrFatal(t, p, "1.40.11", "amd64")
+	if want := "https://github.com/slimtoolkit/slim/releases/download/1.40.11/dist_linux.tar.gz"; spec.URL != want {
+		t.Errorf("1.40.11 URL = %s, want %s", spec.URL, want)
+	}
+	if want := "https://github.com/slimtoolkit/slim/releases/download/1.40.11/sums.txt"; spec.ChecksumURL != want {
+		t.Errorf("1.40.11 checksum URL = %s, want %s", spec.ChecksumURL, want)
+	}
+	if len(spec.Files) != 1 || spec.Files[0].Name != "slim" {
+		t.Errorf("1.40.11 files = %+v, want one binary named slim", spec.Files)
+	}
+	root := resolveOrFatal(t, p, "1.41.0", "amd64")
+	if root.URL != "https://github.com/mintoolkit/mint/releases/download/1.41.0/dist_linux.tar.gz" {
+		t.Errorf("1.41.0 URL = %s, want the root repository", root.URL)
+	}
+	if len(root.Files) != 1 || root.Files[0].Name != "mint" {
+		t.Errorf("1.41.0 files = %+v, want one binary named mint", root.Files)
+	}
+	if _, err := p.resolveSpecFor("1.40.10", "amd64"); err == nil || !strings.Contains(err.Error(), "aqua: slimtoolkit/mint 1.40.10 is refused upstream") {
+		t.Errorf("resolve 1.40.10 error = %v, want the refusal to name slimtoolkit/mint", err)
+	}
+}
+
+// TestResolveSpec_DefaultFileNameIsThePackagesCommand: with no files declared,
+// the one binary takes the last segment of the package name, as aqua's
+// defaultCmdName does, so a package inside a repository is not published
+// under the repository's name.
+func TestResolveSpec_DefaultFileNameIsThePackagesCommand(t *testing.T) {
+	for _, tc := range []struct {
+		p    *AquaPackage
+		name string
+		want string
+	}{
+		{name: "a package inside a repository", want: "cfssljson", p: &AquaPackage{
+			Type: aquaTypeGitHubRelease, Name: "cloudflare/cfssl/cfssljson", RepoOwner: "cloudflare", RepoName: "cfssl",
+			Asset: "cfssljson_{{.OS}}_{{.Arch}}",
+		}},
+		{name: "an http package", want: "kubectl", p: &AquaPackage{
+			Type: aquaTypeHTTP, Name: "kubernetes/kubernetes/kubectl", RepoOwner: "kubernetes", RepoName: "kubernetes",
+			URL: "https://dl.k8s.io/{{.Version}}/bin/{{.OS}}/{{.Arch}}/kubectl",
+		}},
+		{name: "no package name", want: "r", p: &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r_{{.OS}}_{{.Arch}}",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := resolveOrFatal(t, tc.p, "v1.2.3", "amd64")
+			if len(spec.Files) != 1 || spec.Files[0].Name != tc.want {
+				t.Errorf("files = %+v, want one binary named %s", spec.Files, tc.want)
+			}
+		})
+	}
+}
+
+// TestAquaDef_RefOutsideTheCatalogCannotInstall: an aqua ref with no catalog
+// definition gets only its repository, enough to resolve a latest version,
+// and its install is refused before anything is fetched.
+func TestAquaDef_RefOutsideTheCatalogCannotInstall(t *testing.T) {
+	p := newTestEngine(t, &Catalog{}).aquaDef("aqua:kubernetes/kubernetes/kubectl")
+	if p == nil || p.RepoOwner != "kubernetes" || p.RepoName != "kubernetes" {
+		t.Fatalf("aquaDef = %+v, want the kubernetes/kubernetes repository", p)
+	}
+	if _, err := p.ResolveSpec("v1.34.0"); err == nil || err.Error() != "aqua: github_release package without asset" {
+		t.Errorf("ResolveSpec = %v, want the missing asset refused", err)
+	}
+}
+
+// TestResolveSpec_OverridePrefixSelectsTheRange: an override's own
+// version_prefix decides whether a tag is its range before its constraint is
+// read, as aqua's SetVersion does, so a prefixed pin lands in its range.
+func TestResolveSpec_OverridePrefixSelectsTheRange(t *testing.T) {
+	// orf/gping and oxc-project/oxc/oxlint in aqua-registry, trimmed to the
+	// branches these pins reach and pass.
+	gping := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "orf", RepoName: "gping", VersionConstr: "false",
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `semver("<= 1.2.0")`, Asset: new("gping-old-{{.OS}}-{{.Arch}}.tar.gz")},
+			{
+				VersionConstr: `semver("<= 1.18.0")`, VersionPrefix: new("gping-"), Asset: new("gping-{{.OS}}-{{.Arch}}.{{.Format}}"),
+				Format: new("tar.gz"), Replacements: &map[string]string{"amd64": "x86_64"},
+				Overrides: []AquaOverride{{GOOS: "linux", GOArch: "amd64", Replacements: map[string]string{"linux": "Linux"}}},
+			},
+			{
+				VersionConstr: "true", VersionPrefix: new("gping-"), Asset: new("gping-{{.OS}}-gnu-{{.Arch}}.{{.Format}}"),
+				Format: new("tar.gz"), Replacements: &map[string]string{"amd64": "x86_64", "linux": "Linux"},
+			},
+		},
+	}
+	spec := resolveOrFatal(t, gping, "gping-v1.18.0", "amd64")
+	if want := "https://github.com/orf/gping/releases/download/gping-v1.18.0/gping-Linux-x86_64.tar.gz"; spec.URL != want {
+		t.Errorf("gping-v1.18.0 URL = %s, want %s", spec.URL, want)
+	}
+	oxlint := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "oxc-project", RepoName: "oxc", VersionConstr: "false",
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `semver("< 1.17.0")`, VersionPrefix: new("oxlint_v"), Asset: new("oxlint-{{.OS}}-{{.Arch}}-gnu.tar.gz")},
+			{VersionConstr: `semver(">= 1.17.0") && semver("< 1.85.0")`, VersionPrefix: new("oxlint_v"), ErrorMessage: new("This version is unavailable.")},
+			{VersionConstr: "true", VersionPrefix: new("oxlint_v"), Asset: new("oxlint-{{.Arch}}-{{.OS}}.tar.gz")},
+		},
+	}
+	if _, err := oxlint.resolveSpecFor("oxlint_v1.18.0", "amd64"); err == nil || !strings.Contains(err.Error(), "is refused upstream: This version is unavailable.") {
+		t.Errorf("resolve oxlint_v1.18.0 = %v, want upstream's refusal", err)
+	}
+}
+
+// TestAquaPackageVerify: every variant a version can select resolves on
+// both arches through the install path, so a range or platform override the
+// installer cannot handle fails naming itself; a range upstream fences off,
+// one another installer builds and one no version reaches are not checked.
+func TestAquaPackageVerify(t *testing.T) {
+	sum := func(typ, alg string) *AquaChecksum {
+		return &AquaChecksum{Type: typ, Asset: "sums.txt", URL: "https://example.com/sums.txt", Algorithm: alg}
+	}
+	ranges := func(old AquaVersionOverride) *AquaPackage {
+		old.VersionConstr = `semver("< 1.0.0")`
+		return &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r_{{.OS}}_{{.Arch}}.tar.gz",
+			VersionConstr:    "false",
+			VersionOverrides: []AquaVersionOverride{old, {VersionConstr: "true", Checksum: sum(aquaTypeGitHubRelease, "sha256")}},
+		}
+	}
+	// zephyr's shape (MaybeJustJames/zephyr in aqua-registry): a false root
+	// and overrides that each admit only amd64 on linux.
+	amd64Only := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r_{{.OS}}.tar.gz", VersionConstr: "false",
+		VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: `semver("<= 0.2.1")`, SupportedEnvs: []string{"darwin", "windows", "amd64"}},
+			{VersionConstr: "true", SupportedEnvs: []string{"darwin", "windows", "amd64"}},
+		},
+	}
+	both := []string{goarchAMD64, goarchARM64}
+	cases := []struct {
+		p      *AquaPackage
+		name   string
+		want   string
+		arches []string
+	}{
+		{name: "every variant resolves", p: ranges(AquaVersionOverride{Checksum: sum(aquaTypeHTTP, "sha1")}), arches: both},
+		{name: "a goarch no version installs on", p: amd64Only, arches: both, want: "aqua: no version installs on linux/arm64"},
+		{name: "one goarch is enough when none is listed", p: amd64Only},
+		{
+			name: "a version_prefix that forms no release tag",
+			p:    &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz", VersionPrefix: "release "},
+			want: "aqua: version_prefix does not form a release tag (root)",
+		},
+		{
+			name: "a command name with a control character",
+			p:    &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz", Files: []AquaFile{{Name: "r\x1b[31m"}}},
+			want: "aqua: files[].name contains a control character (root on linux/amd64)",
+		},
+		{
+			name: "a default command name with a control character",
+			p:    &AquaPackage{Type: aquaTypeGitHubRelease, Name: "o/r/k\nl", RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz"},
+			want: "aqua: name contains a control character (root on linux/amd64)",
+		},
+		{
+			name: "an old range's algorithm", p: ranges(AquaVersionOverride{Checksum: sum(aquaTypeHTTP, "crc32")}),
+			want: `aqua: unsupported checksum algorithm "crc32" (version_overrides[0] on linux/amd64)`,
+		},
+		{
+			name: "an old range's format", p: ranges(AquaVersionOverride{Format: new("tlz4")}),
+			want: `aqua: format "tlz4" is not supported (version_overrides[0] on linux/amd64)`,
+		},
+		{
+			name: "an old range's checksum file format",
+			p:    ranges(AquaVersionOverride{Checksum: &AquaChecksum{Type: aquaTypeHTTP, URL: "u", Algorithm: "sha256", FileFormat: "json"}}),
+			want: `aqua: version_overrides[0].checksum.file_format "json" is not supported (version_overrides[0] on linux/amd64)`,
+		},
+		{
+			name: "an arm64 override's checksum type",
+			p: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz",
+				Overrides: []AquaOverride{{GOOS: "linux", GOArch: "arm64", Checksum: sum("gitlab_release", "sha256")}},
+			},
+			want: `aqua: unsupported checksum type "gitlab_release" (root on linux/arm64)`,
+		},
+		{
+			name: "a musl override's format",
+			p: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz",
+				Overrides: []AquaOverride{
+					{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "glibc"}}},
+					{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "musl"}}, Format: "tlz4"},
+				},
+			},
+			want: `aqua: format "tlz4" is not supported (root on linux/amd64 musl)`,
+		},
+		{
+			name: "a template that does not execute",
+			p:    &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r_{{.Nope}}.tar.gz"},
+			want: "aqua: asset template failed to execute (root on linux/amd64)",
+		},
+		{
+			name: "a root type the aqua source does not install",
+			p:    &AquaPackage{Type: "go_install", RepoOwner: "o", RepoName: "r"},
+			want: `aqua: unsupported package type "go_install" (root on linux/amd64)`,
+		},
+		{name: "a range without an asset", p: ranges(AquaVersionOverride{NoAsset: new(true), Checksum: sum(aquaTypeHTTP, "crc32")})},
+		{name: "a range refused upstream", p: ranges(AquaVersionOverride{ErrorMessage: new("too old"), Checksum: sum(aquaTypeHTTP, "crc32")})},
+		{name: "a range for another platform", p: ranges(AquaVersionOverride{SupportedEnvs: []string{"darwin"}, Checksum: sum(aquaTypeHTTP, "crc32")})},
+		{name: "a range another installer builds", p: ranges(AquaVersionOverride{Type: "cargo"})},
+		{
+			name: "overrides behind a root that matches every version",
+			p: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz",
+				VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Checksum: sum(aquaTypeHTTP, "crc32")}},
+			},
+		},
+		{
+			name: "an override behind one that matches every version",
+			p: func() *AquaPackage {
+				p := ranges(AquaVersionOverride{})
+				p.VersionOverrides = append(p.VersionOverrides, AquaVersionOverride{VersionConstr: "true", Checksum: sum(aquaTypeHTTP, "crc32")})
+				return p
+			}(),
+		},
+		{
+			name: "no version installs on linux",
+			p:    &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.zip", SupportedEnvs: []string{"darwin"}},
+			want: "aqua: no version installs on linux",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.p.Verify(tc.arches...)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Verify = %v, want nil", err)
+			case tc.want != "" && (err == nil || err.Error() != tc.want):
+				t.Errorf("Verify = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolveSpec_AquaTemplateHelpers: the sprig helpers and variables
+// registry templates use render as aqua renders them.
+func TestResolveSpec_AquaTemplateHelpers(t *testing.T) {
+	cases := []struct {
+		name, url, file, version, want string
+	}{
+		{name: "semver parts", url: "https://example.com/maven-{{(semver .SemVer).Major}}/{{.SemVer}}/m.tar.gz", version: "maven-3.9.11", want: "https://example.com/maven-3/3.9.11/m.tar.gz"},
+		{
+			name:    "every semver accessor",
+			url:     "https://example.com/{{with semver .SemVer}}{{.Major}}-{{.Minor}}-{{.Patch}}-{{.Prerelease}}-{{.Metadata}}-{{.Original}}{{end}}.zip",
+			version: "maven-4.0.1-rc.2+b7", want: "https://example.com/4-0-1-rc.2-b7-4.0.1-rc.2+b7.zip",
+		},
+		{name: "splitList", url: `https://example.com/b-{{ index (splitList "." (trimV .Version)) 0 }}{{ index (splitList "." (trimV .Version)) 1 }}.zip`, version: "v2024.02.12", want: "https://example.com/b-202402.zip"},
+		{name: "regexFind", url: `https://example.com/go-{{.Version | regexFind "^[^-]+"}}.tar.gz`, version: "1.24.0-1234", want: "https://example.com/go-1.24.0.tar.gz"},
+		{name: "GOOS and GOARCH pass by the replacements", url: "https://example.com/{{.OS}}-{{.Arch}}-{{.GOOS}}-{{.GOARCH}}.tar.gz", version: "v1", want: "https://example.com/Linux-aarch64-linux-arm64.tar.gz"},
+		{name: "FileName in files[].src", url: "https://example.com/t.tar.gz", file: "bin/{{.FileName}}-{{.GOARCH}}", version: "v1", want: "bin/tool-arm64"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &AquaPackage{
+				Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "r", URL: tc.url, VersionPrefix: "maven-",
+				Replacements: map[string]string{"linux": "Linux", "arm64": "aarch64"},
+				Files:        []AquaFile{{Name: "tool", Src: tc.file}},
+			}
+			spec := resolveOrFatal(t, p, tc.version, "arm64")
+			got := spec.URL
+			if tc.file != "" {
+				got = spec.Files[0].Src
+			}
+			if got != tc.want {
+				t.Errorf("rendered %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolveSpec_ChecksumReplacements: a checksum's replacements merge over
+// the package's for its templates only, and an empty set renders with none,
+// also once the definition has been through the catalog's JSON.
+func TestResolveSpec_ChecksumReplacements(t *testing.T) {
+	cases := []struct {
+		repl map[string]string
+		name string
+		want string
+	}{
+		{name: "the package's when unset", want: "sums-Linux-x86_64.txt"},
+		{name: "merged over the package's", repl: map[string]string{"linux": "lin"}, want: "sums-lin-x86_64.txt"},
+		{name: "none when empty", repl: map[string]string{}, want: "sums-linux-amd64.txt"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r-{{.OS}}-{{.Arch}}.tar.gz",
+				Replacements: map[string]string{"linux": "Linux", "amd64": "x86_64"},
+				Checksum: &AquaChecksum{
+					Type: aquaTypeGitHubRelease, Asset: "sums-{{.OS}}-{{.Arch}}.txt", Algorithm: "sha256", Replacements: tc.repl,
+				},
+			}
+			data, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published AquaPackage
+			if err := json.Unmarshal(data, &published); err != nil {
+				t.Fatal(err)
+			}
+			spec := resolveOrFatal(t, &published, "v1", "amd64")
+			if want := "https://github.com/o/r/releases/download/v1/" + tc.want; spec.ChecksumURL != want {
+				t.Errorf("ChecksumURL after a catalog round trip = %s, want %s", spec.ChecksumURL, want)
+			}
+			if !strings.HasSuffix(spec.URL, "/r-Linux-x86_64.tar.gz") {
+				t.Errorf("URL = %s, want the package's replacements", spec.URL)
+			}
+		})
 	}
 }
 
@@ -255,11 +648,10 @@ func TestResolveSpec_InfersTheFormatFromTheAssetName(t *testing.T) {
 // the two readers of a declared format: {{.Format}} renders the spelling the
 // definition chose, because that spelling is part of the asset name upstream
 // published, while InstallSpec.Format carries the long name the extractor
-// switches on, so an explicit tlz4 fails as tar.lz4 rather than as a spelling
-// the extractor has never heard of.
+// switches on.
 func TestResolveSpec_CanonicalisesADeclaredShortFormat(t *testing.T) {
 	cases := map[string]string{
-		"tgz": "tar.gz", "tbz": "tar.bz2", "tbz2": "tar.bz2", "txz": "tar.xz", "tlz4": "tar.lz4",
+		"tgz": "tar.gz", "tbz": "tar.bz2", "tbz2": "tar.bz2", "txz": "tar.xz",
 	}
 	for declared, want := range cases {
 		t.Run(declared, func(t *testing.T) {
@@ -312,6 +704,67 @@ func TestResolveSpec_ArchOverrideBelongsToItsOwnArch(t *testing.T) {
 	}
 }
 
+// TestResolveSpec_OverrideMatchesEnvsAndVariants: an override's envs and
+// libc variant decide whether it applies, as aqua's Override.Match does,
+// and both survive the catalog's JSON.
+func TestResolveSpec_OverrideMatchesEnvsAndVariants(t *testing.T) {
+	src := &AquaPackage{
+		Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "r", Format: "tar.gz",
+		URL:   "https://example.test/{{.Arch}}.tar.gz",
+		Files: []AquaFile{{Name: "r", Src: "bin/r.sh"}},
+		Overrides: []AquaOverride{
+			{Envs: []string{"windows"}, Files: []AquaFile{{Name: "r", Src: "bin/r.bat"}}},
+			{Envs: []string{}, URL: "https://example.test/never.tar.gz"},
+			{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "glibc"}}},
+			{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "musl"}}, URL: "https://example.test/{{.Arch}}-musl.tar.gz"},
+			{Envs: []string{"linux/arm64"}, URL: "https://example.test/arm.tar.gz"},
+		},
+	}
+	data, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p AquaPackage
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ arch, libc, want string }{
+		{"amd64", "glibc", "https://example.test/amd64.tar.gz"},
+		{"amd64", "musl", "https://example.test/amd64-musl.tar.gz"},
+		{"arm64", "musl", "https://example.test/arm64-musl.tar.gz"},
+		{"arm64", "", "https://example.test/arm.tar.gz"},
+	}
+	for _, tc := range cases {
+		d, err := p.flatten("v1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := d.spec(&p, "v1.0.0", tc.arch, tc.libc)
+		if err != nil {
+			t.Fatalf("spec linux/%s %q: %v", tc.arch, tc.libc, err)
+		}
+		if spec.URL != tc.want || len(spec.Files) != 1 || spec.Files[0].Src != "bin/r.sh" {
+			t.Errorf("spec linux/%s %q = %s %+v, want %s with bin/r.sh", tc.arch, tc.libc, spec.URL, spec.Files, tc.want)
+		}
+	}
+}
+
+func TestDetectLibc(t *testing.T) {
+	cases := []struct {
+		want  string
+		paths []string
+	}{
+		{want: "musl", paths: []string{"/lib/ld-musl-aarch64.so.1", "/lib/ld-linux-aarch64.so.1"}},
+		{want: "glibc", paths: []string{"/lib64/ld-linux-x86-64.so.2"}},
+		{want: ""},
+	}
+	for _, tc := range cases {
+		if got := detectLibc(func(p string) bool { return slices.Contains(tc.paths, p) }); got != tc.want {
+			t.Errorf("detectLibc(%v) = %q, want %q", tc.paths, got, tc.want)
+		}
+	}
+}
+
 // TestResolveSpec_Shellcheck_OverrideReplacementsMergeOntoTheBase covers
 // the merge aqua's semantics require: the v0.9.0 override declares
 // amd64->x86_64 and its linux override adds arm64->aarch64. Replacing the
@@ -331,6 +784,50 @@ func TestResolveSpec_Shellcheck_OverrideReplacementsMergeOntoTheBase(t *testing.
 			spec := resolveOrFatal(t, p, "v0.9.0", tc.arch)
 			if spec.URL != tc.want {
 				t.Errorf("resolveSpecFor(v0.9.0, %s).URL = %s, want %s", tc.arch, spec.URL, tc.want)
+			}
+		})
+	}
+}
+
+// TestCheckTemplates_ChecksumPattern compiles every enabled checksum's
+// file format pattern, at the root and in both override levels, naming
+// the field without quoting the pattern.
+func TestCheckTemplates_ChecksumPattern(t *testing.T) {
+	const marker = "patMARKER"
+	bad := &AquaChecksum{FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "(" + marker}}
+	off := false
+	disabled := &AquaChecksum{Enabled: &off, FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "(" + marker}}
+	good := &AquaChecksum{FileFormat: checksumFormatRegexp, Pattern: &AquaChecksumPattern{Checksum: "^([0-9a-f]+)", File: `\s(\S+)$`}}
+	cases := map[string]struct {
+		p    AquaPackage
+		want string
+	}{
+		"a valid pattern":                 {p: AquaPackage{Checksum: good}},
+		"a disabled checksum is not read": {p: AquaPackage{Checksum: disabled}},
+		"the root":                        {p: AquaPackage{Checksum: bad}, want: "aqua: checksum.pattern.checksum does not compile"},
+		"a platform override": {
+			p:    AquaPackage{Checksum: good, Overrides: []AquaOverride{{GOOS: "linux", Checksum: bad}}},
+			want: "aqua: overrides[0].checksum.pattern.checksum does not compile",
+		},
+		"a version override's platform override": {
+			p: AquaPackage{VersionOverrides: []AquaVersionOverride{{}, {
+				Checksum: good, Overrides: []AquaOverride{{GOOS: "linux", Checksum: bad}},
+			}}},
+			want: "aqua: version_overrides[1].overrides[0].checksum.pattern.checksum does not compile",
+		},
+		"an unknown file format": {
+			p:    AquaPackage{VersionOverrides: []AquaVersionOverride{{Checksum: &AquaChecksum{FileFormat: "yaml"}}}},
+			want: `aqua: version_overrides[0].checksum.file_format "yaml" is not supported`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := tc.p.CheckTemplates()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("CheckTemplates = %v, want nil", err)
+			case tc.want != "" && (err == nil || err.Error() != tc.want):
+				t.Errorf("CheckTemplates = %v, want %q", err, tc.want)
 			}
 		})
 	}

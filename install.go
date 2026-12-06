@@ -3,6 +3,8 @@ package toolbelt
 import (
 	"cmp"
 	"context"
+	"crypto/md5"  //nolint:gosec // G501: an upstream-published digest checked as aqua does, not a security choice made here
+	"crypto/sha1" //nolint:gosec // G505: as crypto/md5
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
@@ -17,6 +19,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -74,6 +77,21 @@ const (
 // algSHA256 names the checksum algorithm a definition declares and a
 // release's own checksum file tags its digests with.
 const algSHA256 = "sha256"
+
+// checksumAlgs is aqua's checksum.algorithm set
+// (https://aquaproj.github.io/docs/reference/registry-config/checksum/):
+// each name's hash and the hex length of its digest. md5 and sha1 are kept
+// because they check a digest upstream published beside the artifact, the
+// role aqua gives them.
+var checksumAlgs = map[string]struct {
+	newHash func() hash.Hash
+	hexLen  int
+}{
+	"md5":     {md5.New, 32},
+	"sha1":    {sha1.New, 40},
+	algSHA256: {sha256.New, 64},
+	"sha512":  {sha512.New, 128},
+}
 
 // installOutcome is what one install produced: the bins the tool now
 // owns in the bin dir, the package-manager-owned bins, and how the
@@ -303,7 +321,7 @@ type downloaded struct {
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
 	case spec.ChecksumURL != "":
-		if verr := in.verifyChecksum(ctx, art, weburl.New(spec.ChecksumURL), spec.ChecksumAlg); verr != nil {
+		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
 			return "", in.refuseUnverified(name, version, verr)
 		}
 		in.logf("checksum verified (%s)", spec.ChecksumAlg)
@@ -340,14 +358,13 @@ func (in *installer) refuseUnverified(name, version string, cause error) error {
 // tool absent, flushes staging before the rename and the parent after it,
 // and restores the backup when a barrier fails.
 func (in *installer) extractAndSwap(ctx context.Context, name, version string, spec *InstallSpec, artifact *io.SectionReader) (string, []declaredBin, error) {
-	// The version is a path component from here on, and only the sources
-	// routed through this function have that constraint (see
-	// versionpolicy.go). Asserting it here is what stops a wider
-	// grammar's value reaching the join if another source is wired in.
-	if !pathComponent(version) {
-		return "", nil, fmt.Errorf("refusing to install %s: version %q is not a path component", name, version)
+	// Asserting the encoded name is one path component is what stops a value
+	// the encoding misses reaching the join.
+	dir := versionDirName(version)
+	if !pathComponent(dir) {
+		return "", nil, fmt.Errorf("refusing to install %s: version %q is not a path component", name, textsafe.SanitizeSingleLine(version))
 	}
-	versDir := filepath.Join(in.optDir(), name, version)
+	versDir := filepath.Join(in.optDir(), name, dir)
 	staging := residue(versDir, stagingSuffix)
 	declared, err := in.stageArtifact(ctx, name, version, spec, artifact, staging)
 	if err == nil {
@@ -736,29 +753,39 @@ func (t *readTracker) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// verifyChecksum fetches the checksum artifact and compares the
-// download's digest. The checksum file may be a bare digest or the
-// standard "digest  filename" list (sha256sum style).
-func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums weburl.URL, alg string) error {
-	body, err := httpclient.GetBytes(ctx, in.client, sums.Raw(),
+// verifyChecksum fetches spec's checksum file, reads the artifact's digest
+// from it by the declared file format, and compares the download's digest.
+func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *InstallSpec) error {
+	ca, ok := checksumAlgs[spec.ChecksumAlg]
+	if !ok {
+		return fmt.Errorf("unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(spec.ChecksumAlg))
+	}
+	sumRe, fileRe, err := checksumPattern("", spec.ChecksumFileFormat, &spec.ChecksumPattern)
+	if err != nil {
+		return err
+	}
+	body, err := httpclient.GetBytes(ctx, in.client, weburl.New(spec.ChecksumURL).Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20))
 	if err != nil {
 		return requestError("fetch checksum", err)
 	}
-	want := findChecksum(string(body), art.asset, alg)
-	if want == "" {
-		return errors.New("checksum file has no entry for the artifact")
+	var want string
+	switch spec.ChecksumFileFormat {
+	case checksumFormatRaw:
+		want = strings.TrimSpace(string(body))
+	case checksumFormatRegexp:
+		want, err = matchChecksum(string(body), art.asset, sumRe, fileRe)
+	default:
+		want, err = findChecksum(string(body), art.asset, spec.ChecksumAlg)
+	}
+	if err != nil {
+		return err
+	}
+	if !isHexDigest(want, ca.hexLen) {
+		return fmt.Errorf("checksum file has no %s digest for the artifact", spec.ChecksumAlg)
 	}
 
-	var h hash.Hash
-	switch alg {
-	case algSHA256:
-		h = sha256.New()
-	case "sha512":
-		h = sha512.New()
-	default:
-		return fmt.Errorf("unsupported checksum algorithm %q", alg)
-	}
+	h := ca.newHash()
 	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
 		return err
 	}
@@ -769,47 +796,106 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, sums we
 	return nil
 }
 
-// findChecksum extracts asset's digest for the given algorithm from a
-// checksum file body: a bare digest, the coreutils "digest  name" table
-// (binary mode prefixes name with *), or BSD "SHA512 (name) = digest".
-// The algorithm is part of the match, since BSD files often list
-// several per asset (mikefarah/yq's checksums-bsd) and digest-length
-// filtering keeps a CRC32/MD5 line from being read as a sha512.
-func findChecksum(body, asset, alg string) string {
-	wantLen := map[string]int{algSHA256: 64, "sha512": 128}[alg]
-	if wantLen == 0 {
-		return ""
-	}
-	lines := strings.Split(strings.TrimSpace(body), "\n")
-	if len(lines) == 1 && isHexDigest(strings.TrimSpace(lines[0]), wantLen) {
-		return strings.TrimSpace(lines[0]) // bare digest file
-	}
-	for _, line := range lines {
-		if d := checksumFromLine(strings.Fields(line), asset, alg, wantLen); d != "" {
-			return d
+// errChecksumAmbiguous is a checksum file that gives the artifact more than
+// one digest with nothing to choose between them.
+var errChecksumAmbiguous = errors.New("checksum file lists conflicting digests for the artifact")
+
+// matchChecksum reads asset's digest from a "regexp" checksum file
+// (https://aquaproj.github.io/docs/reference/registry-config/checksum/):
+// the first capture of sum, on the one digest sum captures when file is
+// nil, else on the last line whose non-empty file capture is asset, as
+// aqua's own parser keeps the last entry per file.
+func matchChecksum(body, asset string, sum, file *regexp.Regexp) (string, error) {
+	var want string
+	var unbound []string
+	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		d := firstCapture(sum, line)
+		switch {
+		case d == "":
+		case file == nil:
+			unbound = append(unbound, d)
+		case asset != "" && firstCapture(file, line) == asset:
+			want = d
 		}
+	}
+	if file == nil {
+		return oneDigest(unbound)
+	}
+	return want, nil
+}
+
+// oneDigest is the digest every candidate agrees on, empty for none.
+func oneDigest(ds []string) (string, error) {
+	for _, d := range ds {
+		if !strings.EqualFold(d, ds[0]) {
+			return "", errChecksumAmbiguous
+		}
+	}
+	if len(ds) == 0 {
+		return "", nil
+	}
+	return ds[0], nil
+}
+
+// firstCapture is re's first capture group in s, empty when re does not match.
+func firstCapture(re *regexp.Regexp, s string) string {
+	if m := re.FindStringSubmatch(s); len(m) > 1 {
+		return m[1]
 	}
 	return ""
 }
 
-// checksumFromLine matches one checksum-file line against asset+alg:
-// BSD style ("SHA512 (name) = digest", tag dashed or not) or coreutils
-// style ("digest  name", * prefix tolerated).
-func checksumFromLine(fields []string, asset, alg string, wantLen int) string {
-	if len(fields) < 2 {
-		return ""
+// findChecksum extracts asset's digest for the given algorithm from a
+// checksum file body: a bare digest, or the line listing asset in a
+// coreutils or BSD list. The algorithm is part of the match, since BSD
+// files often list several per asset (mikefarah/yq's checksums-bsd) and
+// digest-length filtering keeps a CRC32/MD5 line from being read as a
+// sha512. A line naming asset exactly wins; one naming it under a directory
+// counts only when no other such line gives another digest.
+func findChecksum(body, asset, alg string) (string, error) {
+	wantLen := checksumAlgs[alg].hexLen
+	if wantLen == 0 {
+		return "", nil
 	}
-	bsdTag := strings.ToUpper(alg)                           // SHA512
-	bsdTagDashed := strings.ToUpper(alg[:3]) + "-" + alg[3:] // SHA-512
-	if len(fields) == 4 && (fields[0] == bsdTag || fields[0] == bsdTagDashed) &&
-		strings.Trim(fields[1], "()") == asset && isHexDigest(fields[3], wantLen) {
-		return fields[3]
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	if len(lines) == 1 && isHexDigest(strings.TrimSpace(lines[0]), wantLen) {
+		return strings.TrimSpace(lines[0]), nil // bare digest file
 	}
-	nameField := strings.TrimPrefix(fields[len(fields)-1], "*")
-	if filepath.Base(nameField) == asset && isHexDigest(fields[0], wantLen) {
-		return fields[0]
+	if asset == "" {
+		return "", nil
 	}
-	return ""
+	var under []string
+	for _, line := range lines {
+		name, d := checksumEntry(strings.TrimSpace(line), alg, wantLen)
+		switch {
+		case name == asset:
+			return d, nil
+		case name != "" && path.Base(name) == asset:
+			under = append(under, d)
+		}
+	}
+	return oneDigest(under)
+}
+
+// checksumEntry parses one checksum-list line for alg, BSD style
+// ("SHA512 (name) = digest", the tag dashed or not) or coreutils style
+// ("digest  name", * marking binary mode), into the whole file name,
+// spaces included, and its digest. Any other line has no name.
+func checksumEntry(line, alg string, wantLen int) (name, digest string) {
+	tag := strings.ToUpper(alg) // SHA512, MD5; the dashed form is SHA-512
+	for _, t := range []string{tag, strings.Replace(tag, "SHA", "SHA-", 1)} {
+		if rest, ok := strings.CutPrefix(line, t+" ("); ok {
+			if name, d, ok := strings.CutLast(rest, ") = "); ok && isHexDigest(d, wantLen) {
+				return name, d
+			}
+			return "", ""
+		}
+	}
+	i := strings.IndexAny(line, " \t")
+	if i < 0 || !isHexDigest(line[:i], wantLen) {
+		return "", ""
+	}
+	return strings.TrimPrefix(strings.TrimLeft(line[i:], " \t"), "*"), line[:i]
 }
 
 // isHexDigest reports whether s is exactly n hex characters.
@@ -832,7 +918,8 @@ func isHexDigest(s string, n int) bool {
 // version and the `keep` most recently activated previous ones so a bad
 // update has a fallback. Best-effort: a failure is logged and disk is left
 // as-is.
-func (in *installer) pruneOldVersions(name, current string, keep int) {
+func (in *installer) pruneOldVersions(name, version string, keep int) {
+	current := versionDirName(version)
 	root := filepath.Join(in.optDir(), name)
 	dirents, err := os.ReadDir(root)
 	if err != nil {
@@ -904,6 +991,27 @@ func (in *installer) linkBin(name, target string) error {
 		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), err)
 	}
 	return nil
+}
+
+// retireLinks removes each bin in prev that the tool's new install, which
+// published cur, no longer publishes, when the link still points into the
+// tool's own opt tree: a name another tool has linked since is not touched.
+func (in *installer) retireLinks(name string, prev, cur []string) {
+	tree := filepath.Join(in.optDir(), name) + string(filepath.Separator)
+	for _, b := range prev {
+		if slices.Contains(cur, b) || !pathComponent(b) {
+			continue
+		}
+		link := filepath.Join(in.binDir(), b)
+		if target, err := os.Readlink(link); err != nil || !strings.HasPrefix(target, tree) {
+			continue
+		}
+		if err := os.Remove(link); err != nil {
+			in.logf("could not remove %s's old command %s: %v", name, b, err)
+			continue
+		}
+		in.logf("removed %s's old command %s", name, b)
+	}
 }
 
 // --- package-manager backends ---

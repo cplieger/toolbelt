@@ -150,6 +150,50 @@ func TestLatestAqua_TagVersioningNeverReadsTheReleaseEndpoint(t *testing.T) {
 	}
 }
 
+// TestLatestAqua_ArchiveTypeReadsTheTags: a github_archive artifact is a
+// tag's archive, so its version comes from the tag list, not releases.
+func TestLatestAqua_ArchiveTypeReadsTheTags(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags") {
+			fmt.Fprint(w, `[{"name":"v3.0.0"},{"name":"v2.4.0"}]`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+
+	got, err := v.Latest(t.Context(), &Tool{Source: "aqua:tfutils/tfenv"}, &AquaPackage{Type: aquaTypeGitHubArchive})
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	if got != "v3.0.0" {
+		t.Errorf("Latest(aqua:tfutils/tfenv, github_archive) = %q, want v3.0.0", got)
+	}
+}
+
+// TestLatestAqua_ReadsTheDefinitionsRepository: a package name longer than
+// owner/repo names a package inside the repository the definition names.
+func TestLatestAqua_ReadsTheDefinitionsRepository(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/concourse/concourse/releases/latest" {
+			fmt.Fprint(w, `{"tag_name":"v8.3.4"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+	tool := &Tool{Source: "aqua:concourse/concourse/fly"}
+	for name, aq := range map[string]*AquaPackage{
+		"the catalog's definition":         {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
+		"a definition outside the catalog": newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+	} {
+		got, err := v.Latest(t.Context(), tool, aq)
+		if err != nil || got != "v8.3.4" {
+			t.Errorf("%s: Latest(aqua:concourse/concourse/fly) = %q, %v, want v8.3.4", name, got, err)
+		}
+	}
+}
+
 // TestLatestAqua_LatestReleaseFailingTheFilterFallsBackToTags covers the
 // shape the fallback exists for: a repo carrying a permanent "latest"
 // release tag. Handing that string back as a version would install a
@@ -588,6 +632,8 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 		{"version_filter", func(a *AquaPackage) { a.VersionFilter = `Version != "cli-1.0.0"` }, "cli-0.9.5"},
 		{"version_source", func(a *AquaPackage) { a.VersionSource = "github_tag" }, ""},
 		{"type", func(a *AquaPackage) { a.Type = "github_release" }, ""},
+		{"repo_owner", func(a *AquaPackage) { a.RepoOwner, a.RepoName = "nodejs-renamed", "node" }, ""},
+		{"repo_name", func(a *AquaPackage) { a.RepoOwner, a.RepoName = "nodejs", "node-renamed" }, ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

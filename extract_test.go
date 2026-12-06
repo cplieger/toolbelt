@@ -307,21 +307,12 @@ func TestSplitAssetFormat(t *testing.T) {
 		"tool.tar.xz":  {"tool", "tar.xz"},
 		"tool.txz":     {"tool", "tar.xz"},
 		"tool.tar.zst": {"tool", "tar.zst"},
-		"tool.tar.lz4": {"tool", "tar.lz4"},
-		"tool.tlz4":    {"tool", "tar.lz4"},
-		"tool.tar.sz":  {"tool", "tar.sz"},
-		"tool.tsz":     {"tool", "tar.sz"},
-		"tool.tar.br":  {"tool", "tar.br"},
-		"tool.tbr":     {"tool", "tar.br"},
 		"tool.tar":     {"tool", "tar"},
 		"tool.zip":     {"tool", "zip"},
 		"tool.gz":      {"tool", "gz"},
 		"tool.bz2":     {"tool", "bz2"},
 		"tool.xz":      {"tool", "xz"},
 		"tool.zst":     {"tool", "zst"},
-		"tool.lz4":     {"tool", "lz4"},
-		"tool.sz":      {"tool", "sz"},
-		"tool.br":      {"tool", "br"},
 
 		"prometheus-3.14.0.linux-amd64.tar.gz": {"prometheus-3.14.0.linux-amd64", "tar.gz"},
 		"Tool-1.2.3.ZIP":                       {"Tool-1.2.3", "zip"},
@@ -349,18 +340,33 @@ func TestSplitAssetFormat(t *testing.T) {
 
 // TestCanonicalFormat pins the one vocabulary the extractor switches on: a
 // declared short tar spelling lands on the long name, and everything else,
-// the empty format included, passes through untouched so cmp.Or can still
-// see an absent declaration.
+// the empty format and the lz4, sz and br names included, passes through
+// untouched: cmp.Or can still see an absent declaration, and a format the
+// extractor lacks is refused by the name the definition declared.
 func TestCanonicalFormat(t *testing.T) {
 	cases := map[string]string{
 		"tgz": "tar.gz", "tbz2": "tar.bz2", "tbz": "tar.bz2", "txz": "tar.xz",
-		"tlz4": "tar.lz4", "tsz": "tar.sz", "tbr": "tar.br",
+		"tlz4": "tlz4", "tsz": "tsz", "tbr": "tbr", "tar.lz4": "tar.lz4", "br": "br",
 		"tar.gz": "tar.gz", "tar": "tar", "zip": "zip", "gz": "gz", formatRaw: formatRaw,
 		"": "", "cab": "cab",
 	}
 	for in, want := range cases {
 		if got := canonicalFormat(in); got != want {
 			t.Errorf("canonicalFormat(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestExtractable_RefusesTheRemovedFormats: no lz4, sz or br spelling,
+// declared or read off an asset name, resolves to a format the extractor
+// opens.
+func TestExtractable_RefusesTheRemovedFormats(t *testing.T) {
+	for _, f := range []string{"tar.lz4", "tlz4", "tar.sz", "tsz", "tar.br", "tbr", "lz4", "sz", "br"} {
+		if extractable(canonicalFormat(f)) {
+			t.Errorf("extractable(canonicalFormat(%q)) = true, want false", f)
+		}
+		if _, inferred := splitAssetFormat("tool." + f); extractable(inferred) && inferred != formatRaw {
+			t.Errorf("splitAssetFormat(tool.%s) = %q, want no extractable archive format", f, inferred)
 		}
 	}
 }

@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
+	"unicode"
 
 	"github.com/cplieger/go/textsafe"
 	"github.com/expr-lang/expr"
@@ -21,7 +24,12 @@ import (
 const (
 	aquaTypeGitHubRelease = "github_release"
 	aquaTypeHTTP          = "http"
+	aquaTypeGitHubContent = "github_content"
+	aquaTypeGitHubArchive = "github_archive"
 )
+
+// goosLinux is the one GOOS the engine resolves definitions for.
+const goosLinux = "linux"
 
 // AquaPackage is the subset of an aqua-registry package definition the
 // engine evaluates. Field names mirror the upstream YAML/JSON schema
@@ -39,6 +47,8 @@ type AquaPackage struct {
 	Asset            string                `json:"asset,omitempty" yaml:"asset"`
 	URL              string                `json:"url,omitempty" yaml:"url"`
 	Path             string                `json:"path,omitempty" yaml:"path"`
+	Crate            string                `json:"crate,omitempty" yaml:"crate"`
+	Name             string                `json:"name,omitempty" yaml:"name"`
 	Format           string                `json:"format,omitempty" yaml:"format"`
 	RepoOwner        string                `json:"repo_owner,omitempty" yaml:"repo_owner"`
 	RepoName         string                `json:"repo_name,omitempty" yaml:"repo_name"`
@@ -59,20 +69,37 @@ type AquaFile struct {
 	Src  string `json:"src,omitempty" yaml:"src"` // template; default = Name
 }
 
-// AquaOverride adjusts fields for a specific GOOS/GOARCH.
+// AquaOverride adjusts fields for the platforms it matches: GOOS, GOARCH,
+// Envs (supported_envs entries; a present empty list matches nothing, and
+// omitzero keeps it through the catalog's JSON) and Variants.
 type AquaOverride struct {
 	Replacements map[string]string `json:"replacements,omitempty" yaml:"replacements"`
 	Checksum     *AquaChecksum     `json:"checksum,omitempty" yaml:"checksum"`
+	Type         string            `json:"type,omitempty" yaml:"type"`
 	GOOS         string            `json:"goos,omitempty" yaml:"goos"`
 	GOArch       string            `json:"goarch,omitempty" yaml:"goarch"`
 	Asset        string            `json:"asset,omitempty" yaml:"asset"`
 	URL          string            `json:"url,omitempty" yaml:"url"`
 	Format       string            `json:"format,omitempty" yaml:"format"`
 	Files        []AquaFile        `json:"files,omitempty" yaml:"files"`
+	Envs         []string          `json:"envs,omitzero" yaml:"envs"`
+	Variants     []AquaVariant     `json:"variants,omitempty" yaml:"variants"`
+}
+
+// AquaVariant is a host condition an override matches on besides the
+// platform. aqua knows the key "libc" only, valued "glibc" or "musl"; an
+// override naming another key never matches.
+type AquaVariant struct {
+	Key   string `json:"key" yaml:"key"`
+	Value string `json:"value" yaml:"value"`
 }
 
 // AquaVersionOverride switches definition fields per version range. A
-// nil pointer field means "inherit from the package root".
+// nil pointer field means "inherit from the package root". ErrorMessage
+// fences the range off: upstream's text for why its versions must not be
+// installed. aqua reads it only here: its package root field is yaml:"-"
+// (https://aquaproj.github.io/docs/reference/registry-config/error_message,
+// pkg/config/registry/package_info.go in aquaproj/aqua).
 type AquaVersionOverride struct {
 	Asset         *string            `json:"asset,omitempty" yaml:"asset"`
 	URL           *string            `json:"url,omitempty" yaml:"url"`
@@ -81,7 +108,11 @@ type AquaVersionOverride struct {
 	Checksum      *AquaChecksum      `json:"checksum,omitempty" yaml:"checksum"`
 	NoAsset       *bool              `json:"no_asset,omitempty" yaml:"no_asset"`
 	VersionPrefix *string            `json:"version_prefix,omitempty" yaml:"version_prefix"`
+	ErrorMessage  *string            `json:"error_message,omitempty" yaml:"error_message"`
 	VersionConstr string             `json:"version_constraint,omitempty" yaml:"version_constraint"`
+	Type          string             `json:"type,omitempty" yaml:"type"`
+	RepoOwner     string             `json:"repo_owner,omitempty" yaml:"repo_owner"`
+	RepoName      string             `json:"repo_name,omitempty" yaml:"repo_name"`
 	Files         []AquaFile         `json:"files,omitempty" yaml:"files"`
 	Overrides     []AquaOverride     `json:"overrides,omitempty" yaml:"overrides"`
 	SupportedEnvs []string           `json:"supported_envs,omitempty" yaml:"supported_envs"`
@@ -89,12 +120,33 @@ type AquaVersionOverride struct {
 
 // AquaChecksum describes where the artifact's checksum lives.
 type AquaChecksum struct {
-	Enabled   *bool  `json:"enabled,omitempty" yaml:"enabled"`
-	Type      string `json:"type,omitempty" yaml:"type"` // github_release | http
-	Asset     string `json:"asset,omitempty" yaml:"asset"`
-	URL       string `json:"url,omitempty" yaml:"url"`
-	Algorithm string `json:"algorithm,omitempty" yaml:"algorithm"` // sha256 | sha512 | ...
+	// Replacements, when set, merge over the package's for the checksum
+	// templates; an empty map renders them with none
+	// (PackageInfo.GetChecksumReplacements in aquaproj/aqua).
+	Replacements map[string]string    `json:"replacements,omitzero" yaml:"replacements"`
+	Enabled      *bool                `json:"enabled,omitempty" yaml:"enabled"`
+	Pattern      *AquaChecksumPattern `json:"pattern,omitempty" yaml:"pattern"`
+	Type         string               `json:"type,omitempty" yaml:"type"` // github_release | http
+	Asset        string               `json:"asset,omitempty" yaml:"asset"`
+	URL          string               `json:"url,omitempty" yaml:"url"`
+	Algorithm    string               `json:"algorithm,omitempty" yaml:"algorithm"` // a checksumAlgs name
+	// FileFormat is how the checksum file is read: "raw" (the whole body is
+	// the digest), "regexp" (Pattern), or empty for a checksum list.
+	FileFormat string `json:"file_format,omitempty" yaml:"file_format"`
 }
+
+// AquaChecksumPattern holds the regular expressions a "regexp" checksum file
+// is read with; each one's first capture group is the extracted value.
+// Without File, the first line Checksum matches holds the digest.
+type AquaChecksumPattern struct {
+	Checksum string `json:"checksum" yaml:"checksum"`
+	File     string `json:"file,omitempty" yaml:"file"`
+}
+
+const (
+	checksumFormatRaw    = "raw"
+	checksumFormatRegexp = "regexp"
+)
 
 // InstallSpec is the fully resolved plan for downloading one tool
 // version on this machine: a URL, an archive format, the binaries to
@@ -108,7 +160,11 @@ type InstallSpec struct {
 	Format      string
 	ChecksumURL string // empty = nothing to fetch; see ChecksumDeclared
 	ChecksumAlg string
-	Files       []AquaFile
+	// ChecksumFileFormat and ChecksumPattern say how the checksum file is
+	// read, as AquaChecksum's FileFormat and Pattern do.
+	ChecksumFileFormat string
+	ChecksumPattern    AquaChecksumPattern
+	Files              []AquaFile
 	// fromURL[i] marks Files[i].Src as rendered from the artifact's file
 	// name, which is the artifact URL's last path segment.
 	fromURL []bool
@@ -132,13 +188,18 @@ type InstallSpec struct {
 // URL.
 func (s *InstallSpec) fileFromURL(i int) bool { return i < len(s.fromURL) && s.fromURL[i] }
 
-// templateVars is the variable set aqua templates reference.
+// templateVars is the variable set aqua templates reference. OS and Arch
+// pass through the replacements; GOOS and GOARCH do not.
 type templateVars struct {
 	Version string
 	SemVer  string
 	OS      string
 	Arch    string
+	GOOS    string
+	GOARCH  string
 	Format  string
+	// FileName is the files[] entry's name, set only for its src.
+	FileName string
 	// Asset is the artifact filename; AssetWithoutExt strips its archive
 	// extension (used by files[].src on archives whose top directory
 	// matches the asset name, e.g. astral-sh/uv).
@@ -146,9 +207,19 @@ type templateVars struct {
 	AssetWithoutExt string
 }
 
-// aquaTemplateFuncs mirrors the template helpers aqua provides (the
-// subset observed across the standard registry).
+// aquaTemplateFuncs mirrors the sprig helpers aqua provides
+// (pkg/template/template.go in aquaproj/aqua) that the standard registry
+// calls, plus aqua's own trimV.
 var aquaTemplateFuncs = template.FuncMap{
+	"semver":    templateSemver,
+	"splitList": func(sep, s string) []string { return strings.Split(s, sep) },
+	"regexFind": func(pattern, s string) (string, error) {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return "", err
+		}
+		return re.FindString(s), nil
+	},
 	"trimV": func(s string) string { return strings.TrimPrefix(s, "v") },
 	// sprig argument order: trimPrefix PREFIX STR / trimSuffix SUFFIX STR.
 	"trimPrefix": func(prefix, s string) string { return strings.TrimPrefix(s, prefix) },
@@ -158,6 +229,27 @@ var aquaTemplateFuncs = template.FuncMap{
 	"toUpper":    strings.ToUpper,
 	// sprig argument order: replace OLD NEW SRC.
 	"replace": func(old, newStr, src string) string { return strings.ReplaceAll(src, old, newStr) },
+}
+
+// semverParts is what sprig's semver returns to a template, its accessors
+// named as Masterminds/semver's Version names them.
+type semverParts struct{ v *goversion.Version }
+
+func (s semverParts) Major() int64       { return s.v.Segments64()[0] }
+func (s semverParts) Minor() int64       { return s.v.Segments64()[1] }
+func (s semverParts) Patch() int64       { return s.v.Segments64()[2] }
+func (s semverParts) Prerelease() string { return s.v.Prerelease() }
+func (s semverParts) Metadata() string   { return s.v.Metadata() }
+func (s semverParts) Original() string   { return s.v.Original() }
+
+// templateSemver parses a version as sprig's semver does; a version that
+// does not parse fails the template.
+func templateSemver(version string) (semverParts, error) {
+	v, err := goversion.NewSemver(version)
+	if err != nil {
+		return semverParts{}, err
+	}
+	return semverParts{v}, nil
 }
 
 // titleCase upper-cases the first rune only (sprig's title semantics
@@ -176,49 +268,16 @@ func (p *AquaPackage) ResolveSpec(version string) (*InstallSpec, error) {
 	return p.resolveSpecFor(version, runtime.GOARCH)
 }
 
-// displayRef renders owner/repo and version, catalog text, for an error.
-func (p *AquaPackage) displayRef(version string) string {
-	return textsafe.SanitizeSingleLine(p.RepoOwner + "/" + p.RepoName + " " + version)
-}
-
 // resolveSpecFor is ResolveSpec with the arch injectable for tests.
 func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, error) {
 	d, err := p.flatten(version)
 	if err != nil {
 		return nil, err
 	}
-	if d.noAsset {
-		return nil, fmt.Errorf("aqua: %s ships no asset", p.displayRef(version))
-	}
-	if !envSupported(d.supportedEnvs, goarch) {
-		return nil, fmt.Errorf("aqua: %s not available for linux/%s", p.displayRef(version), goarch)
-	}
-	d.applyOverride(goarch)
-
-	vars := templateVars{
-		Version: version,
-		SemVer:  strings.TrimPrefix(strings.TrimPrefix(version, d.versionPrefix), "v"),
-		OS:      replaced(d.replacements, "linux"),
-		Arch:    replaced(d.replacements, goarch),
-		Format:  formatExt(d.format),
-	}
-
-	artifact, err := d.artifactURL(p, &vars)
-	if err != nil {
+	if err := d.fenced(version, goarch); err != nil {
 		return nil, err
 	}
-	vars.Asset = lastPathSegment(artifact)
-	stem, inferred := splitAssetFormat(vars.Asset)
-	vars.AssetWithoutExt = stem
-	spec := &InstallSpec{URL: artifact, Format: cmp.Or(canonicalFormat(d.format), inferred)}
-
-	if err := d.resolveFiles(p, spec, &vars); err != nil {
-		return nil, err
-	}
-	if err := d.resolveChecksum(p, spec, &vars); err != nil {
-		return nil, err
-	}
-	return spec, nil
+	return d.spec(p, version, goarch, hostLibc())
 }
 
 // flatDef is the package definition after version-override resolution:
@@ -226,10 +285,14 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 type flatDef struct {
 	replacements  map[string]string
 	checksum      *AquaChecksum
+	typ           string
+	repoOwner     string
+	repoName      string
 	asset         string
 	url           string
 	format        string
 	versionPrefix string
+	errorMessage  string
 	// The scope fields name the override that set each template field
 	// ("version_overrides[2].", "version_overrides[2].overrides[0]."),
 	// empty for the root, so a template error names the field without
@@ -246,23 +309,98 @@ type flatDef struct {
 	noAsset        bool
 }
 
-// resolveFiles renders the declared binary files into spec, defaulting
-// to a single binary named after the repo when none are declared.
+// displayRef renders owner/repo and version, catalog text, for an error.
+func (d *flatDef) displayRef(version string) string {
+	return textsafe.SanitizeSingleLine(d.repoOwner + "/" + d.repoName + " " + version)
+}
+
+// fenced reports the refusal upstream declares for this variant on
+// linux/goarch: no asset, an error message, or an arch outside
+// supported_envs.
+func (d *flatDef) fenced(version, goarch string) error {
+	switch {
+	case d.noAsset:
+		return fmt.Errorf("aqua: %s ships no asset", d.displayRef(version))
+	case d.errorMessage != "":
+		return fmt.Errorf("aqua: %s is refused upstream: %s", d.displayRef(version),
+			strings.TrimSpace(textsafe.SanitizeSingleLine(d.errorMessage)))
+	case !envSupported(d.supportedEnvs, goarch):
+		return fmt.Errorf("aqua: %s not available for linux/%s", d.displayRef(version), goarch)
+	}
+	return nil
+}
+
+// spec renders the install plan of a variant upstream does not fence off,
+// refusing what the installer does not implement. It applies the platform
+// override to d, so a caller resolving several platforms passes a copy each.
+func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSpec, error) {
+	d.applyOverride(goarch, libc)
+	if d.typ == aquaTypeGitHubArchive {
+		// aqua reads a repository archive as tar.gz whatever format the
+		// definition carries (PackageInfo.GetFormat in aquaproj/aqua).
+		d.format = "tar.gz"
+	}
+
+	vars := templateVars{
+		Version: version,
+		SemVer:  strings.TrimPrefix(version, d.versionPrefix),
+		OS:      replaced(d.replacements, goosLinux),
+		Arch:    replaced(d.replacements, goarch),
+		GOOS:    goosLinux,
+		GOARCH:  goarch,
+		Format:  formatExt(d.format),
+	}
+
+	artifact, err := d.artifactURL(p, &vars)
+	if err != nil {
+		return nil, err
+	}
+	vars.Asset = lastPathSegment(artifact)
+	stem, inferred := splitAssetFormat(vars.Asset)
+	vars.AssetWithoutExt = stem
+	spec := &InstallSpec{URL: artifact, Format: cmp.Or(canonicalFormat(d.format), inferred)}
+	if !extractable(spec.Format) {
+		return nil, fmt.Errorf("aqua: format %q is not supported", textsafe.SanitizeSingleLine(spec.Format))
+	}
+
+	if err := d.resolveFiles(p, spec, &vars); err != nil {
+		return nil, err
+	}
+	if err := d.resolveChecksum(spec, &vars); err != nil {
+		return nil, err
+	}
+	return spec, nil
+}
+
+// resolveFiles renders the declared binary files into spec. With none
+// declared it is one binary named as aqua's defaultCmdName does: the last
+// segment of the package name, else the variant's repository name
+// (pkg/config/registry/package_info.go in aquaproj/aqua).
 func (d *flatDef) resolveFiles(p *AquaPackage, spec *InstallSpec, vars *templateVars) error {
-	files := d.files
+	files, nameField := d.files, d.filesScope+"files[].name"
 	if len(files) == 0 {
-		files = []AquaFile{{Name: p.RepoName}}
+		name := d.repoName
+		nameField = "repo_name"
+		if p.Name != "" {
+			name, nameField = p.Name[strings.LastIndex(p.Name, "/")+1:], "name"
+		}
+		files = []AquaFile{{Name: name}}
 	}
 	spec.fromURL = make([]bool, len(files))
 	for i, f := range files {
+		if strings.ContainsFunc(f.Name, unicode.IsControl) {
+			return fmt.Errorf("aqua: %s contains a control character", nameField)
+		}
 		src := f.Src
 		if src != "" {
 			field := d.filesScope + "files[].src"
-			s, err := renderTemplate(field, src, vars)
+			fv := *vars
+			fv.FileName = f.Name
+			s, err := renderTemplate(field, src, &fv)
 			if err != nil {
 				return err
 			}
-			src, spec.fromURL[i] = s, rendersAsset(src, vars, s)
+			src, spec.fromURL[i] = s, rendersAsset(src, &fv, s)
 		}
 		spec.Files = append(spec.Files, AquaFile{Name: f.Name, Src: src})
 	}
@@ -291,7 +429,7 @@ func rendersAsset(tmpl string, vars *templateVars, got string) bool {
 // catch. The declaration is recorded on the spec even when resolution
 // fails, so no later stage can mistake it for an artifact that was never
 // meant to be verified.
-func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templateVars) error {
+func (d *flatDef) resolveChecksum(spec *InstallSpec, vars *templateVars) error {
 	c := d.checksum
 	if c == nil || (c.Enabled != nil && !*c.Enabled) {
 		// No declaration, or upstream explicitly disabled verification
@@ -303,20 +441,110 @@ func (d *flatDef) resolveChecksum(p *AquaPackage, spec *InstallSpec, vars *templ
 	if c.Algorithm == "" {
 		return errors.New("aqua: checksum configured without an algorithm")
 	}
-	cu, err := checksumURL(p, c, d.checksumScope, vars)
+	if _, ok := checksumAlgs[c.Algorithm]; !ok {
+		return fmt.Errorf("aqua: unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(c.Algorithm))
+	}
+	if _, _, err := checksumPattern(d.checksumScope, c.FileFormat, c.Pattern); err != nil {
+		return err
+	}
+	cvars := *vars
+	if c.Replacements != nil {
+		repl := map[string]string{}
+		if len(c.Replacements) > 0 {
+			maps.Copy(repl, d.replacements)
+		}
+		maps.Copy(repl, c.Replacements)
+		cvars.OS, cvars.Arch = replaced(repl, goosLinux), replaced(repl, vars.GOARCH)
+	}
+	cu, err := d.checksumURL(c, &cvars)
 	if err != nil {
 		return err
 	}
 	spec.ChecksumURL = cu
 	spec.ChecksumAlg = c.Algorithm
+	spec.ChecksumFileFormat = c.FileFormat
+	if c.Pattern != nil {
+		spec.ChecksumPattern = *c.Pattern
+	}
 	return nil
 }
 
-// flatten resolves version_overrides: the first override whose
-// version_constraint matches wins; no match (or none defined) keeps the
-// root fields when the root constraint allows the version.
+// checksumPattern compiles the checksum and file patterns of a "regexp"
+// file format; both are nil for the other formats, and file is nil when
+// the pattern has none. An unknown format, or a pattern that does not
+// compile or has no capture group, is refused naming the field under scope.
+func checksumPattern(scope, format string, pat *AquaChecksumPattern) (sum, file *regexp.Regexp, err error) {
+	switch format {
+	case "", checksumFormatRaw:
+		return nil, nil, nil
+	case checksumFormatRegexp:
+	default:
+		return nil, nil, fmt.Errorf("aqua: %schecksum.file_format %q is not supported", scope, textsafe.SanitizeSingleLine(format))
+	}
+	if pat == nil || pat.Checksum == "" {
+		return nil, nil, fmt.Errorf("aqua: %schecksum.file_format regexp has no pattern.checksum", scope)
+	}
+	if sum, err = compileCapture(pat.Checksum); err != nil {
+		return nil, nil, fmt.Errorf("aqua: %schecksum.pattern.checksum %w", scope, err)
+	}
+	if pat.File != "" {
+		if file, err = compileCapture(pat.File); err != nil {
+			return nil, nil, fmt.Errorf("aqua: %schecksum.pattern.file %w", scope, err)
+		}
+	}
+	return sum, file, nil
+}
+
+// compileCapture compiles a pattern whose first capture group is the value
+// it extracts. The error quotes no catalog text.
+func compileCapture(pattern string) (*regexp.Regexp, error) {
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, errors.New("does not compile")
+	}
+	if re.NumSubexp() == 0 {
+		return nil, errors.New("has no capture group")
+	}
+	return re, nil
+}
+
+// flatten resolves version_overrides: the first override whose prefix and
+// version_constraint match wins; no match (or none defined) keeps the root
+// fields when the root's prefix and constraint allow the version.
 func (p *AquaPackage) flatten(version string) (*flatDef, error) {
-	d := &flatDef{
+	d := p.rootDef()
+	if p.VersionConstr == "" || branchMatches(p.VersionConstr, version, d.versionPrefix) {
+		return d, nil
+	}
+	for i := range p.VersionOverrides {
+		vo := &p.VersionOverrides[i]
+		prefix := d.versionPrefix
+		if vo.VersionPrefix != nil {
+			prefix = *vo.VersionPrefix
+		}
+		if !branchMatches(vo.VersionConstr, version, prefix) {
+			continue
+		}
+		d.applyVersionOverride(i, vo)
+		return d, nil
+	}
+	return nil, fmt.Errorf("aqua: no version_override matches %q", textsafe.SanitizeSingleLine(version))
+}
+
+// branchMatches is aqua's test of one root or override branch: a version
+// without the branch's own version_prefix is not the branch's, else its
+// constraint decides (SetVersion in pkg/config/registry/version_override.go
+// in aquaproj/aqua).
+func branchMatches(constraint, version, prefix string) bool {
+	return strings.HasPrefix(version, prefix) && evalConstraint(constraint, version, prefix)
+}
+
+// rootDef is the definition's root fields before any override.
+func (p *AquaPackage) rootDef() *flatDef {
+	return &flatDef{
+		typ:           p.Type,
+		repoOwner:     p.RepoOwner,
+		repoName:      p.RepoName,
 		asset:         p.Asset,
 		url:           p.URL,
 		format:        p.Format,
@@ -328,25 +556,21 @@ func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 		noAsset:       p.NoAsset,
 		versionPrefix: p.VersionPrefix,
 	}
-	rootOK := p.VersionConstr == "" || evalConstraint(p.VersionConstr, version, d.versionPrefix)
-	if rootOK {
-		return d, nil
-	}
-	for i := range p.VersionOverrides {
-		vo := &p.VersionOverrides[i]
-		if !evalConstraint(vo.VersionConstr, version, d.versionPrefix) {
-			continue
-		}
-		d.scope = fmt.Sprintf("version_overrides[%d].", i)
-		d.applyVersionOverride(vo)
-		return d, nil
-	}
-	return nil, fmt.Errorf("aqua: no version_override matches %q", textsafe.SanitizeSingleLine(version))
 }
 
-// applyVersionOverride overlays a matched version_override's non-nil
-// fields onto the flat definition.
-func (d *flatDef) applyVersionOverride(vo *AquaVersionOverride) {
+// applyVersionOverride overlays version_overrides[i]'s non-nil fields onto
+// the flat definition.
+func (d *flatDef) applyVersionOverride(i int, vo *AquaVersionOverride) {
+	d.scope = fmt.Sprintf("version_overrides[%d].", i)
+	if vo.Type != "" {
+		d.typ = vo.Type
+	}
+	if vo.RepoOwner != "" {
+		d.repoOwner = vo.RepoOwner
+	}
+	if vo.RepoName != "" {
+		d.repoName = vo.RepoName
+	}
 	if vo.Asset != nil {
 		d.asset, d.assetScope = *vo.Asset, d.scope
 	}
@@ -377,28 +601,74 @@ func (d *flatDef) applyVersionOverride(vo *AquaVersionOverride) {
 	if vo.VersionPrefix != nil {
 		d.versionPrefix = *vo.VersionPrefix
 	}
-}
-
-// applyOverride merges the first matching goos/goarch override for
-// linux/goarch into the flat definition.
-func (d *flatDef) applyOverride(goarch string) {
-	for i := range d.overrides {
-		o := &d.overrides[i]
-		if o.GOOS != "" && o.GOOS != "linux" {
-			continue
-		}
-		if o.GOArch != "" && o.GOArch != goarch {
-			continue
-		}
-		d.mergeOverride(o, fmt.Sprintf("%soverrides[%d].", d.overridesScope, i))
-		return
+	if vo.ErrorMessage != nil {
+		d.errorMessage = *vo.ErrorMessage
 	}
 }
 
-// mergeOverride overlays a matched goos/goarch override's set fields
+// applyOverride merges the first override matching linux/goarch on a host
+// with libc into the flat definition.
+func (d *flatDef) applyOverride(goarch, libc string) {
+	for i := range d.overrides {
+		if o := &d.overrides[i]; o.matches(goarch, libc) {
+			d.mergeOverride(o, fmt.Sprintf("%soverrides[%d].", d.overridesScope, i))
+			return
+		}
+	}
+}
+
+// matches is aqua's Override.Match for linux/goarch on a host with libc
+// (pkg/config/registry/override.go in aquaproj/aqua).
+func (o *AquaOverride) matches(goarch, libc string) bool {
+	if (o.GOOS != "" && o.GOOS != goosLinux) || (o.GOArch != "" && o.GOArch != goarch) {
+		return false
+	}
+	if o.Envs != nil && (len(o.Envs) == 0 || !envSupported(o.Envs, goarch)) {
+		return false
+	}
+	return !slices.ContainsFunc(o.Variants, func(v AquaVariant) bool {
+		return v.Key != "libc" || v.Value != libc
+	})
+}
+
+// The libc values aqua's libc variant compares.
+const (
+	libcGlibc = "glibc"
+	libcMusl  = "musl"
+)
+
+// hostLibc is the libc this host runs, detected once by aqua's loader
+// paths (pkg/runtime/libc_linux.go in aquaproj/aqua): musl first, since a
+// host with both (Alpine with gcompat) runs musl binaries. Neither found is
+// "", which matches no libc override. aqua's last resort, `ldd --version`,
+// is not run, so a host whose loader sits elsewhere takes the overrides
+// that name no libc.
+var hostLibc = sync.OnceValue(func() string {
+	return detectLibc(func(p string) bool { _, err := os.Stat(p); return err == nil })
+})
+
+func detectLibc(exists func(string) bool) string {
+	for _, c := range []struct {
+		libc  string
+		paths []string
+	}{
+		{libcMusl, []string{"/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1", "/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1"}},
+		{libcGlibc, []string{"/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-linux-armhf.so.3"}},
+	} {
+		if slices.ContainsFunc(c.paths, exists) {
+			return c.libc
+		}
+	}
+	return ""
+}
+
+// mergeOverride overlays a matched platform override's set fields
 // onto the flat definition; replacement maps merge rather than replace.
 // scope names the override for the template fields it sets.
 func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
+	if o.Type != "" {
+		d.typ = o.Type
+	}
 	if o.Asset != "" {
 		d.asset, d.assetScope = o.Asset, scope
 	}
@@ -425,12 +695,16 @@ func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
 	}
 }
 
+// errPackageType is a package type the aqua source does not install.
+var errPackageType = errors.New("aqua: unsupported package type")
+
 // artifactURL renders the download URL for the definition: http types
 // carry a full url template; github_release composes the release
 // download URL from the asset template; github_content downloads a raw
-// file from the repo at the version tag.
+// file from the repo at the version tag; github_archive downloads the
+// repository's source archive at that tag.
 func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error) {
-	switch p.Type {
+	switch d.typ {
 	case aquaTypeHTTP:
 		if d.url == "" {
 			return "", errors.New("aqua: http package without url")
@@ -445,8 +719,8 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 			return "", err
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, asset), nil
-	case "github_content":
+			d.repoOwner, d.repoName, vars.Version, asset), nil
+	case aquaTypeGitHubContent:
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
 		}
@@ -455,9 +729,12 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 			return "", err
 		}
 		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, path), nil
+			d.repoOwner, d.repoName, vars.Version, path), nil
+	case aquaTypeGitHubArchive:
+		return fmt.Sprintf("https://github.com/%s/%s/archive/refs/tags/%s.tar.gz",
+			d.repoOwner, d.repoName, vars.Version), nil
 	default:
-		return "", fmt.Errorf("aqua: unsupported package type %q", textsafe.SanitizeSingleLine(p.Type))
+		return "", fmt.Errorf("%w %q", errPackageType, textsafe.SanitizeSingleLine(d.typ))
 	}
 }
 
@@ -465,7 +742,8 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 // an unsupported type, a template error, a template that renders empty —
 // is an error, never an empty URL the install path could read as "this
 // artifact needs no verification".
-func checksumURL(p *AquaPackage, c *AquaChecksum, scope string, vars *templateVars) (string, error) {
+func (d *flatDef) checksumURL(c *AquaChecksum, vars *templateVars) (string, error) {
+	scope := d.checksumScope
 	switch c.Type {
 	case aquaTypeGitHubRelease:
 		asset, err := renderTemplate(scope+"checksum.asset", c.Asset, vars)
@@ -476,7 +754,7 @@ func checksumURL(p *AquaPackage, c *AquaChecksum, scope string, vars *templateVa
 			return "", fmt.Errorf("aqua: %schecksum.asset template rendered empty", scope)
 		}
 		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			p.RepoOwner, p.RepoName, vars.Version, asset), nil
+			d.repoOwner, d.repoName, vars.Version, asset), nil
 	case aquaTypeHTTP:
 		u, err := renderTemplate(scope+"checksum.url", c.URL, vars)
 		if err != nil {
@@ -544,14 +822,14 @@ func evalVersionFilter(filter, version, prefix string) bool {
 
 // evalExpr runs an expr-lang expression with aqua's environment: the
 // Version string, a semver(constraint) matcher bound to that version,
-// and a SemVer convenience string. The semver matcher uses
+// and SemVer, the version without its prefix. The semver matcher uses
 // hashicorp/go-version — the SAME library aqua binds (its
 // pkg/expr/version_compare.go) — because prerelease semantics differ
 // across semver libraries (Masterminds excludes prereleases from plain
 // ranges; go-version compares them), and registry version_overrides
 // were authored against aqua's behavior.
 func evalExpr(src, version, prefix string) (any, error) {
-	semverStr := strings.TrimPrefix(strings.TrimPrefix(version, prefix), "v")
+	semverStr := strings.TrimPrefix(version, prefix)
 	env := map[string]any{
 		"Version":           version,
 		"SemVer":            semverStr,
@@ -634,7 +912,7 @@ func envSupported(envs []string, goarch string) bool {
 		return true
 	}
 	return slices.ContainsFunc(envs, func(e string) bool {
-		return e == "all" || e == "linux" || e == goarch || e == "linux/"+goarch
+		return e == "all" || e == goosLinux || e == goarch || e == goosLinux+"/"+goarch
 	})
 }
 
@@ -675,11 +953,116 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 	return envSupported(p.SupportedEnvs, goarch)
 }
 
+// Verify reports, offline, why the definition cannot install on linux: a
+// variant (the root or a version override a version can select) whose
+// version_prefix forms no valid version or which resolves, through
+// ResolveSpec's code on amd64 and arm64 (and musl when an override names a
+// libc), to something the installer does not implement; or a listed goarch,
+// or with none listed every goarch, that no variant installs on. Variants
+// upstream fences off, or that switch to another installer's type, are skipped.
+func (p *AquaPackage) Verify(goarches ...string) error {
+	installs := map[string]bool{}
+	for _, d := range p.variants() {
+		if err := p.verifyVariant(d, installs); err != nil {
+			return err
+		}
+	}
+	for _, arch := range goarches {
+		if !installs[arch] {
+			return fmt.Errorf("aqua: no version installs on linux/%s", arch)
+		}
+	}
+	if len(installs) == 0 {
+		return errors.New("aqua: no version installs on linux")
+	}
+	return nil
+}
+
+// verifyVariant resolves d on every platform Verify covers, marking in
+// installs each goarch it installs on, or returns the first refusal labelled
+// with d's scope.
+func (p *AquaPackage) verifyVariant(d *flatDef, installs map[string]bool) error {
+	version := d.versionPrefix + "v0.0.0"
+	label := cmp.Or(strings.TrimSuffix(d.scope, "."), "root")
+	if !validVersion(SourceAqua+":", version) {
+		return fmt.Errorf("aqua: version_prefix does not form a release tag (%s)", label)
+	}
+	libcs := []string{libcGlibc}
+	if hasVariants(d.overrides) {
+		libcs = append(libcs, libcMusl)
+	}
+	for _, arch := range []string{goarchAMD64, goarchARM64} {
+		for _, libc := range libcs {
+			v := *d
+			if v.fenced(version, arch) != nil {
+				continue
+			}
+			_, err := v.spec(p, version, arch, libc)
+			switch {
+			case err == nil:
+				installs[arch] = true
+			case errors.Is(err, errPackageType) && v.typ != p.Type:
+			default:
+				return fmt.Errorf("%w (%s on %s)", err, label, platformName(arch, libc, len(libcs) > 1))
+			}
+		}
+	}
+	return nil
+}
+
+// platformName names linux/arch in a Verify error, with libc when Verify
+// resolved more than one.
+func platformName(arch, libc string, withLibc bool) string {
+	if withLibc {
+		return "linux/" + arch + " " + libc
+	}
+	return "linux/" + arch
+}
+
+// hasVariants reports whether an override matches on a variant.
+func hasVariants(overrides []AquaOverride) bool {
+	for i := range overrides {
+		if len(overrides[i].Variants) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// variants lists the flat definitions flatten can return, in its order: the
+// root unless its constraint is "false", then, when the root does not match
+// every version, each version override up to the first that does.
+func (p *AquaPackage) variants() []*flatDef {
+	every := func(c string) bool { c = strings.TrimSpace(c); return c == "" || c == "true" }
+	never := func(c string) bool { return strings.TrimSpace(c) == "false" }
+	if every(p.VersionConstr) {
+		return []*flatDef{p.rootDef()}
+	}
+	var out []*flatDef
+	if !never(p.VersionConstr) {
+		out = append(out, p.rootDef())
+	}
+	for i := range p.VersionOverrides {
+		vo := &p.VersionOverrides[i]
+		if never(vo.VersionConstr) {
+			continue
+		}
+		d := p.rootDef()
+		d.applyVersionOverride(i, vo)
+		out = append(out, d)
+		if every(vo.VersionConstr) {
+			break
+		}
+	}
+	return out
+}
+
 // CheckTemplates parses (without executing) every Go template the
 // definition carries — asset, url, path, checksum asset/url, file
 // srcs, across version overrides and the platform overrides at both
-// levels — so catalog verification can catch template syntax drift
-// offline. Returns the first parse error.
+// levels — and compiles every enabled checksum's file format pattern,
+// so catalog verification can catch drift offline. Returns the first
+// error.
 func (p *AquaPackage) CheckTemplates() error {
 	pairs := make([][2]string, 0, 1+len(p.Overrides)+len(p.VersionOverrides))
 	pairs = append(pairs, [2]string{"path", p.Path})
@@ -694,6 +1077,37 @@ func (p *AquaPackage) CheckTemplates() error {
 		}
 		if _, err := template.New("aqua").Funcs(aquaTemplateFuncs).Parse(pr[1]); err != nil {
 			return fmt.Errorf("aqua: %s template does not parse", pr[0])
+		}
+	}
+	if err := checksumPatternsIn("", p.Checksum, p.Overrides); err != nil {
+		return err
+	}
+	for i := range p.VersionOverrides {
+		vo := &p.VersionOverrides[i]
+		if err := checksumPatternsIn(fmt.Sprintf("version_overrides[%d].", i), vo.Checksum, vo.Overrides); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checksumPatternsIn checks the checksum file format and pattern of c and
+// of each platform override's checksum under scope; a disabled checksum is
+// never read, so it is skipped.
+func checksumPatternsIn(scope string, c *AquaChecksum, overrides []AquaOverride) error {
+	check := func(scope string, c *AquaChecksum) error {
+		if c == nil || (c.Enabled != nil && !*c.Enabled) {
+			return nil
+		}
+		_, _, err := checksumPattern(scope, c.FileFormat, c.Pattern)
+		return err
+	}
+	if err := check(scope, c); err != nil {
+		return err
+	}
+	for i := range overrides {
+		if err := check(fmt.Sprintf("%soverrides[%d].", scope, i), overrides[i].Checksum); err != nil {
+			return err
 		}
 	}
 	return nil

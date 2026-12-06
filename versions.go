@@ -83,6 +83,7 @@ func newVersionResolver(client *http.Client, aptIdx *aptIndex) *versionResolver 
 // latestAqua picks by, which a catalog refresh can change.
 type latestKey struct {
 	source        string
+	repo          string
 	aquaType      string
 	versionSource string
 	versionFilter string
@@ -92,6 +93,10 @@ type latestKey struct {
 
 func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
 	key := latestKey{source: t.Source, allowPre: recordedPrerelease(t, aq)}
+	if ref, ok := strings.CutPrefix(t.Source, SourceAqua+":"); ok {
+		owner, repo, _ := aquaRepo(ref, aq)
+		key.repo = owner + "/" + repo
+	}
 	if aq != nil {
 		key.aquaType, key.versionSource = aq.Type, aq.VersionSource
 		key.versionFilter, key.versionPrefix = aq.VersionFilter, aq.VersionPrefix
@@ -244,17 +249,18 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 
 // latestAqua resolves a package's latest version: the runtime's own
 // release index when it publishes one; the tag list (filtered by
-// version_filter/version_prefix) for github_tag versioning and for http
-// and github_content types; else the GitHub releases/latest endpoint.
+// version_filter/version_prefix) for github_tag versioning and for the
+// http, github_content and github_archive types, whose artifact needs a
+// tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
-	owner, repo, ok := strings.Cut(ref, "/")
+	owner, repo, ok := aquaRepo(ref, aq)
 	if !ok {
 		return "", errors.New("aqua ref must be owner/repo")
 	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
-	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == "github_content") {
+	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
 	var rel struct {
@@ -272,6 +278,19 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
 	return rel.TagName, nil
+}
+
+// aquaRepo is the repository latestAqua reads for the package ref: the
+// definition's when both repo_owner and repo_name are set, since ref is the
+// package name and can name a package inside the repository
+// (concourse/concourse/fly); otherwise ref split at its first "/". ok
+// reports whether ref contains a "/".
+func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
+	owner, repo, ok = strings.Cut(ref, "/")
+	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
+		owner, repo = aq.RepoOwner, aq.RepoName
+	}
+	return owner, repo, ok
 }
 
 // runtimeVersionFeeds maps an aqua ref to the project's first-party release
