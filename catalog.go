@@ -516,21 +516,16 @@ func missingEntryReason(c *Catalog, name string) error {
 }
 
 // verifyAquaEntry checks the half of an entry only an aqua source has: an
-// embedded definition that supports both architectures, whose templates
-// parse and which AquaPackage.Verify accepts.
+// embedded definition whose templates parse and which AquaPackage.Verify
+// accepts with a version installing on both architectures.
 func verifyAquaEntry(e *CatalogEntry) error {
 	if e.Aqua == nil {
 		return errors.New("aqua source without an embedded definition")
 	}
-	for _, arch := range []string{goarchAMD64, goarchARM64} {
-		if !e.Aqua.SupportsLinux(arch) {
-			return fmt.Errorf("definition does not support linux/%s", arch)
-		}
-	}
 	if err := e.Aqua.CheckTemplates(); err != nil {
 		return err
 	}
-	return e.Aqua.Verify()
+	return e.Aqua.Verify(goarchAMD64, goarchARM64)
 }
 
 // overlayDoc is an overlay document: entries keyed by tool name. An

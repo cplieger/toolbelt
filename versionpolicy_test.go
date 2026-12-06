@@ -31,7 +31,8 @@ func TestValidVersion(t *testing.T) {
 		{"apt shell metacharacter", "apt:foo", "1.0; rm -rf /", false},
 
 		// A tag lands in a path component and a bash variable, so its
-		// alphabet stays the narrow one.
+		// alphabet stays the narrow one; an aqua tag reaches a path only
+		// through versionDirName.
 		{"aqua tag", "aqua:cli/cli", "v2.96.0", true},
 		{"release tag with a plus", "release:github/adoptium/temurin21-binaries", "jdk-21.0.5+11", true},
 		{"go pseudo-version", "go:golang.org/x/tools/gopls", "v0.0.0-20260101120000-abcdef123456", true},
@@ -41,6 +42,12 @@ func TestValidVersion(t *testing.T) {
 		{"tag rejects a path separator", "aqua:cli/cli", "v1/../../etc", false},
 		{"tag rejects dot-dot", "aqua:cli/cli", "..", false},
 		{"tag rejects a leading dash", "aqua:cli/cli", "-rf", false},
+		{"an aqua tag carries a package path", "aqua:kubernetes-sigs/kustomize", "kustomize/v5.8.3", true},
+		{"an aqua tag carries a scope", "aqua:biomejs/biome", "@biomejs/biome@2.6.10", true},
+		{"an aqua tag rejects an empty segment", "aqua:o/r", "a//b", false},
+		{"an aqua tag rejects a dot segment", "aqua:o/r", "a/./b", false},
+		{"an aqua tag rejects a trailing slash", "aqua:o/r", "a/", false},
+		{"a release tag rejects a slash", "release:github/o/r", "kustomize/v5.8.3", false},
 		{"manual tag", SourceManual, "2025-01-06", true},
 		{"manual rejects a substitution", SourceManual, "$(evil)", false},
 
@@ -94,7 +101,7 @@ func TestRefusedVersionAndPythonOmitTheValue(t *testing.T) {
 		tool Tool
 		want string
 	}{
-		"version":            {tool: Tool{Source: "aqua:cli/cli", Version: secret}, want: "release tag"},
+		"version":            {tool: Tool{Source: "aqua:cli/cli", Version: secret + "!"}, want: "release tag"},
 		"python":             {tool: Tool{Source: "pip:ruff", Python: secret}, want: "python is not a version"},
 		"python on a source": {tool: Tool{Source: "npm:pyright", Python: secret}, want: "python is not a version"},
 		"source":             {tool: Tool{Source: secret, Python: "3.14"}, want: "source must be <kind>:<ref> or manual"},

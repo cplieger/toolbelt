@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -798,6 +799,7 @@ func TestVerifyCatalog(t *testing.T) {
 func TestFindChecksum(t *testing.T) {
 	sha256hex := strings.Repeat("ab", 32)
 	sha512hex := strings.Repeat("cd", 64)
+	other := strings.Repeat("ef", 32)
 	cases := []struct {
 		name  string
 		body  string
@@ -844,11 +846,50 @@ func TestFindChecksum(t *testing.T) {
 		},
 		{"unknown algorithm refuses", sha256hex + "  x.tar.gz\n", "x.tar.gz", "crc32", ""},
 		{"asset not listed", sha256hex + "  other.tar.gz\n", "x.tar.gz", "sha256", ""},
+		{"a line under a directory names the asset", sha256hex + "  linux-amd64/x.tar.gz\n", "x.tar.gz", "sha256", sha256hex},
+		{"an exact name wins over a line under a directory", other + "  dir/x.tar.gz\n" + sha256hex + "  x.tar.gz\n", "x.tar.gz", "sha256", sha256hex},
+		{"an exact name wins over a later line under a directory", sha256hex + "  x.tar.gz\n" + other + "  dir/x.tar.gz\n", "x.tar.gz", "sha256", sha256hex},
+		{"a file name with a space is read whole", other + "  evil x.tar.gz\n" + sha256hex + "  my x.tar.gz\n", "my x.tar.gz", "sha256", sha256hex},
+		{"a file name ending in the asset after a space is another file", other + "  evil x.tar.gz\n", "x.tar.gz", "sha256", ""},
+		{"a bsd line without its parentheses", "SHA256 x.tar.gz = " + sha256hex + "\n", "x.tar.gz", "sha256", ""},
+		{"a bsd line without its equals sign", "SHA256 (x.tar.gz) " + sha256hex + "\n", "x.tar.gz", "sha256", ""},
+		{"a bsd name with a space", "SHA256 (my x.tar.gz) = " + sha256hex + "\n", "my x.tar.gz", "sha256", sha256hex},
+		{"an empty asset names no line", sha256hex + "  \n" + other + "  y\n", "", "sha256", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := findChecksum(tc.body, tc.asset, tc.alg); got != tc.want {
-				t.Fatalf("findChecksum(%s, %s) = %q, want %q", tc.asset, tc.alg, got, tc.want)
+			got, err := findChecksum(tc.body, tc.asset, tc.alg)
+			if err != nil || got != tc.want {
+				t.Fatalf("findChecksum(%s, %s) = %q, %v, want %q", tc.asset, tc.alg, got, err, tc.want)
+			}
+		})
+	}
+	for _, body := range []string{
+		sha256hex + "  linux-arm64/x.tar.gz\n" + other + "  linux-amd64/x.tar.gz\n",
+		other + "  linux-amd64/x.tar.gz\n" + sha256hex + "  linux-arm64/x.tar.gz\n",
+	} {
+		if got, err := findChecksum(body, "x.tar.gz", "sha256"); !errors.Is(err, errChecksumAmbiguous) {
+			t.Errorf("findChecksum(two directories, either order) = %q, %v, want errChecksumAmbiguous", got, err)
+		}
+	}
+}
+
+// TestMatchChecksum_KeyedLookupNeedsBothNames: with a file pattern, a line
+// counts only when its file capture is non-empty and is the asset, so an
+// artifact URL with no file name, or a line the file pattern misses, never
+// supplies the digest.
+func TestMatchChecksum_KeyedLookupNeedsBothNames(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	sum := regexp.MustCompile(`^([0-9a-f]{64})`)
+	file := regexp.MustCompile(`name=(\S*)`)
+	for _, tc := range []struct{ name, body, asset, want string }{
+		{"the file pattern misses and the asset is empty", digest + "\n", "", ""},
+		{"an empty file capture and an empty asset", digest + " name=\n", "", ""},
+		{"the line names the asset", digest + " name=x.tar.gz\n", "x.tar.gz", digest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := matchChecksum(tc.body, tc.asset, sum, file); err != nil || got != tc.want {
+				t.Errorf("matchChecksum(%q) = %q, %v, want %q", tc.asset, got, err, tc.want)
 			}
 		})
 	}

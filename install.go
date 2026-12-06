@@ -358,14 +358,13 @@ func (in *installer) refuseUnverified(name, version string, cause error) error {
 // tool absent, flushes staging before the rename and the parent after it,
 // and restores the backup when a barrier fails.
 func (in *installer) extractAndSwap(ctx context.Context, name, version string, spec *InstallSpec, artifact *io.SectionReader) (string, []declaredBin, error) {
-	// The version is a path component from here on, and only the sources
-	// routed through this function have that constraint (see
-	// versionpolicy.go). Asserting it here is what stops a wider
-	// grammar's value reaching the join if another source is wired in.
-	if !pathComponent(version) {
-		return "", nil, fmt.Errorf("refusing to install %s: version %q is not a path component", name, version)
+	// Asserting the encoded name is one path component is what stops a value
+	// the encoding misses reaching the join.
+	dir := versionDirName(version)
+	if !pathComponent(dir) {
+		return "", nil, fmt.Errorf("refusing to install %s: version %q is not a path component", name, textsafe.SanitizeSingleLine(version))
 	}
-	versDir := filepath.Join(in.optDir(), name, version)
+	versDir := filepath.Join(in.optDir(), name, dir)
 	staging := residue(versDir, stagingSuffix)
 	declared, err := in.stageArtifact(ctx, name, version, spec, artifact, staging)
 	if err == nil {
@@ -775,9 +774,12 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *I
 	case checksumFormatRaw:
 		want = strings.TrimSpace(string(body))
 	case checksumFormatRegexp:
-		want = matchChecksum(string(body), art.asset, sumRe, fileRe)
+		want, err = matchChecksum(string(body), art.asset, sumRe, fileRe)
 	default:
-		want = findChecksum(string(body), art.asset, spec.ChecksumAlg)
+		want, err = findChecksum(string(body), art.asset, spec.ChecksumAlg)
+	}
+	if err != nil {
+		return err
 	}
 	if !isHexDigest(want, ca.hexLen) {
 		return fmt.Errorf("checksum file has no %s digest for the artifact", spec.ChecksumAlg)
@@ -794,26 +796,45 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *I
 	return nil
 }
 
+// errChecksumAmbiguous is a checksum file that gives the artifact more than
+// one digest with nothing to choose between them.
+var errChecksumAmbiguous = errors.New("checksum file lists conflicting digests for the artifact")
+
 // matchChecksum reads asset's digest from a "regexp" checksum file
 // (https://aquaproj.github.io/docs/reference/registry-config/checksum/):
-// the first capture of sum, on the first line sum matches when file is
-// nil, else on the last line whose file capture is asset, as aqua's own
-// parser keeps the last entry per file.
-func matchChecksum(body, asset string, sum, file *regexp.Regexp) string {
+// the first capture of sum, on the one digest sum captures when file is
+// nil, else on the last line whose non-empty file capture is asset, as
+// aqua's own parser keeps the last entry per file.
+func matchChecksum(body, asset string, sum, file *regexp.Regexp) (string, error) {
 	var want string
+	var unbound []string
 	for line := range strings.SplitSeq(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
 		d := firstCapture(sum, line)
-		if d == "" {
-			continue
-		}
-		if file == nil {
-			return d
-		}
-		if firstCapture(file, line) == asset {
+		switch {
+		case d == "":
+		case file == nil:
+			unbound = append(unbound, d)
+		case asset != "" && firstCapture(file, line) == asset:
 			want = d
 		}
 	}
-	return want
+	if file == nil {
+		return oneDigest(unbound)
+	}
+	return want, nil
+}
+
+// oneDigest is the digest every candidate agrees on, empty for none.
+func oneDigest(ds []string) (string, error) {
+	for _, d := range ds {
+		if !strings.EqualFold(d, ds[0]) {
+			return "", errChecksumAmbiguous
+		}
+	}
+	if len(ds) == 0 {
+		return "", nil
+	}
+	return ds[0], nil
 }
 
 // firstCapture is re's first capture group in s, empty when re does not match.
@@ -825,46 +846,56 @@ func firstCapture(re *regexp.Regexp, s string) string {
 }
 
 // findChecksum extracts asset's digest for the given algorithm from a
-// checksum file body: a bare digest, the coreutils "digest  name" table
-// (binary mode prefixes name with *), or BSD "SHA512 (name) = digest".
-// The algorithm is part of the match, since BSD files often list
-// several per asset (mikefarah/yq's checksums-bsd) and digest-length
-// filtering keeps a CRC32/MD5 line from being read as a sha512.
-func findChecksum(body, asset, alg string) string {
+// checksum file body: a bare digest, or the line listing asset in a
+// coreutils or BSD list. The algorithm is part of the match, since BSD
+// files often list several per asset (mikefarah/yq's checksums-bsd) and
+// digest-length filtering keeps a CRC32/MD5 line from being read as a
+// sha512. A line naming asset exactly wins; one naming it under a directory
+// counts only when no other such line gives another digest.
+func findChecksum(body, asset, alg string) (string, error) {
 	wantLen := checksumAlgs[alg].hexLen
 	if wantLen == 0 {
-		return ""
+		return "", nil
 	}
 	lines := strings.Split(strings.TrimSpace(body), "\n")
 	if len(lines) == 1 && isHexDigest(strings.TrimSpace(lines[0]), wantLen) {
-		return strings.TrimSpace(lines[0]) // bare digest file
+		return strings.TrimSpace(lines[0]), nil // bare digest file
 	}
+	if asset == "" {
+		return "", nil
+	}
+	var under []string
 	for _, line := range lines {
-		if d := checksumFromLine(strings.Fields(line), asset, alg, wantLen); d != "" {
-			return d
+		name, d := checksumEntry(strings.TrimSpace(line), alg, wantLen)
+		switch {
+		case name == asset:
+			return d, nil
+		case name != "" && path.Base(name) == asset:
+			under = append(under, d)
 		}
 	}
-	return ""
+	return oneDigest(under)
 }
 
-// checksumFromLine matches one checksum-file line against asset+alg:
-// BSD style ("SHA512 (name) = digest", tag dashed or not) or coreutils
-// style ("digest  name", * prefix tolerated).
-func checksumFromLine(fields []string, asset, alg string, wantLen int) string {
-	if len(fields) < 2 {
-		return ""
+// checksumEntry parses one checksum-list line for alg, BSD style
+// ("SHA512 (name) = digest", the tag dashed or not) or coreutils style
+// ("digest  name", * marking binary mode), into the whole file name,
+// spaces included, and its digest. Any other line has no name.
+func checksumEntry(line, alg string, wantLen int) (name, digest string) {
+	tag := strings.ToUpper(alg) // SHA512, MD5; the dashed form is SHA-512
+	for _, t := range []string{tag, strings.Replace(tag, "SHA", "SHA-", 1)} {
+		if rest, ok := strings.CutPrefix(line, t+" ("); ok {
+			if name, d, ok := strings.CutLast(rest, ") = "); ok && isHexDigest(d, wantLen) {
+				return name, d
+			}
+			return "", ""
+		}
 	}
-	bsdTag := strings.ToUpper(alg)                            // SHA512, MD5
-	bsdTagDashed := strings.Replace(bsdTag, "SHA", "SHA-", 1) // SHA-512; MD5 has no dashed form
-	if len(fields) == 4 && (fields[0] == bsdTag || fields[0] == bsdTagDashed) &&
-		strings.Trim(fields[1], "()") == asset && isHexDigest(fields[3], wantLen) {
-		return fields[3]
+	i := strings.IndexAny(line, " \t")
+	if i < 0 || !isHexDigest(line[:i], wantLen) {
+		return "", ""
 	}
-	nameField := strings.TrimPrefix(fields[len(fields)-1], "*")
-	if filepath.Base(nameField) == asset && isHexDigest(fields[0], wantLen) {
-		return fields[0]
-	}
-	return ""
+	return strings.TrimPrefix(strings.TrimLeft(line[i:], " \t"), "*"), line[:i]
 }
 
 // isHexDigest reports whether s is exactly n hex characters.
@@ -887,7 +918,8 @@ func isHexDigest(s string, n int) bool {
 // version and the `keep` most recently activated previous ones so a bad
 // update has a fallback. Best-effort: a failure is logged and disk is left
 // as-is.
-func (in *installer) pruneOldVersions(name, current string, keep int) {
+func (in *installer) pruneOldVersions(name, version string, keep int) {
+	current := versionDirName(version)
 	root := filepath.Join(in.optDir(), name)
 	dirents, err := os.ReadDir(root)
 	if err != nil {
@@ -959,6 +991,27 @@ func (in *installer) linkBin(name, target string) error {
 		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), err)
 	}
 	return nil
+}
+
+// retireLinks removes each bin in prev that the tool's new install, which
+// published cur, no longer publishes, when the link still points into the
+// tool's own opt tree: a name another tool has linked since is not touched.
+func (in *installer) retireLinks(name string, prev, cur []string) {
+	tree := filepath.Join(in.optDir(), name) + string(filepath.Separator)
+	for _, b := range prev {
+		if slices.Contains(cur, b) || !pathComponent(b) {
+			continue
+		}
+		link := filepath.Join(in.binDir(), b)
+		if target, err := os.Readlink(link); err != nil || !strings.HasPrefix(target, tree) {
+			continue
+		}
+		if err := os.Remove(link); err != nil {
+			in.logf("could not remove %s's old command %s: %v", name, b, err)
+			continue
+		}
+		in.logf("removed %s's old command %s", name, b)
+	}
 }
 
 // --- package-manager backends ---

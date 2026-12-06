@@ -2522,13 +2522,22 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 			wantState: checksumVerified,
 		},
 		{
-			name: "a regexp file without a file pattern takes the first match",
+			name: "a regexp file without a file pattern takes the one digest it captures",
+			checksum: &AquaChecksum{
+				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
+				Pattern: &AquaChecksumPattern{Checksum: `^digest: ([0-9a-fA-F]{64})`},
+			},
+			body:      "release notes\r\ndigest: " + digest + "\r\ndigest: " + strings.ToUpper(digest) + "\r\n",
+			wantState: checksumVerified,
+		},
+		{
+			name: "a regexp file without a file pattern refuses conflicting digests",
 			checksum: &AquaChecksum{
 				Type: aquaTypeHTTP, URL: srv.URL + "/sums.txt", Algorithm: "sha256", FileFormat: checksumFormatRegexp,
 				Pattern: &AquaChecksumPattern{Checksum: `^digest: ([0-9a-f]{64})`},
 			},
-			body:      "release notes\r\ndigest: " + digest + "\r\ndigest: " + strings.Repeat("0", 64) + "\r\n",
-			wantState: checksumVerified,
+			body:    "digest: " + strings.Repeat("0", 64) + "\ndigest: " + digest + "\n",
+			wantErr: "checksum file lists conflicting digests for the artifact",
 		},
 		{
 			name: "a regexp file with no line for the asset refuses",
@@ -4973,4 +4982,140 @@ func TestAdd_VersionArgs(t *testing.T) {
 			t.Errorf("manifest = %v, want no row", m.Tools)
 		}
 	})
+}
+
+// TestAdd_AquaTagWithSlashOrAt: a monorepo tag such as kustomize/v5.8.3 or
+// @biomejs/biome@2.6.10 is the version Add accepts at latest and when
+// pinned, the download requests it as published, and the install lands in
+// one encoded directory that Inventory and a second Install read as
+// installed.
+func TestAdd_AquaTagWithSlashOrAt(t *testing.T) {
+	payload := "#!/bin/sh\necho ok\n"
+	biomeArch := runtime.GOARCH
+	if biomeArch == "amd64" {
+		biomeArch = "x64"
+	}
+	var asked []string
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		switch r.URL.Path {
+		case "/repos/kubernetes-sigs/kustomize/releases/latest":
+			fmt.Fprint(w, `{"tag_name":"kustomize/v5.8.3"}`)
+		case "/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_" + runtime.GOARCH + ".tar.gz":
+			_, _ = w.Write(tarGz(t, map[string]string{"kustomize": payload}))
+		case "/biomejs/biome/releases/download/@biomejs/biome@2.6.10/biome-linux-" + map[string]string{"amd64": "x64"}[runtime.GOARCH]:
+			_, _ = w.Write([]byte(payload))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	// kubernetes-sigs/kustomize and biomejs/biome in aqua-registry, trimmed
+	// to the branches these tags reach.
+	biomePrefix := "@biomejs/biome@"
+	cat := &Catalog{Entries: map[string]CatalogEntry{
+		"kustomize": {Name: "kustomize", Source: "aqua:kubernetes-sigs/kustomize", Aqua: &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "kubernetes-sigs", RepoName: "kustomize",
+			Asset: "kustomize_{{.SemVer}}_{{.OS}}_{{.Arch}}.{{.Format}}", Format: "tar.gz",
+			VersionPrefix: "kustomize/", VersionConstr: `semver(">= 5.2.1")`,
+		}},
+		"biome": {Name: "biome", Source: "aqua:biomejs/biome", Aqua: &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "biomejs", RepoName: "biome", VersionConstr: "false",
+			VersionOverrides: []AquaVersionOverride{
+				{VersionConstr: `semver("< 2.0.0")`, VersionPrefix: new("cli/v"), Asset: new("old-{{.OS}}-{{.Arch}}"), Format: new(formatRaw)},
+				{
+					VersionConstr: "true", VersionPrefix: &biomePrefix, Asset: new("biome-{{.OS}}-{{.Arch}}"), Format: new(formatRaw),
+					Replacements: &map[string]string{"amd64": "x64"},
+				},
+			},
+		}},
+	}}
+	e := newTestEngineClient(t, cat, srv.Client(), nil)
+	for _, req := range []*AddRequest{{Name: "kustomize"}, {Name: "biome", Version: "@biomejs/biome@2.6.10"}} {
+		job, err := e.Add(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Add(%s): %v", req.Name, err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone {
+			t.Fatalf("install %s = %+v tail=%v asked=%v", req.Name, final, final.OutputTail, asked)
+		}
+	}
+	for name, dir := range map[string]string{"kustomize": "kustomize%2Fv5.8.3", "biome": "%40biomejs%2Fbiome%402.6.10"} {
+		if fi, err := os.Stat(filepath.Join(e.toolsDir, "opt", name, dir)); err != nil || !fi.IsDir() {
+			t.Errorf("opt/%s/%s = %v, want the version's directory", name, dir, err)
+		}
+	}
+	inv, err := e.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"kustomize": "kustomize/v5.8.3", "biome": "@biomejs/biome@2.6.10"}
+	for _, ti := range inv.Tools {
+		if v, ok := want[ti.Name]; ok && (ti.InstalledVersion != v || !slices.Equal(ti.Commands, []string{ti.Name})) {
+			t.Errorf("Inventory %s = installed %q commands %v, want %q and [%s]", ti.Name, ti.InstalledVersion, ti.Commands, v, ti.Name)
+		}
+	}
+	job, err := e.Install("kustomize")
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := waitJob(t, e, job.ID)
+	if final.State != JobDone || !slices.ContainsFunc(final.OutputTail, func(l string) bool { return strings.Contains(l, "already installed") }) {
+		t.Errorf("second Install = %+v tail=%v, want already installed", final, final.OutputTail)
+	}
+}
+
+// TestInstall_RetiresCommandsTheNewVersionDropped: a version whose
+// definition publishes another set of commands removes each old link that
+// still points into the tool's own tree, and leaves a name another tool has
+// linked since.
+func TestInstall_RetiresCommandsTheNewVersionDropped(t *testing.T) {
+	payload := "#!/bin/sh\necho ok\n"
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
+			_, _ = w.Write(tarGz(t, map[string]string{"kubernetes": payload, "cfssl": payload, "kubectl": payload}))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	cat := &Catalog{Entries: map[string]CatalogEntry{"kubectl": {Name: "kubectl", Source: "aqua:kubernetes/kubernetes/kubectl", Aqua: &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "kubernetes", RepoName: "kubernetes", Asset: "k.tar.gz",
+		VersionConstr: `semver(">= 2.0.0")`, Files: []AquaFile{{Name: "kubectl"}},
+		VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Files: []AquaFile{{Name: "kubernetes"}, {Name: "cfssl"}}}},
+	}}}}
+	e := newTestEngineClient(t, cat, srv.Client(), nil)
+	addFixtureTool(t, e, "kubectl", "v1.0.0", false)
+	bin := filepath.Join(e.toolsDir, "bin")
+	other := filepath.Join(e.toolsDir, "opt", "cfssl", "v1", "cfssl")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte(payload), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(bin, "cfssl")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(bin, "cfssl")); err != nil {
+		t.Fatal(err)
+	}
+
+	job, err := e.Patch("kubectl", PatchRequest{Version: new("v2.0.0")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("install v2.0.0 = %+v tail=%v", final, final.OutputTail)
+	}
+	if _, err := os.Lstat(filepath.Join(bin, "kubernetes")); !os.IsNotExist(err) {
+		t.Errorf("bin/kubernetes after the bump: %v, want it removed", err)
+	}
+	if got, err := os.Readlink(filepath.Join(bin, "cfssl")); err != nil || got != other {
+		t.Errorf("bin/cfssl = %q, %v, want the other tool's link %s kept", got, err, other)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "kubectl")); err != nil {
+		t.Errorf("bin/kubectl after the bump: %v", err)
+	}
+	if st := e.store.State().Tools["kubectl"]; !slices.Equal(st.Bins, []string{"kubectl"}) {
+		t.Errorf("state bins = %v, want [kubectl]", st.Bins)
+	}
 }

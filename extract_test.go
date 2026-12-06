@@ -357,6 +357,20 @@ func TestCanonicalFormat(t *testing.T) {
 	}
 }
 
+// TestExtractable_RefusesTheRemovedFormats: no lz4, sz or br spelling,
+// declared or read off an asset name, resolves to a format the extractor
+// opens.
+func TestExtractable_RefusesTheRemovedFormats(t *testing.T) {
+	for _, f := range []string{"tar.lz4", "tlz4", "tar.sz", "tsz", "tar.br", "tbr", "lz4", "sz", "br"} {
+		if extractable(canonicalFormat(f)) {
+			t.Errorf("extractable(canonicalFormat(%q)) = true, want false", f)
+		}
+		if _, inferred := splitAssetFormat("tool." + f); extractable(inferred) && inferred != formatRaw {
+			t.Errorf("splitAssetFormat(tool.%s) = %q, want no extractable archive format", f, inferred)
+		}
+	}
+}
+
 // TestExtractArtifact_RefusesAFormatItCannotExtract pins the fail-closed half
 // of inference. A format aqua names but this image has no decompressor for,
 // the empty format an earlier resolver could leave behind, and a short

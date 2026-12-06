@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -10,4 +11,20 @@ import (
 // of either convention, and nothing filepath.Base would rewrite.
 func pathComponent(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`) && s == filepath.Base(s)
+}
+
+// versionDirName is version's directory under its tool's opt dir: every byte
+// outside [A-Za-z0-9._+-] percent-encoded, so a tag such as kustomize/v5.8.3
+// is one path component and two tags never share a directory.
+func versionDirName(version string) string {
+	var b strings.Builder
+	for i := range len(version) {
+		c := version[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._+-", c) >= 0 {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
 }

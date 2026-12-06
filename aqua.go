@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"text/template"
+	"unicode"
 
 	"github.com/cplieger/go/textsafe"
 	"github.com/expr-lang/expr"
@@ -342,7 +343,7 @@ func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSp
 
 	vars := templateVars{
 		Version: version,
-		SemVer:  strings.TrimPrefix(strings.TrimPrefix(version, d.versionPrefix), "v"),
+		SemVer:  strings.TrimPrefix(version, d.versionPrefix),
 		OS:      replaced(d.replacements, goosLinux),
 		Arch:    replaced(d.replacements, goarch),
 		GOOS:    goosLinux,
@@ -376,16 +377,20 @@ func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSp
 // segment of the package name, else the variant's repository name
 // (pkg/config/registry/package_info.go in aquaproj/aqua).
 func (d *flatDef) resolveFiles(p *AquaPackage, spec *InstallSpec, vars *templateVars) error {
-	files := d.files
+	files, nameField := d.files, d.filesScope+"files[].name"
 	if len(files) == 0 {
 		name := d.repoName
+		nameField = "repo_name"
 		if p.Name != "" {
-			name = p.Name[strings.LastIndex(p.Name, "/")+1:]
+			name, nameField = p.Name[strings.LastIndex(p.Name, "/")+1:], "name"
 		}
 		files = []AquaFile{{Name: name}}
 	}
 	spec.fromURL = make([]bool, len(files))
 	for i, f := range files {
+		if strings.ContainsFunc(f.Name, unicode.IsControl) {
+			return fmt.Errorf("aqua: %s contains a control character", nameField)
+		}
 		src := f.Src
 		if src != "" {
 			field := d.filesScope + "files[].src"
@@ -503,24 +508,35 @@ func compileCapture(pattern string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
-// flatten resolves version_overrides: the first override whose
-// version_constraint matches wins; no match (or none defined) keeps the
-// root fields when the root constraint allows the version.
+// flatten resolves version_overrides: the first override whose prefix and
+// version_constraint match wins; no match (or none defined) keeps the root
+// fields when the root's prefix and constraint allow the version.
 func (p *AquaPackage) flatten(version string) (*flatDef, error) {
 	d := p.rootDef()
-	rootOK := p.VersionConstr == "" || evalConstraint(p.VersionConstr, version, d.versionPrefix)
-	if rootOK {
+	if p.VersionConstr == "" || branchMatches(p.VersionConstr, version, d.versionPrefix) {
 		return d, nil
 	}
 	for i := range p.VersionOverrides {
 		vo := &p.VersionOverrides[i]
-		if !evalConstraint(vo.VersionConstr, version, d.versionPrefix) {
+		prefix := d.versionPrefix
+		if vo.VersionPrefix != nil {
+			prefix = *vo.VersionPrefix
+		}
+		if !branchMatches(vo.VersionConstr, version, prefix) {
 			continue
 		}
 		d.applyVersionOverride(i, vo)
 		return d, nil
 	}
 	return nil, fmt.Errorf("aqua: no version_override matches %q", textsafe.SanitizeSingleLine(version))
+}
+
+// branchMatches is aqua's test of one root or override branch: a version
+// without the branch's own version_prefix is not the branch's, else its
+// constraint decides (SetVersion in pkg/config/registry/version_override.go
+// in aquaproj/aqua).
+func branchMatches(constraint, version, prefix string) bool {
+	return strings.HasPrefix(version, prefix) && evalConstraint(constraint, version, prefix)
 }
 
 // rootDef is the definition's root fields before any override.
@@ -806,14 +822,14 @@ func evalVersionFilter(filter, version, prefix string) bool {
 
 // evalExpr runs an expr-lang expression with aqua's environment: the
 // Version string, a semver(constraint) matcher bound to that version,
-// and a SemVer convenience string. The semver matcher uses
+// and SemVer, the version without its prefix. The semver matcher uses
 // hashicorp/go-version — the SAME library aqua binds (its
 // pkg/expr/version_compare.go) — because prerelease semantics differ
 // across semver libraries (Masterminds excludes prereleases from plain
 // ranges; go-version compares them), and registry version_overrides
 // were authored against aqua's behavior.
 func evalExpr(src, version, prefix string) (any, error) {
-	semverStr := strings.TrimPrefix(strings.TrimPrefix(version, prefix), "v")
+	semverStr := strings.TrimPrefix(version, prefix)
 	env := map[string]any{
 		"Version":           version,
 		"SemVer":            semverStr,
@@ -938,37 +954,43 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 }
 
 // Verify reports, offline, why the definition cannot install on linux: a
-// variant resolves to something the installer does not implement (a package
-// type, format, template, checksum type, algorithm or checksum file format),
-// or no variant installs. A variant is the root or a version override a
-// version can select, resolved by ResolveSpec's code on amd64 and arm64 (and
-// musl when an override names a libc). Verify skips a variant upstream fences
-// off (no_asset, error_message, supported_envs) and one whose override
-// switches to a package type the aqua source does not install.
-func (p *AquaPackage) Verify() error {
-	installs := false
+// variant (the root or a version override a version can select) whose
+// version_prefix forms no valid version or which resolves, through
+// ResolveSpec's code on amd64 and arm64 (and musl when an override names a
+// libc), to something the installer does not implement; or a listed goarch,
+// or with none listed every goarch, that no variant installs on. Variants
+// upstream fences off, or that switch to another installer's type, are skipped.
+func (p *AquaPackage) Verify(goarches ...string) error {
+	installs := map[string]bool{}
 	for _, d := range p.variants() {
-		ok, err := p.verifyVariant(d)
-		if err != nil {
+		if err := p.verifyVariant(d, installs); err != nil {
 			return err
 		}
-		installs = installs || ok
 	}
-	if !installs {
+	for _, arch := range goarches {
+		if !installs[arch] {
+			return fmt.Errorf("aqua: no version installs on linux/%s", arch)
+		}
+	}
+	if len(installs) == 0 {
 		return errors.New("aqua: no version installs on linux")
 	}
 	return nil
 }
 
-// verifyVariant resolves d on every platform Verify covers, reporting
-// whether one installs or the first refusal, labelled with d's scope.
-func (p *AquaPackage) verifyVariant(d *flatDef) (bool, error) {
+// verifyVariant resolves d on every platform Verify covers, marking in
+// installs each goarch it installs on, or returns the first refusal labelled
+// with d's scope.
+func (p *AquaPackage) verifyVariant(d *flatDef, installs map[string]bool) error {
 	version := d.versionPrefix + "v0.0.0"
+	label := cmp.Or(strings.TrimSuffix(d.scope, "."), "root")
+	if !validVersion(SourceAqua+":", version) {
+		return fmt.Errorf("aqua: version_prefix does not form a release tag (%s)", label)
+	}
 	libcs := []string{libcGlibc}
 	if hasVariants(d.overrides) {
 		libcs = append(libcs, libcMusl)
 	}
-	installs := false
 	for _, arch := range []string{goarchAMD64, goarchARM64} {
 		for _, libc := range libcs {
 			v := *d
@@ -978,18 +1000,23 @@ func (p *AquaPackage) verifyVariant(d *flatDef) (bool, error) {
 			_, err := v.spec(p, version, arch, libc)
 			switch {
 			case err == nil:
-				installs = true
+				installs[arch] = true
 			case errors.Is(err, errPackageType) && v.typ != p.Type:
 			default:
-				platform := "linux/" + arch
-				if len(libcs) > 1 {
-					platform += " " + libc
-				}
-				return false, fmt.Errorf("%w (%s on %s)", err, cmp.Or(strings.TrimSuffix(d.scope, "."), "root"), platform)
+				return fmt.Errorf("%w (%s on %s)", err, label, platformName(arch, libc, len(libcs) > 1))
 			}
 		}
 	}
-	return installs, nil
+	return nil
+}
+
+// platformName names linux/arch in a Verify error, with libc when Verify
+// resolved more than one.
+func platformName(arch, libc string, withLibc bool) string {
+	if withLibc {
+		return "linux/" + arch + " " + libc
+	}
+	return "linux/" + arch
 }
 
 // hasVariants reports whether an override matches on a variant.
