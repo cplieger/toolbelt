@@ -104,12 +104,6 @@ type ToolStatus struct {
 	InstalledAt time.Time `json:"installed_at,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
-	// Source and Uninstall are the definition InstalledVersion was installed
-	// with, so a footprint the row's source no longer names is removed by its
-	// own source. A row recorded before the fields existed has them empty
-	// until its next install, or until a Patch changes its source.
-	Source    string `json:"source,omitempty"`
-	Uninstall string `json:"uninstall,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`
@@ -136,29 +130,6 @@ type ToolStatus struct {
 // name, never installed by this engine) are never touched.
 func (s *ToolStatus) owned() bool {
 	return s.InstalledVersion != "" || len(s.Bins) > 0 || len(s.PMBins) > 0
-}
-
-// sourceDrifted reports an install recorded from another source than t
-// names. An empty side is no record: a row no install or source change has
-// recorded (installed before Source existed and never patched), or a sparse
-// row.
-func (s *ToolStatus) sourceDrifted(t *Tool) bool {
-	return s.Source != "" && t.Source != "" && s.Source != t.Source
-}
-
-// uninstallDef is the definition that removes s's footprint: t, unless s
-// records an install from another source, which only its own definition
-// removes.
-func (s *ToolStatus) uninstallDef(t *Tool) Tool {
-	if s.Source == "" || s.Source == t.Source {
-		return *t
-	}
-	return s.installedDef()
-}
-
-// installedDef is the definition s records its footprint was installed with.
-func (s *ToolStatus) installedDef() Tool {
-	return Tool{Source: s.Source, Version: s.InstalledVersion, Uninstall: s.Uninstall}
 }
 
 // State is the tools-state.json document.

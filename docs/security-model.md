@@ -92,4 +92,4 @@ A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, i
 
 ## Pinned releases
 
-The `pin` package checks who can write its tree before it fetches anything, and never repairs a tree it refuses, as [Who may write the tree](pin.md#who-may-write-the-tree) describes. Each archive is checked against the pinned SHA-256 and unpacked from the same file, with the limits above.
+The `pin` package checks who can write its tree before it fetches anything, and never repairs a tree it refuses, as [Who may write the tree](pin.md#who-may-write-the-tree) describes. Each archive is checked against the pinned SHA-256 and unpacked from the same file, with the rules above and pin's own limits of 3 GiB and 20,000 files, links and directories.

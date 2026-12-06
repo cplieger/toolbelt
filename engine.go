@@ -659,15 +659,6 @@ type PatchRequest struct {
 	// Probe sets Tool.Probe, taking effect at the next probe with no job;
 	// "" clears it.
 	Probe *string `json:"probe,omitempty"`
-	// Source sets Tool.Source, validated as Add validates it: an enabled
-	// entry needs one that installs, a template may leave it empty to
-	// hydrate. A change drops the old source's release, version, probe,
-	// version_args, install, uninstall and a non-pip python, fills them from
-	// the catalog's entry for the new source (else the latest version
-	// installs), then applies the request's own fields. Requires is kept;
-	// the request's Requires replaces it. On an enabled entry the install
-	// removes the old source's footprint first.
-	Source *string `json:"source,omitempty"`
 	// Python sets Tool.Python; "" clears it. A change on an enabled entry
 	// reinstalls it.
 	Python *string `json:"python,omitempty"`
@@ -684,7 +675,6 @@ type PatchRequest struct {
 type patchOutcome struct {
 	source          string
 	cascaded        []string
-	sourceChanged   bool
 	versionChanged  bool
 	pythonChanged   bool
 	disabledChanged bool
@@ -698,9 +688,10 @@ type patchOutcome struct {
 
 // Patch merges fields into an existing tool (PatchRequest says what each
 // does) and enqueues the job the transition needs: an install on enable or,
-// on an enabled tool, a source, version or python change, an apt: pin change
-// where apt is available, or a requires change naming a dependency with no
-// enabled row; a footprint uninstall on disable. Returns nil without a job.
+// on an enabled tool, a version or python change, an apt: pin change where
+// apt is available, or a requires change naming a dependency with no enabled
+// row; a footprint uninstall on disable. Returns nil without a job. To change
+// a tool's source, remove it and add it again.
 //
 //nolint:gocritic // hugeParam: v3 takes a value; a pointer breaks the API.
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
@@ -713,9 +704,6 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return nil, aerr
 	}
 	defer done()
-	if err := e.recordPriorSource(name, &req); err != nil {
-		return nil, err
-	}
 	err := e.store.MutateManifest(func(m *Manifest) error {
 		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
@@ -729,45 +717,6 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return rerr
 	})
 	return e.commitJob(res, err)
-}
-
-// recordPriorSource writes the row's current source and uninstall onto an
-// install record that names no source (one written before installs recorded
-// it) when req changes the source, so the install the change queues retires
-// the old footprint with its own definition. It runs before the manifest
-// write: a Patch that then fails leaves a record naming the source the
-// manifest still has.
-func (e *Engine) recordPriorSource(name string, req *PatchRequest) error {
-	if req.Source == nil {
-		return nil
-	}
-	if st := e.store.State().Tools[name]; st.Source != "" || !st.owned() {
-		return nil
-	}
-	m, err := e.store.LoadManifest()
-	if err != nil {
-		return err
-	}
-	t, ok := m.Tools[name]
-	if !ok {
-		return nil
-	}
-	t, _ = hydrated(e.cat(), name, &t)
-	if t.Source == "" || strings.TrimSpace(*req.Source) == t.Source {
-		return nil
-	}
-	err = e.store.MutateState(func(st *State) {
-		cur := st.Tools[name]
-		if cur.Source != "" || !cur.owned() {
-			return
-		}
-		cur.Source, cur.Uninstall = t.Source, t.Uninstall
-		st.Tools[name] = cur
-	})
-	if err != nil {
-		return fmt.Errorf("record %s's installed source: %w", name, err)
-	}
-	return nil
 }
 
 // holdToPin makes an apt: row's dpkg hold equal its manifest pin, the hold
@@ -810,16 +759,14 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	if err := validatePatch(&t, req); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	deps, derr := disableDependents(m, name, &t, req, c)
-	if derr != nil {
-		return derr
-	}
-	*out = applyPatch(name, &t, req, c)
-	if out.sourceChanged {
-		if err := validatePatchedSource(&t); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+	var deps []string
+	if req.Disabled != nil && *req.Disabled && !t.Disabled {
+		deps = enabledDependents(m, dependentsIndex(m, c), name)
+		if len(deps) > 0 && !req.Force {
+			return &DependentsError{Dependents: deps}
 		}
 	}
+	*out = applyPatch(&t, req)
 	if err := validateEnable(c, name, &t, out); err != nil {
 		return err
 	}
@@ -828,43 +775,21 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	// A dependent left enabled would declare intent against a disabled
 	// prerequisite, and Reconcile would enable the prerequisite again.
 	if out.disabledChanged && out.nowDisabled && req.Force {
-		out.cascaded = disableAll(m, deps)
+		for _, d := range deps {
+			dt := m.Tools[d]
+			dt.Disabled = true
+			m.Tools[d] = dt
+			out.cascaded = append(out.cascaded, d)
+		}
 	}
 	return nil
 }
 
-// disableDependents lists the enabled rows a disable of t takes with it,
-// refusing the disable without Force when there are any.
-func disableDependents(m *Manifest, name string, t *Tool, req *PatchRequest, c *Catalog) ([]string, error) {
-	if req.Disabled == nil || !*req.Disabled || t.Disabled {
-		return nil, nil
-	}
-	deps := enabledDependents(m, dependentsIndex(m, c), name)
-	if len(deps) > 0 && !req.Force {
-		return nil, &DependentsError{Dependents: deps}
-	}
-	return deps, nil
-}
-
-// disableAll disables every named row and returns the names.
-func disableAll(m *Manifest, names []string) []string {
-	for _, d := range names {
-		dt := m.Tools[d]
-		dt.Disabled = true
-		m.Tools[d] = dt
-	}
-	return names
-}
-
-// validatePatch refuses a version the patched row's source rejects and a
-// requires entry that is not a tool name.
+// validatePatch refuses a version the row's source rejects and a requires
+// entry that is not a tool name.
 func validatePatch(t *Tool, req *PatchRequest) error {
-	source := t.Source
-	if req.Source != nil {
-		source = strings.TrimSpace(*req.Source)
-	}
-	if req.Version != nil && !validVersion(source, *req.Version) {
-		return versionRejected(source)
+	if req.Version != nil && !validVersion(t.Source, *req.Version) {
+		return versionRejected(t.Source)
 	}
 	if req.Requires != nil {
 		if err := validateRequires(*req.Requires); err != nil {
@@ -874,31 +799,10 @@ func validatePatch(t *Tool, req *PatchRequest) error {
 	return nil
 }
 
-// validatePatchedSource holds a changed source to Add's boundary: an enabled
-// row's must install, a template's need only parse.
-func validatePatchedSource(t *Tool) error {
-	if err := validatePython(t.Source, t.Python); err != nil {
-		return err
-	}
-	if t.Disabled {
-		return validateTemplate(t)
-	}
-	if t.Source == "" {
-		return errors.New("an enabled entry needs a source; disable it to leave the source to the catalog")
-	}
-	if err := validateSource(t.Source, t.Install); err != nil {
-		return err
-	}
-	if t.Version != "" && !validVersion(t.Source, t.Version) {
-		return versionRejected(t.Source)
-	}
-	return nil
-}
-
 // applyPatch overlays the request's set fields onto t, reporting the
 // transitions for job selection.
-func applyPatch(name string, t *Tool, req *PatchRequest, c *Catalog) patchOutcome {
-	out := patchOutcome{sourceChanged: applySource(name, t, req, c)}
+func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
+	var out patchOutcome
 	if req.Version != nil && *req.Version != t.Version {
 		t.Version = *req.Version
 		out.versionChanged = true
@@ -942,38 +846,12 @@ func applyPatch(name string, t *Tool, req *PatchRequest, c *Catalog) patchOutcom
 	return out
 }
 
-// applySource sets a requested source that differs from t's and rebuilds the
-// fields that belong to a source as Add would: the old source's are dropped
-// and the catalog's for the new one fill them. Requires stays the row's own,
-// since a catalog-filled list cannot be told from one the user set; the
-// request's Requires replaces it. It runs before the rest of the overlay, so
-// a field the request sends, an empty one included, wins. It reports whether
-// the source changed.
-func applySource(name string, t *Tool, req *PatchRequest, c *Catalog) bool {
-	if req.Source == nil {
-		return false
-	}
-	src := strings.TrimSpace(*req.Source)
-	if src == t.Source {
-		return false
-	}
-	t.Source = src
-	t.Release, t.Version, t.Probe, t.VersionArgs, t.Install, t.Uninstall = nil, "", "", nil, "", ""
-	if kind := sourceKind(src); kind != "" && kind != SourcePip {
-		t.Python = ""
-	}
-	if ce, ok := c.Lookup(name); ok && src != "" {
-		mergeCatalogDefaults(t, &ce)
-	}
-	return true
-}
-
 func (out *patchOutcome) job(name string) (kind string, names []string) {
 	switch {
 	case out.disabledChanged && out.nowDisabled:
 		return JobKindDisable, append([]string{name}, out.cascaded...)
 	case out.disabledChanged && !out.nowDisabled,
-		(out.sourceChanged || out.versionChanged || out.pythonChanged) && !out.nowDisabled,
+		(out.versionChanged || out.pythonChanged) && !out.nowDisabled,
 		out.pinChanged && sourceKind(out.source) == SourceApt && !out.nowDisabled && AptAvailable(),
 		out.unmetDeps:
 		return JobKindInstall, []string{name}
@@ -1841,9 +1719,11 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		// WithoutCancel: installApt lifts the hold, so a cancelled job still owes it.
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
-	st, present, err := e.installedStatus(ctx, name, t, output)
-	if err != nil {
-		return err
+	st := e.store.State().Tools[name]
+	present := st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
+	// A probe cut by ctx reads as missing; neither reinstall nor record it.
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
 	}
 	if present {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
@@ -1870,43 +1750,6 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		}
 	}
 	e.pruneSuperseded(name, t)
-	return nil
-}
-
-// installedStatus is name's install record for t and whether t is installed
-// as it asks. A footprint recorded from another source than t names (a source
-// change whose job was lost or has not run yet) is retired first, leaving an
-// empty record.
-func (e *Engine) installedStatus(ctx context.Context, name string, t *Tool, output func(string)) (st ToolStatus, present bool, err error) {
-	st = e.store.State().Tools[name]
-	if st.sourceDrifted(t) {
-		if err := e.retireOldSource(ctx, name, &st, output); err != nil {
-			return st, false, err
-		}
-		st = ToolStatus{}
-	}
-	present = st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
-	// A probe cut by ctx reads as missing; neither reinstall nor record it.
-	return st, present, ctx.Err()
-}
-
-// retireOldSource uninstalls st's footprint with the definition it records
-// and drops its state. A failure keeps the state, so a retry retires it again.
-func (e *Engine) retireOldSource(ctx context.Context, name string, st *ToolStatus, output func(string)) error {
-	output(fmt.Sprintf("uninstalling %s from its previous source %s", name, st.Source))
-	old := st.installedDef()
-	err := e.inst.uninstall(ctx, name, &old, st)
-	if err == nil {
-		err = e.store.dropToolStatus(name)
-	}
-	if err != nil {
-		err = fmt.Errorf("uninstall the previous source %s: %w", st.Source, err)
-		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: uninstall error not recorded", "tool", name, "error", serr)
-		}
-		return err
-	}
-	e.probes.forget(name)
 	return nil
 }
 
@@ -2037,8 +1880,6 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
 		s.InstalledAt = time.Now().UTC()
-		s.Source = t.Source
-		s.Uninstall = t.Uninstall
 		s.Python = t.Python
 		s.Bins = res.bins
 		s.PMBins = res.pmBins
@@ -2135,7 +1976,6 @@ func (e *Engine) runUninstall(ctx context.Context, j *job) error {
 			t = Tool{Source: SourceManual}
 		}
 		status := st.Tools[n]
-		t = status.uninstallDef(&t)
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err
 		}
@@ -2171,7 +2011,6 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 		if !ok {
 			t = Tool{Source: SourceManual}
 		}
-		t = status.uninstallDef(&t)
 		output(fmt.Sprintf("disabling %s, uninstalling it and keeping the template", n))
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err
@@ -2386,14 +2225,14 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest) (missing, extra
 }
 
 // converged is probeInstalled on a venv built for the row's Python request at
-// the row's version from its source, with an enabled row for every
-// dependency, and for an apt: row also a dpkg hold equal to its pin, dpkg at
-// its version when pinned and no stale record (aptRecordStale), so Reconcile
-// applies a hand-edited source, version or requires and repairs what a failed apt-mark or install, a recreated container
+// the row's version, with an enabled row for every dependency, and for an apt:
+// row also a dpkg hold equal to its pin, dpkg at its version when pinned and no
+// stale record (aptRecordStale), so Reconcile applies a hand-edited version or
+// requires and repairs what a failed apt-mark or install, a recreated container
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.Python != t.Python || versionDrifted(t, s) || s.sourceDrifted(t) || !depsSatisfied(m, name, t, backends) {
+	if s.Python != t.Python || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")
@@ -2433,9 +2272,9 @@ func versionDrifted(t *Tool, s *ToolStatus) bool {
 
 // sweepOrphans uninstalls engine-owned footprints whose manifest row is
 // gone — the residue of a crash between Remove's manifest write and its
-// uninstall job. Cleanup runs with the definition the state records, or on
-// a row recorded without one with the manual-source fallback (recorded bins
-// and the opt dir are removed; a package-manager tree may remain, bounded
+// uninstall job. The real Tool definition died with the manifest row,
+// so cleanup runs with the manual-source fallback (recorded bins and
+// the opt dir are removed; a package-manager tree may remain, bounded
 // to engine-owned dirs).
 func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func(string)) error {
 	for _, n := range orphans {
@@ -2445,9 +2284,6 @@ func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func
 		output(fmt.Sprintf("sweeping orphaned install state: %s", n))
 		status := e.store.State().Tools[n]
 		t := Tool{Source: SourceManual}
-		if status.Source != "" {
-			t = status.installedDef()
-		}
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err
 		}

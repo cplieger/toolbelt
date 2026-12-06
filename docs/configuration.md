@@ -58,7 +58,8 @@ Every field except the name is optional, and the catalog fills in the rest.
 | `requires` | Other tools this one needs, installed first. A name with no enabled entry is added from the catalog or enabled at the entry's next install or reconcile, including after a hand edit |
 | `python` | For a `pip:` entry, the Python version uv builds the tool on, such as `3.14`. Empty takes the newest. A change through `Patch` reinstalls an enabled tool, and a hand edit applies at its next install or reconcile |
 | `version_args` | The arguments that make the tool print its version, for example `["--version"]`. The install check then compares the printed version. When unset, an entry the catalog completes takes the catalog's, and otherwise the check runs `--version` and only requires an answer. An argument may not contain a NUL byte |
-| `install`, `uninstall`, `probe` | The bash scripts for a `manual` source |
+| `install`, `uninstall` | The bash scripts for a `manual` source |
+| `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. Empty means the tool name, or the name its package's conventional binary takes |
 
 A `_comment` array at the top of `tools.json` survives the engine's rewrites.
 
