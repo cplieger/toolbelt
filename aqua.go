@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/cplieger/go/textsafe"
@@ -65,7 +67,9 @@ type AquaFile struct {
 	Src  string `json:"src,omitempty" yaml:"src"` // template; default = Name
 }
 
-// AquaOverride adjusts fields for a specific GOOS/GOARCH.
+// AquaOverride adjusts fields for the platforms it matches: GOOS, GOARCH,
+// Envs (supported_envs entries; a present empty list matches nothing, and
+// omitzero keeps it through the catalog's JSON) and Variants.
 type AquaOverride struct {
 	Replacements map[string]string `json:"replacements,omitempty" yaml:"replacements"`
 	Checksum     *AquaChecksum     `json:"checksum,omitempty" yaml:"checksum"`
@@ -76,6 +80,16 @@ type AquaOverride struct {
 	URL          string            `json:"url,omitempty" yaml:"url"`
 	Format       string            `json:"format,omitempty" yaml:"format"`
 	Files        []AquaFile        `json:"files,omitempty" yaml:"files"`
+	Envs         []string          `json:"envs,omitzero" yaml:"envs"`
+	Variants     []AquaVariant     `json:"variants,omitempty" yaml:"variants"`
+}
+
+// AquaVariant is a host condition an override matches on besides the
+// platform. aqua knows the key "libc" only, valued "glibc" or "musl"; an
+// override naming another key never matches.
+type AquaVariant struct {
+	Key   string `json:"key" yaml:"key"`
+	Value string `json:"value" yaml:"value"`
 }
 
 // AquaVersionOverride switches definition fields per version range. A
@@ -264,7 +278,7 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 	if err := d.fenced(p, version, goarch); err != nil {
 		return nil, err
 	}
-	return d.spec(p, version, goarch)
+	return d.spec(p, version, goarch, hostLibc())
 }
 
 // flatDef is the package definition after version-override resolution:
@@ -312,9 +326,9 @@ func (d *flatDef) fenced(p *AquaPackage, version, goarch string) error {
 
 // spec renders the install plan of a variant upstream does not fence off,
 // refusing what the installer does not implement. It applies the platform
-// override to d, so a caller resolving several arches passes a copy each.
-func (d *flatDef) spec(p *AquaPackage, version, goarch string) (*InstallSpec, error) {
-	d.applyOverride(goarch)
+// override to d, so a caller resolving several platforms passes a copy each.
+func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSpec, error) {
+	d.applyOverride(goarch, libc)
 	if d.typ == aquaTypeGitHubArchive {
 		// aqua reads a repository archive as tar.gz whatever format the
 		// definition carries (PackageInfo.GetFormat in aquaproj/aqua).
@@ -557,23 +571,63 @@ func (d *flatDef) applyVersionOverride(i int, vo *AquaVersionOverride) {
 	}
 }
 
-// applyOverride merges the first matching goos/goarch override for
-// linux/goarch into the flat definition.
-func (d *flatDef) applyOverride(goarch string) {
+// applyOverride merges the first override matching linux/goarch on a host
+// with libc into the flat definition.
+func (d *flatDef) applyOverride(goarch, libc string) {
 	for i := range d.overrides {
-		o := &d.overrides[i]
-		if o.GOOS != "" && o.GOOS != goosLinux {
-			continue
+		if o := &d.overrides[i]; o.matches(goarch, libc) {
+			d.mergeOverride(o, fmt.Sprintf("%soverrides[%d].", d.overridesScope, i))
+			return
 		}
-		if o.GOArch != "" && o.GOArch != goarch {
-			continue
-		}
-		d.mergeOverride(o, fmt.Sprintf("%soverrides[%d].", d.overridesScope, i))
-		return
 	}
 }
 
-// mergeOverride overlays a matched goos/goarch override's set fields
+// matches is aqua's Override.Match for linux/goarch on a host with libc
+// (pkg/config/registry/override.go in aquaproj/aqua).
+func (o *AquaOverride) matches(goarch, libc string) bool {
+	if (o.GOOS != "" && o.GOOS != goosLinux) || (o.GOArch != "" && o.GOArch != goarch) {
+		return false
+	}
+	if o.Envs != nil && (len(o.Envs) == 0 || !envSupported(o.Envs, goarch)) {
+		return false
+	}
+	return !slices.ContainsFunc(o.Variants, func(v AquaVariant) bool {
+		return v.Key != "libc" || v.Value != libc
+	})
+}
+
+// The libc values aqua's libc variant compares.
+const (
+	libcGlibc = "glibc"
+	libcMusl  = "musl"
+)
+
+// hostLibc is the libc this host runs, detected once by aqua's loader
+// paths (pkg/runtime/libc_linux.go in aquaproj/aqua): musl first, since a
+// host with both (Alpine with gcompat) runs musl binaries. Neither found is
+// "", which matches no libc override. aqua's last resort, `ldd --version`,
+// is not run, so a host whose loader sits elsewhere takes the overrides
+// that name no libc.
+var hostLibc = sync.OnceValue(func() string {
+	return detectLibc(func(p string) bool { _, err := os.Stat(p); return err == nil })
+})
+
+func detectLibc(exists func(string) bool) string {
+	for _, c := range []struct {
+		libc  string
+		paths []string
+	}{
+		{libcMusl, []string{"/lib/ld-musl-x86_64.so.1", "/lib/ld-musl-aarch64.so.1", "/lib/libc.musl-x86_64.so.1", "/lib/libc.musl-aarch64.so.1"}},
+		{libcGlibc, []string{"/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2", "/lib/ld-linux-aarch64.so.1", "/lib/ld-linux-armhf.so.3"}},
+	} {
+		if slices.ContainsFunc(c.paths, exists) {
+			return c.libc
+		}
+	}
+	return ""
+}
+
+// mergeOverride overlays a matched platform override's set fields
 // onto the flat definition; replacement maps merge rather than replace.
 // scope names the override for the template fields it sets.
 func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
@@ -867,33 +921,66 @@ func (p *AquaPackage) SupportsLinux(goarch string) bool {
 // variant resolves to something the installer does not implement (a
 // package type, format, template, checksum type, algorithm or checksum file
 // format), or no variant installs at all. A variant is the root fields or a
-// version override a version can select, on amd64 and arm64 with its
-// platform override, resolved by ResolveSpec's code. One upstream fences off
+// version override a version can select, on amd64 and arm64 (under glibc
+// and musl when an override names a libc) with its platform override,
+// resolved by ResolveSpec's code. One upstream fences off
 // (no_asset, error_message, supported_envs) is skipped, as is one an override
 // switches to a type another installer builds, such as cargo.
 func (p *AquaPackage) Verify() error {
 	installs := false
 	for _, d := range p.variants() {
-		version := d.versionPrefix + "v0.0.0"
-		for _, arch := range []string{goarchAMD64, goarchARM64} {
-			v := *d
-			if v.fenced(p, version, arch) != nil {
-				continue
-			}
-			_, err := v.spec(p, version, arch)
-			switch {
-			case err == nil:
-				installs = true
-			case errors.Is(err, errPackageType) && v.typ != p.Type:
-			default:
-				return fmt.Errorf("%w (%s on linux/%s)", err, cmp.Or(strings.TrimSuffix(d.scope, "."), "root"), arch)
-			}
+		ok, err := p.verifyVariant(d)
+		if err != nil {
+			return err
 		}
+		installs = installs || ok
 	}
 	if !installs {
 		return errors.New("aqua: no version installs on linux")
 	}
 	return nil
+}
+
+// verifyVariant resolves d on every platform Verify covers, reporting
+// whether one installs or the first refusal, labelled with d's scope.
+func (p *AquaPackage) verifyVariant(d *flatDef) (bool, error) {
+	version := d.versionPrefix + "v0.0.0"
+	libcs := []string{libcGlibc}
+	if hasVariants(d.overrides) {
+		libcs = append(libcs, libcMusl)
+	}
+	installs := false
+	for _, arch := range []string{goarchAMD64, goarchARM64} {
+		for _, libc := range libcs {
+			v := *d
+			if v.fenced(p, version, arch) != nil {
+				continue
+			}
+			_, err := v.spec(p, version, arch, libc)
+			switch {
+			case err == nil:
+				installs = true
+			case errors.Is(err, errPackageType) && v.typ != p.Type:
+			default:
+				platform := "linux/" + arch
+				if len(libcs) > 1 {
+					platform += " " + libc
+				}
+				return false, fmt.Errorf("%w (%s on %s)", err, cmp.Or(strings.TrimSuffix(d.scope, "."), "root"), platform)
+			}
+		}
+	}
+	return installs, nil
+}
+
+// hasVariants reports whether an override matches on a variant.
+func hasVariants(overrides []AquaOverride) bool {
+	for i := range overrides {
+		if len(overrides[i].Variants) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // variants lists the flat definitions flatten can return, in its order: the

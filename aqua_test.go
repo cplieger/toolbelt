@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -227,6 +228,17 @@ func TestAquaPackageVerify(t *testing.T) {
 				Overrides: []AquaOverride{{GOOS: "linux", GOArch: "arm64", Checksum: sum("gitlab_release", "sha256")}},
 			},
 			want: `aqua: unsupported checksum type "gitlab_release" (root on linux/arm64)`,
+		},
+		{
+			name: "a musl override's format",
+			p: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz",
+				Overrides: []AquaOverride{
+					{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "glibc"}}},
+					{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "musl"}}, Format: "tlz4"},
+				},
+			},
+			want: `aqua: format "tlz4" is not supported (root on linux/amd64 musl)`,
 		},
 		{
 			name: "a template that does not execute",
@@ -543,6 +555,67 @@ func TestResolveSpec_ArchOverrideBelongsToItsOwnArch(t *testing.T) {
 				t.Errorf("resolveSpecFor(v1.0.0, %s).URL = %s, want %s", tc.arch, spec.URL, tc.want)
 			}
 		})
+	}
+}
+
+// TestResolveSpec_OverrideMatchesEnvsAndVariants: an override's envs and
+// libc variant decide whether it applies, as aqua's Override.Match does,
+// and both survive the catalog's JSON.
+func TestResolveSpec_OverrideMatchesEnvsAndVariants(t *testing.T) {
+	src := &AquaPackage{
+		Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "r", Format: "tar.gz",
+		URL:   "https://example.test/{{.Arch}}.tar.gz",
+		Files: []AquaFile{{Name: "r", Src: "bin/r.sh"}},
+		Overrides: []AquaOverride{
+			{Envs: []string{"windows"}, Files: []AquaFile{{Name: "r", Src: "bin/r.bat"}}},
+			{Envs: []string{}, URL: "https://example.test/never.tar.gz"},
+			{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "glibc"}}},
+			{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "musl"}}, URL: "https://example.test/{{.Arch}}-musl.tar.gz"},
+			{Envs: []string{"linux/arm64"}, URL: "https://example.test/arm.tar.gz"},
+		},
+	}
+	data, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p AquaPackage
+	if err := json.Unmarshal(data, &p); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ arch, libc, want string }{
+		{"amd64", "glibc", "https://example.test/amd64.tar.gz"},
+		{"amd64", "musl", "https://example.test/amd64-musl.tar.gz"},
+		{"arm64", "musl", "https://example.test/arm64-musl.tar.gz"},
+		{"arm64", "", "https://example.test/arm.tar.gz"},
+	}
+	for _, tc := range cases {
+		d, err := p.flatten("v1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := d.spec(&p, "v1.0.0", tc.arch, tc.libc)
+		if err != nil {
+			t.Fatalf("spec linux/%s %q: %v", tc.arch, tc.libc, err)
+		}
+		if spec.URL != tc.want || len(spec.Files) != 1 || spec.Files[0].Src != "bin/r.sh" {
+			t.Errorf("spec linux/%s %q = %s %+v, want %s with bin/r.sh", tc.arch, tc.libc, spec.URL, spec.Files, tc.want)
+		}
+	}
+}
+
+func TestDetectLibc(t *testing.T) {
+	cases := []struct {
+		want  string
+		paths []string
+	}{
+		{want: "musl", paths: []string{"/lib/ld-musl-aarch64.so.1", "/lib/ld-linux-aarch64.so.1"}},
+		{want: "glibc", paths: []string{"/lib64/ld-linux-x86-64.so.2"}},
+		{want: ""},
+	}
+	for _, tc := range cases {
+		if got := detectLibc(func(p string) bool { return slices.Contains(tc.paths, p) }); got != tc.want {
+			t.Errorf("detectLibc(%v) = %q, want %q", tc.paths, got, tc.want)
+		}
 	}
 }
 
