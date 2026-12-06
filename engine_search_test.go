@@ -118,19 +118,3 @@ func TestSearchWithCounts_CountsAfterTheFilterBeforeTheCut(t *testing.T) {
 		})
 	}
 }
-
-// TestSearch_ListExportsProjectSearchWithCounts pins the catalog list
-// exports to the blocks of SearchWithCounts: a consumer reading either
-// surface sees the same rows, cap included. The apt projection is not
-// compared here because a background index refresh can land between two
-// calls on a host with apt, and the answer it changes is legitimate.
-func TestSearch_ListExportsProjectSearchWithCounts(t *testing.T) {
-	e := newSearchEngine(t, probeCatalog(27, 26, false), "zqx-01")
-	sc := e.SearchWithCounts("zqx")
-	if got, want := entryNames(e.Search("zqx")), entryNames(sc.Installable); !slices.Equal(got, want) {
-		t.Errorf("Search(zqx) = %v, want SearchWithCounts(zqx).Installable %v", got, want)
-	}
-	if got, want := entryNames(e.SearchUnavailable("zqx")), entryNames(sc.Unavailable); !slices.Equal(got, want) {
-		t.Errorf("SearchUnavailable(zqx) = %v, want SearchWithCounts(zqx).Unavailable %v", got, want)
-	}
-}

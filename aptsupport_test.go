@@ -1,61 +1,31 @@
 package toolbelt
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 )
 
-// readOnlyDirs answers like access(2) on a read-only mount for the named
-// directories, and writable for every other one.
-func readOnlyDirs(dirs ...string) func(string) error {
-	return func(dir string) error {
-		if slices.Contains(dirs, dir) {
-			return &fs.PathError{Op: "access", Path: dir, Err: syscall.EROFS}
-		}
-		return nil
-	}
-}
-
-func writableDirs(string) error { return nil }
-
 type aptHostCase struct {
-	writable func(string) error
-	name     string
-	reason   string
-	euid     int
+	name   string
+	reason string
+	euid   int
 }
 
-// aptHostCases are the three hosts the capability check tells apart. The
+// aptHostCases are the two hosts the capability check tells apart. The
 // reasons are the messages the user sees on an apt: row and in a search.
 var aptHostCases = []aptHostCase{
-	{name: "root on a writable root filesystem", euid: 0, writable: writableDirs},
-	{
-		name: "root on a read-only root filesystem", euid: 0,
-		writable: readOnlyDirs("/usr", "/var/lib/dpkg", "/var/lib/apt", "/var/lib/apt/lists", "/var/cache/apt"),
-		reason:   "apt packages need a writable root filesystem",
-	},
-	{name: "not root", euid: 1000, writable: writableDirs, reason: "apt packages need the container to run as root"},
+	{name: "root", euid: 0},
+	{name: "not root", euid: 1000, reason: "apt packages need the container to run as root"},
 }
 
 func TestAptUnavailableReason_NamesWhyAptCannotWork(t *testing.T) {
-	// A read-only root with writable mounts over some of apt's directories
-	// still fails on the first one left read-only: dpkg writes the package's
-	// files under /usr and its database, apt its auto-install marks.
-	const writableRoot = "apt packages need a writable root filesystem"
-	cases := append(slices.Clip(aptHostCases),
-		aptHostCase{name: "root with only the dpkg database read-only", writable: readOnlyDirs("/var/lib/dpkg"), reason: writableRoot},
-		aptHostCase{name: "root with only /usr read-only", writable: readOnlyDirs("/usr"), reason: writableRoot},
-		aptHostCase{name: "root with only /var/lib/apt read-only", writable: readOnlyDirs("/var/lib/apt"), reason: writableRoot},
-	)
-	for _, tc := range cases {
+	for _, tc := range aptHostCases {
 		t.Run(tc.name, func(t *testing.T) {
 			stubApt(t)
-			fakeAptHost(t, tc.euid, tc.writable)
+			fakeAptHost(t, tc.euid)
 
 			if got := AptUnavailableReason(); got != tc.reason {
 				t.Errorf("AptUnavailableReason() = %q, want %q", got, tc.reason)
@@ -67,25 +37,6 @@ func TestAptUnavailableReason_NamesWhyAptCannotWork(t *testing.T) {
 	}
 }
 
-func TestAptUnavailableReason_ProbesEachStateDirOnce(t *testing.T) {
-	stubApt(t)
-	probed := map[string]int{}
-	fakeAptHost(t, 0, func(dir string) error {
-		probed[dir]++
-		return nil
-	})
-
-	for range 3 {
-		AptUnavailableReason()
-		AptAvailable()
-	}
-	for _, dir := range []string{"/usr", "/var/lib/dpkg", "/var/lib/apt", "/var/lib/apt/lists", "/var/cache/apt"} {
-		if probed[dir] != 1 {
-			t.Errorf("%s probed %d times across six reads, want once", dir, probed[dir])
-		}
-	}
-}
-
 // TestAptUnavailable_RowsFailAtOnceWithTheReason: where apt cannot work, an
 // apt: row fails without running apt-get and names why, while a catalog-kind
 // row in the same job still installs.
@@ -93,7 +44,7 @@ func TestAptUnavailable_RowsFailAtOnceWithTheReason(t *testing.T) {
 	for _, tc := range aptHostCases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := stubApt(t)
-			fakeAptHost(t, tc.euid, tc.writable)
+			fakeAptHost(t, tc.euid)
 			e := newTestEngine(t, nil)
 			setAptRow(t, e, false, false)
 			if err := e.store.MutateManifest(func(m *Manifest) error {
@@ -159,7 +110,7 @@ func TestInstall_ResolveFailureIsRecordedOnTheRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := stubApt(t)
-			fakeAptHost(t, 1000, writableDirs)
+			fakeAptHost(t, 1000)
 			e := newTestEngine(t, nil)
 			if err := e.store.MutateManifest(func(m *Manifest) error {
 				m.Tools["jq"] = tc.row
@@ -211,7 +162,7 @@ func TestAptUnavailable_SearchListsPackagesAsUnavailable(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte(script), 0o755); err != nil {
 					t.Fatalf("Setup: %v", err)
 				}
-				fakeAptHost(t, tc.euid, tc.writable)
+				fakeAptHost(t, tc.euid)
 				e := newAptEngine(t)
 
 				replies := make([]SearchCounts, 0, 5)
@@ -268,7 +219,7 @@ func TestInventory_ListsImagePackagesWhereAptCannotInstall(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(s.dir, "dpkg-query"), []byte(script), 0o755); err != nil {
 				t.Fatalf("Setup: %v", err)
 			}
-			fakeAptHost(t, tc.euid, tc.writable)
+			fakeAptHost(t, tc.euid)
 			e := newAptEngine(t)
 
 			inv, err := e.Inventory()
@@ -279,15 +230,5 @@ func TestInventory_ListsImagePackagesWhereAptCannotInstall(t *testing.T) {
 				t.Errorf("AptPackages = %v, want %v", inv.AptPackages, want)
 			}
 		})
-	}
-}
-
-// TestAccessWritable_AsksTheNearestExistingDirectory: apt creates a missing
-// state directory itself, so an absent one is as writable as its parent.
-func TestAccessWritable_AsksTheNearestExistingDirectory(t *testing.T) {
-	missing := filepath.Join(t.TempDir(), "var", "cache", "apt")
-
-	if err := accessWritable(missing); err != nil {
-		t.Errorf("accessWritable(%s) = %v, want nil under a writable parent", missing, err)
 	}
 }

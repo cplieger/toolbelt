@@ -452,7 +452,7 @@ func TestAptIndexLoad_SkipsAnOverlongLine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte(script), 0o755); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	fakeAptHost(t, 1000, func(string) error { return nil })
+	fakeAptHost(t, 1000)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
@@ -620,33 +620,6 @@ func TestAptIndexStop_WaitsForTheRefreshItStarted(t *testing.T) {
 	}
 }
 
-// TestSearchApt_ReportsUnavailableRatherThanEmpty covers the engine's
-// SearchApt surface for the unavailable-vs-empty distinction Search's
-// doc comment explains.
-func TestSearchApt_ReportsUnavailableRatherThanEmpty(t *testing.T) {
-	dir := t.TempDir()
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { shutdownForTest(t, e) })
-
-	hits, ok := e.SearchApt("gcc")
-	if !AptAvailable() {
-		if ok || hits != nil {
-			t.Errorf("SearchApt on a host without apt reported ok=%v hits=%v, want false/nil", ok, hits)
-		}
-		return
-	}
-	// On a host WITH apt the first call triggers a background refresh and
-	// returns whatever is loaded, which on a cold engine is nothing. Both
-	// answers are legitimate; what must never happen is ok=true with a nil
-	// list, which would claim the corpus answered when it had not.
-	if !ok && hits != nil {
-		t.Errorf("SearchApt returned hits while reporting the corpus unavailable: %v", hits)
-	}
-}
-
 // newAptEngine is an engine on temp dirs with the package index the full
 // constructor attaches.
 func newAptEngine(t *testing.T) *Engine {
@@ -721,9 +694,9 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 	})
 }
 
-// TestSearchApt_FillsTheCandidateForTheCappedSet covers AptHit.Candidate
+// TestSearchWithCounts_FillsTheCandidateForTheCappedSet covers AptHit.Candidate
 // (see its doc comment for why it is resolved per-result).
-func TestSearchApt_FillsTheCandidateForTheCappedSet(t *testing.T) {
+func TestSearchWithCounts_FillsTheCandidateForTheCappedSet(t *testing.T) {
 	if !AptAvailable() {
 		t.Skip("apt is not usable on this host")
 	}
@@ -737,8 +710,9 @@ func TestSearchApt_FillsTheCandidateForTheCappedSet(t *testing.T) {
 	if err := e.aptIdx.ensure(t.Context()); err != nil {
 		t.Skipf("no package index available here: %v", err)
 	}
-	hits, ok := e.SearchApt("bash")
-	if !ok {
+	sc := e.SearchWithCounts("bash")
+	hits := sc.Apt
+	if !sc.AptAvailable {
 		t.Fatal("the package corpus reported unavailable after a successful load")
 	}
 	if len(hits) == 0 {

@@ -233,13 +233,14 @@ type SearchCounts struct {
 	// AptReason is [AptUnavailableReason] when AptState is
 	// [AptStateUnavailable], else empty.
 	AptReason string
-	// Installable is what [Engine.Search] returns: catalog entries with
-	// an install source, minus those already in the manifest.
+	// Installable is the catalog entries with an install source, minus
+	// those already in the manifest (empty query = featured set).
 	Installable []CatalogEntry
-	// Unavailable is what [Engine.SearchUnavailable] returns.
+	// Unavailable is the catalog entries no install source exists for (see
+	// [Catalog.Unavailable]), filtered like Installable so a name the user
+	// already has by some other route is not offered as uninstallable.
 	Unavailable []CatalogEntry
-	// Apt is what [Engine.SearchApt] returns; empty when AptAvailable is
-	// false.
+	// Apt ranks the Debian packages; empty when AptAvailable is false.
 	Apt []AptHit
 	// AptUnavailable ranks the packages apt would offer from the list
 	// already on disk, where apt cannot install them: the Apt block's
@@ -257,7 +258,7 @@ type SearchCounts struct {
 	AptUnavailableMatched int
 	// AptMatched is how many packages Apt would hold had nothing cut it.
 	AptMatched int
-	// AptAvailable is the bool [Engine.SearchApt] returns: false means
+	// AptAvailable is AptState narrowed to a bool: false means
 	// the package list could not be consulted, which a consumer must
 	// render differently from an empty Apt.
 	AptAvailable bool
@@ -265,8 +266,10 @@ type SearchCounts struct {
 
 // SearchWithCounts answers one query from every corpus at once. It is
 // what a consumer building one reply calls, so the per-package work behind
-// Apt (see aptHitsWithCandidate) runs once per request; [Engine.Search],
-// [Engine.SearchUnavailable] and [Engine.SearchApt] are its projections.
+// Apt (see aptHitsWithCandidate) runs once per request. The first search
+// starts a background refresh of the package list and answers from what is
+// loaded, nothing on a cold engine, so a search never blocks on the network
+// and a consumer that never searches never fetches the index.
 func (e *Engine) SearchWithCounts(query string) SearchCounts {
 	var sc SearchCounts
 	sc.Installable, sc.InstallableMatched = e.searchInstallable(query)
@@ -280,29 +283,8 @@ func (e *Engine) SearchWithCounts(query string) SearchCounts {
 	return sc
 }
 
-// Search queries the catalog (empty query = featured set), hiding
-// entries already in the manifest.
-//
-// The returned entries alias the catalog: do not mutate their slice fields
-// (see [CatalogEntry]).
-func (e *Engine) Search(query string) []CatalogEntry {
-	hits, _ := e.searchInstallable(query)
-	return hits
-}
-
 func (e *Engine) searchInstallable(query string) (hits []CatalogEntry, matched int) {
 	return cutSearch(e.filterInstalled(e.cat().Search(query)))
-}
-
-// SearchUnavailable ranks the catalog entries no install source exists
-// for (see [Catalog.Unavailable]), filtered like Search so a name the
-// user already has by some other route is not offered as uninstallable.
-//
-// The returned entries alias the catalog: do not mutate their slice fields
-// (see [CatalogEntry]).
-func (e *Engine) SearchUnavailable(query string) []CatalogEntry {
-	hits, _ := e.searchUnavailable(query)
-	return hits
 }
 
 func (e *Engine) searchUnavailable(query string) (hits []CatalogEntry, matched int) {
@@ -325,7 +307,7 @@ func cutSearch(hits []CatalogEntry) (cut []CatalogEntry, matched int) {
 // the user already has, and the Add path refuses a duplicate anyway.
 //
 // It filters in place over the caller's slice, which aliases nothing the
-// catalog owns because Search allocated it.
+// catalog owns because Catalog.Search allocated it.
 func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	if len(hits) == 0 {
 		return hits
@@ -344,21 +326,9 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	return out
 }
 
-// SearchApt ranks Debian packages against a query.
-//
-// ok=false means no package list is available, which a consumer must
-// render differently from an empty result; [AptState] on [SearchCounts]
-// says why. The first call starts a background refresh and returns what
-// is loaded, nothing on a cold engine, so a search never blocks on the
-// network and a consumer that never searches never fetches the index.
-func (e *Engine) SearchApt(query string) ([]AptHit, bool) {
-	hits, _, state := e.searchApt(query)
-	return hits, state == AptStateAvailable
-}
-
 // AptState says what one search could learn from the Debian package
-// corpus. It splits the false half of the bool [Engine.SearchApt]
-// returns, which covers two facts that mean opposite things to a reader:
+// corpus. It splits the false half of [SearchCounts].AptAvailable,
+// which covers two facts that mean opposite things to a reader:
 // a host where apt cannot be used at all, and a host whose index has not
 // been read yet.
 //

@@ -749,7 +749,7 @@ func TestCatalogSwapIsRaceSafe(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = e.Search("marker")
+					_, _ = e.searchInstallable("marker")
 					_ = e.CatalogInfo()
 					_, _ = e.cat().Lookup("race-marker")
 				}

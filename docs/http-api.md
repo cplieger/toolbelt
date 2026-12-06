@@ -40,7 +40,7 @@ The handler has no authentication and adds no middleware except its own cache po
 
 `DELETE` takes `force` in the query, which removes every enabled entry that needs the tool, directly or through another entry. A cascade that includes an essential tool is refused whole.
 
-Search results leave out each entry's embedded install definition. In the reply, `truncated` is true when a block was cut to its limit, and `matched` is how many rows the query found before the cut. `apt_state` is `unavailable`, `indexing` or `available`, and `apt_available` gives the same answer as a bool. When `apt_state` is `unavailable`, `apt_reason` says why, for example `apt packages need a writable root filesystem`. It answers even when no package list is on disk, where the reply holds no Debian packages at all.
+Search results leave out each entry's embedded install definition. In the reply, `truncated` is true when a block was cut to its limit, and `matched` is how many rows the query found before the cut. `apt_state` is `unavailable`, `indexing` or `available`, and `apt_available` gives the same answer as a bool. When `apt_state` is `unavailable`, `apt_reason` says why, for example `apt packages need the container to run as root`. It answers even when no package list is on disk, where the reply holds no Debian packages at all.
 
 ## Replies and refusals
 

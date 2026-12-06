@@ -1842,16 +1842,16 @@ func TestSearch_HidesManifestEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feat := e.Search("")
+	feat, _ := e.searchInstallable("")
 	for _, h := range feat {
 		if h.Name == "jq" {
 			t.Error("featured list should hide installed jq")
 		}
 	}
-	if hits := e.Search("json"); len(hits) == 0 {
+	if hits, _ := e.searchInstallable("json"); len(hits) == 0 {
 		t.Error("description search found nothing")
 	}
-	if hits := e.Search("rg"); len(hits) == 0 || hits[0].Name != "ripgrep" {
+	if hits, _ := e.searchInstallable("rg"); len(hits) == 0 || hits[0].Name != "ripgrep" {
 		t.Errorf("alias search = %+v", hits)
 	}
 }
@@ -3862,24 +3862,23 @@ func assertPatchFields(t *testing.T, got, want Tool) {
 	}
 }
 
-// fakeRoot makes AptAvailable answer as it does for root on a writable root
-// filesystem, so the apt paths run against stubs unprivileged (fakeAptHost).
+// fakeRoot makes AptAvailable answer as it does for root, so the apt paths
+// run against stubs unprivileged (fakeAptHost).
 func fakeRoot(t *testing.T) {
 	t.Helper()
-	fakeAptHost(t, 0, func(string) error { return nil })
+	fakeAptHost(t, 0)
 }
 
-// fakeAptHost makes the apt capability check see euid and writable as this
-// host's, and forgets the cached verdict so the next read detects again. Call
-// it before newTestEngine: cleanups run last in, first out, so the engine's
-// worker stops before the seams are restored.
-func fakeAptHost(t *testing.T, euid int, writable func(dir string) error) {
+// fakeAptHost makes the apt capability check see euid as this host's, and
+// forgets the cached verdict so the next read detects again. Call it before
+// newTestEngine: cleanups run last in, first out, so the engine's worker
+// stops before the seams are restored.
+func fakeAptHost(t *testing.T, euid int) {
 	t.Helper()
-	prevEuid, prevWritable, prevSupport := geteuid, aptDirWritable, aptSupport
+	prevEuid, prevSupport := geteuid, aptSupport
 	geteuid = func() int { return euid }
-	aptDirWritable = writable
 	aptSupport = sync.OnceValue(detectAptSupport)
-	t.Cleanup(func() { geteuid, aptDirWritable, aptSupport = prevEuid, prevWritable, prevSupport })
+	t.Cleanup(func() { geteuid, aptSupport = prevEuid, prevSupport })
 }
 
 // aptStub models dpkg for one amd64 jq with logging apt-mark, apt-get,
@@ -4176,7 +4175,7 @@ func TestAptHold_FollowsThePin(t *testing.T) {
 		}
 	})
 	t.Run("a pin where apt is unavailable queues no job", func(t *testing.T) {
-		fakeAptHost(t, 1000, func(string) error { return nil })
+		fakeAptHost(t, 1000)
 		s := stubApt(t)
 		e := newTestEngine(t, nil)
 		setAptRow(t, e, false, true)
@@ -4469,7 +4468,7 @@ func TestAptInstall_DpkgInterruptedFailsWithItsCode(t *testing.T) {
 // non-root server), an apt: install fails with ErrAptUnavailable and starts
 // no apt-family process.
 func TestAptInstall_RootlessRefusesWithoutApt(t *testing.T) {
-	fakeAptHost(t, 1000, func(string) error { return nil })
+	fakeAptHost(t, 1000)
 	s := stubApt(t)
 	e := newTestEngine(t, nil)
 	setAptRow(t, e, false, false)
