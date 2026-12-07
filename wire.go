@@ -235,11 +235,13 @@ const (
 // CatalogInfo reports the live catalog's provenance and freshness (the
 // Engine.CatalogInfo return and the httpapi GET catalog body).
 type CatalogInfo struct {
-	// Refs are the upstream registry refs the catalog was compiled
-	// from; Generated its compile timestamp (RFC 3339), empty when the
-	// document's does not parse. Both are informational.
-	Refs      map[string]RegistryRef `json:"refs,omitempty"`
-	Generated string                 `json:"generated,omitempty"`
+	// Refs are the upstream registry tags the catalog was compiled
+	// from and Commits the commit each named, keyed by the same registry
+	// names; Generated its compile timestamp (RFC 3339), empty when the
+	// document's does not parse. All are informational.
+	Refs      map[string]string `json:"refs,omitempty"`
+	Commits   map[string]string `json:"commits,omitempty"`
+	Generated string            `json:"generated,omitempty"`
 	// Source is where the live catalog came from: baked (the image
 	// file), cached (the refresh cache, reloaded at boot), remote
 	// (fetched this process lifetime), or none (degraded, no catalog).

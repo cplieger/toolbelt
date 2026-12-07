@@ -94,19 +94,17 @@ func TestReadRequirements_IgnoresOneLeadingBOM(t *testing.T) {
 // TestParseRefs pins the name=<tag>@<commit> form, the split at the last "@",
 // and that a malformed or repeated pair is refused rather than dropped.
 func TestParseRefs(t *testing.T) {
-	got, err := parseRefs("mise=v2026.1.0@abc123, aqua=v4@x@def456")
-	want := map[string]toolbelt.RegistryRef{
-		"mise": {Tag: "v2026.1.0", Commit: "abc123"},
-		"aqua": {Tag: "v4@x", Commit: "def456"},
+	refs, commits, err := parseRefs("mise=v2026.1.0@abc123, aqua=v4@x@def456")
+	wantRefs := map[string]string{"mise": "v2026.1.0", "aqua": "v4@x"}
+	wantCommits := map[string]string{"mise": "abc123", "aqua": "def456"}
+	if err != nil || !maps.Equal(refs, wantRefs) || !maps.Equal(commits, wantCommits) {
+		t.Errorf("parseRefs = %v, %v, %v, want %v, %v", refs, commits, err, wantRefs, wantCommits)
 	}
-	if err != nil || !maps.Equal(got, want) {
-		t.Errorf("parseRefs = %v, %v, want %v", got, err, want)
-	}
-	if got, err := parseRefs(""); err != nil || len(got) != 0 {
-		t.Errorf("parseRefs(\"\") = %v, %v, want no refs", got, err)
+	if refs, commits, err := parseRefs(""); err != nil || len(refs) != 0 || len(commits) != 0 {
+		t.Errorf("parseRefs(\"\") = %v, %v, %v, want no refs", refs, commits, err)
 	}
 	for _, bad := range []string{"mise=v1", "mise=@abc", "mise=v1@", "=v1@abc", "mise", "mise=v1@abcd,", "mise=v1@abcd,mise=v2@beef", "mise=v1@HEAD", "mise=v1@abc", "mise =v1@abcd", "mise=v1 @abcd", "mise=v 1@abcd"} {
-		if _, err := parseRefs(bad); err == nil {
+		if _, _, err := parseRefs(bad); err == nil {
 			t.Errorf("parseRefs(%q) = nil error, want a refusal", bad)
 		}
 	}

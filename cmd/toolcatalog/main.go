@@ -91,12 +91,13 @@ func runCompile(args []string) {
 		log.Fatal("toolcatalog: -mise and -aqua are required")
 	}
 
-	refs, err := parseRefs(*refsFlag)
+	refs, commits, err := parseRefs(*refsFlag)
 	if err != nil {
 		fatalf("toolcatalog: -refs: %v", err)
 	}
 	catalog := &toolbelt.Catalog{
 		Refs:        refs,
+		Commits:     commits,
 		Generated:   time.Now().UTC().Format(time.RFC3339),
 		Licenses:    loadRegistryLicenses(*miseDir, *aquaDir),
 		Entries:     map[string]toolbelt.CatalogEntry{},
@@ -343,29 +344,31 @@ func fatalf(format string, args ...any) {
 	log.Fatal(strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", " "))
 }
 
-// parseRefs reads name=<tag>@<commit> pairs. The commit is split at the last
-// "@", since a commit is hex and a tag may hold one.
-func parseRefs(s string) (map[string]toolbelt.RegistryRef, error) {
-	refs := map[string]toolbelt.RegistryRef{}
+// parseRefs reads name=<tag>@<commit> pairs into the tags and the commits
+// by name. The commit is split at the last "@", since a commit is hex and a
+// tag may hold one.
+func parseRefs(s string) (refs, commits map[string]string, err error) {
+	refs, commits = map[string]string{}, map[string]string{}
 	if strings.TrimSpace(s) == "" {
-		return refs, nil
+		return refs, commits, nil
 	}
 	for i, pair := range strings.Split(s, ",") {
 		name, ref, _ := strings.Cut(strings.TrimSpace(pair), "=")
 		at := strings.LastIndex(ref, "@")
 		if name == "" || at <= 0 || strings.ContainsFunc(name+ref, unicode.IsSpace) {
-			return nil, fmt.Errorf("pair %d is not name=<tag>@<commit>", i+1)
+			return nil, nil, fmt.Errorf("pair %d is not name=<tag>@<commit>", i+1)
 		}
 		if _, dup := refs[name]; dup {
-			return nil, fmt.Errorf("pair %d repeats a name", i+1)
+			return nil, nil, fmt.Errorf("pair %d repeats a name", i+1)
 		}
-		r := toolbelt.RegistryRef{Tag: ref[:at], Commit: ref[at+1:]}
-		if errs := toolbelt.VerifyCatalog(&toolbelt.Catalog{Refs: map[string]toolbelt.RegistryRef{name: r}}, nil); len(errs) > 0 {
-			return nil, fmt.Errorf("pair %d: %w", i+1, errors.Join(errs...))
+		tag, commit := ref[:at], ref[at+1:]
+		one := &toolbelt.Catalog{Refs: map[string]string{name: tag}, Commits: map[string]string{name: commit}}
+		if errs := toolbelt.VerifyCatalog(one, nil); len(errs) > 0 {
+			return nil, nil, fmt.Errorf("pair %d: %w", i+1, errors.Join(errs...))
 		}
-		refs[name] = r
+		refs[name], commits[name] = tag, commit
 	}
-	return refs, nil
+	return refs, commits, nil
 }
 
 // miseTool is the subset of a mise registry/<name>.toml we consume.

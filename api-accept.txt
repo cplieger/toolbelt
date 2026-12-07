@@ -19,8 +19,6 @@ github.com/cplieger/toolbelt/v3: RefreshEnv: removed
 github.com/cplieger/toolbelt/v3: RefreshEnvName: removed
 github.com/cplieger/toolbelt/v3/pin: Config.Purge: removed
 github.com/cplieger/toolbelt/v3/pin: Purge: removed
-# Registry refs record a tag and a commit, and the extended error envelopes embed their detail structs.
-github.com/cplieger/toolbelt/v3: Catalog.Refs: changed from map[string]string to map[string]RegistryRef
-github.com/cplieger/toolbelt/v3: CatalogInfo.Refs: changed from map[string]string to map[string]RegistryRef
+# The extended error envelopes embed their detail structs.
 github.com/cplieger/toolbelt/v3/httpapi: DependentsResponse.Dependents: removed
 github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: removed

@@ -17,7 +17,7 @@ The [shared rules](https://github.com/cplieger/.github/blob/main/CONTRIBUTING.md
 
 ## Checks
 
-This repo has no tests for `cmd/toolcatalog`, so CI never compiles a catalog.
+CI runs `cmd/toolcatalog`'s unit tests but never compiles a catalog from the mise and aqua registries.
 
 After you change the compiler or the catalog types it shares with the engine, run the tool-catalog dry run on your working tree. From a [tool-catalog](https://github.com/cplieger/tool-catalog) checkout next to this one:
 
