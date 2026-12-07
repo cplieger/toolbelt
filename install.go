@@ -1031,12 +1031,12 @@ func (in *installer) linkBin(name, target string) error {
 	}
 	link := filepath.Join(in.binDir(), name)
 	prev, hadPrev := os.Readlink(link)
-	if err := in.swapLink(link, target); err != nil {
+	if err := swapLink(link, target); err != nil {
 		return err
 	}
 	if err := fsyncDir(in.binDir()); err != nil {
 		if hadPrev == nil {
-			_ = in.swapLink(link, prev)
+			_ = swapLink(link, prev)
 		} else {
 			_ = os.Remove(link)
 		}
@@ -1046,7 +1046,7 @@ func (in *installer) linkBin(name, target string) error {
 }
 
 // swapLink points link at target through a temp name and one rename.
-func (in *installer) swapLink(link, target string) error {
+func swapLink(link, target string) error {
 	tmp := filepath.Join(filepath.Dir(link), "."+filepath.Base(link)+"."+rand.Text()+".tmp")
 	if err := os.Symlink(target, tmp); err != nil {
 		return err
