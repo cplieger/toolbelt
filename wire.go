@@ -4,6 +4,8 @@ package toolbelt
 // and, unchanged, the JSON wire shapes of the httpapi projection —
 // consumers that generate client types (wiregen) alias them.
 
+import "slices"
+
 // Job states.
 const (
 	JobQueued    = "queued"
@@ -62,7 +64,11 @@ const ErrorCodeGitHubRateLimited = "github_rate_limited"
 
 // ErrorCodeDpkgInterrupted is Job.ErrorCode for an apt job failed with
 // [ErrDpkgInterrupted].
-const ErrorCodeDpkgInterrupted = "dpkg_interrupted"
+const ErrorCodeDpkgInterrupted = "tool_dpkg_interrupted"
+
+// ErrorCodeAptUnavailable is Job.ErrorCode for a job failed with
+// [ErrAptUnavailable]; Job.Error is then the reason.
+const ErrorCodeAptUnavailable = "tool_apt_unavailable"
 
 // GitHubRateLimit is the wire form of a [GitHubRateLimitError].
 type GitHubRateLimit struct {
@@ -87,8 +93,7 @@ type Job struct {
 	State     string           `json:"state"`
 	Error     string           `json:"error,omitempty"`
 	// ErrorCode classifies Error for a client; empty when the failure has
-	// no code (ErrorCodeGitHubRateLimited and ErrorCodeDpkgInterrupted are
-	// the ones defined).
+	// no code (the ErrorCode constants are the ones defined).
 	ErrorCode string   `json:"error_code,omitempty"`
 	Names     []string `json:"names,omitempty"`
 	// CancelCause names who cancelled the job (State JobCancelled only).
@@ -109,9 +114,22 @@ type Job struct {
 
 // Err returns the error that failed the job: nil unless State is JobFailed,
 // and nil for a timeout, which Error alone describes. errors.As reaches a
-// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted]. Err is not on the wire; a client reads
+// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted] and
+// [ErrAptUnavailable]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }
+
+// clone deep-copies j, so a caller editing its copy changes no other.
+func (j *Job) clone() *Job {
+	c := *j
+	c.Names = slices.Clone(j.Names)
+	c.OutputTail = slices.Clone(j.OutputTail)
+	if j.RateLimit != nil {
+		rl := *j.RateLimit
+		c.RateLimit = &rl
+	}
+	return &c
+}
 
 // ToolInfo is one tool row in Inventory: the manifest entry joined with
 // the engine's install state.
@@ -220,8 +238,8 @@ type CatalogInfo struct {
 	// Refs are the upstream registry refs the catalog was compiled
 	// from; Generated its compile timestamp (RFC 3339), empty when the
 	// document's does not parse. Both are informational.
-	Refs      map[string]string `json:"refs,omitempty"`
-	Generated string            `json:"generated,omitempty"`
+	Refs      map[string]RegistryRef `json:"refs,omitempty"`
+	Generated string                 `json:"generated,omitempty"`
 	// Source is where the live catalog came from: baked (the image
 	// file), cached (the refresh cache, reloaded at boot), remote
 	// (fetched this process lifetime), or none (degraded, no catalog).

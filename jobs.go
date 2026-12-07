@@ -128,6 +128,8 @@ func (j *job) view(withTail bool) *Job {
 		v.ErrorCode, v.RateLimit = ErrorCodeGitHubRateLimited, &w
 	} else if errors.Is(j.failure, ErrDpkgInterrupted) {
 		v.ErrorCode = ErrorCodeDpkgInterrupted
+	} else if errors.Is(j.failure, ErrAptUnavailable) {
+		v.ErrorCode = ErrorCodeAptUnavailable
 	}
 	if !j.started.IsZero() {
 		v.StartedAt = j.started.UnixMilli()
@@ -402,15 +404,15 @@ func (q *jobQueue) setCovers(j *job, names []string) {
 	q.notifyLocked(j)
 }
 
-// Wait blocks until the job ends and returns its terminal view, or
-// ctx.Err() when ctx ends first; a job that has already ended wins over a
+// Wait blocks until the job ends and returns a copy of its terminal view,
+// or ctx.Err() when ctx ends first; a job that has already ended wins over a
 // cancelled ctx. An id the queue does not know (never enqueued, still
 // reserved, or ended and dropped from terminal before this call) returns
 // ErrUnknownJob.
 func (q *jobQueue) Wait(ctx context.Context, id string) (*Job, error) {
 	final, live := q.waitTarget(id)
 	if final != nil {
-		return final, nil
+		return final.clone(), nil
 	}
 	if live == nil {
 		return nil, fmt.Errorf("%w: %s", ErrUnknownJob, id)
@@ -420,11 +422,11 @@ func (q *jobQueue) Wait(ctx context.Context, id string) (*Job, error) {
 	// ran.
 	select {
 	case <-live.done:
-		return live.final, nil
+		return live.final.clone(), nil
 	case <-ctx.Done():
 		select {
 		case <-live.done:
-			return live.final, nil
+			return live.final.clone(), nil
 		default:
 			return nil, ctx.Err()
 		}

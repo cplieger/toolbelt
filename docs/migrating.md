@@ -95,3 +95,73 @@ Steps:
 1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass `DefaultCatalogRefresh` when the variable is unset, and 0 for a value meaning off.
 2. Delete the `Purge` field from your `pin.Config`. If a volume may still hold the files the sweep removed, remove them in your entrypoint.
 3. Replace `Search`, `SearchUnavailable` and `SearchApt` with `SearchWithCounts` and read `Installable`, `Unavailable` or `Apt` from its result.
+
+### From the release after v3.16.0-dev.34: the REST contract, update jobs and registry commits
+
+The REST handler's codes, statuses and bodies change, a reconcile route is added, an update job fails when a version check fails, and a catalog records each registry's commit beside its tag.
+
+Codes. Every code the package owns now starts with `tool_`. `github_rate_limited` is unchanged. In Go, `toolbelt.ErrorCodeDpkgInterrupted` keeps its name and takes the new value, and `toolbelt.ErrorCodeAptUnavailable` is new.
+
+| Before | Now |
+| --- | --- |
+| `inventory_failed` | `tool_inventory_failed` |
+| `has_dependents` | `tool_has_dependents` |
+| `essential` | `tool_essential` |
+| `disabled` | `tool_disabled` |
+| `not_configured` | `tool_not_configured` |
+| `queue_full` | `tool_queue_full` |
+| `shutting_down` | `tool_shutting_down` |
+| `dpkg_interrupted` (a job's `error_code`) | `tool_dpkg_interrupted` |
+
+Statuses. Each route's refusals, before and now. A code in the "Now" column that is not in the "Before" column is new for that route.
+
+| Route | Before | Now |
+| --- | --- | --- |
+| `GET {prefix}` | `500 inventory_failed` with the error text, `503 shutting_down` | `500 tool_inventory_failed` with fixed text, `503 tool_shutting_down` |
+| `GET {prefix}/search`, `GET {prefix}/jobs`, `GET {prefix}/catalog` | none | none |
+| `POST {prefix}/catalog/refresh` | `409 not_configured`, `503 queue_full`, `503 shutting_down` | `409 tool_not_configured`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `POST {prefix}` | `400 bad_request` for any refusal below, `503 github_rate_limited`, `503 queue_full`, `503 shutting_down` | `400 bad_request` for a body or field refusal, an unknown tool with no source or a failed version lookup, `400 tool_manifest_invalid` for an invalid `tools.json` on disk, `409 tool_exists`, `409 tool_apt_unavailable`, `413 tool_body_too_large`, `500 internal_error`, `503 github_rate_limited`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `PATCH {prefix}/{name}` | `400 bad_request`, `404 not_found`, `409 has_dependents`, `503 queue_full`, `503 shutting_down` | `400 bad_request`, `400 tool_manifest_invalid` for an invalid `tools.json` on disk, `404 not_found`, `409 tool_has_dependents`, `413 tool_body_too_large`, `500 internal_error`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `POST {prefix}/{name}/install` | `400 bad_request` for a store failure, `404 not_found`, `409 disabled`, `503 queue_full`, `503 shutting_down` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `POST {prefix}/update` | `400 bad_request`, `503 queue_full`, `503 shutting_down` | `400 bad_request`, a missing body included, `413 tool_body_too_large`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `DELETE {prefix}/{name}` | `400 bad_request` for a store failure, `404 not_found`, `409 has_dependents`, `409 essential`, `503 queue_full`, `503 shutting_down` | `400 tool_manifest_invalid` for an invalid `tools.json` on disk, `404 not_found`, `409 tool_has_dependents`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full`, `503 tool_shutting_down` |
+| `POST {prefix}/jobs/{id}/cancel` | `404 not_found` | `404 not_found` |
+| `POST {prefix}/reconcile` | no route | `400 bad_request`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `413 tool_body_too_large`, `500 internal_error`, `503 tool_shutting_down` |
+
+What else changes on the wire:
+
+- A body is decoded strictly. An unknown member, such as `{"name":["x"]}` or a misspelled field, is `400 bad_request` where it used to be ignored. A body over 64 KiB is `413 tool_body_too_large`, counted on the bytes read, where it used to be `400 bad_request`. Malformed or trailing JSON is still `400 bad_request`. A route that takes no body still ignores one.
+- `POST {prefix}/update` needs a body: `{}` updates every unpinned, enabled tool, and `{"names": [...]}` names them. A request with no body or a `null` body used to mean every tool and is now `400 bad_request`.
+- Adding a name the manifest already holds is `409 tool_exists`, before any version lookup, where it was `400 bad_request` or the lookup's own refusal. In Go, `Add` returns an error matching `toolbelt.ErrExists`.
+- An `apt:` add with no version, where apt cannot work here, is `409 tool_apt_unavailable` with the reason as its message, where it was `400 bad_request`. An `apt:` job that fails for the same reason carries `error_code: tool_apt_unavailable`.
+- While `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo, `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid`, naming the parse error but not the path, where they answered `400 bad_request` with the path. `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` answer the same once `SyncManifest` has adopted that file. In Go, `Add`, `Patch` and `Remove` return an error matching `ErrManifestInvalid` whose text begins `tools.json on disk is invalid:`.
+- Any other failure to read or write `tools.json` or the state file is `500 internal_error` with the message `internal error`, where a change used to answer `400 bad_request` with the error's text, which named host paths. `GET {prefix}` answers `500 tool_inventory_failed` with `the tool inventory could not be read`. The detail is added to the request's access log line through `httpserver.AddLogAttrs`, so serve the handler behind httpserver v2's `Logging` to keep it.
+- `409 tool_essential` carries `tool`, the tool the request would remove, and `dependent` when the cascade would remove an essential tool that needs it. Like `tool_has_dependents` and `github_rate_limited`, it is always written by this package, `WithErrors` or not. In Go, the refusal is a `*toolbelt.EssentialError` with `Tool` and `Dependent`, and it still matches `ErrEssential`; read those fields instead of parsing the message.
+- `tool_queue_full` carries `Retry-After: 10` and `tool_shutting_down` `Retry-After: 30`. `github_rate_limited` carries the seconds until the limit's reset when GitHub named one.
+- New route: `POST {prefix}/reconcile` with `{"mode": "missing"}` or `{"mode": "full"}` answers `202 {job}`, with a null job when the manifest and the state are empty, shutting down or not.
+- `GET {prefix}/catalog` returns each entry of `refs` as an object, `{"tag": ..., "commit": ...}`, where it was a string.
+
+What changes in Go:
+
+- `httpapi.Route` gains `Name`, the route's `<area>.<verb>` name, and `Resend`, `converging` or `duplicating` on a write. `httpapi.Code` gains `Detail`, the type of the extra members a code's body carries, and `RetryAfter`.
+- `httpapi.DependentsResponse` embeds `httpapi.DependentsDetail`, and `httpapi.RateLimitResponse` embeds `httpapi.RateLimitDetail`. The JSON is unchanged, but a composite literal names the detail struct: `httpapi.DependentsResponse{ErrorResponse: env, DependentsDetail: httpapi.DependentsDetail{Dependents: names}}`. `httpapi.EssentialResponse` and `httpapi.EssentialDetail` are new.
+- A nil `httpapi.Option` is skipped, where it used to panic. The last `WithErrors` given wins, and `WithErrors(nil)` restores the default writer, where it used to leave an earlier `WithErrors` in place.
+- `Engine.ReconcileAndUpdate` runs `Reconcile(ReconcileFull)` and returns both its jobs, with the update pass's refusal as its error, where `Reconcile` only logs that refusal. `Reconcile` and `ReconcileMissing` are unchanged.
+- `Engine.ReplaceManifest` and `WriteManifest` refuse a document with a member `Manifest` does not define, such as a misspelled `tools` or `version` key, with an error matching `ErrManifestInvalid`, where they dropped the member and wrote the document. `ParseManifest` and the engine's reads of `tools.json` still ignore one, so a file such a call wrote as sent before this release still loads, and its next save must drop the member.
+- The engine writes `tools.json`, `tools-state.json` and the catalog cache owner-only (`0600`), where they were `0644`, because a manual entry's commands can hold a secret. A process under another account that read them must run as the engine's account.
+- `Wait` returns each caller its own copy of the job, so one caller changing it changes no other.
+- An update job writes a newer version only while the tool's source, version, pin and disabled flag are what its version check read. A tool whose source, version, pin or disabled flag changes, or that is removed, during the check keeps the edit, is not updated, and is not counted; an edit to another field does not stop the bump. The install that follows skips a tool removed or disabled since, where it added the tool back. A version an install resolves for an entry with none is written only onto the entry it read, the same way. A version check that fails for any reason, the asset listing of a `release:` source's new version included, no longer passes as up to date: the job still checks and installs the other tools, then fails naming each tool whose check failed. A rate-limited check still sets `error_code: github_rate_limited` and `rate_limit`.
+- `Catalog.Refs` and `CatalogInfo.Refs` are `map[string]toolbelt.RegistryRef`, each with `Tag` and `Commit`, where they were `map[string]string`. `toolcatalog -refs` takes `name=<tag>@<commit>` pairs, and a malformed or repeated pair, whitespace in it, an empty tag or a commit that is not 4 to 64 hex digits stops the compile, where it was dropped. A catalog whose ref has no tag or such a commit no longer loads.
+
+A catalog whose `refs` are strings no longer loads. A baked one leaves the engine with an empty catalog and a `toolbelt: catalog unavailable` warning, and a cached or fetched one is refused while the last good catalog stays. An engine before this release refuses a catalog with the new `refs` the same way, so the catalog and the engine move together.
+
+Steps:
+
+1. Replace each old code your client branches on with its `tool_` name, a job's `dpkg_interrupted` included.
+2. Branch on the new statuses: `409 tool_exists` on an add, `400 tool_manifest_invalid` on a change while `tools.json` on disk is invalid, `409 tool_apt_unavailable`, `413 tool_body_too_large` and `500 internal_error`. Show `internal_error` as a fixed message and read the detail from your server's log.
+3. Send `{}` to `POST {prefix}/update` to update every tool, and drop any member a route does not define from your request bodies.
+4. Read `tool` and `dependent` from a `tool_essential` body, or `Tool` and `Dependent` from `*toolbelt.EssentialError` in Go, instead of parsing the message.
+5. Read each `refs` entry's `tag` and `commit` instead of a string, and pass `-refs name=<tag>@<commit>` to `toolcatalog`.
+6. Bake a catalog compiled by this release's `toolcatalog`, or one published by it, into the image that ships this release. Do not ship this release with a catalog compiled by an earlier one.
+7. Expect an update job to fail when a version check fails, and read the failed tools from its `error`.
+8. Mount the handler behind your stack's authentication, origin check and CSRF guard; it applies none of them.

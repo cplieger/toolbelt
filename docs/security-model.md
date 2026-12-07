@@ -55,7 +55,7 @@ The engine signals only process groups it created, so it never needs more privil
 
 A command the engine starts inherits your server's environment, like every other child process your server starts, minus the few variables the engine sets or drops for a package manager. `xz` and `zstd` are the exception, with `PATH` alone. A secret in your server's environment therefore reaches every package manager, `manual` script and package install hook. When the engine's children are not your users' own shells, keep secrets your server does not need to pass on out of its environment, for example by reading them from a file. When your users already run shells as the same user ID, those shells can read your server's environment anyway, and keeping a token there for them is a choice the engine does not change.
 
-The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
+The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `tool_dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
 
 ## Job output
 

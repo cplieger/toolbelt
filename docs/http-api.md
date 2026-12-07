@@ -12,11 +12,16 @@ mux.Handle("/api/tools", h)
 mux.Handle("/api/tools/", h)
 ```
 
-Every refusal a route writes is the standard error envelope, and this package's own codes carry their remediation. An app with an error catalog passes `httpapi.WithErrors(catalog.Responder())` to `Handler` or `Routes`, so the plain refusals go through it, and adds `httpapi.CodeSpecs()` to the catalog. The two refusals with extra fields, `has_dependents` and `github_rate_limited`, keep this package's writer.
+Every refusal a route writes is the standard error envelope, and this package's own codes carry their remediation. An app with an error catalog passes `httpapi.WithErrors(catalog.Responder())` to `Handler` or `Routes`, so the plain refusals go through it, and adds `httpapi.CodeSpecs()` to the catalog. The refusals with extra fields, `tool_has_dependents`, `tool_essential` and `github_rate_limited`, keep this package's writer. The last `WithErrors` given wins, `WithErrors(nil)` restores the default writer, and a nil option is skipped.
 
-A host that binds every route itself, with its own types and access rule per route, calls `httpapi.Routes()` instead. Each `Route` carries its method, its path suffix under your prefix, the Go types of its path wildcards, body, query and reply, its success status, every error code it can answer with that code's status, and `Handler(engine)`, which serves it with the cache policy below. Bind each one at `Method + " " + prefix + Suffix`, so the handler can read its wildcards. `Handler` serves exactly these routes.
+A host that binds every route itself, with its own types and access rule per route, calls `httpapi.Routes()` instead. Each `Route` carries its method, its path suffix under your prefix, its `Name` (`<area>.<verb>`, unique in the table), the Go types of its path wildcards, body, query and reply, its success status, a write's `Resend` class, every error code it can answer, and `Handler(engine)`, which serves it with the cache policy below. Each `Code` carries its status, its `RetryAfter` wait and, for a refusal with extra members, its `Detail` type. Bind each one at `Method + " " + prefix + Suffix`, so the handler can read its wildcards. `Handler` serves exactly these routes.
 
-The handler has no authentication and adds no middleware except its own cache policy. Wrap it in your own stack, such as an origin check or a gate that accepts only loopback connections. It speaks JSON in both directions and caps a request body at 64 KiB.
+`Resend` says what sending a write again changes:
+
+- `converging`: a repeat changes nothing once the first applied (add, patch, remove, cancel).
+- `duplicating`: a repeat queues more work (install, update, reconcile, catalog refresh).
+
+The handler has no authentication, no origin or CSRF check and no media-type check, and adds no middleware except its own cache policy. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value and refuses an empty or `null` body, an unknown member, malformed or trailing JSON with `400 bad_request`, and a body over 64 KiB, counted on the bytes read, with `413 tool_body_too_large`. A route that takes no body ignores one.
 
 ## Routes
 
@@ -24,15 +29,18 @@ The handler has no authentication and adds no middleware except its own cache po
 | --- | --- | --- |
 | `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install |
 | `GET {prefix}/search?q=` | `SearchWithCounts` | Add `&unavailable=1` to include tools the catalog cannot install and, from the package list already on disk, Debian packages apt cannot install here, each with the reason. See below |
-| `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template |
-| `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A version or python change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `has_dependents` with the names |
-| `POST {prefix}/{name}/install` | `Install` | 409 `disabled` on a template |
-| `POST {prefix}/update` | `Update` | Optional `{"names": [...]}` body |
-| `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `essential` whatever `force` says |
-| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, or `dpkg_interrupted` |
+| `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template. 409 `tool_exists` for a name already in the manifest, before any version lookup |
+| `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A field the entry refuses, such as `python` on an entry that is not `pip:`, is 400 `bad_request`. A version or python change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `tool_has_dependents` with the names |
+| `POST {prefix}/{name}/install` | `Install` | 409 `tool_disabled` on a template |
+| `POST {prefix}/update` | `Update` | `{"names": [...]}`, or `{}` for every unpinned, enabled tool. A missing body is 400 |
+| `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `tool_essential` whatever `force` says |
+| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
-| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `url` carries only the refresh URL's scheme and host |
-| `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `not_configured` without `Config.Refresh` |
+| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its `tag` and `commit`; `url` carries only the refresh URL's scheme and host |
+| `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
+| `POST {prefix}/reconcile` | `Reconcile` | `{"mode": "missing"}` or `{"mode": "full"}`. 202 `{job}`, with a null job when the manifest and the state are empty |
+
+Edit `tools.json` through the Go API (`ParseManifest`, `ReplaceManifest`) or on disk; the REST handler does not serve the file.
 
 `POST {prefix}` takes `name` and the optional `source` (required when the catalog does not know the name), `version`, `description`, `origin`, `install`, `uninstall`, `probe`, `python`, `requires`, `version_args`, `pin` and `disabled`. An empty `version_args` takes the catalog's.
 
@@ -44,22 +52,28 @@ Search results leave out each entry's embedded install definition. In the reply,
 
 ## Replies and refusals
 
-A change returns `202 {"job": ...}`, with a null job when nothing needed doing. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`. `request_id` is the ID httpserver v2's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v2's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
+A change returns `202 {"job": ...}`, with a null job when nothing needed doing. The README's [REST refusals](../README.md#rest-refusals) table lists every status and code each route can refuse with. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`. `request_id` is the ID httpserver v2's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v2's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
 
-- `has_dependents` names the enabled tools that need this one, directly or through other tools, enabled, disabled or not yet added, in a `dependents` array.
-- `essential` marks a tool your product declares it needs.
-- `disabled` marks an install sent to a template.
-- `not_configured` marks a catalog refresh on an engine without `Config.Refresh`.
+- `tool_exists` marks an add of a name the manifest already holds.
+- `tool_has_dependents` names the enabled tools that need this one, directly or through other tools, enabled, disabled or not yet added, in a `dependents` array.
+- `tool_essential` marks a tool your product declares it needs.
+- `tool_disabled` marks an install sent to a template.
+- `tool_not_configured` marks a catalog refresh on an engine without `Config.Refresh`.
+- `tool_apt_unavailable` marks an `apt:` add with no version where apt cannot work (not root, or no apt-get), since apt picks the version; the message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
 
-A job the queue cannot take gets a `503` reply: `queue_full` when 8 jobs already wait, which a client may retry once one finishes, and `shutting_down` once the engine is shutting down, which `GET {prefix}` also answers then. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
+`tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `github_rate_limited` carries it up to the limit's reset when GitHub named one. While `tools.json` on disk is a document the engine refuses, a change (`POST {prefix}`, `PATCH`, `DELETE`) is `400 tool_manifest_invalid`, naming the parse error but not the file's path, and so are `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` once `SyncManifest` has adopted that file; fixing the file, or replacing it through `ReplaceManifest`, clears it. Any other failure of the engine's own files (`tools.json` or the state file) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its detail goes onto the host's `Logging` access line beside the request ID, so it never reaches the client.
 
-A request that a GitHub rate limit stops before any job starts gets a `503` reply with the code `github_rate_limited`. That happens, for example, when `POST {prefix}` looks up the latest version. A job that fails for the same reason carries `error_code: github_rate_limited`. An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again. Both carry a `rate_limit` object:
+A job the queue cannot take gets a `503` reply: `tool_queue_full` when 8 jobs already wait, which a client may retry once one finishes, and `tool_shutting_down` once the engine is shutting down, which `GET {prefix}` also answers then. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
+
+A request that a GitHub rate limit stops before any job starts gets a `503` reply with the code `github_rate_limited`. That happens, for example, when `POST {prefix}` looks up the latest version. A job that fails for the same reason carries `error_code: github_rate_limited`. Both carry a `rate_limit` object:
 
 ```json
 {"reset_at": 1791192600000, "limit": 60, "authenticated": false}
 ```
 
 `reset_at` is in Unix milliseconds. For a limit on bursts of requests that names no time, it is one minute after the refusal. `limit` is the hourly limit, left out when GitHub did not send it. `authenticated` is false when the request carried no token. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit.
+
+An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: tool_dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again.
 
 To follow job progress, use the `Config` callbacks or poll `GET {prefix}/jobs`.
 

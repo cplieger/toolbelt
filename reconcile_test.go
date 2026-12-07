@@ -329,6 +329,26 @@ func TestReconcile_ConvergedIsOffline(t *testing.T) {
 	}
 }
 
+func TestReconcileAndUpdate_ReturnsBothJobs(t *testing.T) {
+	e := newTestEngine(t, nil)
+	if rec, upd, err := e.ReconcileAndUpdate(); rec != nil || upd != nil || err != nil {
+		t.Errorf("ReconcileAndUpdate with nothing to converge = %v, %v, %v; want all nil", rec, upd, err)
+	}
+	addManual(t, e, "tool", nil)
+	rec, upd, err := e.ReconcileAndUpdate()
+	if err != nil || rec == nil || upd == nil {
+		t.Fatalf("ReconcileAndUpdate = %v, %v, %v; want both jobs", rec, upd, err)
+	}
+	if rec.Kind != JobKindReconcile || upd.Kind != JobKindUpdate {
+		t.Errorf("jobs are %s and %s, want reconcile and update", rec.Kind, upd.Kind)
+	}
+	for _, id := range []string{rec.ID, upd.ID} {
+		if final := waitJob(t, e, id); final.State != JobDone {
+			t.Errorf("job %s = %s %q, want done", id, final.State, final.Error)
+		}
+	}
+}
+
 func TestReconcileFull_EnqueuesUpdatePass(t *testing.T) {
 	e := newTestEngine(t, nil)
 	addManual(t, e, "tool", nil)

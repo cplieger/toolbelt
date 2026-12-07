@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,6 +89,34 @@ func TestReadRequirements_IgnoresOneLeadingBOM(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestParseRefs pins the name=<tag>@<commit> form, the split at the last "@",
+// and that a malformed or repeated pair is refused rather than dropped.
+func TestParseRefs(t *testing.T) {
+	got, err := parseRefs("mise=v2026.1.0@abc123, aqua=v4@x@def456")
+	want := map[string]toolbelt.RegistryRef{
+		"mise": {Tag: "v2026.1.0", Commit: "abc123"},
+		"aqua": {Tag: "v4@x", Commit: "def456"},
+	}
+	if err != nil || !maps.Equal(got, want) {
+		t.Errorf("parseRefs = %v, %v, want %v", got, err, want)
+	}
+	if got, err := parseRefs(""); err != nil || len(got) != 0 {
+		t.Errorf("parseRefs(\"\") = %v, %v, want no refs", got, err)
+	}
+	for _, bad := range []string{"mise=v1", "mise=@abc", "mise=v1@", "=v1@abc", "mise", "mise=v1@abcd,", "mise=v1@abcd,mise=v2@beef", "mise=v1@HEAD", "mise=v1@abc", "mise =v1@abcd", "mise=v1 @abcd", "mise=v 1@abcd"} {
+		if _, err := parseRefs(bad); err == nil {
+			t.Errorf("parseRefs(%q) = nil error, want a refusal", bad)
+		}
+	}
+	t.Run("compile exits on a malformed pair", func(t *testing.T) {
+		_, stderr, code := runMain(t, "-mise", t.TempDir(), "-aqua", t.TempDir(), "-refs", "mise=v1")
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "pair 1 is not name=<tag>@<commit>") {
+			t.Errorf("stderr = %q, want the -refs refusal", stderr)
+		}
+	})
 }
 
 // TestHelperMain is not a test: runMain re-runs the test binary with only

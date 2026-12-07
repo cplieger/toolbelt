@@ -7,7 +7,7 @@
 //
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
 //	    -mise <mise-repo>/registry -aqua <aqua-registry-repo>/pkgs \
-//	    [-overlay bundled-tools.json] -refs mise=<ref>,aqua=<ref> \
+//	    [-overlay bundled-tools.json] -refs mise=<tag>@<commit>,aqua=<tag>@<commit> \
 //	    -out tool-catalog.json
 //
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/cplieger/go/textsafe"
@@ -83,15 +84,19 @@ func runCompile(args []string) {
 	aquaDir := fl.String("aqua", "", "path to the aqua-registry pkgs dir")
 	var overlays multiFlag
 	fl.Var(&overlays, "overlay", "bundled-tools JSON path, repeatable, merged in order over the registry data")
-	refsFlag := fl.String("refs", "", "comma-separated name=ref pairs recorded in the catalog")
+	refsFlag := fl.String("refs", "", "comma-separated name=<tag>@<commit> pairs recorded in the catalog")
 	outPath := fl.String("out", "tool-catalog.json", "output path")
 	parseFlags(fl, args)
 	if *miseDir == "" || *aquaDir == "" {
 		log.Fatal("toolcatalog: -mise and -aqua are required")
 	}
 
+	refs, err := parseRefs(*refsFlag)
+	if err != nil {
+		fatalf("toolcatalog: -refs: %v", err)
+	}
 	catalog := &toolbelt.Catalog{
-		Refs:        parseRefs(*refsFlag),
+		Refs:        refs,
 		Generated:   time.Now().UTC().Format(time.RFC3339),
 		Licenses:    loadRegistryLicenses(*miseDir, *aquaDir),
 		Entries:     map[string]toolbelt.CatalogEntry{},
@@ -335,14 +340,29 @@ func fatalf(format string, args ...any) {
 	log.Fatal(strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", " "))
 }
 
-func parseRefs(s string) map[string]string {
-	refs := map[string]string{}
-	for pair := range strings.SplitSeq(s, ",") {
-		if k, v, ok := strings.Cut(strings.TrimSpace(pair), "="); ok {
-			refs[k] = v
-		}
+// parseRefs reads name=<tag>@<commit> pairs. The commit is split at the last
+// "@", since a commit is hex and a tag may hold one.
+func parseRefs(s string) (map[string]toolbelt.RegistryRef, error) {
+	refs := map[string]toolbelt.RegistryRef{}
+	if strings.TrimSpace(s) == "" {
+		return refs, nil
 	}
-	return refs
+	for i, pair := range strings.Split(s, ",") {
+		name, ref, _ := strings.Cut(strings.TrimSpace(pair), "=")
+		at := strings.LastIndex(ref, "@")
+		if name == "" || at <= 0 || strings.ContainsFunc(name+ref, unicode.IsSpace) {
+			return nil, fmt.Errorf("pair %d is not name=<tag>@<commit>", i+1)
+		}
+		if _, dup := refs[name]; dup {
+			return nil, fmt.Errorf("pair %d repeats a name", i+1)
+		}
+		r := toolbelt.RegistryRef{Tag: ref[:at], Commit: ref[at+1:]}
+		if errs := toolbelt.VerifyCatalog(&toolbelt.Catalog{Refs: map[string]toolbelt.RegistryRef{name: r}}, nil); len(errs) > 0 {
+			return nil, fmt.Errorf("pair %d: %w", i+1, errors.Join(errs...))
+		}
+		refs[name] = r
+	}
+	return refs, nil
 }
 
 // miseTool is the subset of a mise registry/<name>.toml we consume.

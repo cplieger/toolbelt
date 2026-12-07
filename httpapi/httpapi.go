@@ -1,14 +1,26 @@
 // Package httpapi is the HTTP projection of a toolbelt Engine: one REST
 // route per Engine method, JSON in and out, no auth and no SSE. Consumers
-// wrap the handler in their own stack and follow jobs through the Engine's
-// Config callbacks or the jobs route.
+// wrap the handler in their own stack, behind their own origin and CSRF
+// guard, which this package does not apply, and follow jobs through the
+// Engine's Config callbacks or the jobs route.
 //
-// Mutations return 202 with the enqueued job (null when none was needed).
-// A refusal is 409 coded has_dependents, essential, disabled or
-// not_configured. A GitHub API rate limit is 503 coded github_rate_limited
-// with a rate_limit object; a job it failed carries error_code and rate_limit.
-// A job the queue cannot take is 503 coded queue_full or shutting_down, and
-// once the engine is shutting down GET {prefix} is 503 shutting_down too.
+// A route with a request type takes exactly one JSON value, not null, with no
+// unknown member: anything else is 400 bad_request, and a body over 64 KiB is
+// 413 tool_body_too_large. A route without one ignores any body. A change over
+// a tools.json on disk the engine refuses is 400 tool_manifest_invalid.
+//
+// Mutations return 202 with the enqueued job (null when none was needed). A
+// refusal is 409 coded tool_exists,
+// tool_has_dependents, tool_essential, tool_disabled, tool_not_configured or
+// tool_apt_unavailable. A GitHub API rate limit is 503 coded
+// github_rate_limited; a job it failed carries error_code and rate_limit. A
+// job the queue cannot take is 503 coded tool_queue_full or
+// tool_shutting_down, and once the engine is shutting down GET {prefix} is
+// 503 tool_shutting_down too. Each code's detail member and Retry-After wait
+// are its [Code] facts. A failure of the engine's own files is 500 with fixed
+// text (tool_inventory_failed on GET {prefix}, internal_error elsewhere); its
+// detail goes onto the host's access log line through httpserver.AddLogAttrs,
+// beside the request id.
 //
 // GET /search returns installable hits, and with &unavailable=1 the catalog
 // entries nothing can install (see [SearchResponse]). Every response carries
@@ -16,20 +28,33 @@
 package httpapi
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// maxBodyBytes caps request bodies: tool definitions are small.
+// maxBodyBytes caps JSON request bodies: tool definitions are small.
 const maxBodyBytes = 64 << 10
+
+// The resend classes of the write routes; docs/http-api.md defines each.
+const (
+	resendConverging  = "converging"
+	resendDuplicating = "duplicating"
+)
 
 const (
 	// cacheControlHeader is the response header this package owns.
@@ -126,17 +151,37 @@ type JobsResponse struct {
 	Recent []*toolbelt.Job `json:"recent"`
 }
 
-// DependentsResponse is the 409 envelope for refused remove/disable:
-// the standard error envelope plus the blocking tool names.
+// DependentsResponse is the 409 tool_has_dependents envelope.
 type DependentsResponse struct {
 	httpserver.ErrorResponse
+	DependentsDetail
+}
+
+// DependentsDetail names the enabled tools that block a remove or disable.
+type DependentsDetail struct {
 	Dependents []string `json:"dependents"`
 }
 
-// RateLimitResponse is the 503 envelope for a request GitHub's API rate
-// limit refused: the standard error envelope plus the limit's detail.
+// EssentialResponse is the 409 tool_essential envelope.
+type EssentialResponse struct {
+	httpserver.ErrorResponse
+	EssentialDetail
+}
+
+// EssentialDetail is [toolbelt.EssentialError]'s fields.
+type EssentialDetail struct {
+	Tool      string `json:"tool"`
+	Dependent string `json:"dependent,omitempty"`
+}
+
+// RateLimitResponse is the 503 github_rate_limited envelope.
 type RateLimitResponse struct {
 	httpserver.ErrorResponse
+	RateLimitDetail
+}
+
+// RateLimitDetail is the limit GitHub's API refused under.
+type RateLimitDetail struct {
 	RateLimit toolbelt.GitHubRateLimit `json:"rate_limit"`
 }
 
@@ -148,10 +193,16 @@ type RemoveResponse struct {
 	Dependents []string      `json:"dependents,omitempty"`
 }
 
-// UpdateRequest is the optional body of the update route: the tools to
-// update, every enabled tool when empty.
+// UpdateRequest is the update route's body: the tools to update, or, when
+// Names is empty ({}), every unpinned, enabled tool.
 type UpdateRequest struct {
 	Names []string `json:"names,omitempty"`
+}
+
+// ReconcileRequest is the reconcile route's body: mode "missing" or "full",
+// as [toolbelt.ReconcileMissing] and [toolbelt.ReconcileFull].
+type ReconcileRequest struct {
+	Mode string `json:"mode"`
 }
 
 // OKResponse is the cancel route's body.
@@ -182,10 +233,18 @@ type JobParams struct {
 	ID string `json:"id"`
 }
 
-// Code is one error code with the one status the package answers it with.
+// Code is one error code a route can answer, with the facts a host's error
+// catalog records for it.
 type Code struct {
+	// Detail is the struct whose members the code's envelope carries beside
+	// httpserver.ErrorResponse's; nil when it carries none.
+	Detail reflect.Type
 	Code   string
 	Status int
+	// RetryAfter is the wait every answer's Retry-After header states; 0 when
+	// it states none or, for github_rate_limited, a wait of its own until
+	// GitHub's reset.
+	RetryAfter time.Duration
 }
 
 // Route is one route of the projection, for a host that binds each route
@@ -203,27 +262,39 @@ type Route struct {
 	Method  string
 	// Suffix is appended to the mount prefix; "" is the prefix itself.
 	Suffix string
+	// Name is the route's <area>.<verb> name, unique in the table.
+	Name string
+	// Resend is a write route's resend class, converging or duplicating
+	// (docs/http-api.md); empty on a read.
+	Resend string
 	// Codes is every error code the route can answer, in a stable order.
 	Codes  []Code
 	Status int
 }
 
 var (
-	codeInventoryFailed = codeOf("inventory_failed")
+	codeInventoryFailed = codeOf("tool_inventory_failed")
 	codeNotFound        = codeOf("not_found")
-	codeShuttingDown    = codeOf("shutting_down")
+	codeInternal        = codeOf("internal_error")
+	codeShuttingDown    = codeOf("tool_shutting_down")
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
-		codeOf("has_dependents"),
+		codeOf("tool_exists"),
+		codeOf("tool_has_dependents"),
 		codeOf(toolbelt.ErrorCodeGitHubRateLimited),
-		codeOf("essential"),
+		codeOf("tool_essential"),
 		codeNotFound,
-		codeOf("disabled"),
-		codeOf("not_configured"),
-		codeOf("queue_full"),
+		codeOf("tool_disabled"),
+		codeOf("tool_not_configured"),
+		codeOf(toolbelt.ErrorCodeAptUnavailable),
+		codeOf("tool_queue_full"),
 		codeShuttingDown,
+		codeOf("tool_manifest_invalid"),
 		codeOf("bad_request"),
+		codeInternal,
 	}
+	// bodyCodes are a mutation's codes when it takes a body.
+	bodyCodes = append(slices.Clone(engineCodes), codeOf("tool_body_too_large"))
 )
 
 // Routes returns the projection's routes in table order: the routes
@@ -244,6 +315,8 @@ func Routes(opts ...Option) []Route {
 			Response: rt.response,
 			Method:   rt.method,
 			Suffix:   rt.suffix,
+			Name:     rt.name,
+			Resend:   rt.resend,
 			Codes:    slices.Clone(rt.codes),
 			Status:   rt.status,
 		})
@@ -266,17 +339,10 @@ type route struct {
 	method string
 	// suffix is appended to the mount prefix to form the pattern's path
 	// ("" is the prefix itself); wildcards use ServeMux "{name}" syntax.
-	suffix string
-	codes  []Code
-	status int
-}
-
-// engineRoute is a mutation: 202 with resp, refused through writeEngineError.
-func engineRoute(method, suffix string, h routeHandler, params, req, resp reflect.Type) route {
-	return route{
-		method: method, suffix: suffix, h: h, params: params, request: req, response: resp,
-		codes: engineCodes, status: http.StatusAccepted,
-	}
+	suffix       string
+	name, resend string
+	codes        []Code
+	status       int
 }
 
 // routes is the projection's complete route table and the single source
@@ -285,34 +351,52 @@ func engineRoute(method, suffix string, h routeHandler, params, req, resp reflec
 // cache-policy coverage without the tests being touched.
 var routes = []route{
 	{
-		method: http.MethodGet, suffix: "", h: getInventory, response: reflect.TypeFor[toolbelt.Inventory](),
+		method: http.MethodGet, suffix: "", name: "tools.inventory", h: getInventory, response: reflect.TypeFor[toolbelt.Inventory](),
 		codes: []Code{codeInventoryFailed, codeShuttingDown}, status: http.StatusOK,
 	},
 	{
-		method: http.MethodGet, suffix: "/search", h: getSearch,
+		method: http.MethodGet, suffix: "/search", name: "tools.search", h: getSearch,
 		query: reflect.TypeFor[SearchQuery](), response: reflect.TypeFor[SearchResponse](), status: http.StatusOK,
 	},
 	{
-		method: http.MethodGet, suffix: "/jobs", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getJobs(s.e, w) },
+		method: http.MethodGet, suffix: "/jobs", name: "jobs.list", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getJobs(s.e, w) },
 		response: reflect.TypeFor[JobsResponse](), status: http.StatusOK,
 	},
 	{
-		method: http.MethodGet, suffix: "/catalog", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getCatalog(s.e, w) },
+		method: http.MethodGet, suffix: "/catalog", name: "catalog.info", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getCatalog(s.e, w) },
 		response: reflect.TypeFor[toolbelt.CatalogInfo](), status: http.StatusOK,
 	},
-	engineRoute(http.MethodPost, "/catalog/refresh", postCatalogRefresh, nil, nil, reflect.TypeFor[JobResponse]()),
-	engineRoute(http.MethodPost, "", postAdd, nil, reflect.TypeFor[toolbelt.AddRequest](), reflect.TypeFor[JobResponse]()),
-	engineRoute(http.MethodPost, "/update", postUpdate, nil, reflect.TypeFor[UpdateRequest](), reflect.TypeFor[JobResponse]()),
-	engineRoute(http.MethodPatch, "/{name}", patchTool, reflect.TypeFor[NameParams](), reflect.TypeFor[toolbelt.PatchRequest](), reflect.TypeFor[JobResponse]()),
-	engineRoute(http.MethodPost, "/{name}/install", postInstall, reflect.TypeFor[NameParams](), nil, reflect.TypeFor[JobResponse]()),
-	func() route {
-		rt := engineRoute(http.MethodDelete, "/{name}", deleteTool, reflect.TypeFor[NameParams](), nil, reflect.TypeFor[RemoveResponse]())
-		rt.query = reflect.TypeFor[RemoveQuery]()
-		return rt
-	}(),
 	{
-		method: http.MethodPost, suffix: "/jobs/{id}/cancel", h: postCancel, params: reflect.TypeFor[JobParams](),
+		method: http.MethodPost, suffix: "/catalog/refresh", name: "catalog.refresh", resend: resendDuplicating, h: postCatalogRefresh,
+		response: reflect.TypeFor[JobResponse](), codes: engineCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodPost, suffix: "", name: "tools.add", resend: resendConverging, h: postAdd,
+		request: reflect.TypeFor[toolbelt.AddRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodPost, suffix: "/update", name: "tools.update", resend: resendDuplicating, h: postUpdate,
+		request: reflect.TypeFor[UpdateRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodPatch, suffix: "/{name}", name: "tools.patch", resend: resendConverging, h: patchTool, params: reflect.TypeFor[NameParams](),
+		request: reflect.TypeFor[toolbelt.PatchRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodPost, suffix: "/{name}/install", name: "tools.install", resend: resendDuplicating, h: postInstall, params: reflect.TypeFor[NameParams](),
+		response: reflect.TypeFor[JobResponse](), codes: engineCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodDelete, suffix: "/{name}", name: "tools.remove", resend: resendConverging, h: deleteTool, params: reflect.TypeFor[NameParams](),
+		query: reflect.TypeFor[RemoveQuery](), response: reflect.TypeFor[RemoveResponse](), codes: engineCodes, status: http.StatusAccepted,
+	},
+	{
+		method: http.MethodPost, suffix: "/jobs/{id}/cancel", name: "jobs.cancel", resend: resendConverging, h: postCancel, params: reflect.TypeFor[JobParams](),
 		response: reflect.TypeFor[OKResponse](), codes: []Code{codeNotFound}, status: http.StatusOK,
+	},
+	{
+		method: http.MethodPost, suffix: "/reconcile", name: "tools.reconcile", resend: resendDuplicating, h: postReconcile,
+		request: reflect.TypeFor[ReconcileRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
 	},
 }
 
@@ -355,11 +439,12 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	inv, err := e.Inventory()
 	if errors.Is(err, toolbelt.ErrShuttingDown) {
-		s.errs(w, r, http.StatusServiceUnavailable, "shutting_down", err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
 		return
 	}
 	if err != nil {
-		s.errs(w, r, http.StatusInternalServerError, "inventory_failed", err.Error())
+		logDetail(r, err)
+		s.refuse(w, r, http.StatusInternalServerError, "tool_inventory_failed", "the tool inventory could not be read")
 		return
 	}
 	for i := range inv.Tools {
@@ -522,13 +607,14 @@ func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 	httpserver.WriteJSON(w, info)
 }
 
-// displayRefs cleans each ref key and value. Keys that clean to the same text
-// are all dropped, since no one of them is the right answer.
-func displayRefs(refs map[string]string) map[string]string {
+// displayRefs cleans each ref key and tag; a loaded catalog's commit is hex.
+// Keys that clean to the same text are all dropped, since no one of them is
+// the right answer.
+func displayRefs(refs map[string]toolbelt.RegistryRef) map[string]toolbelt.RegistryRef {
 	if refs == nil {
 		return nil
 	}
-	out := make(map[string]string, len(refs))
+	out := make(map[string]toolbelt.RegistryRef, len(refs))
 	collided := map[string]bool{}
 	for k, v := range refs {
 		key := textsafe.SanitizeSingleLine(k)
@@ -537,7 +623,7 @@ func displayRefs(refs map[string]string) map[string]string {
 			collided[key] = true
 			continue
 		}
-		out[key] = textsafe.SanitizeSingleLine(v)
+		out[key] = toolbelt.RegistryRef{Tag: textsafe.SanitizeSingleLine(v.Tag), Commit: v.Commit}
 	}
 	return out
 }
@@ -555,8 +641,7 @@ func postCatalogRefresh(s *server, w http.ResponseWriter, r *http.Request) {
 func postAdd(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req toolbelt.AddRequest
-	if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	job, err := e.Add(r.Context(), &req)
@@ -570,11 +655,8 @@ func postAdd(s *server, w http.ResponseWriter, r *http.Request) {
 func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req UpdateRequest
-	if r.ContentLength != 0 {
-		if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-			s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
-			return
-		}
+	if !s.decodeBody(w, r, &req) {
+		return
 	}
 	job, err := e.Update(req.Names...)
 	if err != nil {
@@ -587,8 +669,7 @@ func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 func patchTool(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req toolbelt.PatchRequest
-	if err := httpserver.DecodeJSONInto(w, r, &req, maxBodyBytes); err != nil {
-		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	if !s.decodeBody(w, r, &req) {
 		return
 	}
 	job, err := e.Patch(r.PathValue("name"), req)
@@ -626,43 +707,140 @@ func deleteTool(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSONStatus(w, http.StatusAccepted, RemoveResponse{Job: job, Dependents: dependents})
 }
 
+func postReconcile(s *server, w http.ResponseWriter, r *http.Request) {
+	var req ReconcileRequest
+	if !s.decodeBody(w, r, &req) {
+		return
+	}
+	var mode toolbelt.ReconcileMode
+	switch req.Mode {
+	case "missing":
+		mode = toolbelt.ReconcileMissing
+	case "full":
+		mode = toolbelt.ReconcileFull
+	default:
+		s.refuse(w, r, http.StatusBadRequest, "bad_request", `mode must be "missing" or "full"`)
+		return
+	}
+	job, _, err := s.e.Reconcile(mode)
+	if err != nil {
+		s.writeEngineError(w, r, err)
+		return
+	}
+	httpserver.WriteJSONStatus(w, http.StatusAccepted, JobResponse{Job: job})
+}
+
 func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	if !e.CancelJob(r.PathValue("id")) {
-		s.errs(w, r, http.StatusNotFound, "not_found", "no such job")
+		s.refuse(w, r, http.StatusNotFound, "not_found", "no such job")
 		return
 	}
 	httpserver.WriteJSON(w, OKResponse{OK: true})
 }
 
-// writeEngineError maps engine sentinels onto wire responses.
+// decodeBody decodes the body into v as exactly one JSON value, not null, with
+// no unknown member, answering the refusal itself; it reports whether v holds
+// the body. The whole body is read first, so the size cap is judged on every
+// byte sent, with or without a Content-Length, before any syntax error.
+func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	httpserver.LimitBody(w, r, maxBodyBytes)
+	data, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = decodeStrict(data, v)
+	}
+	if err != nil {
+		s.bodyRefusal(w, r, err)
+		return false
+	}
+	return true
+}
+
+// decodeStrict is decodeBody's judgement of the bytes read.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); errors.Is(err, io.EOF) {
+		return errNoBody
+	} else if err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return httpserver.ErrTrailingData
+	}
+	// A null decodes into v as a no-op, which would read as the defaults.
+	if string(raw) == "null" {
+		return errNoBody
+	}
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	return strict.Decode(v)
+}
+
+// errNoBody refuses an empty or null body on a route that takes one.
+var errNoBody = errors.New("a JSON request body is required; send {} for the defaults")
+
+// bodyRefusal answers a failed body read: 413 past the route's cap, else 400.
+func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) {
+	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		s.refuse(w, r, http.StatusRequestEntityTooLarge, "tool_body_too_large", fmt.Sprintf("request body exceeds %d KiB", tooLarge.Limit>>10))
+		return
+	}
+	s.refuse(w, r, http.StatusBadRequest, "bad_request", err.Error())
+}
+
+// writeEngineError maps engine sentinels onto wire responses. A store
+// failure is checked first: its text names host paths, whatever it wraps.
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
 	var dep *toolbelt.DependentsError
+	var ess *toolbelt.EssentialError
 	var rl *toolbelt.GitHubRateLimitError
 	switch {
+	case storefault.Is(err):
+		logDetail(r, err)
+		s.refuse(w, r, http.StatusInternalServerError, "internal_error", "internal error")
 	case errors.As(err, &dep):
 		httpserver.WriteErrorBody(w, http.StatusConflict, DependentsResponse{
-			ErrorResponse: newErrorResponse(r, "has_dependents", dep.Error()),
+			ErrorResponse: newErrorResponse(r, "tool_has_dependents", dep.Error()),
 			Dependents:    dep.Dependents,
 		})
 	case errors.As(err, &rl):
+		if !rl.Reset.IsZero() {
+			setRetryAfter(w, time.Until(rl.Reset))
+		}
 		httpserver.WriteErrorBody(w, http.StatusServiceUnavailable, RateLimitResponse{
 			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeGitHubRateLimited, err.Error()),
 			RateLimit:     rl.Wire(),
 		})
-	case errors.Is(err, toolbelt.ErrEssential):
-		s.errs(w, r, http.StatusConflict, "essential", err.Error())
+	case errors.As(err, &ess):
+		httpserver.WriteErrorBody(w, http.StatusConflict, EssentialResponse{
+			ErrorResponse: newErrorResponse(r, "tool_essential", ess.Error()),
+			Tool:          ess.Tool,
+			Dependent:     ess.Dependent,
+		})
 	case errors.Is(err, toolbelt.ErrNotFound):
-		s.errs(w, r, http.StatusNotFound, "not_found", err.Error())
+		s.refuse(w, r, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, toolbelt.ErrExists):
+		s.refuse(w, r, http.StatusConflict, "tool_exists", err.Error())
 	case errors.Is(err, toolbelt.ErrDisabled):
-		s.errs(w, r, http.StatusConflict, "disabled", err.Error())
+		s.refuse(w, r, http.StatusConflict, "tool_disabled", err.Error())
 	case errors.Is(err, toolbelt.ErrRefreshNotConfigured):
-		s.errs(w, r, http.StatusConflict, "not_configured", err.Error())
+		s.refuse(w, r, http.StatusConflict, "tool_not_configured", err.Error())
+	case errors.Is(err, toolbelt.ErrAptUnavailable):
+		s.refuse(w, r, http.StatusConflict, toolbelt.ErrorCodeAptUnavailable, err.Error())
 	case errors.Is(err, toolbelt.ErrQueueFull):
-		s.errs(w, r, http.StatusServiceUnavailable, "queue_full", err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, "tool_queue_full", err.Error())
 	case errors.Is(err, toolbelt.ErrShuttingDown):
-		s.errs(w, r, http.StatusServiceUnavailable, "shutting_down", err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
+	case errors.Is(err, toolbelt.ErrManifestInvalid):
+		s.refuse(w, r, http.StatusBadRequest, "tool_manifest_invalid", err.Error())
 	default:
-		s.errs(w, r, http.StatusBadRequest, "bad_request", err.Error())
+		s.refuse(w, r, http.StatusBadRequest, "bad_request", err.Error())
 	}
+}
+
+// logDetail puts a server fault's text on the host's access log line, which
+// carries the request id the refusal answers with.
+func logDetail(r *http.Request, err error) {
+	httpserver.AddLogAttrs(r.Context(), slog.String("error", err.Error()))
 }

@@ -73,23 +73,49 @@ disabled := true
 job, err = engine.Patch("gopls", toolbelt.PatchRequest{Disabled: &disabled})
 ```
 
-`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. Nothing downloads until one is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. [The catalog](docs/catalog.md) explains when the engine fetches a newer catalog. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication. [The REST handler](docs/http-api.md) lists its routes.
+`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. Nothing downloads until one is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. [The catalog](docs/catalog.md) explains when the engine fetches a newer catalog. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication, origin check and CSRF guard, since the handler applies none of them. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
 
 Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows 60 of them an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable, so set `GitHubToken` to keep authenticated GitHub requests.
 
 ## API
 
 - `New` and `Shutdown` start and stop an engine. `Inventory` and `SearchWithCounts` read the manifest, the install state and the catalog.
-- `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents` and `Reconcile` change the manifest or the disk, each through a job. `EnsureInstalled` installs a tool and waits for it.
+- `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents` and `Reconcile` change the manifest or the disk, each through a job. `ReconcileAndUpdate` is a full reconcile that returns both its jobs. `EnsureInstalled` installs a tool and waits for it.
 - `ParseManifest` checks a `tools.json` document the way the engine reads it, so you can refuse a bad one before writing it.
 - `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
 - `SyncManifest` applies a `tools.json` another process changed. A consumer that polls the file calls it with what it read; see [How toolbelt works](docs/how-it-works.md#editing-toolsjson).
 - `Jobs`, `Wait` and `CancelJob` follow the job queue. `RefreshCatalog` and `CatalogInfo` refresh and describe the catalog.
-- `ErrNotFound`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited` and `ErrDpkgInterrupted` match with `errors.Is`. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, and an apt job apt refused because an earlier dpkg run was interrupted carries `dpkg_interrupted`.
+- `ErrNotFound`, `ErrExists`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited`, `ErrAptUnavailable` and `ErrDpkgInterrupted` match with `errors.Is`. An `ErrEssential` refusal is an `*EssentialError` naming the tool and, for a cascade, the essential tool that needs it. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, an apt job where apt cannot work carries `tool_apt_unavailable`, and an apt job apt refused because an earlier dpkg run was interrupted carries `tool_dpkg_interrupted`.
 - `httpapi.Handler` serves the engine over HTTP, and `cmd/toolcatalog` compiles and checks a catalog.
 - `pin` installs and runs one release at a pinned version and SHA-256.
 
 The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/toolbelt/v3).
+
+## REST refusals
+
+Each route of `httpapi.Handler` refuses with these statuses and codes, which a client branches on. A `4xx` or `503` refusal changes nothing. Beyond each row:
+
+- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`.
+- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file, or replace it through `ReplaceManifest`.
+- Every route that queues a job answers `503 tool_shutting_down` once the engine is shutting down, except `POST /reconcile` over an empty manifest and state, which answers `202` with a null job.
+- A path or method no route matches gets Go's plain-text 404 or 405.
+
+| Route | Refusals |
+| --- | --- |
+| `GET {prefix}` | `500 tool_inventory_failed`, `503 tool_shutting_down` |
+| `GET {prefix}/search` | none |
+| `GET {prefix}/jobs` | none |
+| `GET {prefix}/catalog` | none |
+| `POST {prefix}/catalog/refresh` | `409 tool_not_configured` without `Config.Refresh`, `503 tool_queue_full` |
+| `POST {prefix}` | `400 bad_request` for an invalid field, an unknown tool with no source or a failed version lookup, `409 tool_exists`, `409 tool_apt_unavailable`, `500 internal_error`, `503 github_rate_limited`, `503 tool_queue_full` |
+| `PATCH {prefix}/{name}` | `400 bad_request` for an invalid field, `404 not_found`, `409 tool_has_dependents`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/{name}/install` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/update` | `400 bad_request` for a missing or `null` body or an invalid name, `503 tool_queue_full` |
+| `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` without `force`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
+| `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
+
+`500` means the engine's own files could not be read or written; its text is fixed and the detail goes to your access log. [The REST handler](docs/http-api.md#replies-and-refusals) describes each code's extra fields and its `Retry-After`.
 
 ## What it guarantees
 
@@ -107,7 +133,7 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 - Windows and macOS.
 - Removing a Debian package. Removing an `apt:` entry leaves the package installed, because other packages may need it.
 - Two processes sharing one data directory. Run one engine per directory and send other processes through your server.
-- Authentication in the REST handler. Wrap it in your own middleware.
+- Authentication, origin checks and CSRF protection in the REST handler. Mount it behind your own middleware, which decides who may call it.
 
 ## Documentation
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -62,11 +63,18 @@ type CatalogEntry struct {
 	Essential bool `json:"essential,omitempty"`
 }
 
+// RegistryRef is one upstream registry's tag and the commit it named when
+// the catalog was compiled; the commit tells a moved tag apart.
+type RegistryRef struct {
+	Tag    string `json:"tag"`
+	Commit string `json:"commit"`
+}
+
 // Catalog is the compiled tool-catalog.json document.
 type Catalog struct {
 	// Refs records the upstream registry refs this catalog was
-	// compiled from (informational).
-	Refs map[string]string `json:"refs,omitempty"`
+	// compiled from, keyed by registry name (informational).
+	Refs map[string]RegistryRef `json:"refs,omitempty"`
 	// Licenses carries the upstream registries' license texts, keyed by
 	// registry name (mise, aqua-registry). The compiled catalog embeds
 	// data derived from both (MIT), and MIT requires the copyright +
@@ -123,8 +131,12 @@ func parseCatalog(data []byte) (*Catalog, error) {
 	return &c, nil
 }
 
+// commitPattern is a git object name, abbreviated or full (SHA-1 or SHA-256).
+var commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+
 // validateCatalog refuses a catalog with a name, alias, source or dependency
-// name outside its grammar, or an unavailable entry that carries a source. A
+// name outside its grammar, an unavailable entry that carries a source, or a
+// ref with no tag or a commit that is not hex. A
 // catalog is checked before the engine publishes or traverses it, so its
 // names are public identifiers afterwards; an error names a key only once
 // the key passed the tool-name grammar.
@@ -134,6 +146,11 @@ func validateCatalog(c *Catalog) error {
 	}
 	if err := validateEntryMap("unavailable", c.Unavailable, true); err != nil {
 		return err
+	}
+	for i, name := range slices.Sorted(maps.Keys(c.Refs)) {
+		if r := c.Refs[name]; r.Tag == "" || !commitPattern.MatchString(r.Commit) {
+			return fmt.Errorf("refs: ref %d in sorted order needs a tag and a commit of 4 to 64 hex digits", i)
+		}
 	}
 	for i, kind := range slices.Sorted(maps.Keys(c.Backends)) {
 		if !validToolName(kind) {

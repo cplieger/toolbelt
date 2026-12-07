@@ -538,11 +538,14 @@ func TestWriteManifest_ValidatesAndWritesVerbatim(t *testing.T) {
 	if err != nil || !bytes.Equal(got, doc) {
 		t.Errorf("tools.json = %q, %v; want the bytes verbatim", got, err)
 	}
-	if info, err := os.Stat(filepath.Join(dir, "tools.json")); err != nil || info.Mode().Perm() != engineFileMode {
-		t.Errorf("tools.json mode = %v, %v; want %v", info.Mode().Perm(), err, engineFileMode)
+	if info, err := os.Stat(filepath.Join(dir, "tools.json")); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("tools.json mode = %v, %v; want 0600", info, err)
 	}
 	if err := WriteManifest(dir, []byte(`{"version":1}`)); !errors.Is(err, ErrManifestInvalid) {
 		t.Errorf("WriteManifest(wrong version) = %v, want ErrManifestInvalid", err)
+	}
+	if err := WriteManifest(dir, []byte(`{"version":2,"tool":{}}`)); !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("WriteManifest(unknown member) = %v, want ErrManifestInvalid", err)
 	}
 	if got2, _ := os.ReadFile(filepath.Join(dir, "tools.json")); !bytes.Equal(got2, doc) {
 		t.Errorf("a refused WriteManifest changed tools.json to %q", got2)
