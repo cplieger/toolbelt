@@ -172,12 +172,16 @@ func enforceStoredMode(path string, mode os.FileMode, extraFlags int) error {
 }
 
 // insideStrictly reports whether target lies lexically beneath root and is
-// not root itself: pathinside.Root.Contains admits root, but the result is
+// not root itself, both judged on one filepath.Rel result: the result is
 // chmodded and published as bin/<name>, so a registry entry naming the
 // version directory must be refused. resolveDeclaredFiles resolves symlinks
 // with filepath.EvalSymlinks first and tests the resolved path.
 func insideStrictly(root pathinside.Root, target string) bool {
-	return root.Contains(target) && filepath.Clean(target) != filepath.Clean(string(root))
+	if root == "" {
+		return false
+	}
+	rel, err := filepath.Rel(string(root), target)
+	return err == nil && rel != "." && !pathinside.RelEscapes(rel)
 }
 
 // safeJoin joins root and rel, rejecting any path that escapes root

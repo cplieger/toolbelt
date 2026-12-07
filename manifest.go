@@ -104,6 +104,10 @@ type ToolStatus struct {
 	InstalledAt time.Time `json:"installed_at,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
+	// Source is the Tool.Source that install came from, so the orphan sweep
+	// can run the backend's own uninstall once the manifest row is gone.
+	// Empty on a row recorded before the field existed.
+	Source string `json:"source,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`

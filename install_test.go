@@ -631,27 +631,24 @@ func TestUninstall_ReportsWhatItRemoved(t *testing.T) {
 	}
 }
 
-// TestUninstall_ToleratesButReportsAFailedUninstallCommand pins the deliberate
-// asymmetry: a manual uninstall command is upstream's cleanup, so its failure
-// must not block the footprint removal the engine is actually responsible for —
-// but it cannot be silent either, because the residue it left behind is now
-// nobody's and the log line is the only record that it exists.
-func TestUninstall_ToleratesButReportsAFailedUninstallCommand(t *testing.T) {
-	out := &collector{}
-	in := &installer{toolsDir: t.TempDir(), output: out.add}
-	if err := os.MkdirAll(in.binDir(), managedDirMode); err != nil {
+// TestUninstall_AFailedUninstallCommandRemovesNothing: the manual script is
+// the tool's own cleanup, so its failure fails the removal before the bins
+// and opt tree go, leaving the caller a footprint to retry from.
+func TestUninstall_AFailedUninstallCommandRemovesNothing(t *testing.T) {
+	in, target := ownershipInstaller(t)
+	if err := in.linkBin("tool", target); err != nil {
 		t.Fatal(err)
 	}
-
-	tool := &Tool{Source: SourceManual, Version: "1.0.0", Uninstall: "exit 1"}
-	if err := in.uninstall(t.Context(), "tool", tool, &ToolStatus{}); err != nil {
-		t.Fatalf("uninstall = %v, want a failing uninstall command tolerated", err)
+	tool := &Tool{Source: SourceManual, Version: "1", Uninstall: "exit 1"}
+	err := in.uninstall(t.Context(), "tool", tool, &ToolStatus{Bins: []string{"tool"}})
+	if err == nil || !strings.Contains(err.Error(), "uninstall command of tool") {
+		t.Fatalf("uninstall = %v, want the failed command as the error", err)
 	}
-	if !strings.Contains(out.joined(), "uninstall command failed with") {
-		t.Errorf("uninstall report = %q, want the failed command reported", out.joined())
+	if _, err := os.Lstat(filepath.Join(in.binDir(), "tool")); err != nil {
+		t.Errorf("bin link after a failed removal: %v, want it kept", err)
 	}
-	if !strings.Contains(out.joined(), "uninstalled tool") {
-		t.Errorf("uninstall report = %q, want the removal to have completed anyway", out.joined())
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("opt tree after a failed removal: %v, want it kept", err)
 	}
 }
 

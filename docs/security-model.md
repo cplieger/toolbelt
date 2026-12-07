@@ -22,7 +22,7 @@ The same check runs as the last step of an install, and an install that it does 
 
 Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live.
 
-Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories that are swapped in one step.
+Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
 
 The managed directories the engine creates are created owner-writable only and are otherwise left as they are. [`VerifyRootIntegrity`](configuration.md#root-integrity-check) reports one another account owns or can write, by mode or access-control list, including a root `New` has just created and every directory above it. It reads the list itself, because a POSIX.1e list's mask sits in the mode's group bits: when the list grants a named user, the mode shows the owning group as a writer and cannot tell the two apart. It cannot see a filesystem that does not decide access by mode and list at all, such as a CIFS mount with `noperm`.
 
