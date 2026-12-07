@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cplieger/go/httpclient"
-	"github.com/cplieger/go/ssrf"
+	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 

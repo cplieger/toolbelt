@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
