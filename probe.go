@@ -51,6 +51,10 @@ const probeOutputCap = 64 << 10
 // naming the wrong tool.
 const exitCouldNotExecute = 127
 
+// errProbeTimeout marks a probe that did not answer in probeTimeout. The
+// verdict is not cached: a loaded host can slow a healthy tool past it.
+var errProbeTimeout = errors.New("probe did not answer")
+
 // defaultVersionArgs is what the probe runs when a definition declares
 // no version-reporting shape. It is deliberately NOT an empty argument
 // list: language servers (gopls, tsserver, pyright-langserver) start a
@@ -94,6 +98,8 @@ type probeVerdict struct {
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
 	OK bool
+	// timedOut marks a verdict probeBins does not cache.
+	timedOut bool
 }
 
 // probeCache memoizes exec probes so Inventory, which a settings UI polls,
@@ -216,7 +222,9 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 	if ctx.Err() != nil || e.shuttingDown() {
 		return v
 	}
-	e.probes.store(name, fingerprint, v)
+	if !v.timedOut {
+		e.probes.store(name, fingerprint, v)
+	}
 	e.logVerdict(name, v)
 	return v
 }
@@ -499,7 +507,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 	}
 	out, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
-		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error()}
+		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), timedOut: errors.Is(runErr, errProbeTimeout)}
 		if failure, ok := errors.AsType[*outputError](runErr); ok {
 			v.failure, v.LogReason = failure, "the probe did not run"
 		}
@@ -522,9 +530,10 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 // execProbe runs the probe command through runOwned with the engine's PATH
 // (so a launcher's `#!/usr/bin/env node` shebang resolves against the
 // engine's own bin dir), bounded output and a bounded lifetime. A
-// non-zero exit is an answer, not an error; a failure to execute, to finish
-// in time, to finish before Shutdown (ErrShuttingDown) or to close its output
-// (errOutputCut) is, and so is ctx ending, reported as ctx's error.
+// non-zero exit is an answer, not an error; a failure to execute, a signal
+// death, a failure to finish in time (errProbeTimeout), to finish before
+// Shutdown (ErrShuttingDown) or to close its output (errOutputCut) is, and so
+// is ctx ending, reported as ctx's error.
 func (e *Engine) execProbe(ctx context.Context, target string, args []string) (string, error) {
 	pctx, release := e.bound(ctx, probeTimeout)
 	defer release()
@@ -539,13 +548,14 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 		return out.String(), fmt.Errorf("probe stopped: %w", ErrShuttingDown)
 	}
 	if pctx.Err() != nil {
-		return out.String(), fmt.Errorf("probe did not answer within %s", probeTimeout)
+		return out.String(), fmt.Errorf("%w within %s", errProbeTimeout, probeTimeout)
 	}
 	if errors.Is(err, errOutputCut) {
 		return out.String(), errOutputCut
 	}
 	exit, isExit := errors.AsType[*exec.ExitError](err)
-	if err != nil && !isExit {
+	// A signal death (ExitCode -1) is no answer: main may never have run.
+	if err != nil && (!isExit || exit.ExitCode() < 0) {
 		return out.String(), fmt.Errorf("cannot execute: %w", err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of

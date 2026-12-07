@@ -80,7 +80,7 @@ The engine unpacks an archive itself, from the same open file it checked the che
 - Device nodes, FIFOs and other special files are refused.
 - Files belong to the account the engine runs as, never the owner recorded in the archive, which is the account that built the release and can belong to another account on your host.
 - Setuid, setgid and sticky bits are dropped. A file keeps at most `0755`, and directories are `0755`.
-- One archive can unpack at most 16 GiB and 250,000 files, links and directories.
+- One archive can unpack at most 16 GiB and 250,000 files, links and directories. A zip archive's file list is read whole before that count applies, at about 240 bytes of memory per entry, so a hostile zip of many empty entries can take a few times its own size in memory before it is refused. A download is limited to 1 GiB.
 
 A refused archive fails the install, and the previous version keeps serving.
 

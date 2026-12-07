@@ -71,7 +71,7 @@ A request that a GitHub rate limit stops before any job starts gets a `503` repl
 {"reset_at": 1791192600000, "limit": 60, "authenticated": false}
 ```
 
-`reset_at` is in Unix milliseconds. For a limit on bursts of requests that names no time, it is one minute after the refusal. `limit` is the hourly limit, left out when GitHub did not send it. `authenticated` is false when the request carried no token. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit.
+`reset_at` is in Unix milliseconds. For a refusal that names no time, other than the hourly limit, it is one minute after the refusal. `limit` is the hourly limit, left out when GitHub did not send it. `authenticated` is false when the request carried no token. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit.
 
 An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: tool_dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again.
 

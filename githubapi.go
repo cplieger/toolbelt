@@ -135,8 +135,9 @@ func closeRequestBody(req *http.Request) {
 
 // rateLimitFrom classifies a 403 or 429 by GitHub's rules: X-RateLimit-Remaining
 // 0 is the primary quota; Retry-After, or a body naming a secondary rate limit,
-// is the secondary one, which can arrive with remaining 0 too. Any other 403
-// returns nil with resp's body intact.
+// is the secondary one, which can arrive with remaining 0 too. A 429 with
+// neither is still a limit, held for minRateLimitWait. Any other 403 returns
+// nil with resp's body intact.
 // https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
 func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitHubRateLimitError {
 	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusTooManyRequests {
@@ -145,23 +146,31 @@ func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitH
 	primary := resp.Header.Get("X-RateLimit-Remaining") == "0"
 	retryAt, hasRetryAfter := retryAfter(resp.Header.Get("Retry-After"), now)
 	secondary := hasRetryAfter || bodyNamesSecondaryLimit(resp)
-	if !primary && !secondary {
+	if !primary && !secondary && resp.StatusCode != http.StatusTooManyRequests {
 		return nil
 	}
 	rl := &GitHubRateLimitError{Authenticated: authenticated, Secondary: secondary}
 	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Limit")); err == nil && n > 0 {
 		rl.Limit = n
 	}
-	if secs, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); primary && err == nil && secs > 0 {
-		rl.Reset = time.Unix(secs, 0).UTC()
+	if primary {
+		rl.Reset = quotaReset(resp.Header)
 	}
 	if hasRetryAfter && retryAt.After(rl.Reset) {
 		rl.Reset = retryAt
 	}
-	if rl.Reset.IsZero() && secondary {
+	if rl.Reset.IsZero() && !primary {
 		rl.Reset = now.Add(minRateLimitWait).UTC()
 	}
 	return rl
+}
+
+// quotaReset reads X-RateLimit-Reset, zero when absent or invalid.
+func quotaReset(h http.Header) time.Time {
+	if secs, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 {
+		return time.Unix(secs, 0).UTC()
+	}
+	return time.Time{}
 }
 
 // retryAfter reads a Retry-After value, delay-seconds or an HTTP-date
@@ -207,8 +216,7 @@ var ErrGitHubRateLimited = errors.New("GitHub API rate limit reached")
 // token after an anonymous refusal) gets a copy of it without being sent.
 type GitHubRateLimitError struct {
 	// Reset is the earliest time GitHub allows another request: a minute
-	// after the refusal for a secondary limit that names no time, zero
-	// for a primary one that names none.
+	// after a refusal that names no time, except zero for a primary one.
 	Reset time.Time
 	// Limit is the X-RateLimit-Limit quota, 0 when GitHub did not send it.
 	Limit int

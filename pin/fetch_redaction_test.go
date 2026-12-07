@@ -8,9 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -38,7 +40,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 		},
 		"redirect to an unreachable host": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", "http://"+marker+"@"+closedHost+"/"+marker+"?sig="+marker)
+				w.Header().Set("Location", "https://"+marker+"@"+closedHost+"/"+marker+"?sig="+marker)
 				w.WriteHeader(http.StatusFound)
 			},
 			want:  "fetching the archive failed: refused",
@@ -100,5 +102,52 @@ func TestHTTPFetchBodyFailureOmitsTheCause(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("errors.Is(%v, ECONNRESET) = false, want the cause kept behind the text", err)
+	}
+}
+
+// TestHTTPFetchRedirectMustBeHTTPS refuses a redirect that leaves https, and
+// follows an https one.
+func TestHTTPFetchRedirectMustBeHTTPS(t *testing.T) {
+	const marker = "ghp_MARKER123"
+	fetched := false
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fetched = true }))
+	defer plain.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", plain.URL+"/"+marker)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "failed at a redirect") || strings.Contains(err.Error(), marker) {
+		t.Errorf("error = %v, want a refused redirect naming no part of it", err)
+	}
+	if fetched {
+		t.Error("the plain http redirect target was requested")
+	}
+	if err := httpsRedirect(&http.Request{URL: &url.URL{Scheme: "https", Host: "x.example"}}, nil); err != nil {
+		t.Errorf("httpsRedirect(https) = %v, want nil", err)
+	}
+}
+
+// TestHTTPFetchNonOKDoesNotWaitForTheBody: an error status whose body
+// stalls fails at once instead of holding the caller.
+func TestHTTPFetchNonOKDoesNotWaitForTheBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	start := time.Now()
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unexpected status 500") {
+		t.Errorf("error = %v, want the status", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("httpFetch took %v on a stalled error body", d)
 	}
 }

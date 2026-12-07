@@ -78,8 +78,10 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 	return cmd.Output()
 }
 
-// httpFetch is the production archive fetcher: a bounded body and a stall
-// watchdog instead of an absolute deadline. Its errors carry no part of the
+// httpFetch is the production archive fetcher: https redirects only, a
+// bounded body and a stall watchdog instead of an absolute deadline. A non-200
+// body is closed unread, so a stalled error body cannot hold the caller. Its
+// errors carry no part of the
 // URL or of the server's answer beyond the status code: net/http quotes the
 // URL, a redirect's Location and a reason phrase, any of which can carry a
 // credential.
@@ -95,7 +97,7 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 		ResponseHeaderTimeout: connectTimeout,
 		ForceAttemptHTTP2:     true,
 	}}
-	client := &http.Client{Transport: transport}
+	client := &http.Client{Transport: transport, CheckRedirect: httpsRedirect}
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
@@ -107,10 +109,23 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("fetching the archive: unexpected status %d", resp.StatusCode)
 	}
 	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes), stallWindow)
+}
+
+// maxRedirects is net/http's own default, which a CheckRedirect replaces.
+const maxRedirects = 10
+
+// httpsRedirect refuses a redirect to anything but https.
+func httpsRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Scheme != "https" {
+		return errors.New("redirect is not https")
+	}
+	if len(via) >= maxRedirects {
+		return errors.New("too many redirects")
+	}
+	return nil
 }
 
 // lastTripTransport records the last round trip's error, so a failed request
