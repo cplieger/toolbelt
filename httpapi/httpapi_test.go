@@ -1412,6 +1412,10 @@ func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 	var logs bytes.Buffer
 	h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
 	add := `{"name":"t","source":"manual","install":"true","version":"1"}`
+	invalid := func() error {
+		return errors.Join(os.RemoveAll(manifest), os.WriteFile(manifest, []byte("{not json"), 0o600))
+	}
+	fault := func() error { return errors.Join(os.RemoveAll(manifest), os.Mkdir(manifest, 0o700)) }
 	cases := []struct {
 		name, method, path, body, code string
 		breakFile                      func() error
@@ -1419,19 +1423,19 @@ func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 	}{
 		{
 			name: "invalid add", method: http.MethodPost, path: "/api/tools", body: add, code: "tool_manifest_invalid", status: http.StatusBadRequest,
-			breakFile: func() error { return os.WriteFile(manifest, []byte("{not json"), 0o600) },
+			breakFile: invalid,
 		},
 		{
 			name: "invalid patch", method: http.MethodPatch, path: "/api/tools/t", body: `{"description":"d"}`, code: "tool_manifest_invalid", status: http.StatusBadRequest,
-			breakFile: func() error { return nil },
+			breakFile: invalid,
 		},
 		{
 			name: "fault add", method: http.MethodPost, path: "/api/tools", body: add, code: "internal_error", status: http.StatusInternalServerError,
-			breakFile: func() error { return errors.Join(os.Remove(manifest), os.Mkdir(manifest, 0o700)) },
+			breakFile: fault,
 		},
 		{
 			name: "fault patch", method: http.MethodPatch, path: "/api/tools/t", body: `{"description":"d"}`, code: "internal_error", status: http.StatusInternalServerError,
-			breakFile: func() error { return nil },
+			breakFile: fault,
 		},
 	}
 	for _, tc := range cases {

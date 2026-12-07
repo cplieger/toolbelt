@@ -3088,7 +3088,8 @@ func TestUpdate_AChangeDuringTheLookupWins(t *testing.T) {
 				t.Errorf("update job = %s %q, want done", final.State, final.Error)
 			}
 			tail := strings.Join(final.OutputTail, "\n")
-			if !strings.Contains(tail, "changed during the version check") || strings.Contains(tail, "updating tool") {
+			if !strings.Contains(tail, "changed during the version check") || strings.Contains(tail, "updating tool") ||
+				strings.Contains(tail, "everything up to date") {
 				t.Errorf("update output %q, want the raced bump skipped", tail)
 			}
 			m, err := e.store.LoadManifest()

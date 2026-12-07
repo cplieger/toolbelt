@@ -95,8 +95,8 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 
 Each route of `httpapi.Handler` refuses with these statuses and codes, which a client branches on. A `4xx` or `503` refusal changes nothing. Beyond each row:
 
-- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`. `PUT /manifest` takes up to 1 MiB and refuses an unknown member, like any document `ParseManifest` refuses, with `400 tool_manifest_invalid`.
-- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. The message names the parse error; fix the file or replace it with `PUT /manifest`.
+- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`. `PUT /manifest` takes up to 1 MiB and refuses an unknown member, like any document `ParseManifest` refuses, with `400 tool_manifest_invalid`.
+- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file or replace it with `PUT /manifest`.
 - Every route that queues a job, `PUT /manifest` included, answers `503 tool_shutting_down` once the engine is shutting down.
 - A path or method no route matches gets Go's plain-text 404 or 405.
 
@@ -109,11 +109,11 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 | `POST {prefix}/catalog/refresh` | `409 tool_not_configured` without `Config.Refresh`, `503 tool_queue_full` |
 | `POST {prefix}` | `400 bad_request` for an invalid field, an unknown tool with no source or a failed version lookup, `409 tool_exists`, `409 tool_apt_unavailable`, `500 internal_error`, `503 github_rate_limited`, `503 tool_queue_full` |
 | `PATCH {prefix}/{name}` | `400 bad_request` for an invalid field, `404 not_found`, `409 tool_has_dependents`, `500 internal_error`, `503 tool_queue_full` |
-| `POST {prefix}/{name}/install` | `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
-| `POST {prefix}/update` | `400 bad_request` for a missing body or an invalid name, `503 tool_queue_full` |
+| `POST {prefix}/{name}/install` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/update` | `400 bad_request` for a missing or `null` body or an invalid name, `503 tool_queue_full` |
 | `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` without `force`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
-| `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `500 internal_error` |
+| `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
 | `GET {prefix}/manifest` | `404 not_found` when there is no `tools.json`, `500 internal_error` |
 | `PUT {prefix}/manifest` | `400 tool_manifest_invalid`, `409 tool_essential`, `412 precondition_failed` for a stale `If-Match`, `413 tool_body_too_large`, `500 internal_error` |
 

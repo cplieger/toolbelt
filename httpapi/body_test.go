@@ -44,6 +44,7 @@ func TestRequestBodies(t *testing.T) {
 		"a second value is refused":        {"/api/tools/update", strings.NewReader(`{} {}`), http.StatusBadRequest, "bad_request"},
 		"trailing bytes are refused":       {"/api/tools/update", strings.NewReader(`{}x`), http.StatusBadRequest, "bad_request"},
 		"a missing body is refused":        {"/api/tools/update", http.NoBody, http.StatusBadRequest, "bad_request"},
+		"a null body is refused":           {"/api/tools/update", strings.NewReader("null"), http.StatusBadRequest, "bad_request"},
 		"an empty object updates all":      {"/api/tools/update", strings.NewReader("{}\n"), http.StatusAccepted, ""},
 		"an oversized body is 413":         {"/api/tools/update", strings.NewReader(big), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
 		"an unsized oversized body is 413": {"/api/tools/update", io.MultiReader(strings.NewReader(big)), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
@@ -57,6 +58,18 @@ func TestRequestBodies(t *testing.T) {
 				t.Errorf("POST %s = %d %q, want %d %q", tc.path, status, code, tc.status, tc.wantCode)
 			}
 		})
+	}
+}
+
+// An empty or null body names what to send instead of decoder text.
+func TestRequestBodies_MissingNamesTheFix(t *testing.T) {
+	_, h := newHandler(t)
+	for _, body := range []string{"", "null"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(body)))
+		if !strings.Contains(rec.Body.String(), errNoBody.Error()) {
+			t.Errorf("body %q answers %d %s, want the %q message", body, rec.Code, rec.Body.String(), errNoBody)
+		}
 	}
 }
 

@@ -38,8 +38,9 @@ const (
 	SeenUnreadable
 )
 
-// WriteManifest validates content as ParseManifest does, refusing too a member
-// Manifest does not define, and writes it verbatim to configDir's tools.json with the engine's file mode, atomically.
+// WriteManifest validates content as ParseManifest does, also refusing a
+// member Manifest does not define, and writes it verbatim to configDir's
+// tools.json with the engine's file mode, atomically.
 // It is for a consumer with no engine running on configDir (use
 // Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not

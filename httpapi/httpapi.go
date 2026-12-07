@@ -4,11 +4,11 @@
 // guard, which this package does not apply, and follow jobs through the
 // Engine's Config callbacks or the jobs route.
 //
-// A route with a request type takes exactly one JSON value with no unknown
-// member: anything else is 400 bad_request (tool_manifest_invalid on PUT
+// A route with a request type takes exactly one JSON value, not null, with no
+// unknown member: anything else is 400 bad_request (tool_manifest_invalid on PUT
 // /manifest), and a body over 64 KiB (1 MiB on PUT /manifest) is 413
-// tool_body_too_large. A route without one ignores any body. A tools.json
-// the engine refuses, sent or on disk, is 400 tool_manifest_invalid.
+// tool_body_too_large. A route without one ignores any body. A change over a
+// tools.json the engine refuses, sent or on disk, is 400 tool_manifest_invalid.
 //
 // Mutations return 202 with the enqueued job (null when none was needed);
 // PUT /manifest returns 204. A refusal is 409 coded tool_exists,
@@ -29,6 +29,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -812,26 +813,42 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, OKResponse{OK: true})
 }
 
-// decodeBody decodes the body into v as exactly one JSON value with no unknown
-// member, answering the refusal itself; it reports whether v holds the body.
-// The size cap is judged on the bytes read, so a body with no Content-Length
-// is held to it too.
+// decodeBody decodes the body into v as exactly one JSON value, not null, with
+// no unknown member, answering the refusal itself; it reports whether v holds
+// the body. The size cap is judged on the bytes read, so a body with no
+// Content-Length is held to it too.
 func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	httpserver.LimitBody(w, r, maxBodyBytes)
 	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
-	if err == nil {
-		if _, err = dec.Token(); errors.Is(err, io.EOF) {
-			return true
+	var raw json.RawMessage
+	err := dec.Decode(&raw)
+	switch {
+	case errors.Is(err, io.EOF):
+		err = errNoBody
+	case err == nil:
+		if _, err = dec.Token(); !errors.Is(err, io.EOF) {
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
+				err = httpserver.ErrTrailingData
+			}
+			break
 		}
-		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
-			err = httpserver.ErrTrailingData
+		// A null decodes into v as a no-op, which would read as the defaults.
+		if string(raw) == "null" {
+			err = errNoBody
+			break
+		}
+		strict := json.NewDecoder(bytes.NewReader(raw))
+		strict.DisallowUnknownFields()
+		if err = strict.Decode(v); err == nil {
+			return true
 		}
 	}
 	s.bodyRefusal(w, r, err)
 	return false
 }
+
+// errNoBody refuses an empty or null body on a route that takes one.
+var errNoBody = errors.New("a JSON request body is required; send {} for the defaults")
 
 // bodyRefusal answers a failed body read: 413 past the route's cap, else 400.
 func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) {

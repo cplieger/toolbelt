@@ -2088,9 +2088,12 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 	}
 	var bumped []string
 	var failed []error
+	raced := false
 	for _, n := range targets {
 		did, lerr, err := e.updateOne(ctx, m, n, len(names) > 0, output)
 		switch {
+		case errors.Is(err, errUpdateRaced):
+			raced = true
 		case err != nil:
 			return err
 		case lerr != nil:
@@ -2101,7 +2104,7 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 	}
 	checks := errors.Join(failed...)
 	if len(bumped) == 0 {
-		if checks == nil {
+		if checks == nil && !raced {
 			output("everything up to date")
 		}
 		return checks
@@ -2119,8 +2122,9 @@ var errUpdateRaced = errors.New("changed during the version check")
 // bump in the manifest, reporting whether it committed one. Disabled
 // templates stay offline; pinned tools are skipped unless explicitly named;
 // manual tools have no upstream source. lookup is the failed version check;
-// err is a manifest failure, which ends the job. commitBump owns the rule
-// that a Patch or Remove during the network lookup wins.
+// err is errUpdateRaced for a skipped bump, or a manifest failure, which ends
+// the job. commitBump owns the rule that a Patch or Remove during the network
+// lookup wins.
 func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit bool, output func(string)) (did bool, lookup, err error) {
 	t, ok := m.Tools[n]
 	if !ok || t.Disabled || t.Source == SourceManual || t.Source == "" {
@@ -2145,7 +2149,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	err = e.commitBump(n, &t, latest)
 	if errors.Is(err, errUpdateRaced) {
 		output(fmt.Sprintf("%s %s, skipping", n, errUpdateRaced))
-		return false, nil, nil
+		return false, nil, err
 	}
 	if err != nil {
 		return false, nil, err

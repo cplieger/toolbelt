@@ -7,7 +7,7 @@
 //
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
 //	    -mise <mise-repo>/registry -aqua <aqua-registry-repo>/pkgs \
-//	    [-overlay bundled-tools.json] -refs mise=<ref>,aqua=<ref> \
+//	    [-overlay bundled-tools.json] -refs mise=<tag>@<commit>,aqua=<tag>@<commit> \
 //	    -out tool-catalog.json
 //
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
