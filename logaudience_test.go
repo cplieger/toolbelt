@@ -69,7 +69,7 @@ func TestChildFailureTailNeverReachesTheLogger(t *testing.T) {
 	if !strings.Contains(final.Error, "TAILMARK") {
 		t.Errorf("job error = %q, want the failure tail", final.Error)
 	}
-	if got := e.store.State().Tools["leaky"].LastError; !strings.Contains(got, "TAILMARK") {
+	if got := mustState(t, e.store).Tools["leaky"].LastError; !strings.Contains(got, "TAILMARK") {
 		t.Errorf("stored last_error = %q, want the failure tail", got)
 	}
 	if !strings.Contains(strings.Join(final.OutputTail, "\n"), "TAILMARK") {
@@ -170,7 +170,7 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 			if final.State != JobFailed || !strings.Contains(final.Error, "VERIFYMARK") {
 				t.Fatalf("job = %s (%q), want failed with the probe's output", final.State, final.Error)
 			}
-			if got := e.store.State().Tools["leaky"].LastError; !strings.Contains(got, "VERIFYMARK") {
+			if got := mustState(t, e.store).Tools["leaky"].LastError; !strings.Contains(got, "VERIFYMARK") {
 				t.Errorf("stored last_error = %q, want the probe's output", got)
 			}
 			logged := strings.Join(logs.strings(), "\n")

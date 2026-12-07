@@ -149,6 +149,9 @@ func runVerify(args []string) {
 		log.Fatal("toolcatalog verify: -require is required")
 	}
 	catalog := readCatalog(*catalogPath)
+	if err := toolbelt.VerifyPublished(catalog); err != nil {
+		fatalf("toolcatalog verify: %s: %v", *catalogPath, err)
+	}
 	// A nil aqua resolver: this gate judges the catalog the engine will
 	// actually hold at runtime, so a bundled tool with a bare aqua:
 	// source must fail HERE rather than at a consumer's boot.

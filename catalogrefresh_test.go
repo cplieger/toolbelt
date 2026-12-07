@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -19,8 +20,7 @@ import (
 )
 
 // bigCatalog builds a catalog document above the structural entry floor,
-// with a marker entry for swap assertions and a manual-source entry so
-// Require verification has something real to check.
+// with a marker entry for swap and Require assertions.
 func bigCatalog(marker, generated string) *Catalog {
 	c := &Catalog{
 		Refs:      map[string]RegistryRef{"mise": {Tag: marker, Commit: "c0ffee"}},
@@ -31,9 +31,7 @@ func bigCatalog(marker, generated string) *Catalog {
 		name := fmt.Sprintf("filler-%03d", i)
 		c.Entries[name] = CatalogEntry{Name: name, Source: "npm:" + name}
 	}
-	c.Entries[marker] = CatalogEntry{
-		Name: marker, Source: SourceManual, Install: "true", Description: "marker",
-	}
+	c.Entries[marker] = CatalogEntry{Name: marker, Source: "npm:" + marker, Description: "marker"}
 	return c
 }
 
@@ -283,6 +281,23 @@ func TestInitCatalogBootOrder(t *testing.T) {
 		}
 	})
 
+	t.Run("cache carrying a command falls back to baked", func(t *testing.T) {
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("baked-marker", "g1"))
+		c := bigCatalog("cached-marker", "g2")
+		c.Entries["cached-marker"] = CatalogEntry{Name: "cached-marker", Source: SourceManual, Install: "true"}
+		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), catalogJSON(t, c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: "https://example.invalid/catalog.json"},
+		})
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked {
+			t.Errorf("source = %s, want baked", info.Source)
+		}
+	})
+
 	t.Run("missing baked degrades to none", func(t *testing.T) {
 		dir := t.TempDir()
 		e := newRefreshEngine(t, &Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
@@ -515,6 +530,67 @@ func TestCatalogRefreshJob(t *testing.T) {
 		}
 	})
 
+	t.Run("a fetched catalog carrying a command is refused by field", func(t *testing.T) {
+		for field, set := range map[string]func(*CatalogEntry){
+			"source":       func(e *CatalogEntry) { e.Source = SourceManual },
+			"install":      func(e *CatalogEntry) { e.Install = "true" },
+			"uninstall":    func(e *CatalogEntry) { e.Uninstall = "true" },
+			"probe":        func(e *CatalogEntry) { e.Probe = "x" },
+			"version_args": func(e *CatalogEntry) { e.VersionArgs = []string{"--version"} },
+		} {
+			t.Run(field, func(t *testing.T) {
+				fresh := bigCatalog("new-marker", "gen-new")
+				entry := fresh.Entries["new-marker"]
+				set(&entry)
+				fresh.Entries["new-marker"] = entry
+				srv := serve(t, catalogJSON(t, fresh))
+				e, dir := setup(t, srv.URL, nil)
+				final := refreshAndWait(t, e)
+				if want := "entries.new-marker." + field; final.State != JobFailed || !strings.Contains(final.Error, want) {
+					t.Errorf("job = %s (%s), want failed naming %s", final.State, final.Error, want)
+				}
+				if _, ok := e.cat().Lookup("old-marker"); !ok {
+					t.Error("current catalog lost")
+				}
+				if _, err := os.Stat(filepath.Join(dir, cachedCatalogName)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("refused catalog cached: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("an unavailable entry carrying a command is refused", func(t *testing.T) {
+		fresh := bigCatalog("new-marker", "gen-new")
+		fresh.Unavailable = map[string]CatalogEntry{"gone": {Name: "gone", Reason: "core:gone", Probe: "x"}}
+		srv := serve(t, catalogJSON(t, fresh))
+		e, _ := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobFailed || !strings.Contains(final.Error, "unavailable.gone.probe") {
+			t.Errorf("job = %s (%s), want failed naming unavailable.gone.probe", final.State, final.Error)
+		}
+	})
+
+	t.Run("an overlay's manual recipe applies to a fetched catalog", func(t *testing.T) {
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
+		ovPath := filepath.Join(dir, "overlay.json")
+		ov := `{"entries":{"local-tool":{"name":"local-tool","source":"manual","install":"true","probe":"local-tool"}}}`
+		if err := os.WriteFile(ovPath, []byte(ov), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := serve(t, catalogJSON(t, bigCatalog("new-marker", "gen-new")))
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			CatalogOverlays: []string{ovPath},
+			Refresh:         &CatalogRefresh{URL: srv.URL, Require: []string{"local-tool"}},
+		})
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("job = %s (%s)", final.State, final.Error)
+		}
+		if got, _ := e.cat().Lookup("local-tool"); got.Install != "true" {
+			t.Errorf("overlay recipe lost: %+v", got)
+		}
+	})
+
 	t.Run("a catalog at exactly the entry floor is accepted", func(t *testing.T) {
 		// The floor is a gutted-artifact check, not a size requirement:
 		// refusing a catalog that sits exactly on it would reject a
@@ -554,25 +630,120 @@ func TestCatalogRefreshJob(t *testing.T) {
 	})
 
 	t.Run("unchanged cache content short-circuits without swap", func(t *testing.T) {
-		fresh := bigCatalog("new-marker", "gen-new")
-		body := catalogJSON(t, fresh)
+		// The engine boots from a cache holding exactly the served bytes:
+		// the refresh reports already-current, skips the swap, and still
+		// bumps the freshness signal.
+		body := catalogJSON(t, bigCatalog("new-marker", "gen-new"))
 		srv := serve(t, body)
-		e, dir := setup(t, srv.URL, nil)
-		// Pre-seed the cache with exactly the served bytes: the refresh
-		// must report already-current, skip the swap, and still bump
-		// the freshness signal.
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
 		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), body, 0o600); err != nil {
 			t.Fatal(err)
+		}
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: srv.URL},
+		})
+		if info := e.CatalogInfo(); info.Source != CatalogSourceCached {
+			t.Fatalf("source = %s, want cached", info.Source)
 		}
 		final := refreshAndWait(t, e)
 		if final.State != JobDone {
 			t.Errorf("job = %s (%s)", final.State, final.Error)
 		}
-		if _, ok := e.cat().Lookup("new-marker"); ok {
-			t.Error("swap happened despite identical cache content")
+		// A swap would report the remote source.
+		if info := e.CatalogInfo(); info.FetchedAt == 0 || info.Source != CatalogSourceCached {
+			t.Errorf("info = %+v, want the cached source kept and the currency check recorded", info)
 		}
-		if info := e.CatalogInfo(); info.FetchedAt == 0 {
-			t.Error("short-circuit did not record the currency check")
+	})
+
+	t.Run("cache bytes the boot refused are refused again", func(t *testing.T) {
+		// The cache passes parsing but fails acceptance, so boot serves the
+		// baked catalog; the same bytes fetched again must not read as
+		// current against that cache.
+		refused := bigCatalog("new-marker", "gen-new")
+		refused.Entries["new-marker"] = CatalogEntry{Name: "new-marker", Source: SourceManual, Install: "true"}
+		body := catalogJSON(t, refused)
+		srv := serve(t, body)
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
+		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: srv.URL},
+		})
+		if final := refreshAndWait(t, e); final.State != JobFailed {
+			t.Errorf("job = %s, want failed: the boot refused these bytes", final.State)
+		}
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked || info.LastError == "" {
+			t.Errorf("info = %+v, want the baked catalog kept with the refusal recorded", info)
+		}
+	})
+
+	t.Run("a newer baked catalog is kept over an older published one", func(t *testing.T) {
+		srv := serve(t, catalogJSON(t, bigCatalog("new-marker", "2026-07-01T12:00:00Z")))
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "2026-08-01T12:00:00Z"))
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: srv.URL},
+		})
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Errorf("job = %s (%s)", final.State, final.Error)
+		}
+		if _, ok := e.cat().Lookup("old-marker"); !ok {
+			t.Error("the newer baked catalog was replaced by an older published one")
+		}
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked || info.FetchedAt == 0 {
+			t.Errorf("info = %+v, want baked with the check recorded", info)
+		}
+	})
+
+	t.Run("an older published catalog carrying a script is refused under a newer baked one", func(t *testing.T) {
+		older := bigCatalog("new-marker", "2026-07-01T12:00:00Z")
+		older.Entries["new-marker"] = CatalogEntry{Name: "new-marker", Source: SourceManual, Install: "true"}
+		srv := serve(t, catalogJSON(t, older))
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "2026-08-01T12:00:00Z"))
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: srv.URL},
+		})
+		if final := refreshAndWait(t, e); final.State != JobFailed {
+			t.Errorf("job = %s, want failed: the document carries a script", final.State)
+		}
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked || !strings.Contains(info.LastError, "entries.new-marker.source") {
+			t.Errorf("info = %+v, want baked kept with the refusal recorded", info)
+		}
+	})
+
+	t.Run("a fetched essential mark is dropped", func(t *testing.T) {
+		fresh := bigCatalog("new-marker", "gen-new")
+		marked := fresh.Entries["new-marker"]
+		marked.Essential = true
+		fresh.Entries["new-marker"] = marked
+		srv := serve(t, catalogJSON(t, fresh))
+		e, _ := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("job = %s (%s)", final.State, final.Error)
+		}
+		if got, _ := e.cat().Lookup("new-marker"); got.Essential {
+			t.Error("new-marker is essential after the refresh, want the publisher's mark dropped")
+		}
+	})
+
+	t.Run("published backends survive the refresh", func(t *testing.T) {
+		fresh := bigCatalog("new-marker", "gen-new")
+		fresh.Backends = map[string]string{SourceNpm: "new-marker"}
+		srv := serve(t, catalogJSON(t, fresh))
+		e, _ := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("job = %s (%s)", final.State, final.Error)
+		}
+		if got := e.cat().Backends[SourceNpm]; got != "new-marker" {
+			t.Errorf("Backends[npm] = %q, want the published provider", got)
 		}
 	})
 
@@ -592,13 +763,16 @@ func TestCatalogRefreshJob(t *testing.T) {
 	})
 
 	t.Run("failed cache write repairs on the next refresh", func(t *testing.T) {
-		// Simulate a cache diverged from the live catalog (the residue
-		// of a failed write): a refresh serving the same live content
+		// The live catalog came from these bytes, then the cache diverged
+		// (the residue of a failed write): the same bytes fetched again
 		// must fall through the short-circuit and re-persist the cache.
 		fresh := bigCatalog("new-marker", "gen-new")
 		body := catalogJSON(t, fresh)
 		srv := serve(t, body)
 		e, dir := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("first refresh = %s (%s)", final.State, final.Error)
+		}
 		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), []byte("{diverged"), 0o600); err != nil {
 			t.Fatal(err)
 		}

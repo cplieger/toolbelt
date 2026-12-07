@@ -44,7 +44,7 @@ The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for a
 
 ## Archives
 
-The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image, which pin runs with a `PATH` of those two directories alone, as the engine does. The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's: one archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
+`URLTemplate` must be an https URL, and the download follows only https redirects, sends no `Referer` on one, and fails a request that has no response within 60 seconds. The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image, which pin runs with a `PATH` of those two directories alone, as the engine does. The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's: one archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
 ## Unsupported by design
 

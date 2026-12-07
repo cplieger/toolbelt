@@ -235,7 +235,7 @@ func TestSyncManifest_AnAdoptedAbsenceIsReplacedByTheSeed(t *testing.T) {
 			t.Errorf("reconcile jobs = %d, want %d", got, before+1)
 		}
 		settleJobs(t, e)
-		if _, ok := e.store.State().Tools["extra"]; ok {
+		if _, ok := mustState(t, e.store).Tools["extra"]; ok {
 			t.Error("the reconcile kept the row the seed does not list")
 		}
 		if changed, err := e.SyncManifest(want, SeenValid); changed || err != nil {

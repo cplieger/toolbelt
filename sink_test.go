@@ -57,7 +57,7 @@ func TestEverySinkCleansControlAndBidi(t *testing.T) {
 		"job output ring":      {strings.Join(final.OutputTail, "\n"), "TAILMARK"},
 		"job output callback":  {callback, "TAILMARK"},
 		"job error":            {final.Error, "PROBE"},
-		"stored last_error":    {e.store.State().Tools["broken"].LastError, "PROBE"},
+		"stored last_error":    {mustState(t, e.store).Tools["broken"].LastError, "PROBE"},
 		"inventory last_error": {inv.Tools[0].LastError, "PROBE"},
 	}
 	for name, s := range sinks {

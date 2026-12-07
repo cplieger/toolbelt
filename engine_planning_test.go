@@ -163,7 +163,7 @@ func TestInstall_FailedRootDoesNotStrandSharedNewDependency(t *testing.T) {
 			if got := byName["a"].LastError; !strings.Contains(got, `dependency "x" failed`) || strings.Count(got, `"x"`) != 1 {
 				t.Errorf("install %v: a last_error = %q, want it to say dependency \"x\" failed, naming x once", order, got)
 			}
-			for n, st := range e.store.State().Tools {
+			for n, st := range mustState(t, e.store).Tools {
 				if _, ok := m.Tools[n]; st.InstalledVersion != "" && !ok {
 					t.Errorf("install %v: %s installed at %q with no tools.json row", order, n, st.InstalledVersion)
 				}
@@ -185,7 +185,7 @@ func TestInstall_FailedRootLeavesPreexistingDependencyUntouched(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Setup: marshal d: %v", err)
 	}
-	beforeState := e.store.State().Tools["d"]
+	beforeState := mustState(t, e.store).Tools["d"]
 	seedManifest(t, e, map[string]Tool{"r": requiring("r", "d", "e")})
 
 	if final := runInstallJob(t, e, "r"); final.State != JobFailed {
@@ -199,7 +199,7 @@ func TestInstall_FailedRootLeavesPreexistingDependencyUntouched(t *testing.T) {
 	if string(after) != string(before) {
 		t.Errorf("install [r] changed d's tools.json row to %s, want %s", after, before)
 	}
-	st := e.store.State().Tools["d"]
+	st := mustState(t, e.store).Tools["d"]
 	if st.LastError != "" {
 		t.Errorf("install [r] wrote last_error %q onto d, want none: d is not on the failed path", st.LastError)
 	}
@@ -292,7 +292,7 @@ func TestInstallOrder_VanishedTemplateFailsEveryCommittedRowOnItsPath(t *testing
 		}
 	}
 	for _, n := range []string{"d", "gone"} {
-		if st, ok := e.store.State().Tools[n]; ok {
+		if st, ok := mustState(t, e.store).Tools[n]; ok {
 			t.Errorf("installOrder([r]) on a vanished template under mid: wrote status %+v for %s, want none: it has no tools.json row", st, n)
 		}
 	}
@@ -321,7 +321,7 @@ func TestInstallOrder_VanishedTemplateLeavesNoStatusOnAncestorDeletedWithIt(t *t
 		t.Errorf("installOrder([r]) after one edit removed mid and gone: r last_error = %q, want %q", got, want)
 	}
 	for _, n := range []string{"mid", "gone", "d"} {
-		if st, ok := e.store.State().Tools[n]; ok {
+		if st, ok := mustState(t, e.store).Tools[n]; ok {
 			t.Errorf("installOrder([r]) after one edit removed mid and gone: wrote status %+v for %s, want none: it has no tools.json row", st, n)
 		}
 	}

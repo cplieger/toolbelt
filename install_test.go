@@ -377,7 +377,7 @@ func TestLinkPMBins_OwnershipFallback(t *testing.T) {
 		in := &installer{toolsDir: dir, output: func(string) {}}
 		pmBin := pmBinWith(t, in, "tsc")
 
-		owned, err := in.linkPMBins(pmBin, nil, nil, "tsc")
+		owned, err := in.linkPMBins(pmBin, nil, nil, "tsc", noUndo)
 		if err != nil {
 			t.Fatalf("linkPMBins: %v", err)
 		}
@@ -390,7 +390,7 @@ func TestLinkPMBins_OwnershipFallback(t *testing.T) {
 		in := &installer{toolsDir: dir, output: func(string) {}}
 		pmBin := pmBinWith(t, in, "tsc", "typescript")
 
-		owned, err := in.linkPMBins(pmBin, nil, []string{"tsc"}, "typescript")
+		owned, err := in.linkPMBins(pmBin, nil, []string{"tsc"}, "typescript", noUndo)
 		if err != nil {
 			t.Fatalf("linkPMBins: %v", err)
 		}
@@ -631,27 +631,24 @@ func TestUninstall_ReportsWhatItRemoved(t *testing.T) {
 	}
 }
 
-// TestUninstall_ToleratesButReportsAFailedUninstallCommand pins the deliberate
-// asymmetry: a manual uninstall command is upstream's cleanup, so its failure
-// must not block the footprint removal the engine is actually responsible for —
-// but it cannot be silent either, because the residue it left behind is now
-// nobody's and the log line is the only record that it exists.
-func TestUninstall_ToleratesButReportsAFailedUninstallCommand(t *testing.T) {
-	out := &collector{}
-	in := &installer{toolsDir: t.TempDir(), output: out.add}
-	if err := os.MkdirAll(in.binDir(), managedDirMode); err != nil {
+// TestUninstall_AFailedUninstallCommandStillRemovesTheFootprint: the
+// script's failure is the returned error, and the recorded bin link and opt
+// tree still go, since nothing retries the removal.
+func TestUninstall_AFailedUninstallCommandStillRemovesTheFootprint(t *testing.T) {
+	in, target := ownershipInstaller(t)
+	if err := in.linkBin("tool", target); err != nil {
 		t.Fatal(err)
 	}
-
-	tool := &Tool{Source: SourceManual, Version: "1.0.0", Uninstall: "exit 1"}
-	if err := in.uninstall(t.Context(), "tool", tool, &ToolStatus{}); err != nil {
-		t.Fatalf("uninstall = %v, want a failing uninstall command tolerated", err)
+	tool := &Tool{Source: SourceManual, Version: "1", Uninstall: "exit 1"}
+	err := in.uninstall(t.Context(), "tool", tool, &ToolStatus{Bins: []string{"tool"}})
+	if !errors.Is(err, errBackendUninstall) || !strings.Contains(err.Error(), "uninstall command of tool") {
+		t.Errorf("uninstall = %v, want the failed command as the error", err)
 	}
-	if !strings.Contains(out.joined(), "uninstall command failed with") {
-		t.Errorf("uninstall report = %q, want the failed command reported", out.joined())
+	if _, err := os.Lstat(filepath.Join(in.binDir(), "tool")); !os.IsNotExist(err) {
+		t.Errorf("bin link after the removal: %v, want it removed", err)
 	}
-	if !strings.Contains(out.joined(), "uninstalled tool") {
-		t.Errorf("uninstall report = %q, want the removal to have completed anyway", out.joined())
+	if _, err := os.Lstat(filepath.Join(in.optDir(), "tool")); !os.IsNotExist(err) {
+		t.Errorf("opt tree after the removal: %v, want it removed", err)
 	}
 }
 
@@ -1492,3 +1489,6 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 		t.Errorf("the retained v1.0.old version = %q, %v; want it untouched", body, err)
 	}
 }
+
+// noUndo is a linkPMBins undo for a link that succeeds.
+func noUndo() error { return nil }

@@ -56,7 +56,7 @@ func TestDisable_UninstallsAndKeepsTemplate(t *testing.T) {
 	if !ok || !tl.Disabled {
 		t.Fatalf("template lost or not disabled: %+v", m.Tools)
 	}
-	if _, owned := e.store.State().Tools["tool"]; owned {
+	if _, owned := mustState(t, e.store).Tools["tool"]; owned {
 		t.Fatal("state not dropped on disable")
 	}
 	inv, _ := e.Inventory()
@@ -195,7 +195,7 @@ func TestReconcile_ConvergesBothWays(t *testing.T) {
 func TestReconcile_RebuildsAVenvOnAnotherPythonRequest(t *testing.T) {
 	argv := fakeUV(t)
 	e := pipEngine(t, "3.14")
-	writeStub(t, e, "x", "echo x 1.0.0")
+	writePipStub(t, e)
 	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
 		s.InstalledVersion = "1.0.0"
 		s.Python = "3.13"
@@ -214,7 +214,7 @@ func TestReconcile_RebuildsAVenvOnAnotherPythonRequest(t *testing.T) {
 	if got, want := readArgv(t, argv), []string{"tool install --reinstall --python 3.14 x==1.0.0"}; !slices.Equal(got, want) {
 		t.Errorf("uv argv = %q, want %q", got, want)
 	}
-	if got := e.store.State().Tools["x"].Python; got != "3.14" {
+	if got := mustState(t, e.store).Tools["x"].Python; got != "3.14" {
 		t.Errorf("recorded python = %q, want 3.14", got)
 	}
 
@@ -250,7 +250,7 @@ func TestReconcile_InstallsTheVersionTheManifestNowNames(t *testing.T) {
 	if final := waitJob(t, e, jv.ID); final.State != JobDone {
 		t.Fatalf("reconcile job = %s, want done (tail %v)", final.State, final.OutputTail)
 	}
-	if got := e.store.State().Tools["tool"].InstalledVersion; got != "2" {
+	if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != "2" {
 		t.Errorf("installed version = %q, want 2", got)
 	}
 	out, err := exec.Command(filepath.Join(e.toolsDir, "bin", "tool")).Output()
@@ -457,7 +457,7 @@ func TestHydration_LegacyBinaryDoesNotWedge(t *testing.T) {
 	if final := waitJob(t, e, ij.ID); final.State != JobDone {
 		t.Fatalf("explicit install = %+v tail=%v", final, final.OutputTail)
 	}
-	if got := e.store.State().Tools["legacy"].InstalledVersion; got != "2.0.0" {
+	if got := mustState(t, e.store).Tools["legacy"].InstalledVersion; got != "2.0.0" {
 		t.Fatalf("ownership not established: %q", got)
 	}
 }
@@ -726,7 +726,7 @@ func TestEnsureInstalled_InstallsTheVersionTheManifestNowNames(t *testing.T) {
 	if err := e.EnsureInstalled(ctx, "tool"); err != nil {
 		t.Fatalf("EnsureInstalled: %v", err)
 	}
-	if got := e.store.State().Tools["tool"].InstalledVersion; got != "2" {
+	if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != "2" {
 		t.Errorf("installed version = %q, want 2", got)
 	}
 }
@@ -942,7 +942,7 @@ func TestReconcile_SweepsOrphanedState(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.toolsDir, "bin", "orphan")); !os.IsNotExist(err) {
 		t.Fatal("orphaned binary not swept from bin/")
 	}
-	if st := e.store.State(); len(st.Tools["orphan"].Bins) > 0 || st.Tools["orphan"].InstalledVersion != "" {
+	if st := mustState(t, e.store); len(st.Tools["orphan"].Bins) > 0 || st.Tools["orphan"].InstalledVersion != "" {
 		t.Fatalf("orphaned state row survived the sweep: %+v", st.Tools["orphan"])
 	}
 }
@@ -974,7 +974,7 @@ func requireInstalled(t *testing.T, e *Engine, name string) {
 	if row, ok := m.Tools[name]; !ok || row.Disabled {
 		t.Errorf("%s manifest row = %+v (present %v), want enabled", name, row, ok)
 	}
-	if got := e.store.State().Tools[name].InstalledVersion; got != "1" {
+	if got := mustState(t, e.store).Tools[name].InstalledVersion; got != "1" {
 		t.Errorf("%s installed version = %q, want 1", name, got)
 	}
 	if _, err := os.Stat(filepath.Join(e.toolsDir, "bin", name)); err != nil {
@@ -1303,7 +1303,7 @@ func TestReconcile_KeepsWhatAnAdoptedDependencyNeeds(t *testing.T) {
 				t.Errorf("reconcile = %s %q, want done with no uninstall", final.State, out)
 			}
 			requireInstalled(t, e, "node")
-			if got := e.store.State().Tools["lsp"].InstalledVersion; got != tc.entry.Version {
+			if got := mustState(t, e.store).Tools["lsp"].InstalledVersion; got != tc.entry.Version {
 				t.Errorf("lsp installed version = %q, want %s", got, tc.entry.Version)
 			}
 		})
@@ -1347,7 +1347,7 @@ func TestReconcile_UnresolvableDependencyFailsTheDependent(t *testing.T) {
 		t.Errorf("reconcile = %s %q, want failed naming dependency ghost", final.State, final.Error)
 	}
 	requireInstalled(t, e, "tool")
-	if got := e.store.State().Tools["tool"].LastError; !strings.Contains(got, `dependency "ghost" failed`) {
+	if got := mustState(t, e.store).Tools["tool"].LastError; !strings.Contains(got, `dependency "ghost" failed`) {
 		t.Errorf("tool last error = %q, want the dependency failure", got)
 	}
 }

@@ -326,7 +326,10 @@ func rowFailure(name string, err error) error {
 }
 
 // fieldSource is the source field's name in a rowError.
-const fieldSource = "source"
+const (
+	fieldSource  = "source"
+	fieldInstall = "install"
+)
 
 // rowError is a row check's refusal of one field. Its text is the refusal
 // alone; validateManifest adds the manifest path.
@@ -356,6 +359,9 @@ func validateTool(t *Tool) error {
 	}
 	if err := validateVersionArgs(t.VersionArgs); err != nil {
 		return &rowError{field: "version_args", err: err}
+	}
+	if t.Probe != "" && !pathComponent(t.Probe) {
+		return &rowError{field: "probe", err: errors.New("probe must be one bin name, not a path")}
 	}
 	return nil
 }
@@ -498,27 +504,81 @@ func (s *store) MutateManifest(fn func(*Manifest) error) error {
 	return nil
 }
 
-// State returns the current machine state (missing file = empty state).
-func (s *store) State() State {
+// State returns the current machine state. Only an absent file reads as
+// empty; any other failure matches ErrStateUnreadable.
+func (s *store) State() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.readStateLocked()
 }
 
-func (s *store) readStateLocked() State {
-	st := State{Tools: map[string]ToolStatus{}}
-	data, err := os.ReadFile(s.statePath)
+// readStateLocked opens like readManifestLocked, so a FIFO is refused
+// instead of holding mu. A refused file is left in place: answering it as
+// empty would let the next MutateState erase the record of every install.
+func (s *store) readStateLocked() (State, error) {
+	open := s.open
+	if open == nil {
+		open = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) }
+	}
+	f, err := open(s.statePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return State{Tools: map[string]ToolStatus{}}, nil
+	}
 	if err != nil {
-		return st
+		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
 	}
-	if err := json.Unmarshal(data, &st); err != nil {
-		s.log.Warn("toolbelt: state file unreadable, resetting", "error", jsonDecodeError(reflect.TypeFor[State](), err))
-		return State{Tools: map[string]ToolStatus{}}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
 	}
-	if st.Tools == nil {
-		st.Tools = map[string]ToolStatus{}
+	if !info.Mode().IsRegular() {
+		return State{}, fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, s.statePath)
 	}
-	return st
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return State{}, fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, s.statePath, err)
+	}
+	st, err := decodeState(data)
+	if err != nil {
+		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
+	}
+	return st, nil
+}
+
+// decodeState decodes a state document strictly: an unknown member, a
+// missing or null tools object, a null row or a recorded bin name that is
+// not one path component is refused, since every row's bins are later
+// joined onto bin/ for removal and the install check. Every member any
+// release wrote is still a ToolStatus field.
+func decodeState(data []byte) (State, error) {
+	var doc struct {
+		Tools map[string]*ToolStatus `json:"tools"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return State{}, jsonDecodeError(reflect.TypeFor[State](), err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return State{}, errors.New("data after the document")
+	}
+	if doc.Tools == nil {
+		return State{}, errors.New("no tools object")
+	}
+	st := State{Tools: make(map[string]ToolStatus, len(doc.Tools))}
+	for name, row := range doc.Tools {
+		if row == nil {
+			return State{}, errors.New("a tools row is null")
+		}
+		for _, b := range slices.Concat(row.Bins, row.PMBins) {
+			if !pathComponent(b) {
+				return State{}, errors.New("a recorded bin name is not one path component")
+			}
+		}
+		st.Tools[name] = *row
+	}
+	return st, nil
 }
 
 // MutateState applies fn to the machine state and persists it durably.
@@ -530,7 +590,10 @@ func (s *store) readStateLocked() State {
 func (s *store) MutateState(fn func(*State)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.readStateLocked()
+	st, err := s.readStateLocked()
+	if err != nil {
+		return err
+	}
 	fn(&st)
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

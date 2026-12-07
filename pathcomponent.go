@@ -8,9 +8,10 @@ import (
 
 // pathComponent reports whether s can be joined onto a directory as one
 // path element: neither the directory itself nor its parent, no separator
-// of either convention, and nothing filepath.Base would rewrite.
+// of either convention, no NUL (which no filesystem call accepts), and
+// nothing filepath.Base would rewrite.
 func pathComponent(s string) bool {
-	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, `/\`) && s == filepath.Base(s)
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00") && s == filepath.Base(s)
 }
 
 // versionDirName is version's directory under its tool's opt dir: every byte

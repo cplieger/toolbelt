@@ -1,6 +1,8 @@
 package toolbelt
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -116,5 +118,26 @@ func TestParseManifest_RefusesANulVersionArg(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "tools.t.version_args: version_args[1] contains a NUL byte") {
 		t.Errorf("ParseManifest error = %v, want the NUL refusal naming the row and index", err)
+	}
+}
+
+// TestParseManifest_RefusesAProbePath: the probe name is joined onto bin/,
+// so anything but one path component would probe or link outside it.
+func TestParseManifest_RefusesAProbePath(t *testing.T) {
+	for name, probe := range map[string]string{"parent": "../x", "nested": "a/b", "dot": ".", "backslash": `a\b`, "nul": "a\x00b"} {
+		t.Run(name, func(t *testing.T) {
+			quoted, err := json.Marshal(probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","probe":%s}}}`, ManifestVersion, quoted)
+			_, err = ParseManifest([]byte(doc))
+			if !errors.Is(err, ErrManifestInvalid) || !strings.Contains(err.Error(), "tools.t.probe:") {
+				t.Errorf("ParseManifest(probe %q) = %v, want ErrManifestInvalid naming tools.t.probe", probe, err)
+			}
+		})
+	}
+	if _, err := ParseManifest(fmt.Appendf(nil, `{"version":%d,"tools":{"t":{"source":"manual","probe":"tool-x"}}}`, ManifestVersion)); err != nil {
+		t.Errorf("ParseManifest(probe tool-x) = %v, want accepted", err)
 	}
 }

@@ -248,7 +248,7 @@ func TestInstall_PublishBarriersAreWired(t *testing.T) {
 		t.Errorf("extracted file never flushed: %v", files)
 	}
 	// And the state record landed durably (the real writer ran).
-	if st := e.store.State().Tools["tool"]; st.InstalledVersion != "v1.0.0" {
+	if st := mustState(t, e.store).Tools["tool"]; st.InstalledVersion != "v1.0.0" {
 		t.Errorf("state = %+v", st)
 	}
 }
@@ -369,7 +369,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 			if _, err := os.Stat(prev); err != nil {
 				t.Errorf("previous version tree lost: %v", err)
 			}
-			if got := e.store.State().Tools["tool"].InstalledVersion; got != tc.wantState {
+			if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != tc.wantState {
 				t.Errorf("state installed_version = %q, want %q", got, tc.wantState)
 			}
 			target, err := filepath.EvalSymlinks(filepath.Join(e.binDir(), "tool"))
@@ -452,7 +452,7 @@ func TestMutateState_ReportsWriteFailures(t *testing.T) {
 				if err != nil {
 					t.Fatalf("setToolStatus = %v, want nil", err)
 				}
-				if got := st.State().Tools["tool"].InstalledVersion; got != "1.0.0" {
+				if got := mustState(t, st).Tools["tool"].InstalledVersion; got != "1.0.0" {
 					t.Fatalf("state not persisted: %q", got)
 				}
 				return
@@ -460,7 +460,7 @@ func TestMutateState_ReportsWriteFailures(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("setToolStatus = %v, want an error containing %q", err, tc.wantErr)
 			}
-			if _, recorded := st.State().Tools["tool"]; recorded {
+			if _, recorded := mustState(t, st).Tools["tool"]; recorded {
 				t.Fatal("a failed state write left a recorded row")
 			}
 		})

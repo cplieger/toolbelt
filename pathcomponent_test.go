@@ -18,6 +18,8 @@ func TestPathComponent(t *testing.T) {
 		"backslash":   {`a\b`, false},
 		"absolute":    {"/a", false},
 		"traversal":   {"../../etc", false},
+		"nul":         {"a\x00b", false},
+		"dotdotx":     {"..x", true},
 		"plain":       {"a", true},
 		"dotted":      {"a.b", true},
 		"dash":        {"-", true},

@@ -119,7 +119,7 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 				if final.State != JobDone {
 					t.Errorf("job = %+v, want done", final)
 				}
-				if got := e.store.State().Tools["tool"].Checksum; got != tc.wantState {
+				if got := mustState(t, e.store).Tools["tool"].Checksum; got != tc.wantState {
 					t.Errorf("state checksum = %q, want %q", got, tc.wantState)
 				}
 			}

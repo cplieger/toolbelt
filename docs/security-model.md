@@ -20,9 +20,9 @@ The same check runs as the last step of an install, and an install that it does 
 
 ## Writing to disk
 
-Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live.
+Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live, unless putting the previous directory back also fails, as the next paragraph describes.
 
-Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories that are swapped in one step.
+Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
 
 The managed directories the engine creates are created owner-writable only and are otherwise left as they are. [`VerifyRootIntegrity`](configuration.md#root-integrity-check) reports one another account owns or can write, by mode or access-control list, including a root `New` has just created and every directory above it. It reads the list itself, because a POSIX.1e list's mask sits in the mode's group bits: when the list grants a named user, the mode shows the owning group as a writer and cannot tell the two apart. It cannot see a filesystem that does not decide access by mode and list at all, such as a CIFS mount with `noperm`.
 
@@ -38,7 +38,7 @@ Without a token, GitHub allows 60 API requests an hour per IP address, shared wi
 
 ## The manual source
 
-A `manual` entry runs a bash script by design. It is an escape hatch for a volume with one user, and it carries the same trust as editing the manifest.
+A `manual` entry runs a bash script by design. It is an escape hatch for a volume with one user, and it carries the same trust as editing the manifest. A downloaded catalog cannot supply one: the engine refuses a fetched or cached catalog with a `manual` entry or an `install`, `uninstall`, `probe` or `version_args` field, as [the catalog](catalog.md#runtime-refresh) describes.
 
 ## Processes the engine starts
 
@@ -80,11 +80,13 @@ The engine unpacks an archive itself, from the same open file it checked the che
 - Device nodes, FIFOs and other special files are refused.
 - Files belong to the account the engine runs as, never the owner recorded in the archive, which is the account that built the release and can belong to another account on your host.
 - Setuid, setgid and sticky bits are dropped. A file keeps at most `0755`, and directories are `0755`.
-- One archive can unpack at most 16 GiB and 250,000 files, links and directories.
+- One archive can unpack at most 16 GiB and 250,000 files, links and directories. A zip archive's file list is read whole before that count applies, at about 240 bytes of memory per entry, so a hostile zip of many empty entries can take a few times its own size in memory before it is refused. A download is limited to 1 GiB.
 
 A refused archive fails the install, and the previous version keeps serving.
 
 ## Binaries the engine installs
+
+Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 

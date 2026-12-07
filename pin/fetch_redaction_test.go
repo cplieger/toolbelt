@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -38,7 +39,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 		},
 		"redirect to an unreachable host": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", "http://"+marker+"@"+closedHost+"/"+marker+"?sig="+marker)
+				w.Header().Set("Location", "https://"+marker+"@"+closedHost+"/"+marker+"?sig="+marker)
 				w.WriteHeader(http.StatusFound)
 			},
 			want:  "fetching the archive failed: refused",
@@ -100,5 +101,121 @@ func TestHTTPFetchBodyFailureOmitsTheCause(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.ECONNRESET) {
 		t.Errorf("errors.Is(%v, ECONNRESET) = false, want the cause kept behind the text", err)
+	}
+}
+
+// trustTLS makes httpFetch trust srv's certificate, which every httptest
+// TLS server shares.
+func trustTLS(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	fetchTLSConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig
+	t.Cleanup(func() { fetchTLSConfig = nil })
+}
+
+// TestHTTPFetchRedirectMustBeHTTPS refuses a redirect that leaves https.
+func TestHTTPFetchRedirectMustBeHTTPS(t *testing.T) {
+	const marker = "ghp_MARKER123"
+	fetched := false
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fetched = true }))
+	defer plain.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", plain.URL+"/"+marker)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	trustTLS(t, srv)
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "failed at a redirect") || strings.Contains(err.Error(), marker) {
+		t.Errorf("error = %v, want a refused redirect naming no part of it", err)
+	}
+	if fetched {
+		t.Error("the plain http redirect target was requested")
+	}
+}
+
+// TestHTTPFetchCrossOriginRedirectSendsNoReferer follows an https redirect to
+// another origin, which must not learn the pinned URL's path or query.
+func TestHTTPFetchCrossOriginRedirectSendsNoReferer(t *testing.T) {
+	const marker = "ghp_MARKER123"
+	var referer []string
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		referer = r.Header.Values("Referer")
+		_, _ = io.WriteString(w, "archive")
+	}))
+	defer mirror.Close()
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", mirror.URL+"/a.zip")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer origin.Close()
+	trustTLS(t, origin)
+	var got strings.Builder
+	if err := httpFetch(t.Context(), weburl.New(origin.URL+"/"+marker+"/a.zip?sig="+marker), &got); err != nil {
+		t.Fatalf("httpFetch = %v, want the redirect followed", err)
+	}
+	if got.String() != "archive" {
+		t.Errorf("body = %q, want the mirror's archive", got.String())
+	}
+	if len(referer) != 0 {
+		t.Errorf("mirror saw Referer %q, want none", referer)
+	}
+}
+
+// TestHTTPFetchStalledRedirectBodyTimesOut: net/http drains a redirect's
+// body before following or refusing it, so a stalled one must still end the
+// fetch within requestWindow.
+func TestHTTPFetchStalledRedirectBodyTimesOut(t *testing.T) {
+	restore := requestWindow
+	requestWindow = 200 * time.Millisecond
+	t.Cleanup(func() { requestWindow = restore })
+	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer target.Close()
+	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer plain.Close()
+	for name, location := range map[string]string{"accepted": target.URL, "refused": plain.URL} {
+		t.Run(name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", location+"/a.zip")
+				w.WriteHeader(http.StatusFound)
+				_, _ = io.WriteString(w, "partial")
+				w.(http.Flusher).Flush()
+				<-release
+			}))
+			defer srv.Close()
+			defer close(release)
+			trustTLS(t, srv)
+			start := time.Now()
+			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "no response within") {
+				t.Errorf("error = %v, want the request window's timeout", err)
+			}
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("httpFetch took %v on a stalled redirect body", d)
+			}
+		})
+	}
+}
+
+// TestHTTPFetchNonOKDoesNotWaitForTheBody: an error status whose body
+// stalls fails at once instead of holding the caller.
+func TestHTTPFetchNonOKDoesNotWaitForTheBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "partial")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer srv.Close()
+	defer close(release)
+	start := time.Now()
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unexpected status 500") {
+		t.Errorf("error = %v, want the status", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("httpFetch took %v on a stalled error body", d)
 	}
 }

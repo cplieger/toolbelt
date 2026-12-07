@@ -10,23 +10,26 @@ import (
 )
 
 // TestPinLinksNoEngineDependency pins N1: a program that imports only pin
-// links none of the engine's third-party requires.
+// links no third-party module but hashicorp/go-version, which internal/retain
+// needs.
 func TestPinLinksNoEngineDependency(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Skip("no go command on PATH")
 	}
-	cmd := exec.CommandContext(t.Context(), gobin, "list", "-deps", ".")
+	cmd := exec.CommandContext(t.Context(), gobin, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
-	for dep := range strings.SplitSeq(string(out), "\n") {
-		for _, forbidden := range []string{"github.com/expr-lang/", "github.com/BurntSushi/", "go.yaml.in/", "golang.org/x/mod"} {
-			if strings.HasPrefix(dep, forbidden) {
-				t.Errorf("pin links %s, an engine dependency", dep)
-			}
+	allowed := func(dep string) bool {
+		return dep == "github.com/hashicorp/go-version" ||
+			strings.HasPrefix(dep, "github.com/cplieger/toolbelt/v3/") || strings.HasPrefix(dep, "github.com/cplieger/go/")
+	}
+	for dep := range strings.FieldsSeq(string(out)) {
+		if !allowed(dep) {
+			t.Errorf("pin links %s, a third-party package", dep)
 		}
 	}
 }
