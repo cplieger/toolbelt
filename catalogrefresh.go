@@ -417,7 +417,8 @@ func (e *Engine) fetchPublished(ctx context.Context) ([]byte, *Catalog, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, catalogFetchBudget)
 	defer cancel()
 	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refreshURL.Raw(),
-		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes))
+		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes),
+		httpclient.WithLabel("catalog refresh"))
 	if err != nil {
 		return nil, nil, requestError("fetch catalog", err)
 	}

@@ -120,14 +120,14 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 	v := newTestVersionResolver(http.DefaultClient)
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := v.getBytes(t.Context(), weburl.New(srv.URL+"/missing/"+marker+"?q="+marker))
+		_, err := v.getBytes(t.Context(), labelRegistry, weburl.New(srv.URL+"/missing/"+marker+"?q="+marker))
 		if !isNotFound(err) {
 			t.Errorf("getBytes(404) = %v, want isNotFound", err)
 		}
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
 	t.Run("server error", func(t *testing.T) {
-		err := v.getJSON(t.Context(), weburl.New(srv.URL+"/broken/"+marker+"?q="+marker), &struct{}{})
+		err := v.getJSON(t.Context(), labelRegistry, weburl.New(srv.URL+"/broken/"+marker+"?q="+marker), &struct{}{})
 		se, ok := errors.AsType[*httpclient.StatusError](err)
 		if !ok || se.Code != http.StatusInternalServerError || !strings.Contains(err.Error(), "HTTP 500") {
 			t.Errorf("getJSON(500) = %v, want HTTP 500 reachable through errors.As", err)
@@ -135,14 +135,14 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
 	t.Run("transport", func(t *testing.T) {
-		_, err := v.getBytes(t.Context(), weburl.New(closedURL+"/"+marker+"?q="+marker))
+		_, err := v.getBytes(t.Context(), labelRegistry, weburl.New(closedURL+"/"+marker+"?q="+marker))
 		if err == nil {
 			t.Fatal("getBytes(closed server) succeeded")
 		}
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
 	t.Run("decode", func(t *testing.T) {
-		err := v.getJSON(t.Context(), weburl.New(srv.URL+"/ok"), &struct{ X int }{})
+		err := v.getJSON(t.Context(), labelRegistry, weburl.New(srv.URL+"/ok"), &struct{ X int }{})
 		if err == nil {
 			t.Fatal("getJSON(overflowing body) succeeded")
 		}

@@ -174,7 +174,7 @@ func (in *installer) listGitHubAssets(ctx context.Context, rr releaseRef, versio
 			Name string `json:"name"`
 		} `json:"assets"`
 	}
-	if err := in.getJSON(ctx, weburl.New(api), &doc); err != nil {
+	if err := in.getJSON(ctx, labelGitHubAPI, weburl.New(api), &doc); err != nil {
 		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
 	}
 	names := make([]string, 0, len(doc.Assets))
@@ -196,7 +196,7 @@ func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, versio
 			} `json:"links"`
 		} `json:"assets"`
 	}
-	if err := in.getJSON(ctx, weburl.New(api), &doc); err != nil {
+	if err := in.getJSON(ctx, labelGitLabAPI, weburl.New(api), &doc); err != nil {
 		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
 	}
 	names := make([]string, 0, len(doc.Assets.Links))
@@ -208,8 +208,8 @@ func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, versio
 	return names, nil
 }
 
-func (in *installer) getJSON(ctx context.Context, u weburl.URL, out any) error {
-	return fetchJSON(ctx, in.client, u, releaseListingCap, out)
+func (in *installer) getJSON(ctx context.Context, label string, u weburl.URL, out any) error {
+	return fetchJSON(ctx, in.client, label, u, releaseListingCap, out)
 }
 
 // releaseListingCap bounds a release listing. A release with hundreds of
