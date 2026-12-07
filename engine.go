@@ -1971,6 +1971,7 @@ func (e *Engine) unhydratedError(name string, t *Tool) error {
 func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error {
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
+		s.Source = t.Source
 		s.InstalledAt = time.Now().UTC()
 		s.Python = t.Python
 		s.Bins = res.bins
@@ -2388,11 +2389,10 @@ func versionDrifted(t *Tool, s *ToolStatus) bool {
 }
 
 // sweepOrphans uninstalls engine-owned footprints whose manifest row is
-// gone — the residue of a crash between Remove's manifest write and its
-// uninstall job. The real Tool definition died with the manifest row,
-// so cleanup runs with the manual-source fallback (recorded bins and
-// the opt dir are removed; a package-manager tree may remain, bounded
-// to engine-owned dirs).
+// gone: a crash between Remove's manifest write and its uninstall job, or an
+// uninstall that failed and kept its row. It runs the recorded source's
+// backend uninstall; a manual script died with the manifest row, so a manual
+// row (and one recorded with no source) removes only its bins and opt dir.
 func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func(string)) error {
 	for _, n := range orphans {
 		if ctx.Err() != nil {
@@ -2404,7 +2404,7 @@ func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func
 			return err
 		}
 		status := state.Tools[n]
-		t := Tool{Source: SourceManual}
+		t := Tool{Source: cmp.Or(status.Source, SourceManual)}
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
 			return err
 		}
