@@ -23,7 +23,8 @@ import (
 // with a marker entry for swap and Require assertions.
 func bigCatalog(marker, generated string) *Catalog {
 	c := &Catalog{
-		Refs:      map[string]RegistryRef{"mise": {Tag: marker, Commit: "c0ffee"}},
+		Refs:      map[string]string{"mise": marker},
+		Commits:   map[string]string{"mise": "c0ffee"},
 		Generated: generated,
 		Entries:   map[string]CatalogEntry{},
 	}
@@ -189,7 +190,7 @@ func TestApplyOverlay(t *testing.T) {
 
 func TestParseCatalog(t *testing.T) {
 	t.Run("nil entries normalize", func(t *testing.T) {
-		c, err := parseCatalog([]byte(`{"refs":{"mise":{"tag":"v1","commit":"c0ffee"}}}`))
+		c, err := parseCatalog([]byte(`{"refs":{"mise":"v1"},"commits":{"mise":"c0ffee"}}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,14 +203,14 @@ func TestParseCatalog(t *testing.T) {
 			t.Error("want error")
 		}
 	})
-	for name, refs := range map[string]string{
-		"a ref with no commit":     `{"mise":{"tag":"v1"}}`,
-		"a ref with no tag":        `{"mise":{"tag":"","commit":"c0ffee"}}`,
-		"a commit that is not hex": `{"mise":{"tag":"v1","commit":"HEAD"}}`,
+	for name, doc := range map[string]string{
+		"a commit that names no ref": `{"refs":{"mise":"v1"},"commits":{"aqua":"c0ffee"}}`,
+		"a commit that is not hex":   `{"refs":{"mise":"v1"},"commits":{"mise":"HEAD"}}`,
+		"a commit too short":         `{"refs":{"mise":"v1"},"commits":{"mise":"abc"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseCatalog([]byte(`{"refs":` + refs + `}`)); err == nil {
-				t.Errorf("parseCatalog(refs %s) = nil error, want a refusal", refs)
+			if _, err := parseCatalog([]byte(doc)); err == nil {
+				t.Errorf("parseCatalog(%s) = nil error, want a refusal", doc)
 			}
 		})
 	}

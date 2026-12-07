@@ -218,6 +218,7 @@ func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) {
 	cp := &Catalog{
 		Refs:      c.Refs,
+		Commits:   c.Commits,
 		Licenses:  c.Licenses,
 		Generated: c.Generated,
 		Backends:  c.Backends,
@@ -316,6 +317,7 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 	c := e.cat()
 	info := CatalogInfo{
 		Refs:        maps.Clone(c.Refs),
+		Commits:     maps.Clone(c.Commits),
 		Generated:   catalogStamp(c.Generated),
 		Entries:     len(c.Entries),
 		Unavailable: len(c.Unavailable),

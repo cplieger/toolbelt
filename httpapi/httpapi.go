@@ -603,29 +603,34 @@ func getJobs(e *toolbelt.Engine, w http.ResponseWriter) {
 func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 	info := e.CatalogInfo()
 	info.URL, _ = weburl.New(info.URL).Origin()
-	info.Refs = displayRefs(info.Refs)
+	info.Refs, info.Commits = displayRefs(info.Refs, info.Commits)
 	httpserver.WriteJSON(w, info)
 }
 
-// displayRefs cleans each ref key and tag; a loaded catalog's commit is hex.
-// Keys that clean to the same text are all dropped, since no one of them is
-// the right answer.
-func displayRefs(refs map[string]toolbelt.RegistryRef) map[string]toolbelt.RegistryRef {
+// displayRefs cleans each ref key and tag, keeping each kept key's commit,
+// which a loaded catalog holds as hex under a ref's name. Keys that clean to
+// the same text are all dropped, since no one of them is the right answer.
+func displayRefs(refs, commits map[string]string) (outRefs, outCommits map[string]string) {
 	if refs == nil {
-		return nil
+		return nil, nil
 	}
-	out := make(map[string]toolbelt.RegistryRef, len(refs))
+	outRefs = make(map[string]string, len(refs))
+	outCommits = map[string]string{}
 	collided := map[string]bool{}
 	for k, v := range refs {
 		key := textsafe.SanitizeSingleLine(k)
-		if _, dup := out[key]; dup || collided[key] {
-			delete(out, key)
+		if _, dup := outRefs[key]; dup || collided[key] {
+			delete(outRefs, key)
+			delete(outCommits, key)
 			collided[key] = true
 			continue
 		}
-		out[key] = toolbelt.RegistryRef{Tag: textsafe.SanitizeSingleLine(v.Tag), Commit: v.Commit}
+		outRefs[key] = textsafe.SanitizeSingleLine(v)
+		if c, ok := commits[k]; ok {
+			outCommits[key] = c
+		}
 	}
-	return out
+	return outRefs, outCommits
 }
 
 func postCatalogRefresh(s *server, w http.ResponseWriter, r *http.Request) {

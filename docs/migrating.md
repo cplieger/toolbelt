@@ -139,7 +139,7 @@ What else changes on the wire:
 - `409 tool_essential` carries `tool`, the tool the request would remove, and `dependent` when the cascade would remove an essential tool that needs it. Like `tool_has_dependents` and `github_rate_limited`, it is always written by this package, `WithErrors` or not. In Go, the refusal is a `*toolbelt.EssentialError` with `Tool` and `Dependent`, and it still matches `ErrEssential`; read those fields instead of parsing the message.
 - `tool_queue_full` carries `Retry-After: 10` and `tool_shutting_down` `Retry-After: 30`. `github_rate_limited` carries the seconds until the limit's reset when GitHub named one.
 - New route: `POST {prefix}/reconcile` with `{"mode": "missing"}` or `{"mode": "full"}` answers `202 {job}`, with a null job when the manifest and the state are empty, shutting down or not.
-- `GET {prefix}/catalog` returns each entry of `refs` as an object, `{"tag": ..., "commit": ...}`, where it was a string.
+- `GET {prefix}/catalog` adds `commits`, which maps each registry name in `refs` to the commit its tag named. `refs` still maps each registry to its tag as a string, and `commits` is left out when the catalog records none.
 
 What changes in Go:
 
@@ -151,9 +151,9 @@ What changes in Go:
 - The engine writes `tools.json`, `tools-state.json` and the catalog cache owner-only (`0600`), where they were `0644`, because a manual entry's commands can hold a secret. A process under another account that read them must run as the engine's account.
 - `Wait` returns each caller its own copy of the job, so one caller changing it changes no other.
 - An update job writes a newer version only while the tool's source, version, pin and disabled flag are what its version check read. A tool whose source, version, pin or disabled flag changes, or that is removed, during the check keeps the edit, is not updated, and is not counted; an edit to another field does not stop the bump. The install that follows skips a tool removed or disabled since, where it added the tool back. A version an install resolves for an entry with none is written only onto the entry it read, the same way. A version check that fails for any reason, the asset listing of a `release:` source's new version included, no longer passes as up to date: the job still checks and installs the other tools, then fails naming each tool whose check failed. A rate-limited check still sets `error_code: github_rate_limited` and `rate_limit`.
-- `Catalog.Refs` and `CatalogInfo.Refs` are `map[string]toolbelt.RegistryRef`, each with `Tag` and `Commit`, where they were `map[string]string`. `toolcatalog -refs` takes `name=<tag>@<commit>` pairs, and a malformed or repeated pair, whitespace in it, an empty tag or a commit that is not 4 to 64 hex digits stops the compile, where it was dropped. A catalog whose ref has no tag or such a commit no longer loads.
+- `Catalog` and `CatalogInfo` gain `Commits`, a `map[string]string` keyed by the registry names in `Refs`, whose type is unchanged. `toolcatalog -refs` takes `name=<tag>@<commit>` pairs, writing the tag into `refs` and the commit into `commits`, and a malformed or repeated pair, whitespace in it, an empty tag or a commit that is not 4 to 64 hex digits stops the compile, where it was dropped. A catalog whose `commits` holds a name missing from `refs`, or a commit that is not 4 to 64 hex digits, no longer loads. A catalog with no `commits`, such as every catalog published before this release, loads as before, and an older engine reading a catalog with `commits` ignores the field.
 
-A catalog whose `refs` are strings no longer loads. A baked one leaves the engine with an empty catalog and a `toolbelt: catalog unavailable` warning, and a cached or fetched one is refused while the last good catalog stays. An engine before this release refuses a catalog with the new `refs` the same way, so the catalog and the engine move together.
+Skip v3.16.0-dev.35. It changed each `refs` entry to an object, so it could not read any published catalog, the one baked into an image included, and an older engine could not read a catalog it compiled. The release after it keeps `refs` as strings and adds `commits`.
 
 Steps:
 
@@ -161,12 +161,11 @@ Steps:
 2. Branch on the new statuses: `409 tool_exists` on an add, `400 tool_manifest_invalid` on a change while `tools.json` on disk is invalid, `409 tool_apt_unavailable`, `413 tool_body_too_large` and `500 internal_error`. Show `internal_error` as a fixed message and read the detail from your server's log.
 3. Send `{}` to `POST {prefix}/update` to update every tool, and drop any member a route does not define from your request bodies.
 4. Read `tool` and `dependent` from a `tool_essential` body, or `Tool` and `Dependent` from `*toolbelt.EssentialError` in Go, instead of parsing the message.
-5. Read each `refs` entry's `tag` and `commit` instead of a string, and pass `-refs name=<tag>@<commit>` to `toolcatalog`.
-6. Bake a catalog compiled by this release's `toolcatalog`, or one published by it, into the image that ships this release. Do not ship this release with a catalog compiled by an earlier one.
-7. Expect an update job to fail when a version check fails, and read the failed tools from its `error`.
-8. Mount the handler behind your stack's authentication, origin check and CSRF guard; it applies none of them.
+5. Pass `-refs name=<tag>@<commit>` to `toolcatalog`, and read each registry's commit from `commits`.
+6. Expect an update job to fail when a version check fails, and read the failed tools from its `error`.
+7. Mount the handler behind your stack's authentication, origin check and CSRF guard; it applies none of them.
 
-### From the release after v3.16.0-dev.34: downloaded catalogs carry no commands, and the engine keeps to its own files
+### From the release after v3.16.0-dev.35: downloaded catalogs carry no commands, and the engine keeps to its own files
 
 - A catalog the engine downloads or reloads from its cache is refused when any entry, installable or unavailable, has the `manual` source or an `install`, `uninstall`, `probe` or `version_args` field. The last good catalog stays, and a refused cache at start falls back to the baked catalog. `toolcatalog verify` refuses such a `-catalog` file too. `toolbelt.VerifyPublished` is the check, and its error names the entry and the field. Your own overlays and manifest still carry these fields. The tool-catalog releases from v2026.07.22 to v2026.08.27 carried `manual` install scripts and probes for clangd, glab, java, jdtls, kotlin-language-server, rust and tea. A row added from one of those catalogs has its script copied into your `tools.json`, where it keeps running as your own.
 - An absent `tools-state.json` still means nothing is installed. A state file the engine cannot read, a FIFO, a directory or a document of the wrong shape now fails each call that needs it with an error matching `ErrStateUnreadable`, and nothing is written over it. The engine used to treat it as empty and overwrite it, forgetting every install.

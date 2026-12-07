@@ -1,0 +1,612 @@
+{
+  "refs": {
+    "aqua": "v4.596.0",
+    "mise": "v2026.12.4"
+  },
+  "generated": "2026-12-06T11:09:49Z",
+  "entries": {
+    "jq": {
+      "aqua": {
+        "version_constraint": "false",
+        "repo_owner": "jqlang",
+        "repo_name": "jq",
+        "version_prefix": "jq-",
+        "type": "github_release",
+        "version_overrides": [
+          {
+            "no_asset": true,
+            "version_constraint": "semver(\"<= 1.2\")"
+          },
+          {
+            "asset": "jq-{{.OS}}-{{.Arch}}",
+            "format": "raw",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "osx",
+              "windows": "win64"
+            },
+            "version_constraint": "semver(\"<= 1.4\")",
+            "overrides": [
+              {
+                "goos": "windows",
+                "asset": "jq-{{.OS}}"
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "jq-{{.OS}}-{{.Arch}}-static",
+            "format": "raw",
+            "replacements": {
+              "amd64": "x86_64",
+              "windows": "win64"
+            },
+            "version_constraint": "Version == \"jq-1.5rc1\"",
+            "overrides": [
+              {
+                "goos": "windows",
+                "asset": "jq-{{.OS}}"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "windows"
+            ]
+          },
+          {
+            "asset": "jq-{{.OS}}-{{.Arch}}",
+            "format": "raw",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "osx",
+              "windows": "win64"
+            },
+            "version_constraint": "Version == \"jq-1.5rc2\"",
+            "overrides": [
+              {
+                "goos": "windows",
+                "asset": "jq-{{.OS}}"
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "jq-{{.OS}}",
+            "format": "raw",
+            "replacements": {
+              "darwin": "osx",
+              "linux": "linux64",
+              "windows": "win64"
+            },
+            "version_constraint": "semver(\"<= 1.6\")",
+            "overrides": [
+              {
+                "goos": "darwin",
+                "asset": "jq-{{.OS}}-{{.Arch}}"
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "jq-{{.OS}}-{{.Arch}}",
+            "format": "raw",
+            "replacements": {
+              "darwin": "macos"
+            },
+            "checksum": {
+              "type": "github_release",
+              "asset": "sha256sum.txt",
+              "algorithm": "sha256"
+            },
+            "version_constraint": "semver(\"< 1.8.0\")"
+          },
+          {
+            "asset": "jq-{{.OS}}-{{.Arch}}",
+            "format": "raw",
+            "replacements": {
+              "darwin": "macos"
+            },
+            "checksum": {
+              "type": "github_release",
+              "asset": "sha256sum.txt",
+              "algorithm": "sha256"
+            },
+            "version_constraint": "true"
+          }
+        ]
+      },
+      "name": "jq",
+      "description": "Command-line JSON processor",
+      "source": "aqua:jqlang/jq"
+    },
+    "ripgrep": {
+      "aqua": {
+        "version_constraint": "false",
+        "repo_owner": "BurntSushi",
+        "repo_name": "ripgrep",
+        "type": "github_release",
+        "version_overrides": [
+          {
+            "asset": "xrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "semver(\"<= 0.0.9\")",
+            "files": [
+              {
+                "name": "xrep"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "xrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "semver(\"<= 0.0.11\")",
+            "files": [
+              {
+                "name": "xrep"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip"
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "rg-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "zip",
+            "replacements": {
+              "amd64": "x86_64",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "Version == \"0.0.12\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "windows/amd64"
+            ]
+          },
+          {
+            "asset": "xrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "Version == \"0.0.13\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "xrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "asset": "rg-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+                "format": "zip",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "xrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "Version == \"0.0.14\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "{{.AssetWithoutExt}}/rg"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "Version == \"0.0.15\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "semver(\"<= 0.1.1\")",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "Version == \"0.1.2\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "semver(\"<= 0.1.5\")",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "semver(\"<= 0.1.10\")",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "Version == \"0.1.11\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl"
+            },
+            "version_constraint": "Version == \"0.1.12\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "supported_envs": [
+              "linux/amd64",
+              "darwin"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "semver(\"<= 0.1.16\")",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "zip",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "Version == \"0.1.17\"",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "darwin",
+                "format": "tar.gz"
+              },
+              {
+                "goos": "windows",
+                "files": [
+                  {
+                    "name": "rg"
+                  }
+                ]
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows/amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "darwin": "apple-darwin",
+              "linux": "unknown-linux-musl",
+              "windows": "pc-windows-msvc"
+            },
+            "version_constraint": "semver(\"<= 13.0.0\")",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "goos": "windows",
+                "format": "zip"
+              }
+            ],
+            "supported_envs": [
+              "darwin",
+              "windows",
+              "amd64"
+            ]
+          },
+          {
+            "asset": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}.{{.Format}}",
+            "format": "tar.gz",
+            "replacements": {
+              "amd64": "x86_64",
+              "arm64": "aarch64",
+              "darwin": "apple-darwin",
+              "windows": "pc-windows-msvc"
+            },
+            "checksum": {
+              "type": "github_release",
+              "asset": "{{.Asset}}.sha256",
+              "algorithm": "sha256"
+            },
+            "version_constraint": "true",
+            "files": [
+              {
+                "name": "rg",
+                "src": "ripgrep-{{.Version}}-{{.Arch}}-{{.OS}}/rg"
+              }
+            ],
+            "overrides": [
+              {
+                "replacements": {
+                  "linux": "unknown-linux-musl"
+                },
+                "goos": "linux",
+                "goarch": "amd64"
+              },
+              {
+                "replacements": {
+                  "linux": "unknown-linux-gnu"
+                },
+                "goos": "linux",
+                "goarch": "arm64"
+              },
+              {
+                "checksum": {
+                  "enabled": false
+                },
+                "goos": "windows",
+                "format": "zip"
+              }
+            ]
+          }
+        ]
+      },
+      "name": "ripgrep",
+      "description": "ripgrep recursively searches directories for a regex pattern while respecting your gitignore",
+      "source": "aqua:BurntSushi/ripgrep",
+      "aliases": [
+        "rg"
+      ]
+    }
+  },
+  "unavailable": {
+    "aapt2": {
+      "reason": "vfox:jdx/vfox-aapt2",
+      "name": "aapt2",
+      "description": "Android Asset Packaging Tool (aapt)",
+      "source": ""
+    }
+  },
+  "backends": {
+    "cargo": "rust",
+    "go": "go",
+    "npm": "node",
+    "pip": "uv"
+  }
+}

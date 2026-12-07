@@ -20,8 +20,8 @@ import (
 func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 	const bidi = "\u202e"
 	dir := t.TempDir()
-	cat := `{"refs":{"mise` + bidi + `":{"tag":"REFMARK\u001b[31m","commit":"c0ffee"},` +
-		`"a b":{"tag":"one","commit":"c0ffee"},"a\nb":{"tag":"two","commit":"c0ffee"}},` +
+	cat := `{"refs":{"mise` + bidi + `":"REFMARK\u001b[31m","a b":"one","a\nb":"two"},` +
+		`"commits":{"mise` + bidi + `":"c0ffee","a b":"beef","a\nb":"f00d"},` +
 		`"generated":"2026-01-01T00:00:00Z` + bidi + `",` +
 		`"entries":{"widget":{"name":"widget","source":"npm:widget","description":"DESCMARK` + bidi + `\u0085"}},` +
 		`"unavailable":{"gadget":{"name":"gadget","reason":"REASONMARK\u001b]0;t\u0007"}}}`
@@ -90,6 +90,11 @@ func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 		}
 		if _, ok := info.Refs["a b"]; ok || len(info.Refs) != 1 {
 			t.Errorf("refs = %q, want the two keys that clean to %q both left out", info.Refs, "a b")
+		}
+		for key := range info.Refs {
+			if len(info.Commits) != 1 || info.Commits[key] != "c0ffee" {
+				t.Errorf("commits = %q, want only the kept ref's commit under its cleaned key %q", info.Commits, key)
+			}
 		}
 	})
 }
