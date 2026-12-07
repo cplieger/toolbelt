@@ -33,7 +33,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cplieger/go/ssrf"
+	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
