@@ -126,6 +126,25 @@ func backendFor(backends map[string]string, kind string) (string, bool) {
 	return d, ok
 }
 
+// backendsLast orders an uninstall sequence so a name that is the backend of
+// another name's source kind runs after it: removing node takes bin/npm,
+// which the npm tools' own uninstall still runs.
+func backendsLast(names []string, sourceOf func(string) string, backends map[string]string) []string {
+	providers := map[string]bool{}
+	for _, n := range names {
+		if b, ok := backendFor(backends, sourceKind(sourceOf(n))); ok && b != n {
+			providers[b] = true
+		}
+	}
+	out := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return providers[n] })
+	for _, n := range names {
+		if providers[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // DefaultBackends returns the source-kind-to-backend-tool map a compiled
 // catalog should carry: npm needs node, pip needs uv, cargo needs rust,
 // go needs go. Exported for the catalog compiler, which stamps it into
@@ -724,13 +743,17 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return nil, aerr
 	}
 	defer done()
+	c := e.cat()
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
+		if err := patchManifest(m, name, &req, &out, c); err != nil {
 			return err
 		}
 		kind, names := out.job(name)
 		if kind == "" {
 			return nil
+		}
+		if kind == JobKindDisable {
+			names = backendsLast(names, func(n string) string { return m.Tools[n].Source }, c.Backends)
 		}
 		var rerr error
 		res, rerr = e.queue.reserve(kind, names, nil)
@@ -1003,13 +1026,14 @@ func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
 		return nil, nil, aerr
 	}
 	defer done()
+	// One catalog snapshot per removal: a swap partway through a cascade
+	// would otherwise change the rules mid-decision.
+	c := e.cat()
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		// One catalog snapshot per removal: a swap partway through a cascade
-		// would otherwise change the rules mid-decision.
-		if err := removeFromManifest(m, name, cascade, &dependents, removed, e.cat()); err != nil {
+		if err := removeFromManifest(m, name, cascade, &dependents, removed, c); err != nil {
 			return err
 		}
-		names := slices.Sorted(maps.Keys(removed))
+		names := backendsLast(slices.Sorted(maps.Keys(removed)), func(n string) string { return removed[n].Source }, c.Backends)
 		var rerr error
 		res, rerr = e.queue.reserve(JobKindUninstall, names, removed)
 		return rerr
@@ -2079,7 +2103,8 @@ func (e *Engine) runUninstall(ctx context.Context, j *job) error {
 // template stays in the manifest (the Patch disable transition and the
 // reconciler's disabled-but-installed case). A tool with no recorded
 // engine state has nothing owned to remove — unmanaged same-name files
-// are deliberately left alone.
+// are deliberately left alone. A failed uninstall keeps its row for the
+// next Reconcile and the rest still run; the failures return joined.
 func (e *Engine) runDisable(ctx context.Context, names []string, output func(string)) error {
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -2089,6 +2114,7 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, n := range names {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2104,14 +2130,16 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 		}
 		output(fmt.Sprintf("disabling %s, uninstalling it and keeping the template", n))
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("disable %s: %w", n, err))
+			continue
 		}
 		if err := e.store.dropToolStatus(n); err != nil {
-			return fmt.Errorf("drop install state for %s: %w", n, err)
+			errs = append(errs, fmt.Errorf("drop install state for %s: %w", n, err))
+			continue
 		}
 		e.probes.forget(n)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // runUpdate refreshes latest-version data and reinstalls outdated,
@@ -2265,6 +2293,7 @@ func (e *Engine) candidateUninstallable(ctx context.Context, n string, t *Tool, 
 // runReconcile converges disk state to manifest intent, both ways:
 // orphaned state rows are swept, disabled-but-owned footprints are
 // uninstalled (freeing names), then missing enabled entries install.
+// A failed sweep or disable fails the job but never stops the installs.
 // Zero network when converged.
 func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) error {
 	m, err := e.store.LoadManifest()
@@ -2286,22 +2315,19 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 		output("everything converged")
 		return nil
 	}
-	if err := e.sweepOrphans(ctx, orphans, output); err != nil {
-		return err
-	}
+	errs := []error{e.sweepOrphans(ctx, orphans, output)}
 	if len(extras) > 0 {
 		output(fmt.Sprintf("uninstalling disabled tools: %s", strings.Join(extras, ", ")))
-		if err := e.runDisable(ctx, extras, output); err != nil {
-			return err
-		}
+		errs = append(errs, e.runDisable(ctx, extras, output))
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if len(missing) > 0 {
 		output(fmt.Sprintf("installing missing tools: %s", strings.Join(missing, ", ")))
-		if err := e.runInstall(ctx, j, missing, output); err != nil {
-			return err
-		}
+		errs = append(errs, e.runInstall(ctx, j, missing, output))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // reconcilePlan classifies the manifest and state rows into the
@@ -2340,6 +2366,8 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 	slices.Sort(missing)
 	slices.Sort(extras)
 	slices.Sort(orphans)
+	extras = backendsLast(extras, func(n string) string { return m.Tools[n].Source }, backends)
+	orphans = backendsLast(orphans, func(n string) string { return st.Tools[n].Source }, backends)
 	return missing, extras, orphans, invalid
 }
 
@@ -2393,7 +2421,10 @@ func versionDrifted(t *Tool, s *ToolStatus) bool {
 // uninstall that failed and kept its row. It runs the recorded source's
 // backend uninstall; a manual script died with the manifest row, so a manual
 // row (and one recorded with no source) removes only its bins and opt dir.
+// A failed uninstall keeps its row and the rest still run; the failures
+// return joined.
 func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func(string)) error {
+	var errs []error
 	for _, n := range orphans {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2406,14 +2437,16 @@ func (e *Engine) sweepOrphans(ctx context.Context, orphans []string, output func
 		status := state.Tools[n]
 		t := Tool{Source: cmp.Or(status.Source, SourceManual)}
 		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("sweep orphaned %s: %w", n, err))
+			continue
 		}
 		if err := e.store.dropToolStatus(n); err != nil {
-			return fmt.Errorf("drop orphaned install state for %s: %w", n, err)
+			errs = append(errs, fmt.Errorf("drop orphaned install state for %s: %w", n, err))
+			continue
 		}
 		e.probes.forget(n)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // aquaDef returns the catalog's aqua definition for an aqua: source.
