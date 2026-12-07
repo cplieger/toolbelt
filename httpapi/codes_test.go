@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +12,9 @@ import (
 	"github.com/cplieger/go/httpserver/v2/httpservertest"
 	"github.com/cplieger/toolbelt/v3"
 )
+
+// httpserverWritten are the httpserver codes this package answers.
+var httpserverWritten = []httpserver.ErrorCode{"bad_request", "internal_error", "not_found", "precondition_failed"}
 
 // The source writes exactly the codes CodeSpecs and httpserver's own CodeSpecs
 // list, and CodeSpecs claims none of httpserver's, so a catalog's AddOwned
@@ -26,7 +30,7 @@ func TestCodeSpecs_matchSource(t *testing.T) {
 	maps.Copy(all, own)
 	written := maps.Clone(all)
 	for code := range httpserver.CodeSpecs() {
-		if code != "bad_request" && code != "not_found" && code != "internal_error" {
+		if !slices.Contains(httpserverWritten, code) {
 			delete(written, code)
 		}
 	}

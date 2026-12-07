@@ -3,18 +3,22 @@ package httpapi
 import (
 	"maps"
 	"net/http"
+	"reflect"
+	"strconv"
+	"time"
 
 	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/toolbelt/v3"
 )
 
-// codeSpecs holds exactly the codes this package answers besides httpserver's
-// own bad_request and not_found; httpservertest.CheckCodeSpecs holds it to the
+// codeSpecs holds exactly the codes this package answers besides the
+// httpserver codes it writes; httpservertest.CheckCodeSpecs holds it to the
 // source. Every refusal here changes nothing, so each is safe to resend.
 var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log names the error under this request id.", NoEffect: true},
 	"tool_exists":                       {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
-	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
+	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB, or 1 MiB for a manifest.", NoEffect: true},
+	"tool_manifest_invalid":             {Status: http.StatusBadRequest, Remediation: "Fix the manifest field the message names, then resend it.", NoEffect: true},
 	"tool_has_dependents":               {Status: http.StatusConflict, Remediation: "Remove or disable the tools listed in dependents first, or resend with force=1 to remove them too.", NoEffect: true},
 	toolbelt.ErrorCodeGitHubRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or give the server a GitHub token to raise the limit.", NoEffect: true},
 	"tool_essential":                    {Status: http.StatusConflict, Remediation: "Keep the tool: the product that serves this API needs it.", NoEffect: true},
@@ -23,6 +27,23 @@ var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 	toolbelt.ErrorCodeAptUnavailable:    {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
 	"tool_queue_full":                   {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
 	"tool_shutting_down":                {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
+}
+
+const (
+	// queueRetry is about one job's run: the queue takes a job again once one
+	// finishes.
+	queueRetry = 10 * time.Second
+	// shutdownRetry covers a container restart.
+	shutdownRetry = 30 * time.Second
+)
+
+// codeFacts holds each code's [Code] facts besides its code and status.
+var codeFacts = map[httpserver.ErrorCode]Code{
+	"tool_has_dependents":               {Detail: reflect.TypeFor[DependentsDetail]()},
+	"tool_essential":                    {Detail: reflect.TypeFor[EssentialDetail]()},
+	toolbelt.ErrorCodeGitHubRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
+	"tool_queue_full":                   {RetryAfter: queueRetry},
+	"tool_shutting_down":                {RetryAfter: shutdownRetry},
 }
 
 // CodeSpecs returns every code this package answers that httpserver's own
@@ -39,7 +60,9 @@ func codeOf(c httpserver.ErrorCode) Code {
 	if !ok {
 		spec = httpserver.CodeSpecs()[c]
 	}
-	return Code{Code: string(c), Status: spec.Status}
+	out := codeFacts[c]
+	out.Code, out.Status = string(c), spec.Status
+	return out
 }
 
 // Option configures Handler and Routes; a nil Option is skipped.
@@ -72,6 +95,20 @@ func newRouteServer(e *toolbelt.Engine, opts []Option) *server {
 		}
 	}
 	return s
+}
+
+// refuse writes a plain refusal through the configured writer, with the
+// Retry-After its code states.
+func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+	if d := codeFacts[code].RetryAfter; d > 0 {
+		setRetryAfter(w, d)
+	}
+	s.errs(w, r, status, code, msg)
+}
+
+// setRetryAfter states d in whole seconds, rounded up, and at least one.
+func setRetryAfter(w http.ResponseWriter, d time.Duration) {
+	w.Header().Set("Retry-After", strconv.FormatInt(max(int64((d+time.Second-1)/time.Second), 1), 10))
 }
 
 // writeError is the default refusal writer: httpserver's envelope, with this
