@@ -95,3 +95,25 @@ Steps:
 1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass `DefaultCatalogRefresh` when the variable is unset, and 0 for a value meaning off.
 2. Delete the `Purge` field from your `pin.Config`. If a volume may still hold the files the sweep removed, remove them in your entrypoint.
 3. Replace `Search`, `SearchUnavailable` and `SearchApt` with `SearchWithCounts` and read `Installable`, `Unavailable` or `Apt` from its result.
+
+### From the release after v3.16.0-dev.34: downloaded catalogs carry no commands, and the engine keeps to its own files
+
+- A catalog the engine downloads or reloads from its cache is refused when any entry, installable or unavailable, has the `manual` source or an `install`, `uninstall`, `probe` or `version_args` field. The last good catalog stays, and a refused cache at start falls back to the baked catalog. `toolcatalog verify` refuses such a `-catalog` file too. `toolbelt.VerifyPublished` is the check, and its error names the entry and the field. Your own overlays and manifest still carry these fields. The tool-catalog releases from v2026.07.22 to v2026.08.27 carried `manual` install scripts and probes for clangd, glab, java, jdtls, kotlin-language-server, rust and tea. A row added from one of those catalogs has its script copied into your `tools.json`, where it keeps running as your own.
+- An absent `tools-state.json` still means nothing is installed. A state file the engine cannot read, a FIFO, a directory or a document of the wrong shape now fails each call that needs it with an error matching `ErrStateUnreadable`, and nothing is written over it. The engine used to treat it as empty and overwrite it, forgetting every install.
+- A `probe` must be one command name. A manifest row or request whose `probe` is a path, such as `/usr/bin/x` or `../x`, is refused, and the error names `tools.<name>.probe`.
+- Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree. A file, a directory or a link elsewhere fails the install with an error naming it, and is left as it is. A removal checks each recorded name the same way first, and refuses the whole removal before touching anything. Adding a tool whose name a hand-installed binary already holds in `bin/` therefore fails, for example one your users built with `go install` where `GOBIN` is that `bin/`.
+- A removal or disable runs npm's, uv's or a `manual` script's uninstall before it removes the tool's links and files. When that uninstall fails, the job fails, the files stay and the install record stays, so the next `Reconcile` runs the uninstall again. A failed uninstall used to be logged and ignored. Each state row now records its `source`, which the retry uses.
+- A reinstall of the same version leaves the tool absent between two renames. When putting the previous directory back fails, the install's error includes that failure, and the next install of that version restores the kept copy first.
+- `pin`: `URLTemplate` must be an https URL, and the download follows only https redirects. `New` refuses an http template.
+- A GitHub `429` reply counts as a rate limit and fails with `ErrGitHubRateLimited` even when it names neither limit. Its reset is one minute after the refusal.
+- An install check whose tool was killed by a signal fails as a tool that cannot run, and one that timed out is checked again next time instead of being remembered.
+- While the baked catalog serves, a fetched catalog with an older `generated` timestamp leaves it in place.
+
+Steps:
+
+1. Handle `ErrStateUnreadable`: show it to your operator, who repairs `tools-state.json` or deletes it. Deleting it makes the engine forget every install, and the next `Reconcile` installs the manifest again.
+2. Replace a `probe` that is a path with the command's name in `bin/`.
+3. Move any hand-installed binary out of the engine's `bin/` before you add a tool of that name, or pick another directory for it.
+4. Change an http `pin.Config.URLTemplate` to https.
+5. Check `tools.json` rows for clangd, glab, java, jdtls, kotlin-language-server, rust and tea: an `install` script there came from a catalog in that range. Keep it if you want it, or remove the tool and add it again from today's catalog.
+6. Fix or drop a catalog you publish that `toolcatalog verify` now refuses, moving its scripts into your own overlay.
