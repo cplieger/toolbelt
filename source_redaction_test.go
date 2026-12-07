@@ -120,7 +120,7 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 	v := newTestVersionResolver(http.DefaultClient)
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := v.getBytes(t.Context(), labelRegistry, weburl.New(srv.URL+"/missing/"+marker+"?q="+marker))
+		_, err := v.getBytes(t.Context(), weburl.New(srv.URL+"/missing/"+marker+"?q="+marker))
 		if !isNotFound(err) {
 			t.Errorf("getBytes(404) = %v, want isNotFound", err)
 		}
@@ -135,7 +135,7 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
 	t.Run("transport", func(t *testing.T) {
-		_, err := v.getBytes(t.Context(), labelRegistry, weburl.New(closedURL+"/"+marker+"?q="+marker))
+		_, err := v.getBytes(t.Context(), weburl.New(closedURL+"/"+marker+"?q="+marker))
 		if err == nil {
 			t.Fatal("getBytes(closed server) succeeded")
 		}

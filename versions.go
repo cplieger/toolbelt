@@ -584,7 +584,7 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 		return "", false, fmt.Errorf("invalid module path %q: %w", modPath, err)
 	}
 	mp := &moduleProxy{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string]proxyFile{}}
-	body, err := v.getBytes(ctx, labelRegistry, weburl.New(mp.base+"v/list"))
+	body, err := v.getBytes(ctx, weburl.New(mp.base+"v/list"))
 	if isNotFound(err) {
 		return "", false, nil
 	}
@@ -721,7 +721,7 @@ func (mp *moduleProxy) goMod(ctx context.Context, version string) (body []byte, 
 	if err != nil {
 		return nil, false, fmt.Errorf("invalid module version %q: %w", version, err)
 	}
-	body, err = mp.v.getBytes(ctx, labelRegistry, weburl.New(mp.base+"v/"+escVer+".mod"))
+	body, err = mp.v.getBytes(ctx, weburl.New(mp.base+"v/"+escVer+".mod"))
 	if isNotFound(err) {
 		mp.mods[version] = proxyFile{}
 		return nil, false, nil
@@ -795,13 +795,13 @@ func (v *versionResolver) getJSON(ctx context.Context, label string, u weburl.UR
 	return fetchJSON(ctx, v.client, label, u, versionResponseCap, out)
 }
 
-func (v *versionResolver) getBytes(ctx context.Context, label string, u weburl.URL) ([]byte, error) {
+func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
 	body, err := httpclient.GetBytes(ctx, v.client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(versionResponseCap),
-		httpclient.WithLabel(label),
+		httpclient.WithLabel(labelRegistry),
 	)
 	if err != nil {
 		return nil, requestError(hostRequest(u), err)

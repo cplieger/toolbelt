@@ -3,8 +3,6 @@ package toolbelt
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"log"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,14 +94,7 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 			}
 			e := newTestEngineClient(t, cat, client, nil)
 			engineLogs := captureLogs(e)
-			defaultLogs := &logCapture{}
-			prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
-			slog.SetDefault(slog.New(defaultLogs))
-			t.Cleanup(func() {
-				slog.SetDefault(prev)
-				log.SetOutput(prevWriter)
-				log.SetFlags(prevFlags)
-			})
+			defaultLogs := captureDefaultLog(t)
 
 			job, err := e.Add(t.Context(), &AddRequest{Name: "tool", Version: "v1.0.0"})
 			if err != nil {
