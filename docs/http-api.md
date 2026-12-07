@@ -52,14 +52,14 @@ Search results leave out each entry's embedded install definition. In the reply,
 
 ## Replies and refusals
 
-A change returns `202 {"job": ...}`, with a null job when nothing needed doing. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`. `request_id` is the ID httpserver v2's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v2's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
+A change returns `202 {"job": ...}`, with a null job when nothing needed doing. The README's [REST refusals](../README.md#rest-refusals) table lists every status and code each route can refuse with. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`. `request_id` is the ID httpserver v2's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v2's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
 
 - `tool_exists` marks an add of a name the manifest already holds.
 - `tool_has_dependents` names the enabled tools that need this one, directly or through other tools, enabled, disabled or not yet added, in a `dependents` array.
 - `tool_essential` marks a tool your product declares it needs.
 - `tool_disabled` marks an install sent to a template.
 - `tool_not_configured` marks a catalog refresh on an engine without `Config.Refresh`.
-- `tool_apt_unavailable` marks an `apt:` add where apt cannot work (not root, or no apt-get); the message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
+- `tool_apt_unavailable` marks an `apt:` add with no version where apt cannot work (not root, or no apt-get), since apt picks the version; the message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
 
 `tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `github_rate_limited` carries it up to the limit's reset when GitHub named one. A failure of the engine's own files (`tools.json` or the state file) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its detail goes onto the host's `Logging` access line beside the request ID, so it never reaches the client.
 
