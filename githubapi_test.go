@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -708,4 +709,68 @@ func TestRateLimitGate_HoldsUntilTheReset(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestUpdateJob_AWriteFailureKeepsTheFailedChecks pins that a manifest write
+// that ends an update keeps the earlier failed checks, the rate limit included.
+func TestUpdateJob_AWriteFailureKeepsTheFailedChecks(t *testing.T) {
+	reset := time.Date(2026, 10, 5, 9, 30, 0, 0, time.UTC)
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "registry.npmjs.org" {
+			_, _ = w.Write([]byte(`{"version":"2.0.0"}`))
+			return
+		}
+		w.Header().Set("X-RateLimit-Limit", "60")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	e := engineAgainst(t, srv, &Config{Seed: &Manifest{Tools: map[string]Tool{
+		"a": {Source: "release:github/o/a", Version: "v1.0.0"},
+		"b": {Source: "npm:b", Version: "1.0.0"},
+	}}})
+	swapBarriers(t, nil, nil, func(path string, data []byte) (bool, error) {
+		if filepath.Base(path) == "tools.json" {
+			return false, enospc(path)
+		}
+		return realAtomicWrite(path, data)
+	})
+	jv, err := e.Update()
+	if err != nil {
+		t.Fatalf("Update() = %v", err)
+	}
+	final, err := e.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait = %v", err)
+	}
+	assertRateLimitedJob(t, "update", final, reset)
+	if !strings.Contains(final.Error, "a: version check") || !errors.Is(final.Err(), syscall.ENOSPC) {
+		t.Errorf("update job error %q, want a's failed check and the write's ENOSPC", final.Error)
+	}
+}
+
+// TestUpdateJob_ARateLimitedAssetListingFailsTheJob pins that a release:
+// tool's asset listing GitHub refused keeps the typed rate limit.
+func TestUpdateJob_ARateLimitedAssetListingFailsTheJob(t *testing.T) {
+	reset := time.Date(2026, 10, 5, 9, 30, 0, 0, time.UTC)
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			_, _ = w.Write([]byte(`{"tag_name":"v2.0.0"}`))
+			return
+		}
+		w.Header().Set("X-RateLimit-Limit", "60")
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	e := seededEngine(t, srv, "r")
+	jv, err := e.Update("r")
+	if err != nil {
+		t.Fatalf("Update(r) = %v", err)
+	}
+	final, err := e.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait = %v", err)
+	}
+	assertRateLimitedJob(t, "update", final, reset)
 }

@@ -82,7 +82,7 @@ Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows
 - `New` and `Shutdown` start and stop an engine. `Inventory` and `SearchWithCounts` read the manifest, the install state and the catalog.
 - `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents` and `Reconcile` change the manifest or the disk, each through a job. `ReconcileAndUpdate` is a full reconcile that returns both its jobs. `EnsureInstalled` installs a tool and waits for it.
 - `ParseManifest` checks a `tools.json` document the way the engine reads it, so you can refuse a bad one before writing it.
-- `ManifestBytes` reads `tools.json` as it is on disk. `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
+- `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
 - `SyncManifest` applies a `tools.json` another process changed. A consumer that polls the file calls it with what it read; see [How toolbelt works](docs/how-it-works.md#editing-toolsjson).
 - `Jobs`, `Wait` and `CancelJob` follow the job queue. `RefreshCatalog` and `CatalogInfo` refresh and describe the catalog.
 - `ErrNotFound`, `ErrExists`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited`, `ErrAptUnavailable` and `ErrDpkgInterrupted` match with `errors.Is`. An `ErrEssential` refusal is an `*EssentialError` naming the tool and, for a cascade, the essential tool that needs it. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, an apt job where apt cannot work carries `tool_apt_unavailable`, and an apt job apt refused because an earlier dpkg run was interrupted carries `tool_dpkg_interrupted`.
@@ -95,9 +95,9 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 
 Each route of `httpapi.Handler` refuses with these statuses and codes, which a client branches on. A `4xx` or `503` refusal changes nothing. Beyond each row:
 
-- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`. `PUT /manifest` takes up to 1 MiB and refuses an unknown member, like any document `ParseManifest` refuses, with `400 tool_manifest_invalid`.
-- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file or replace it with `PUT /manifest`.
-- Every route that queues a job, `PUT /manifest` included, answers `503 tool_shutting_down` once the engine is shutting down.
+- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`.
+- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file, or replace it through `ReplaceManifest`.
+- Every route that queues a job answers `503 tool_shutting_down` once the engine is shutting down, except `POST /reconcile` over an empty manifest and state, which answers `202` with a null job.
 - A path or method no route matches gets Go's plain-text 404 or 405.
 
 | Route | Refusals |
@@ -114,8 +114,6 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 | `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` without `force`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
 | `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
-| `GET {prefix}/manifest` | `404 not_found` when there is no `tools.json`, `500 internal_error` |
-| `PUT {prefix}/manifest` | `400 tool_manifest_invalid`, `409 tool_essential`, `412 precondition_failed` for a stale `If-Match`, `413 tool_body_too_large`, `500 internal_error` |
 
 `500` means the engine's own files could not be read or written; its text is fixed and the detail goes to your access log. [The REST handler](docs/http-api.md#replies-and-refusals) describes each code's extra fields and its `Retry-After`.
 

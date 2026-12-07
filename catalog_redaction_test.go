@@ -140,7 +140,7 @@ func TestCatalogTextIsSanitizedInErrors(t *testing.T) {
 func TestCatalogRefreshSanitizesRefsAndGenerated(t *testing.T) {
 	const genMarker = "9999-GENMARKER\x1b[31m"
 	fresh := bigCatalog("new-marker", genMarker)
-	fresh.Refs = map[string]RegistryRef{"mi\x1bse": {Tag: "v\x1b[31mREFMARKER", Commit: "c\x1b[31m0ffee"}}
+	fresh.Refs = map[string]RegistryRef{"mi\x1bse": {Tag: "v\x1b[31mREFMARKER", Commit: "c0ffee"}}
 	body := catalogJSON(t, fresh)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(body) }))
 	t.Cleanup(srv.Close)

@@ -18,10 +18,10 @@ A host that binds every route itself, with its own types and access rule per rou
 
 `Resend` says what sending a write again changes:
 
-- `converging`: a repeat changes nothing once the first applied (add, patch, install, remove, cancel, and a manifest `PUT` with the same `If-Match`).
-- `duplicating`: a repeat queues more work (update, reconcile, catalog refresh).
+- `converging`: a repeat changes nothing once the first applied (add, patch, remove, cancel).
+- `duplicating`: a repeat queues more work (install, update, reconcile, catalog refresh).
 
-The handler has no authentication, no origin or CSRF check and no media-type check, and adds no middleware except its own cache policy. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value and refuses an empty or `null` body, an unknown member, malformed or trailing JSON with `400 bad_request`, and a body over 64 KiB, counted on the bytes read, with `413 tool_body_too_large`. `PUT {prefix}/manifest` holds its body to 1 MiB and refuses the same with `400 tool_manifest_invalid`. A route that takes no body ignores one.
+The handler has no authentication, no origin or CSRF check and no media-type check, and adds no middleware except its own cache policy. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value and refuses an empty or `null` body, an unknown member, malformed or trailing JSON with `400 bad_request`, and a body over 64 KiB, counted on the bytes read, with `413 tool_body_too_large`. A route that takes no body ignores one.
 
 ## Routes
 
@@ -29,18 +29,18 @@ The handler has no authentication, no origin or CSRF check and no media-type che
 | --- | --- | --- |
 | `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install |
 | `GET {prefix}/search?q=` | `SearchWithCounts` | Add `&unavailable=1` to include tools the catalog cannot install and, from the package list already on disk, Debian packages apt cannot install here, each with the reason. See below |
-| `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template. 409 `tool_exists` for a name already in the manifest |
-| `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A version or python change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `tool_has_dependents` with the names |
+| `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template. 409 `tool_exists` for a name already in the manifest, before any version lookup |
+| `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A field the entry refuses, such as `python` on an entry that is not `pip:`, is 400 `bad_request`. A version or python change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `tool_has_dependents` with the names |
 | `POST {prefix}/{name}/install` | `Install` | 409 `tool_disabled` on a template |
 | `POST {prefix}/update` | `Update` | `{"names": [...]}`, or `{}` for every unpinned, enabled tool. A missing body is 400 |
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `tool_essential` whatever `force` says |
-| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, or `tool_dpkg_interrupted` |
+| `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
 | `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its `tag` and `commit`; `url` carries only the refresh URL's scheme and host |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
 | `POST {prefix}/reconcile` | `Reconcile` | `{"mode": "missing"}` or `{"mode": "full"}`. 202 `{job}`, with a null job when the manifest and the state are empty |
-| `GET {prefix}/manifest` | `ManifestBytes` | `tools.json` as it is on disk, with an `ETag` of its SHA-256. The body is the file's bytes, so a file the engine refuses is served too, even one that is not JSON. 404 when there is no file |
-| `PUT {prefix}/manifest` | `ReplaceManifest` | Writes the body verbatim as `tools.json`, at most 1 MiB, then reconciles missing tools. 204 with the new `ETag`. With `If-Match`, 412 `precondition_failed` unless the tag names the file on disk; without it, the write is unconditional. 400 `tool_manifest_invalid` for a document `ParseManifest` refuses or one with a member `Manifest` does not define, 409 `tool_essential` for one that drops an essential tool |
+
+Edit `tools.json` through the Go API (`ParseManifest`, `ReplaceManifest`) or on disk; the REST handler does not serve the file.
 
 `POST {prefix}` takes `name` and the optional `source` (required when the catalog does not know the name), `version`, `description`, `origin`, `install`, `uninstall`, `probe`, `python`, `requires`, `version_args`, `pin` and `disabled`. An empty `version_args` takes the catalog's.
 
@@ -61,7 +61,7 @@ A change returns `202 {"job": ...}`, with a null job when nothing needed doing. 
 - `tool_not_configured` marks a catalog refresh on an engine without `Config.Refresh`.
 - `tool_apt_unavailable` marks an `apt:` add with no version where apt cannot work (not root, or no apt-get), since apt picks the version; the message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
 
-`tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `github_rate_limited` carries it up to the limit's reset when GitHub named one. While `tools.json` on disk is a document the engine refuses, a change (`POST {prefix}`, `PATCH`, `DELETE`) is `400 tool_manifest_invalid`, naming the parse error but not the file's path, and so are `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` once `SyncManifest` has adopted that file; fixing the file or a `PUT {prefix}/manifest` clears it. Any other failure of the engine's own files (`tools.json` or the state file) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its detail goes onto the host's `Logging` access line beside the request ID, so it never reaches the client.
+`tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `github_rate_limited` carries it up to the limit's reset when GitHub named one. While `tools.json` on disk is a document the engine refuses, a change (`POST {prefix}`, `PATCH`, `DELETE`) is `400 tool_manifest_invalid`, naming the parse error but not the file's path, and so are `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` once `SyncManifest` has adopted that file; fixing the file, or replacing it through `ReplaceManifest`, clears it. Any other failure of the engine's own files (`tools.json` or the state file) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its detail goes onto the host's `Logging` access line beside the request ID, so it never reaches the client.
 
 A job the queue cannot take gets a `503` reply: `tool_queue_full` when 8 jobs already wait, which a client may retry once one finishes, and `tool_shutting_down` once the engine is shutting down, which `GET {prefix}` also answers then. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
 

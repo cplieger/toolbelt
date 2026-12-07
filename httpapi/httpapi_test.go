@@ -1318,8 +1318,8 @@ func TestPatchRoute_VersionArgs(t *testing.T) {
 
 	rec, _ = serve(t, h, http.MethodPatch, "/api/tools/m", `{"version_args":["a\u0000b"]}`)
 
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "NUL") {
-		t.Errorf("PATCH NUL version_args = %d %s, want 400 naming the NUL", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "NUL") || !strings.Contains(rec.Body.String(), `"code":"bad_request"`) {
+		t.Errorf("PATCH NUL version_args = %d %s, want 400 bad_request naming the NUL", rec.Code, rec.Body.String())
 	}
 }
 

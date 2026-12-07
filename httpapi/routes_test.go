@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
 	"github.com/cplieger/toolbelt/v3"
 )
 
@@ -58,8 +57,8 @@ func TestRoutes_DescribeTheTable(t *testing.T) {
 		if rt.Method != routes[i].method || rt.Suffix != routes[i].suffix {
 			t.Errorf("route %d is %s, the table's %s %s", i, id, routes[i].method, routes[i].suffix)
 		}
-		if (rt.Response == nil) != (rt.Status == http.StatusNoContent) {
-			t.Errorf("%s: response %v with status %d", id, rt.Response, rt.Status)
+		if rt.Response == nil {
+			t.Errorf("%s: no response type", id)
 		}
 		for _, typ := range []reflect.Type{rt.Request, rt.Query, rt.Params, rt.Response} {
 			if typ != nil && (typ.Kind() != reflect.Struct || typ.Name() == "") {
@@ -82,11 +81,8 @@ func TestRoutes_DescribeTheTable(t *testing.T) {
 			t.Errorf("%s: Params keys %v, wildcards %v", id, tags, wild)
 		}
 		want := http.StatusAccepted
-		switch {
-		case rt.Method == http.MethodGet || strings.HasSuffix(rt.Suffix, "/cancel"):
+		if rt.Method == http.MethodGet || strings.HasSuffix(rt.Suffix, "/cancel") {
 			want = http.StatusOK
-		case rt.Method == http.MethodPut:
-			want = http.StatusNoContent
 		}
 		if rt.Status != want {
 			t.Errorf("%s: status %d, want %d", id, rt.Status, want)
@@ -201,70 +197,26 @@ func TestReconcileRoute(t *testing.T) {
 	}
 }
 
-// GET /manifest answers tools.json's bytes with their entity tag, and PUT
-// writes over exactly the file that tag names.
-func TestManifestRoutes(t *testing.T) {
-	const doc = `{"entries":{"gh":{"name":"gh","source":"manual","version":"1","install":"true","essential":true}}}`
-	e, h := newHandlerWithCatalog(t, doc)
-	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "gh", Disabled: true}); err != nil {
-		t.Fatalf("Setup: add gh: %v", err)
+// An install sent again queues another job, which is what its resend class
+// says.
+func TestRoutes_InstallResendDuplicates(t *testing.T) {
+	e, h := newHandler(t)
+	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "m", Source: toolbelt.SourceManual, Version: "1", Install: "true"}); err != nil {
+		t.Fatalf("Setup: %v", err)
 	}
-	put := func(body, ifMatch string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/tools/manifest", strings.NewReader(body))
-		if ifMatch != "" {
-			req.Header.Set("If-Match", ifMatch)
-		}
+	var ids []string
+	for range 2 {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec
-	}
-	codeOfBody := func(rec *httptest.ResponseRecorder) httpserver.ErrorCode {
-		var env httpserver.ErrorResponse
-		_ = json.Unmarshal(rec.Body.Bytes(), &env)
-		return env.Code
-	}
-	rec, _ := serve(t, h, http.MethodGet, "/api/tools/manifest", "")
-	onDisk, err := e.ManifestBytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	etag := rec.Header().Get("ETag")
-	if rec.Code != http.StatusOK || rec.Body.String() != string(onDisk) || etag != manifestETag(onDisk) {
-		t.Fatalf("GET manifest = %d ETag %q %s, want 200 with the file and its tag", rec.Code, etag, rec.Body.String())
-	}
-	next := `{"version":2,"tools":{"gh":{"source":"manual","version":"2","disabled":true}}}`
-
-	if rec := put(next, `"stale"`); rec.Code != http.StatusPreconditionFailed || codeOfBody(rec) != "precondition_failed" {
-		t.Errorf("PUT with a stale tag = %d %s, want 412 precondition_failed", rec.Code, rec.Body.String())
-	}
-	if rec := put(`{"version":2,"tools":{"Bad Name":{}}}`, etag); rec.Code != http.StatusBadRequest || codeOfBody(rec) != "tool_manifest_invalid" {
-		t.Errorf("PUT of an invalid manifest = %d %s, want 400 tool_manifest_invalid", rec.Code, rec.Body.String())
-	}
-	for name, body := range map[string]string{
-		"misspelled tools": `{"version":2,"tool":{}}`,
-		"misspelled field": `{"version":2,"tools":{"gh":{"source":"manual","version":"2","disbled":true}}}`,
-	} {
-		if rec := put(body, etag); rec.Code != http.StatusBadRequest || codeOfBody(rec) != "tool_manifest_invalid" {
-			t.Errorf("PUT with a %s key = %d %s, want 400 tool_manifest_invalid", name, rec.Code, rec.Body.String())
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/m/install", http.NoBody))
+		var jr JobResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &jr); err != nil || rec.Code != http.StatusAccepted || jr.Job == nil {
+			t.Fatalf("install = %d %s, want 202 with a job", rec.Code, rec.Body.String())
 		}
+		ids = append(ids, jr.Job.ID)
 	}
-	if rec := put(`{"version":2,"tools":{}}`, etag); rec.Code != http.StatusConflict || codeOfBody(rec) != "tool_essential" {
-		t.Errorf("PUT dropping an essential tool = %d %s, want 409 tool_essential", rec.Code, rec.Body.String())
-	}
-	if got, _ := e.ManifestBytes(); string(got) != string(onDisk) {
-		t.Errorf("a refused PUT changed tools.json to %s", got)
-	}
-	if rec := put(`{"version":2,"tools":{},"comment":["`+strings.Repeat("a", maxManifestBytes)+`"]}`, etag); rec.Code != http.StatusRequestEntityTooLarge {
-		t.Errorf("PUT over 1 MiB = %d, want 413", rec.Code)
-	}
-	rec = put(next, etag)
-	if rec.Code != http.StatusNoContent || rec.Header().Get("ETag") != manifestETag([]byte(next)) {
-		t.Errorf("PUT with the current tag = %d ETag %q, want 204 with the new tag", rec.Code, rec.Header().Get("ETag"))
-	}
-	if got, _ := e.ManifestBytes(); string(got) != next {
-		t.Errorf("tools.json after PUT = %s, want the body verbatim", got)
-	}
-	if rec := put(next, etag); rec.Code != http.StatusPreconditionFailed {
-		t.Errorf("PUT with the replaced tag = %d, want 412", rec.Code)
+	for _, rt := range Routes() {
+		if rt.Name == "tools.install" && (ids[0] == ids[1]) != (rt.Resend == resendConverging) {
+			t.Errorf("install resend %q, but two sends queued jobs %v", rt.Resend, ids)
+		}
 	}
 }

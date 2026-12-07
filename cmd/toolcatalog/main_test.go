@@ -105,7 +105,7 @@ func TestParseRefs(t *testing.T) {
 	if got, err := parseRefs(""); err != nil || len(got) != 0 {
 		t.Errorf("parseRefs(\"\") = %v, %v, want no refs", got, err)
 	}
-	for _, bad := range []string{"mise=v1", "mise=@abc", "mise=v1@", "=v1@abc", "mise", "mise=v1@a,", "mise=v1@a,mise=v2@b"} {
+	for _, bad := range []string{"mise=v1", "mise=@abc", "mise=v1@", "=v1@abc", "mise", "mise=v1@abcd,", "mise=v1@abcd,mise=v2@beef", "mise=v1@HEAD", "mise=v1@abc", "mise =v1@abcd", "mise=v1 @abcd", "mise=v 1@abcd"} {
 		if _, err := parseRefs(bad); err == nil {
 			t.Errorf("parseRefs(%q) = nil error, want a refusal", bad)
 		}

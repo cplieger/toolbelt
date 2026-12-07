@@ -17,8 +17,8 @@ import (
 var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
 	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log names the error under this request id.", NoEffect: true},
 	"tool_exists":                       {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
-	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB, or 1 MiB for a manifest.", NoEffect: true},
-	"tool_manifest_invalid":             {Status: http.StatusBadRequest, Remediation: "Fix the manifest key or field the message names: in the document you sent, or in tools.json on disk, which PUT /manifest replaces.", NoEffect: true},
+	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
+	"tool_manifest_invalid":             {Status: http.StatusBadRequest, Remediation: "Fix the key or field the message names in tools.json on disk.", NoEffect: true},
 	"tool_has_dependents":               {Status: http.StatusConflict, Remediation: "Remove or disable the tools listed in dependents first, or resend with force=1 to remove them too.", NoEffect: true},
 	toolbelt.ErrorCodeGitHubRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or give the server a GitHub token to raise the limit.", NoEffect: true},
 	"tool_essential":                    {Status: http.StatusConflict, Remediation: "Keep the tool: the product that serves this API needs it.", NoEffect: true},

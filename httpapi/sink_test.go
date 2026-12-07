@@ -20,8 +20,8 @@ import (
 func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 	const bidi = "\u202e"
 	dir := t.TempDir()
-	cat := `{"refs":{"mise` + bidi + `":{"tag":"REFMARK\u001b[31m","commit":"COMMITMARK` + bidi + `"},` +
-		`"a b":{"tag":"one"},"a\nb":{"tag":"two"}},` +
+	cat := `{"refs":{"mise` + bidi + `":{"tag":"REFMARK\u001b[31m","commit":"c0ffee"},` +
+		`"a b":{"tag":"one","commit":"c0ffee"},"a\nb":{"tag":"two","commit":"c0ffee"}},` +
 		`"generated":"2026-01-01T00:00:00Z` + bidi + `",` +
 		`"entries":{"widget":{"name":"widget","source":"npm:widget","description":"DESCMARK` + bidi + `\u0085"}},` +
 		`"unavailable":{"gadget":{"name":"gadget","reason":"REASONMARK\u001b]0;t\u0007"}}}`
@@ -59,7 +59,6 @@ func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 
 	routes := map[string]struct{ path, keep string }{
 		"catalog refs":        {"/api/tools/catalog", "REFMARK"},
-		"catalog ref commit":  {"/api/tools/catalog", "COMMITMARK"},
 		"search description":  {"/api/tools/search?q=widget", "DESCMARK"},
 		"search reason":       {"/api/tools/search?q=gadget&unavailable", "REASONMARK"},
 		"inventory describes": {"/api/tools", "INVMARK"},

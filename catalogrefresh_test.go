@@ -204,6 +204,17 @@ func TestParseCatalog(t *testing.T) {
 			t.Error("want error")
 		}
 	})
+	for name, refs := range map[string]string{
+		"a ref with no commit":     `{"mise":{"tag":"v1"}}`,
+		"a ref with no tag":        `{"mise":{"tag":"","commit":"c0ffee"}}`,
+		"a commit that is not hex": `{"mise":{"tag":"v1","commit":"HEAD"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseCatalog([]byte(`{"refs":` + refs + `}`)); err == nil {
+				t.Errorf("parseCatalog(refs %s) = nil error, want a refusal", refs)
+			}
+		})
+	}
 }
 
 func TestInitCatalogBootOrder(t *testing.T) {

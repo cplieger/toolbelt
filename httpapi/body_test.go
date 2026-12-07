@@ -39,17 +39,19 @@ func TestRequestBodies(t *testing.T) {
 		status   int
 		wantCode string
 	}{
-		"a misspelt member is refused":     {"/api/tools/update", strings.NewReader(`{"name":["x"]}`), http.StatusBadRequest, "bad_request"},
-		"malformed JSON is refused":        {"/api/tools/update", strings.NewReader(`{"names":`), http.StatusBadRequest, "bad_request"},
-		"a second value is refused":        {"/api/tools/update", strings.NewReader(`{} {}`), http.StatusBadRequest, "bad_request"},
-		"trailing bytes are refused":       {"/api/tools/update", strings.NewReader(`{}x`), http.StatusBadRequest, "bad_request"},
-		"a missing body is refused":        {"/api/tools/update", http.NoBody, http.StatusBadRequest, "bad_request"},
-		"a null body is refused":           {"/api/tools/update", strings.NewReader("null"), http.StatusBadRequest, "bad_request"},
-		"an empty object updates all":      {"/api/tools/update", strings.NewReader("{}\n"), http.StatusAccepted, ""},
-		"an oversized body is 413":         {"/api/tools/update", strings.NewReader(big), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
-		"an unsized oversized body is 413": {"/api/tools/update", io.MultiReader(strings.NewReader(big)), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
-		"an add with an unknown member":    {"/api/tools", strings.NewReader(`{"name":"x","source":"manual","bogus":1}`), http.StatusBadRequest, "bad_request"},
-		"a bodyless route ignores a body":  {"/api/tools/catalog/refresh", strings.NewReader(`{"anything":true}`), http.StatusConflict, "tool_not_configured"},
+		"a misspelt member is refused":                   {"/api/tools/update", strings.NewReader(`{"name":["x"]}`), http.StatusBadRequest, "bad_request"},
+		"malformed JSON is refused":                      {"/api/tools/update", strings.NewReader(`{"names":`), http.StatusBadRequest, "bad_request"},
+		"a second value is refused":                      {"/api/tools/update", strings.NewReader(`{} {}`), http.StatusBadRequest, "bad_request"},
+		"trailing bytes are refused":                     {"/api/tools/update", strings.NewReader(`{}x`), http.StatusBadRequest, "bad_request"},
+		"a missing body is refused":                      {"/api/tools/update", http.NoBody, http.StatusBadRequest, "bad_request"},
+		"a null body is refused":                         {"/api/tools/update", strings.NewReader("null"), http.StatusBadRequest, "bad_request"},
+		"an empty object updates all":                    {"/api/tools/update", strings.NewReader("{}\n"), http.StatusAccepted, ""},
+		"an oversized body is 413":                       {"/api/tools/update", strings.NewReader(big), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
+		"an unsized oversized body is 413":               {"/api/tools/update", io.MultiReader(strings.NewReader(big)), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
+		"a malformed prefix of an oversized body is 413": {"/api/tools/update", io.MultiReader(strings.NewReader("{x"), strings.NewReader(strings.Repeat(" ", maxBodyBytes))), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
+		"a second value of an oversized body is 413":     {"/api/tools/update", io.MultiReader(strings.NewReader("{} {}"), strings.NewReader(strings.Repeat(" ", maxBodyBytes))), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
+		"an add with an unknown member":                  {"/api/tools", strings.NewReader(`{"name":"x","source":"manual","bogus":1}`), http.StatusBadRequest, "bad_request"},
+		"a bodyless route ignores a body":                {"/api/tools/catalog/refresh", strings.NewReader(`{"anything":true}`), http.StatusConflict, "tool_not_configured"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

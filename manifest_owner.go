@@ -77,21 +77,6 @@ func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) erro
 	return nil
 }
 
-// ManifestBytes returns tools.json's bytes as ReplaceManifest's check sees
-// them: the file as it is on disk, one the engine refuses included, or nil
-// when the path holds no regular file. A file that cannot be read returns the
-// read's error.
-func (e *Engine) ManifestBytes() ([]byte, error) {
-	s := e.store
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	r := s.readManifestLocked()
-	if r.readFailed() {
-		return nil, storefault.Wrap(r.err)
-	}
-	return r.data, nil
-}
-
 // SyncManifest adopts tools.json as the caller read it: seen holds a regular file's bytes
 // (non-nil, possibly empty) and is nil otherwise. It does nothing and reports false when the
 // file no longer holds that read. A valid file the engine did not write, or one an engine write

@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 	"github.com/cplieger/go/textsafe"
@@ -349,13 +350,17 @@ func parseRefs(s string) (map[string]toolbelt.RegistryRef, error) {
 	for i, pair := range strings.Split(s, ",") {
 		name, ref, _ := strings.Cut(strings.TrimSpace(pair), "=")
 		at := strings.LastIndex(ref, "@")
-		if name == "" || at <= 0 || at == len(ref)-1 {
+		if name == "" || at <= 0 || strings.ContainsFunc(name+ref, unicode.IsSpace) {
 			return nil, fmt.Errorf("pair %d is not name=<tag>@<commit>", i+1)
 		}
 		if _, dup := refs[name]; dup {
 			return nil, fmt.Errorf("pair %d repeats a name", i+1)
 		}
-		refs[name] = toolbelt.RegistryRef{Tag: ref[:at], Commit: ref[at+1:]}
+		r := toolbelt.RegistryRef{Tag: ref[:at], Commit: ref[at+1:]}
+		if errs := toolbelt.VerifyCatalog(&toolbelt.Catalog{Refs: map[string]toolbelt.RegistryRef{name: r}}, nil); len(errs) > 0 {
+			return nil, fmt.Errorf("pair %d: %w", i+1, errors.Join(errs...))
+		}
+		refs[name] = r
 	}
 	return refs, nil
 }

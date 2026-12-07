@@ -2865,8 +2865,32 @@ func updatePayload(tool, ver string) string {
 // handler and the update path runs unmodified.
 func updateFixture(t *testing.T, latestTag string, names ...string) (*http.Client, *Catalog) {
 	t.Helper()
+	client, cat, _, _ := gatedUpdateFixture(t, latestTag, "", names...)
+	return client, cat
+}
+
+// gatedUpdateFixture is updateFixture whose latest-release lookup for the
+// tool gated answers only after release, signalling hit when it arrives.
+func gatedUpdateFixture(t *testing.T, latestTag, gated string, names ...string) (client *http.Client, cat *Catalog, hit <-chan struct{}, release func()) {
+	t.Helper()
+	hits := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := filepath.Base(r.URL.Path)
+		if gated != "" && base == "latest" && strings.Contains(r.URL.Path, "/o/"+gated+"/") {
+			select {
+			case hits <- struct{}{}:
+			default:
+			}
+			select {
+			case <-gate:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		switch {
 		case strings.Contains(r.URL.Path, "/o/broken/"):
 			http.NotFound(w, r)
@@ -2896,7 +2920,7 @@ func updateFixture(t *testing.T, latestTag string, names ...string) (*http.Clien
 			},
 		}}
 	}
-	return srv.Client(), &Catalog{Entries: entries}
+	return srv.Client(), &Catalog{Entries: entries}, hits, release
 }
 
 // addFixtureTool installs one fixture tool at ver through the public Add path.
@@ -5367,5 +5391,152 @@ func TestInstall_RetiresCommandsTheNewVersionDropped(t *testing.T) {
 	}
 	if st := e.store.State().Tools["kubectl"]; !slices.Equal(st.Bins, []string{"kubectl"}) {
 		t.Errorf("state bins = %v, want [kubectl]", st.Bins)
+	}
+}
+
+// TestUpdate_ARootRemovedAfterItsBumpIsNotInstalled pins that a tool removed
+// while the update checks another one is not added back by the install that
+// follows the bumps.
+func TestUpdate_ARootRemovedAfterItsBumpIsNotInstalled(t *testing.T) {
+	client, cat, hit, release := gatedUpdateFixture(t, "v2.0.0", "b", "a", "b")
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "a", "v1.0.0", false)
+	addFixtureTool(t, e, "b", "v1.0.0", false)
+	jv, err := e.Update()
+	if err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+	select {
+	case <-hit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("b's version check never reached the server")
+	}
+	rm, _, err := e.Remove("a")
+	if err != nil {
+		t.Fatalf("Remove(a) during the update: %v", err)
+	}
+	release()
+	final := waitJob(t, e, jv.ID)
+	waitJob(t, e, rm.ID)
+	if tail := strings.Join(final.OutputTail, "\n"); !strings.Contains(tail, "a "+errRootGone.Error()) {
+		t.Errorf("update output %q, want a skipped as removed", tail)
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := m.Tools["a"]; ok {
+		t.Errorf("removed tool a is back as %+v", got)
+	}
+	if got := m.Tools["b"].Version; got != "v2.0.0" {
+		t.Errorf("b's version = %q, want v2.0.0", got)
+	}
+}
+
+// TestInstall_AResolvedVersionLandsOnlyOnTheRowItWasResolvedFor pins that a
+// version resolved for a sparse row is not written onto the row a manifest
+// save put in its place during the lookup, and the old row is not installed.
+func TestInstall_AResolvedVersionLandsOnlyOnTheRowItWasResolvedFor(t *testing.T) {
+	client, hit, release := gatedLatestServer(t, "v2.0.0")
+	cat := &Catalog{Entries: map[string]CatalogEntry{"tool": {Name: "tool", Source: "aqua:o/tool", Aqua: &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "tool",
+		Asset: "tool_{{trimV .Version}}.raw", Format: formatRaw, Files: []AquaFile{{Name: "tool"}},
+	}}}}
+	e := newTestEngineClient(t, cat, client, &Manifest{Tools: map[string]Tool{"tool": {Source: "aqua:o/tool"}}})
+	jv, _, err := e.Reconcile(ReconcileMissing)
+	if err != nil || jv == nil {
+		t.Fatalf("Reconcile = %v, %v", jv, err)
+	}
+	select {
+	case <-hit:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the version lookup never reached the server")
+	}
+	if err := e.ReplaceManifest([]byte(`{"version":2,"tools":{"tool":{"source":"npm:tool"}}}`), nil); err != nil {
+		t.Fatalf("ReplaceManifest during the lookup: %v", err)
+	}
+	release()
+	final := waitJob(t, e, jv.ID)
+	if tail := strings.Join(final.OutputTail, "\n"); !strings.Contains(tail, "tool "+errUpdateRaced.Error()) || strings.Contains(tail, "installing tool") {
+		t.Errorf("reconcile output %q, want the superseded row skipped", tail)
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Tools["tool"]; got.Source != "npm:tool" || got.Version != "" {
+		t.Errorf("tool row = %+v, want the saved npm row with no version", got)
+	}
+}
+
+// TestUpdate_AFailedAssetListingFailsTheCheck pins that a release: tool
+// whose newer version's asset listing fails is a failed version check, not
+// up to date, while another tool still updates.
+func TestUpdate_AFailedAssetListingFailsTheCheck(t *testing.T) {
+	client, cat := updateFixture(t, "v2.0.0", "tool")
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["rel"] = Tool{Source: "release:github/o/rel", Version: "v1.0.0"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	jv, err := e.Update()
+	if err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+	final := waitJob(t, e, jv.ID)
+	if final.State != JobFailed || !strings.Contains(final.Error, "rel: version check") {
+		t.Errorf("update job = %s %q, want failed naming rel", final.State, final.Error)
+	}
+	if got := e.store.State().Tools["tool"].InstalledVersion; got != "v2.0.0" {
+		t.Errorf("installed version of tool = %q, want v2.0.0", got)
+	}
+}
+
+// TestAdd_AnExistingNameIsRefusedBeforeAnyLookup pins that adding a name the
+// manifest holds answers ErrExists without asking any upstream.
+func TestAdd_AnExistingNameIsRefusedBeforeAnyLookup(t *testing.T) {
+	var asked atomic.Int32
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		asked.Add(1)
+		return nil, errors.New("no network")
+	})}
+	e := newTestEngineClient(t, nil, client, &Manifest{Tools: map[string]Tool{"tool": {Source: "npm:tool", Disabled: true}}})
+	if _, err := e.Add(t.Context(), &AddRequest{Name: "tool", Source: "npm:tool"}); !errors.Is(err, ErrExists) {
+		t.Errorf("Add(existing) = %v, want ErrExists", err)
+	}
+	if n := asked.Load(); n != 0 {
+		t.Errorf("Add(existing) made %d outbound requests, want 0", n)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestPatch_AFieldTheRowRefusesIsNotAManifestError pins that a patch the
+// merged row refuses is a plain refusal, not an invalid tools.json.
+func TestPatch_AFieldTheRowRefusesIsNotAManifestError(t *testing.T) {
+	e := newTestEngine(t, nil)
+	if _, err := e.Add(t.Context(), &AddRequest{Name: "m", Source: SourceManual, Version: "1", Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Patch("m", PatchRequest{VersionArgs: &[]string{"a\x00b"}})
+	if err == nil || errors.Is(err, ErrManifestInvalid) || !strings.Contains(err.Error(), "tools.m.version_args") {
+		t.Errorf("Patch(NUL version_args) = %v, want a field refusal that is not ErrManifestInvalid", err)
+	}
+}
+
+// TestEngineFiles_AreOwnerOnly pins the mode of the files the engine writes.
+func TestEngineFiles_AreOwnerOnly(t *testing.T) {
+	e := newTestEngine(t, nil)
+	addManual(t, e, "m", nil)
+	for _, name := range []string{"tools.json", "tools-state.json"} {
+		info, err := os.Stat(filepath.Join(e.configDir, name))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, %v; want 0600", name, info, err)
+		}
 	}
 }

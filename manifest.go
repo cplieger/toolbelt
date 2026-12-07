@@ -411,8 +411,9 @@ func realAtomicWrite(path string, data []byte) (durable bool, err error) {
 // writes under ConfigDir. The manifest and the catalog cache decide what gets
 // installed and run, so a copy another account could rewrite is the exposure
 // VerifyRootIntegrity refuses on a root: keep the mode enforced, not requested.
+// Files are owner-only because a manual row's commands can hold a secret.
 const (
-	engineFileMode os.FileMode = 0o644
+	engineFileMode os.FileMode = 0o600
 	engineDirMode  os.FileMode = 0o755
 )
 

@@ -5,13 +5,12 @@
 // Engine's Config callbacks or the jobs route.
 //
 // A route with a request type takes exactly one JSON value, not null, with no
-// unknown member: anything else is 400 bad_request (tool_manifest_invalid on PUT
-// /manifest), and a body over 64 KiB (1 MiB on PUT /manifest) is 413
-// tool_body_too_large. A route without one ignores any body. A change over a
-// tools.json the engine refuses, sent or on disk, is 400 tool_manifest_invalid.
+// unknown member: anything else is 400 bad_request, and a body over 64 KiB is
+// 413 tool_body_too_large. A route without one ignores any body. A change over
+// a tools.json on disk the engine refuses is 400 tool_manifest_invalid.
 //
-// Mutations return 202 with the enqueued job (null when none was needed);
-// PUT /manifest returns 204. A refusal is 409 coded tool_exists,
+// Mutations return 202 with the enqueued job (null when none was needed). A
+// refusal is 409 coded tool_exists,
 // tool_has_dependents, tool_essential, tool_disabled, tool_not_configured or
 // tool_apt_unavailable. A GitHub API rate limit is 503 coded
 // github_rate_limited; a job it failed carries error_code and rate_limit. A
@@ -30,8 +29,6 @@ package httpapi
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,13 +47,8 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-const (
-	// maxBodyBytes caps JSON request bodies: tool definitions are small.
-	maxBodyBytes = 64 << 10
-	// maxManifestBytes caps PUT /manifest: tools.json holds every row, a few
-	// hundred bytes each.
-	maxManifestBytes = 1 << 20
-)
+// maxBodyBytes caps JSON request bodies: tool definitions are small.
+const maxBodyBytes = 64 << 10
 
 // The resend classes of the write routes; docs/http-api.md defines each.
 const (
@@ -391,7 +383,7 @@ var routes = []route{
 		request: reflect.TypeFor[toolbelt.PatchRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
 	},
 	{
-		method: http.MethodPost, suffix: "/{name}/install", name: "tools.install", resend: resendConverging, h: postInstall, params: reflect.TypeFor[NameParams](),
+		method: http.MethodPost, suffix: "/{name}/install", name: "tools.install", resend: resendDuplicating, h: postInstall, params: reflect.TypeFor[NameParams](),
 		response: reflect.TypeFor[JobResponse](), codes: engineCodes, status: http.StatusAccepted,
 	},
 	{
@@ -405,15 +397,6 @@ var routes = []route{
 	{
 		method: http.MethodPost, suffix: "/reconcile", name: "tools.reconcile", resend: resendDuplicating, h: postReconcile,
 		request: reflect.TypeFor[ReconcileRequest](), response: reflect.TypeFor[JobResponse](), codes: bodyCodes, status: http.StatusAccepted,
-	},
-	{
-		method: http.MethodGet, suffix: "/manifest", name: "manifest.get", h: getManifest,
-		response: reflect.TypeFor[toolbelt.Manifest](), codes: []Code{codeNotFound, codeInternal}, status: http.StatusOK,
-	},
-	{
-		method: http.MethodPut, suffix: "/manifest", name: "manifest.put", resend: resendConverging, h: putManifest,
-		request: reflect.TypeFor[toolbelt.Manifest](), codes: append(slices.Clone(bodyCodes), codeOf("precondition_failed")),
-		status: http.StatusNoContent,
 	},
 }
 
@@ -624,8 +607,9 @@ func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 	httpserver.WriteJSON(w, info)
 }
 
-// displayRefs cleans each ref key, tag and commit. Keys that clean to the
-// same text are all dropped, since no one of them is the right answer.
+// displayRefs cleans each ref key and tag; a loaded catalog's commit is hex.
+// Keys that clean to the same text are all dropped, since no one of them is
+// the right answer.
 func displayRefs(refs map[string]toolbelt.RegistryRef) map[string]toolbelt.RegistryRef {
 	if refs == nil {
 		return nil
@@ -639,10 +623,7 @@ func displayRefs(refs map[string]toolbelt.RegistryRef) map[string]toolbelt.Regis
 			collided[key] = true
 			continue
 		}
-		out[key] = toolbelt.RegistryRef{
-			Tag:    textsafe.SanitizeSingleLine(v.Tag),
-			Commit: textsafe.SanitizeSingleLine(v.Commit),
-		}
+		out[key] = toolbelt.RegistryRef{Tag: textsafe.SanitizeSingleLine(v.Tag), Commit: v.Commit}
 	}
 	return out
 }
@@ -749,61 +730,6 @@ func postReconcile(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSONStatus(w, http.StatusAccepted, JobResponse{Job: job})
 }
 
-// errManifestChanged is the check putManifest gives ReplaceManifest when the
-// request carries If-Match.
-var errManifestChanged = errors.New("tools.json changed since its entity tag was read")
-
-// manifestETag is the strong entity tag of tools.json's bytes.
-func manifestETag(data []byte) string {
-	sum := sha256.Sum256(data)
-	return `"` + hex.EncodeToString(sum[:]) + `"`
-}
-
-func getManifest(s *server, w http.ResponseWriter, r *http.Request) {
-	data, err := s.e.ManifestBytes()
-	if err != nil {
-		logDetail(r, err)
-		s.refuse(w, r, http.StatusInternalServerError, "internal_error", "internal error")
-		return
-	}
-	if data == nil {
-		s.refuse(w, r, http.StatusNotFound, "not_found", "no tools.json file to read")
-		return
-	}
-	w.Header().Set("ETag", manifestETag(data))
-	httpserver.JSONHeaders(w)
-	_, _ = w.Write(data)
-}
-
-// putManifest writes the body as tools.json. With If-Match it writes only
-// over the file that tag names; without one it writes unconditionally.
-func putManifest(s *server, w http.ResponseWriter, r *http.Request) {
-	httpserver.LimitBody(w, r, maxManifestBytes)
-	content, err := io.ReadAll(r.Body)
-	if err != nil {
-		s.bodyRefusal(w, r, err)
-		return
-	}
-	var check func([]byte) error
-	if len(r.Header.Values("If-Match")) > 0 {
-		check = func(current []byte) error {
-			if current == nil || httpserver.IfMatchFails(r.Header, manifestETag(current)) {
-				return errManifestChanged
-			}
-			return nil
-		}
-	}
-	switch err := s.e.ReplaceManifest(content, check); {
-	case err == nil:
-		w.Header().Set("ETag", manifestETag(content))
-		w.WriteHeader(http.StatusNoContent)
-	case errors.Is(err, errManifestChanged):
-		s.refuse(w, r, http.StatusPreconditionFailed, "precondition_failed", err.Error())
-	default:
-		s.writeEngineError(w, r, err)
-	}
-}
-
 func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	if !e.CancelJob(r.PathValue("id")) {
@@ -815,36 +741,40 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 
 // decodeBody decodes the body into v as exactly one JSON value, not null, with
 // no unknown member, answering the refusal itself; it reports whether v holds
-// the body. The size cap is judged on the bytes read, so a body with no
-// Content-Length is held to it too.
+// the body. The whole body is read first, so the size cap is judged on every
+// byte sent, with or without a Content-Length, before any syntax error.
 func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	httpserver.LimitBody(w, r, maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	var raw json.RawMessage
-	err := dec.Decode(&raw)
-	switch {
-	case errors.Is(err, io.EOF):
-		err = errNoBody
-	case err == nil:
-		if _, err = dec.Token(); !errors.Is(err, io.EOF) {
-			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); !tooLarge {
-				err = httpserver.ErrTrailingData
-			}
-			break
-		}
-		// A null decodes into v as a no-op, which would read as the defaults.
-		if string(raw) == "null" {
-			err = errNoBody
-			break
-		}
-		strict := json.NewDecoder(bytes.NewReader(raw))
-		strict.DisallowUnknownFields()
-		if err = strict.Decode(v); err == nil {
-			return true
-		}
+	data, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = decodeStrict(data, v)
 	}
-	s.bodyRefusal(w, r, err)
-	return false
+	if err != nil {
+		s.bodyRefusal(w, r, err)
+		return false
+	}
+	return true
+}
+
+// decodeStrict is decodeBody's judgement of the bytes read.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); errors.Is(err, io.EOF) {
+		return errNoBody
+	} else if err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return httpserver.ErrTrailingData
+	}
+	// A null decodes into v as a no-op, which would read as the defaults.
+	if string(raw) == "null" {
+		return errNoBody
+	}
+	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict.DisallowUnknownFields()
+	return strict.Decode(v)
 }
 
 // errNoBody refuses an empty or null body on a route that takes one.
