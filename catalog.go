@@ -69,8 +69,8 @@ type Catalog struct {
 	// compiled from, keyed by registry name (informational).
 	Refs map[string]string `json:"refs,omitempty"`
 	// Commits records the commit each Refs tag named, keyed by the same
-	// registry names; it tells a moved tag apart. Its own field so Refs
-	// stays the string map every released engine decodes.
+	// registry names; it tells a moved tag apart. Its own field because
+	// engines before v3.16.0-dev.35 decode Refs as a string map.
 	Commits map[string]string `json:"commits,omitempty"`
 	// Licenses carries the upstream registries' license texts, keyed by
 	// registry name (mise, aqua-registry). The compiled catalog embeds
@@ -145,8 +145,11 @@ func validateCatalog(c *Catalog) error {
 		return err
 	}
 	for i, name := range slices.Sorted(maps.Keys(c.Commits)) {
-		if _, ok := c.Refs[name]; !ok || !commitPattern.MatchString(c.Commits[name]) {
-			return fmt.Errorf("commits: commit %d in sorted order needs a ref of the same name and 4 to 64 hex digits", i)
+		if _, ok := c.Refs[name]; !ok {
+			return fmt.Errorf("commits: commit %d in sorted order names no ref", i)
+		}
+		if !commitPattern.MatchString(c.Commits[name]) {
+			return fmt.Errorf("commits: commit %d in sorted order is not 4 to 64 hex digits", i)
 		}
 	}
 	for i, kind := range slices.Sorted(maps.Keys(c.Backends)) {

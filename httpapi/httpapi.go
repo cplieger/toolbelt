@@ -611,9 +611,6 @@ func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 // which a loaded catalog holds as hex under a ref's name. Keys that clean to
 // the same text are all dropped, since no one of them is the right answer.
 func displayRefs(refs, commits map[string]string) (outRefs, outCommits map[string]string) {
-	if refs == nil {
-		return nil, nil
-	}
 	outRefs = make(map[string]string, len(refs))
 	outCommits = map[string]string{}
 	collided := map[string]bool{}

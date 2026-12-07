@@ -54,7 +54,7 @@ func TestPublishedCatalogShapeDecodes(t *testing.T) {
 }
 
 // TestNewCatalogDecodesForAnOlderEngine pins that a catalog this release
-// writes still decodes into the Refs type every released engine reads.
+// writes still decodes into the Refs type older engines read.
 func TestNewCatalogDecodesForAnOlderEngine(t *testing.T) {
 	data, err := json.Marshal(&Catalog{
 		Refs:    map[string]string{"mise": "v2026.12.4"},

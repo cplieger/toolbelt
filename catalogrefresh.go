@@ -153,7 +153,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 				if prepared, perr := e.prepareCatalog(cached); perr == nil {
 					chosen, source, accepted = prepared, CatalogSourceCached, sha256.Sum256(raw)
 					e.log.Info("toolbelt: catalog loaded from refresh cache",
-						"entries", len(prepared.Entries), "refs", prepared.Refs)
+						"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
 				} else {
 					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", perr)
 				}
@@ -400,10 +400,10 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		s.fetchedAt = time.Now()
 		s.accepted = digest
 	})
-	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, to %d entries, refs %v",
-		len(cur.Entries), cur.Refs, len(prepared.Entries), prepared.Refs))
+	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, commits %v, to %d entries, refs %v, commits %v",
+		len(cur.Entries), cur.Refs, cur.Commits, len(prepared.Entries), prepared.Refs, prepared.Commits))
 	e.log.Info("toolbelt: catalog refreshed",
-		"entries", len(prepared.Entries), "refs", prepared.Refs, "generated", catalogStamp(prepared.Generated))
+		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits, "generated", catalogStamp(prepared.Generated))
 	return nil
 }
 

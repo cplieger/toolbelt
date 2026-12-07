@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -91,10 +92,9 @@ func TestDisplayProjectionsCleanControlAndBidi(t *testing.T) {
 		if _, ok := info.Refs["a b"]; ok || len(info.Refs) != 1 {
 			t.Errorf("refs = %q, want the two keys that clean to %q both left out", info.Refs, "a b")
 		}
-		for key := range info.Refs {
-			if len(info.Commits) != 1 || info.Commits[key] != "c0ffee" {
-				t.Errorf("commits = %q, want only the kept ref's commit under its cleaned key %q", info.Commits, key)
-			}
+		wantKey := textsafe.SanitizeSingleLine("mise" + bidi)
+		if !maps.Equal(info.Commits, map[string]string{wantKey: "c0ffee"}) {
+			t.Errorf("commits = %q, want only the kept ref's commit under its cleaned key %q", info.Commits, wantKey)
 		}
 	})
 }

@@ -203,14 +203,14 @@ func TestParseCatalog(t *testing.T) {
 			t.Error("want error")
 		}
 	})
-	for name, doc := range map[string]string{
-		"a commit that names no ref": `{"refs":{"mise":"v1"},"commits":{"aqua":"c0ffee"}}`,
-		"a commit that is not hex":   `{"refs":{"mise":"v1"},"commits":{"mise":"HEAD"}}`,
-		"a commit too short":         `{"refs":{"mise":"v1"},"commits":{"mise":"abc"}}`,
+	for name, tc := range map[string]struct{ doc, want string }{
+		"a commit that names no ref": {`{"refs":{"mise":"v1"},"commits":{"aqua":"c0ffee"}}`, "names no ref"},
+		"a commit that is not hex":   {`{"refs":{"mise":"v1"},"commits":{"mise":"HEAD"}}`, "is not 4 to 64 hex digits"},
+		"a commit too short":         {`{"refs":{"mise":"v1"},"commits":{"mise":"abc"}}`, "is not 4 to 64 hex digits"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseCatalog([]byte(doc)); err == nil {
-				t.Errorf("parseCatalog(%s) = nil error, want a refusal", doc)
+			if _, err := parseCatalog([]byte(tc.doc)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parseCatalog(%s) = %v, want a refusal containing %q", tc.doc, err, tc.want)
 			}
 		})
 	}
