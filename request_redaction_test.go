@@ -36,7 +36,7 @@ const slowResponse = 11 * time.Second
 type answer int
 
 const (
-	answerOK answer = iota
+	_ answer = iota // the zero value answers 200 at once
 	answerNotFound
 	answerServerError // on every attempt, so the retries run out
 	answerSlowly      // 200 after slowResponse
