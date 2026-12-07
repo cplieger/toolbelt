@@ -13,21 +13,23 @@ func manifestSeeds(f *testing.F) {
 	f.Add([]byte(`{"version":2,"tools":{`))
 	f.Add([]byte(`{"version":1,"tools":{}}`))
 	f.Add([]byte(`{"version":2,"tools":{"..":{"source":"manual"}}}`))
+	f.Add([]byte(`{"version":2,"tools":{},"tool":{}}`))
 	f.Add([]byte(`null`))
 	f.Add([]byte(``))
 }
 
 // A replace the engine accepts is on disk byte for byte and reads back as
-// ParseManifest reads it; a refused one leaves the file as it was.
+// the strict parse reads it; a replace the strict parse refuses (an unknown
+// member included) leaves the file as it was.
 func FuzzReplaceManifest_verbatim(f *testing.F) {
 	manifestSeeds(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		e := newTestEngine(t, nil)
 		orig := readManifestFile(t, e)
-		want, perr := ParseManifest(data)
+		want, perr := parseManifest(data, true)
 		err := e.ReplaceManifest(data, nil)
 		if (err == nil) != (perr == nil) {
-			t.Fatalf("ReplaceManifest(%q) = %v, ParseManifest = %v; want the same verdict", data, err, perr)
+			t.Fatalf("ReplaceManifest(%q) = %v, strict parse = %v; want the same verdict", data, err, perr)
 		}
 		got := readManifestFile(t, e)
 		if err != nil {
@@ -46,16 +48,16 @@ func FuzzReplaceManifest_verbatim(f *testing.F) {
 	})
 }
 
-// WriteManifest writes exactly what ParseManifest accepts, verbatim, and
-// nothing else.
+// WriteManifest writes exactly what the strict parse accepts, verbatim, and
+// writes nothing for what it refuses, an unknown member included.
 func FuzzWriteManifest_verbatim(f *testing.F) {
 	manifestSeeds(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		dir := t.TempDir()
-		_, perr := ParseManifest(data)
+		_, perr := parseManifest(data, true)
 		err := WriteManifest(dir, data)
 		if (err == nil) != (perr == nil) {
-			t.Fatalf("WriteManifest(%q) = %v, ParseManifest = %v; want the same verdict", data, err, perr)
+			t.Fatalf("WriteManifest(%q) = %v, strict parse = %v; want the same verdict", data, err, perr)
 		}
 		got, rerr := os.ReadFile(filepath.Join(dir, manifestFile))
 		if err != nil {
