@@ -469,7 +469,8 @@ func (e *Engine) Jobs() (active *Job, recent []*Job) { return e.queue.Snapshot()
 func (e *Engine) CancelJob(id string) bool { return e.queue.Cancel(id) }
 
 // Wait blocks until the job reaches a terminal state and returns its
-// final view, or ctx.Err() when ctx ends first; a job that has already
+// final view, a copy of its own for each caller, or ctx.Err() when ctx
+// ends first; a job that has already
 // ended is returned even when ctx is done. A Wait in progress always
 // receives its job's result, however many jobs finish meanwhile.
 func (e *Engine) Wait(ctx context.Context, jobID string) (*Job, error) {
@@ -1071,28 +1072,52 @@ func removeFromManifest(m *Manifest, name string, cascade bool, dependents *[]st
 // Reconcile enqueues the convergence job (see ReconcileMissing and
 // ReconcileFull). A queued reconcile is returned rather than duplicated and a
 // full queue never refuses one, so err means a manifest read failure or
-// shutdown.
+// shutdown. ReconcileFull's update pass is best effort here: a refusal is only
+// logged, and ReconcileAndUpdate reports it.
 //
 // enqueued is false, with a nil job and a nil error, when the manifest is
 // empty and no state row exists; a readiness gate branches on enqueued first.
 func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err error) {
-	m, err := e.store.LoadManifest()
-	if err != nil {
+	if mode != ReconcileFull {
+		jv, err = e.reconcile()
+		return jv, jv != nil, err
+	}
+	jv, _, err = e.ReconcileAndUpdate()
+	if jv == nil {
 		return nil, false, err
 	}
-	if len(m.Tools) == 0 && len(e.store.State().Tools) == 0 {
-		return nil, false, nil
-	}
-	jv, err = e.queue.Enqueue(JobKindReconcile, nil)
 	if err != nil {
-		return nil, false, err
-	}
-	if mode == ReconcileFull {
-		if _, uerr := e.queue.Enqueue(JobKindUpdate, nil); uerr != nil {
-			e.log.Warn("toolbelt: reconcile update pass not enqueued", "error", uerr)
-		}
+		e.log.Warn("toolbelt: reconcile update pass not enqueued", "error", err)
 	}
 	return jv, true, nil
+}
+
+// ReconcileAndUpdate is Reconcile(ReconcileFull) reporting both phases: the
+// reconcile job and the update job queued behind it, each to Wait on. All nil
+// means there is nothing to converge. A nil reconcile with err means the
+// reconcile was refused and no update was tried; a reconcile with err means
+// the update pass was refused (ErrQueueFull, ErrShuttingDown) while the
+// reconcile still runs.
+func (e *Engine) ReconcileAndUpdate() (reconcile, update *Job, err error) {
+	reconcile, err = e.reconcile()
+	if reconcile == nil || err != nil {
+		return nil, nil, err
+	}
+	update, err = e.queue.Enqueue(JobKindUpdate, nil)
+	return reconcile, update, err
+}
+
+// reconcile enqueues the reconcile job, or returns nil with a nil error when
+// the manifest is empty and no state row exists.
+func (e *Engine) reconcile() (*Job, error) {
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return nil, err
+	}
+	if len(m.Tools) == 0 && len(e.store.State().Tools) == 0 {
+		return nil, nil
+	}
+	return e.queue.Enqueue(JobKindReconcile, nil)
 }
 
 // EnsureInstalled synchronously guarantees a tool: present in the
@@ -2045,7 +2070,9 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 }
 
 // runUpdate refreshes latest-version data and reinstalls outdated,
-// unpinned, enabled tools (or the explicit names).
+// unpinned, enabled tools (or the explicit names). A failed version check
+// does not stop the walk: the job checks and installs the rest, then fails
+// naming every tool whose check failed rather than reporting it up to date.
 func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) error {
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -2059,89 +2086,86 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 		}
 		slices.Sort(targets)
 	}
-	bumped, limited, err := e.checkUpdates(ctx, m, targets, len(names) > 0, output)
-	if err != nil {
-		return err
-	}
-	if len(bumped) == 0 {
-		if limited != nil {
-			return limited
-		}
-		output("everything up to date")
-		return nil
-	}
-	if err := e.runInstall(ctx, j, bumped, output); err != nil {
-		if limited != nil {
-			return errors.Join(err, limited)
-		}
-		return err
-	}
-	return limited
-}
-
-// checkUpdates runs updateOne over targets, returning the bumped names and
-// the first rate-limited version check. That limit does not stop the walk:
-// the job still checks and installs the rest, then fails on it rather than
-// reporting the tool up to date.
-func (e *Engine) checkUpdates(ctx context.Context, m *Manifest, targets []string, explicit bool, output func(string)) (bumped []string, limited, err error) {
+	var bumped []string
+	var failed []error
 	for _, n := range targets {
-		did, err := e.updateOne(ctx, m, n, explicit, output)
+		did, lerr, err := e.updateOne(ctx, m, n, len(names) > 0, output)
 		switch {
-		case errors.Is(err, ErrGitHubRateLimited):
-			if limited == nil {
-				limited = fmt.Errorf("%s: version check: %w", n, err)
-			}
 		case err != nil:
-			return nil, nil, err
+			return err
+		case lerr != nil:
+			failed = append(failed, fmt.Errorf("%s: version check: %w", n, lerr))
 		case did:
 			bumped = append(bumped, n)
 		}
 	}
-	return bumped, limited, nil
+	checks := errors.Join(failed...)
+	if len(bumped) == 0 {
+		if checks == nil {
+			output("everything up to date")
+		}
+		return checks
+	}
+	if err := e.runInstall(ctx, j, bumped, output); err != nil {
+		return errors.Join(err, checks)
+	}
+	return checks
 }
 
+// errUpdateRaced refuses a bump whose row changed during the version check.
+var errUpdateRaced = errors.New("changed during the version check")
+
 // updateOne checks one tool for a newer upstream version and records the
-// bump in the manifest, reporting whether it changed. Disabled templates
-// stay offline; pinned tools are skipped unless explicitly named; manual
-// tools have no upstream source. A failed version check is skipped, except
-// a GitHub rate limit, which it returns.
-func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit bool, output func(string)) (bool, error) {
+// bump in the manifest, reporting whether it committed one. Disabled
+// templates stay offline; pinned tools are skipped unless explicitly named;
+// manual tools have no upstream source. lookup is the failed version check;
+// err is a manifest failure, which ends the job. commitBump owns the rule
+// that a Patch or Remove during the network lookup wins.
+func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit bool, output func(string)) (did bool, lookup, err error) {
 	t, ok := m.Tools[n]
 	if !ok || t.Disabled || t.Source == SourceManual || t.Source == "" {
-		return false, nil
+		return false, nil, nil
 	}
 	if t.Pin && !explicit {
 		output(fmt.Sprintf("%s pinned at %s, skipping", n, t.Version))
-		return false, nil
+		return false, nil, nil
 	}
 	latest, err := e.versions.Latest(ctx, &t, e.aquaDef(t.Source))
 	if err != nil {
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
-		if errors.Is(err, ErrGitHubRateLimited) {
-			return false, err
-		}
-		return false, nil
+		return false, err, nil
 	}
 	if latest == t.Version {
-		return false, nil
+		return false, nil, nil
 	}
 	if reason := e.candidateUninstallable(ctx, n, &t, latest); reason != "" {
 		output(reason)
-		return false, nil
+		return false, nil, nil
+	}
+	err = e.commitBump(n, &t, latest)
+	if errors.Is(err, errUpdateRaced) {
+		output(fmt.Sprintf("%s %s, skipping", n, errUpdateRaced))
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
 	}
 	output(fmt.Sprintf("updating %s from %s to %s", n, t.Version, latest))
-	if err := e.store.MutateManifest(func(mm *Manifest) error {
-		cur, ok := mm.Tools[n]
-		if !ok {
-			return nil
+	return true, nil, nil
+}
+
+// commitBump writes latest onto n's row, refusing with errUpdateRaced when
+// the row's source, version, pin or disabled flag no longer equal checked.
+func (e *Engine) commitBump(n string, checked *Tool, latest string) error {
+	return e.store.MutateManifest(func(m *Manifest) error {
+		cur, ok := m.Tools[n]
+		if !ok || cur.Source != checked.Source || cur.Version != checked.Version || cur.Pin != checked.Pin || cur.Disabled != checked.Disabled {
+			return errUpdateRaced
 		}
 		cur.Version = latest
-		mm.Tools[n] = cur
+		m.Tools[n] = cur
 		return nil
-	}); err != nil {
-		return false, err
-	}
-	return true, nil
+	})
 }
 
 // candidateUninstallable reports why a newer version must not be written

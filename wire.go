@@ -4,6 +4,8 @@ package toolbelt
 // and, unchanged, the JSON wire shapes of the httpapi projection —
 // consumers that generate client types (wiregen) alias them.
 
+import "slices"
+
 // Job states.
 const (
 	JobQueued    = "queued"
@@ -116,6 +118,18 @@ type Job struct {
 // [ErrAptUnavailable]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }
+
+// clone deep-copies j, so a caller editing its copy changes no other.
+func (j *Job) clone() *Job {
+	c := *j
+	c.Names = slices.Clone(j.Names)
+	c.OutputTail = slices.Clone(j.OutputTail)
+	if j.RateLimit != nil {
+		rl := *j.RateLimit
+		c.RateLimit = &rl
+	}
+	return &c
+}
 
 // ToolInfo is one tool row in Inventory: the manifest entry joined with
 // the engine's install state.

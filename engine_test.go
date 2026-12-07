@@ -2391,9 +2391,9 @@ func TestUpdateOne_SkipsUnresolvableCandidate(t *testing.T) {
 	collect := func(s string) { lines = append(lines, s) }
 
 	t.Run("unresolvable candidate skipped", func(t *testing.T) {
-		did, err := e.updateOne(t.Context(), m, "tool", false, collect)
-		if err != nil || did {
-			t.Errorf("updateOne = %v %v, want skip without error", did, err)
+		did, lookup, err := e.updateOne(t.Context(), m, "tool", false, collect)
+		if err != nil || lookup != nil || did {
+			t.Errorf("updateOne = %v %v %v, want skip without error", did, lookup, err)
 		}
 		cur, _ := e.store.LoadManifest()
 		if got := cur.Tools["tool"].Version; got != "1.0.0" {
@@ -2404,9 +2404,9 @@ func TestUpdateOne_SkipsUnresolvableCandidate(t *testing.T) {
 		}
 	})
 	t.Run("resolvable candidate still bumps", func(t *testing.T) {
-		did, err := e.updateOne(t.Context(), m, "tool2", false, collect)
-		if err != nil || !did {
-			t.Errorf("updateOne = %v %v, want bump", did, err)
+		did, lookup, err := e.updateOne(t.Context(), m, "tool2", false, collect)
+		if err != nil || lookup != nil || !did {
+			t.Errorf("updateOne = %v %v %v, want bump", did, lookup, err)
 		}
 		cur, _ := e.store.LoadManifest()
 		if got := cur.Tools["tool2"].Version; got != "v9.9.9" {
@@ -2868,6 +2868,8 @@ func updateFixture(t *testing.T, latestTag string, names ...string) (*http.Clien
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := filepath.Base(r.URL.Path)
 		switch {
+		case strings.Contains(r.URL.Path, "/o/broken/"):
+			http.NotFound(w, r)
 		case base == "latest":
 			fmt.Fprintf(w, `{"tag_name":%q}`, latestTag)
 		case strings.HasSuffix(base, ".txt"):
@@ -2975,6 +2977,158 @@ func TestUpdate_PinRespectsTheJobScope(t *testing.T) {
 			t.Errorf("installed version of the explicitly named pinned tool = %q, want %q", got, "v2.0.0")
 		}
 	})
+}
+
+// TestUpdate_AFailedLookupFailsTheJobAfterTheRest pins that a version check
+// that fails, here a 404, neither stops the other tools' updates nor ends the
+// job as a success that hides the unchecked tool.
+func TestUpdate_AFailedLookupFailsTheJobAfterTheRest(t *testing.T) {
+	client, cat := updateFixture(t, "v2.0.0", "tool", "broken")
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["broken"] = Tool{Source: "aqua:o/broken", Version: "v1.0.0"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	jv, err := e.Update()
+	if err != nil {
+		t.Fatalf("Update(): %v", err)
+	}
+	final := waitJob(t, e, jv.ID)
+	if final.State != JobFailed || !strings.Contains(final.Error, "broken: version check") {
+		t.Errorf("update job = %s %q, want failed naming broken", final.State, final.Error)
+	}
+	if strings.Contains(final.Error, "tool: version check") {
+		t.Errorf("update job error %q names the tool whose check passed", final.Error)
+	}
+	if got := e.store.State().Tools["tool"].InstalledVersion; got != "v2.0.0" {
+		t.Errorf("installed version of the checked tool = %q, want v2.0.0", got)
+	}
+}
+
+// gatedLatestServer answers GitHub's latest-release lookup with tag only
+// after release is closed, signalling hit when a lookup arrives, so a test can
+// change the manifest while an update's version check is in flight.
+func gatedLatestServer(t *testing.T, tag string) (client *http.Client, hit <-chan struct{}, release func()) {
+	t.Helper()
+	hits := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case hits <- struct{}{}:
+		default:
+		}
+		select {
+		case <-gate:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprintf(w, `{"tag_name":%q}`, tag)
+	}))
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return srv.Client(), hits, release
+}
+
+// TestUpdate_AChangeDuringTheLookupWins pins that an update commits a looked-up
+// version only onto the row it checked: a pin or a removal that lands while
+// the lookup is in flight is kept, and nothing is counted as updated.
+func TestUpdate_AChangeDuringTheLookupWins(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(e *Engine) error
+		check  func(t *testing.T, m *Manifest)
+	}{
+		{"pin", func(e *Engine) error {
+			yes := true
+			_, err := e.Patch("tool", PatchRequest{Pin: &yes})
+			return err
+		}, func(t *testing.T, m *Manifest) {
+			if got := m.Tools["tool"]; got.Version != "v1.0.0" || !got.Pin {
+				t.Errorf("tool row = %+v, want pinned at v1.0.0", got)
+			}
+		}},
+		{"remove", func(e *Engine) error {
+			_, _, err := e.Remove("tool")
+			return err
+		}, func(t *testing.T, m *Manifest) {
+			if got, ok := m.Tools["tool"]; ok {
+				t.Errorf("removed tool is back as %+v", got)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, hit, release := gatedLatestServer(t, "v2.0.0")
+			cat := &Catalog{Entries: map[string]CatalogEntry{"tool": {Name: "tool", Source: "aqua:o/tool", Aqua: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "tool",
+				Asset: "tool_{{trimV .Version}}.raw", Format: formatRaw, Files: []AquaFile{{Name: "tool"}},
+			}}}}
+			e := newTestEngineClient(t, cat, client, &Manifest{Tools: map[string]Tool{
+				"tool": {Source: "aqua:o/tool", Version: "v1.0.0"},
+			}})
+			jv, err := e.Update("tool")
+			if err != nil {
+				t.Fatalf("Update(tool): %v", err)
+			}
+			select {
+			case <-hit:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the version check never reached the server")
+			}
+			if err := tc.change(e); err != nil {
+				t.Fatalf("change during the lookup: %v", err)
+			}
+			release()
+			final := waitJob(t, e, jv.ID)
+			if final.State != JobDone {
+				t.Errorf("update job = %s %q, want done", final.State, final.Error)
+			}
+			tail := strings.Join(final.OutputTail, "\n")
+			if !strings.Contains(tail, "changed during the version check") || strings.Contains(tail, "updating tool") {
+				t.Errorf("update output %q, want the raced bump skipped", tail)
+			}
+			m, err := e.store.LoadManifest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.check(t, m)
+		})
+	}
+}
+
+// TestWait_EachWaiterGetsItsOwnJob pins that a waiter editing its result
+// changes nothing another waiter, or a later Wait, sees.
+func TestWait_EachWaiterGetsItsOwnJob(t *testing.T) {
+	e := newTestEngine(t, nil)
+	jv, err := e.Add(t.Context(), &AddRequest{Name: "tool", Source: SourceManual, Version: "1", Install: binStub("tool")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first, second *Job
+	var wg sync.WaitGroup
+	for _, out := range []**Job{&first, &second} {
+		wg.Go(func() {
+			j, err := e.Wait(t.Context(), jv.ID)
+			if err != nil {
+				t.Errorf("Wait: %v", err)
+			}
+			*out = j
+		})
+	}
+	wg.Wait()
+	if first == nil || second == nil || len(first.Names) == 0 || len(first.OutputTail) == 0 {
+		t.Fatalf("waiters got %+v and %+v, want the job with names and output", first, second)
+	}
+	first.Names[0], first.OutputTail[0] = "edited", "edited"
+	for _, j := range []*Job{second, waitJob(t, e, jv.ID)} {
+		if j == first || j.Names[0] == "edited" || j.OutputTail[0] == "edited" {
+			t.Errorf("another waiter sees the first waiter's edit: %+v", j)
+		}
+	}
 }
 
 // TestEnsureInstalled_ReportsAFailedInstallJob pins the synchronous contract
@@ -3105,6 +3259,10 @@ func TestReconcileFull_UpdatePassRefusedByAFullQueue(t *testing.T) {
 	}
 	if !logs.has("update pass not enqueued") {
 		t.Errorf("the dropped update pass was not logged: %v", logs.lines)
+	}
+	rec, upd, err := e.ReconcileAndUpdate()
+	if rec == nil || rec.ID != jv.ID || upd != nil || !errors.Is(err, ErrQueueFull) {
+		t.Errorf("ReconcileAndUpdate on a full queue = %v, %v, %v; want the queued reconcile, no update and ErrQueueFull", rec, upd, err)
 	}
 }
 
