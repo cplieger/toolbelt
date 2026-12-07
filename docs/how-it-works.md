@@ -14,6 +14,8 @@ The engine uses three data files. The manifest and the state live under `ConfigD
 | `tools-state.json` | the engine | what is installed, the binary names each tool owns, the last error |
 | the file at `Config.CatalogPath`, plus `tool-catalog.cached.json` under `ConfigDir` | your image build, and the engine once a runtime refresh succeeds | install knowledge: sources, download templates, checksum locations, dependencies, the registries' license texts |
 
+An absent `tools-state.json` means nothing is installed. One the engine cannot read, a FIFO, a directory or a document of the wrong shape fails every call that needs it with an error matching `ErrStateUnreadable`, and the engine writes nothing over it. Repair the file, or delete it, which makes the engine forget every install.
+
 It accepts only manifest schema version 2. Any other version fails `New`, and the engine never rewrites or backs up a manifest it does not recognise.
 
 ## Editing tools.json
@@ -42,7 +44,7 @@ A tool is in one of three states, and the engine enforces each one in both direc
 - A disabled tool, marked `"disabled": true`, is a template. It records the intent and has nothing on disk. If the engine installed it earlier, the engine uninstalls the files it owns.
 - An enabled tool is present with no flag. It is installed, and updated when it is not pinned.
 
-Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. `KeepVersions` sets how many replaced versions stay for rollback.
+Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link into `opt/`, `npm/` or `python/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, and also removes the regular file a `go`, `cargo` or `manual` install wrote there. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
 
 ## Sources
 
