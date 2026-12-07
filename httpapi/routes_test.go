@@ -240,6 +240,14 @@ func TestManifestRoutes(t *testing.T) {
 	if rec := put(`{"version":2,"tools":{"Bad Name":{}}}`, etag); rec.Code != http.StatusBadRequest || codeOfBody(rec) != "tool_manifest_invalid" {
 		t.Errorf("PUT of an invalid manifest = %d %s, want 400 tool_manifest_invalid", rec.Code, rec.Body.String())
 	}
+	for name, body := range map[string]string{
+		"misspelled tools": `{"version":2,"tool":{}}`,
+		"misspelled field": `{"version":2,"tools":{"gh":{"source":"manual","version":"2","disbled":true}}}`,
+	} {
+		if rec := put(body, etag); rec.Code != http.StatusBadRequest || codeOfBody(rec) != "tool_manifest_invalid" {
+			t.Errorf("PUT with a %s key = %d %s, want 400 tool_manifest_invalid", name, rec.Code, rec.Body.String())
+		}
+	}
 	if rec := put(`{"version":2,"tools":{}}`, etag); rec.Code != http.StatusConflict || codeOfBody(rec) != "tool_essential" {
 		t.Errorf("PUT dropping an essential tool = %d %s, want 409 tool_essential", rec.Code, rec.Body.String())
 	}

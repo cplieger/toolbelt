@@ -255,9 +255,26 @@ func (s *store) readManifestLocked() manifestRead {
 // for a user calls it first, since a document it refuses fails New at the
 // next start. Every error matches ErrManifestInvalid.
 func ParseManifest(data []byte) (*Manifest, error) {
+	return parseManifest(data, false)
+}
+
+// parseManifest is ParseManifest; strict also refuses a member Manifest does
+// not define, for a document written as sent, where a misspelled key would
+// otherwise drop the intent it carries.
+func parseManifest(data []byte, strict bool) (*Manifest, error) {
+	data = stripBOM(data)
 	var m Manifest
-	if err := json.Unmarshal(stripBOM(data), &m); err != nil {
+	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
+	}
+	if strict {
+		// Unmarshal has accepted the syntax, the types and the end of the
+		// input, so an unknown member is all this decode can refuse.
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(new(Manifest)); err != nil {
+			return nil, invalidManifest(fmt.Errorf("parse: %w", err))
+		}
 	}
 	if m.Version != ManifestVersion {
 		return nil, invalidManifest(fmt.Errorf("unsupported manifest schema version, want %d", ManifestVersion))
@@ -441,7 +458,21 @@ func (s *store) LoadManifest() (*Manifest, error) {
 	defer s.mu.Unlock()
 	r := s.readManifestLocked()
 	m, err := s.base(&r, false)
-	return m, storefault.Wrap(err)
+	if err != nil {
+		return nil, baseError(err)
+	}
+	return m, nil
+}
+
+// baseError is a refused store.base as a caller gets it. A tools.json the
+// engine refuses matches ErrManifestInvalid, named without its host path,
+// since the person fixes the file rather than retrying; anything else is a
+// store fault.
+func baseError(err error) error {
+	if me, ok := errors.AsType[*manifestError](err); ok {
+		return fmt.Errorf("%s on disk is invalid: %w", manifestFile, me)
+	}
+	return storefault.Wrap(err)
 }
 
 // MutateManifest applies fn to the manifest a merge builds on (store.base)
@@ -453,7 +484,7 @@ func (s *store) MutateManifest(fn func(*Manifest) error) error {
 	r := s.readManifestLocked()
 	m, err := s.base(&r, true)
 	if err != nil {
-		return storefault.Wrap(err)
+		return baseError(err)
 	}
 	if err := fn(m); err != nil {
 		return err

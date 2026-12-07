@@ -1399,41 +1399,62 @@ func TestWriteEngineError_AptUnavailable(t *testing.T) {
 	}
 }
 
-// A tools.json the store cannot read answers a mutation 500 with fixed text,
-// and the detail, which names the host path, reaches only the host's access
-// log line beside the request id. (A read keeps answering from the last
-// manifest the store applied.)
-func TestStoreFailure_Is500WithTheDetailInTheLog(t *testing.T) {
+// A tools.json the engine refuses is the person's to fix, so a change over it
+// is 400 naming the file; a store fault is 500 with its detail only in the log.
+func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
-	if err := os.WriteFile(filepath.Join(dir, "tools.json"), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	manifest := filepath.Join(dir, "tools.json")
 	var logs bytes.Buffer
 	h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
-	cases := map[string]struct {
-		method, path, body, code string
+	add := `{"name":"t","source":"manual","install":"true","version":"1"}`
+	cases := []struct {
+		name, method, path, body, code string
+		breakFile                      func() error
+		status                         int
 	}{
-		"add":   {http.MethodPost, "/api/tools", `{"name":"t","source":"manual","install":"true","version":"1"}`, "internal_error"},
-		"patch": {http.MethodPatch, "/api/tools/t", `{"description":"d"}`, "internal_error"},
+		{
+			name: "invalid add", method: http.MethodPost, path: "/api/tools", body: add, code: "tool_manifest_invalid", status: http.StatusBadRequest,
+			breakFile: func() error { return os.WriteFile(manifest, []byte("{not json"), 0o600) },
+		},
+		{
+			name: "invalid patch", method: http.MethodPatch, path: "/api/tools/t", body: `{"description":"d"}`, code: "tool_manifest_invalid", status: http.StatusBadRequest,
+			breakFile: func() error { return nil },
+		},
+		{
+			name: "fault add", method: http.MethodPost, path: "/api/tools", body: add, code: "internal_error", status: http.StatusInternalServerError,
+			breakFile: func() error { return errors.Join(os.Remove(manifest), os.Mkdir(manifest, 0o700)) },
+		},
+		{
+			name: "fault patch", method: http.MethodPatch, path: "/api/tools/t", body: `{"description":"d"}`, code: "internal_error", status: http.StatusInternalServerError,
+			breakFile: func() error { return nil },
+		},
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.breakFile(); err != nil {
+				t.Fatal(err)
+			}
 			logs.Reset()
 			rec, _ := serve(t, h, tc.method, tc.path, tc.body)
 			var body httpserver.ErrorResponse
-			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusInternalServerError || body.Code != httpserver.ErrorCode(tc.code) {
-				t.Errorf("%s %s = %d %s, want 500 %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.code)
+			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != tc.status || body.Code != httpserver.ErrorCode(tc.code) {
+				t.Errorf("%s %s = %d %s, want %d %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.status, tc.code)
 			}
 			if strings.Contains(rec.Body.String(), dir) {
 				t.Errorf("body %s names the config dir", rec.Body.String())
 			}
-			if line := logs.String(); !strings.Contains(line, "tools.json") || !strings.Contains(line, "request_id="+body.RequestID) {
-				t.Errorf("access line %q lacks the detail or request id %q", line, body.RequestID)
+			if tc.status == http.StatusBadRequest && !strings.Contains(body.Message, "tools.json on disk is invalid: parse:") {
+				t.Errorf("message %q does not name the file and the parse error", body.Message)
+			}
+			if tc.status == http.StatusInternalServerError {
+				if line := logs.String(); !strings.Contains(line, "tools.json") || !strings.Contains(line, "request_id="+body.RequestID) {
+					t.Errorf("access line %q lacks the detail or request id %q", line, body.RequestID)
+				}
 			}
 		})
 	}

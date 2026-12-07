@@ -5,8 +5,10 @@
 // Engine's Config callbacks or the jobs route.
 //
 // A route with a request type takes exactly one JSON value with no unknown
-// member: anything else is 400 bad_request, and a body over 64 KiB is 413
-// tool_body_too_large. A route without one ignores any body.
+// member: anything else is 400 bad_request (tool_manifest_invalid on PUT
+// /manifest), and a body over 64 KiB (1 MiB on PUT /manifest) is 413
+// tool_body_too_large. A route without one ignores any body. A tools.json
+// the engine refuses, sent or on disk, is 400 tool_manifest_invalid.
 //
 // Mutations return 202 with the enqueued job (null when none was needed);
 // PUT /manifest returns 204. A refusal is 409 coded tool_exists,
@@ -294,6 +296,7 @@ var (
 		codeOf(toolbelt.ErrorCodeAptUnavailable),
 		codeOf("tool_queue_full"),
 		codeShuttingDown,
+		codeOf("tool_manifest_invalid"),
 		codeOf("bad_request"),
 		codeInternal,
 	}
@@ -408,7 +411,7 @@ var routes = []route{
 	},
 	{
 		method: http.MethodPut, suffix: "/manifest", name: "manifest.put", resend: resendConverging, h: putManifest,
-		request: reflect.TypeFor[toolbelt.Manifest](), codes: append(slices.Clone(bodyCodes), codeOf("precondition_failed"), codeOf("tool_manifest_invalid")),
+		request: reflect.TypeFor[toolbelt.Manifest](), codes: append(slices.Clone(bodyCodes), codeOf("precondition_failed")),
 		status: http.StatusNoContent,
 	},
 }
@@ -795,8 +798,6 @@ func putManifest(s *server, w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errManifestChanged):
 		s.refuse(w, r, http.StatusPreconditionFailed, "precondition_failed", err.Error())
-	case errors.Is(err, toolbelt.ErrManifestInvalid):
-		s.refuse(w, r, http.StatusBadRequest, "tool_manifest_invalid", err.Error())
 	default:
 		s.writeEngineError(w, r, err)
 	}
@@ -884,6 +885,8 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 		s.refuse(w, r, http.StatusServiceUnavailable, "tool_queue_full", err.Error())
 	case errors.Is(err, toolbelt.ErrShuttingDown):
 		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
+	case errors.Is(err, toolbelt.ErrManifestInvalid):
+		s.refuse(w, r, http.StatusBadRequest, "tool_manifest_invalid", err.Error())
 	default:
 		s.refuse(w, r, http.StatusBadRequest, "bad_request", err.Error())
 	}

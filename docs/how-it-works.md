@@ -21,7 +21,7 @@ It accepts only manifest schema version 2. Any other version fails `New`, and th
 The engine reads `tools.json` again on every operation, so a valid hand edit takes effect on the next call. The engine keeps the last manifest it wrote or adopted, called the applied manifest, and answers from it whenever the file is absent or cannot be read:
 
 - A read (an inventory, a reconcile plan) gets the applied manifest. An absent or broken `tools.json` is never read as an empty manifest, so a reconcile never removes every installed tool because the file was missing for a moment. An editor that saves by renaming the old file away leaves exactly that moment.
-- An engine write (an install, a patch) over an absent file builds on the applied manifest. Over a file it cannot read, it is refused and writes nothing, so the person's bytes are kept.
+- An engine write (an install, a patch) over an absent file builds on the applied manifest. Over a file it cannot read, it is refused and writes nothing, so the person's bytes are kept. Over a file `ParseManifest` refuses, the error matches `ErrManifestInvalid` and begins `tools.json on disk is invalid:`.
 - A file `ParseManifest` refuses counts as one the engine cannot read, a row whose source its kind's grammar refuses included. The error names the field, such as `tools.<name>.source`, and the grammar it wants, never the value, and no tool from that file is installed until it is fixed.
 
 The applied manifest moves only when the engine writes the file or when you call `SyncManifest`:
@@ -30,7 +30,7 @@ The applied manifest moves only when the engine writes the file or when you call
 - If you poll the file, pass an absent or unreadable read only once two consecutive polls saw it. A save caught in the middle is then never taken for a removal.
 - A consumer that never calls `SyncManifest` still applies valid hand edits at the next call, and keeps working on the applied manifest while the file is absent or broken.
 
-To write the file for a person, use `ReplaceManifest(content, check)` while the engine runs. It writes the bytes as given under the store lock, so no install can write over them or be written over, and queues a reconcile. `check` sees the bytes on disk first and can refuse a stale save. It refuses a document `ParseManifest` refuses, and one that drops a tool the catalog marks essential (`ErrEssential`). With no engine running, `WriteManifest` validates and writes the file the same way, without the catalog check.
+To write the file for a person, use `ReplaceManifest(content, check)` while the engine runs. It writes the bytes as given under the store lock, so no install can write over them or be written over, and queues a reconcile. `check` sees the bytes on disk first and can refuse a stale save. It refuses a document `ParseManifest` refuses, one with a member `Manifest` does not define, such as a misspelled key, and one that drops a tool the catalog marks essential (`ErrEssential`). With no engine running, `WriteManifest` validates and writes the file the same way, without the catalog check.
 
 A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`.
 

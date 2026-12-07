@@ -95,7 +95,8 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 
 Each route of `httpapi.Handler` refuses with these statuses and codes, which a client branches on. A `4xx` or `503` refusal changes nothing. Beyond each row:
 
-- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`. `PUT /manifest` takes up to 1 MiB.
+- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`. `PUT /manifest` takes up to 1 MiB and refuses an unknown member, like any document `ParseManifest` refuses, with `400 tool_manifest_invalid`.
+- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. The message names the parse error; fix the file or replace it with `PUT /manifest`.
 - Every route that queues a job, `PUT /manifest` included, answers `503 tool_shutting_down` once the engine is shutting down.
 - A path or method no route matches gets Go's plain-text 404 or 405.
 

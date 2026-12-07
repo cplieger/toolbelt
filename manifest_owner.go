@@ -38,8 +38,8 @@ const (
 	SeenUnreadable
 )
 
-// WriteManifest validates content as the engine reads tools.json and writes it
-// verbatim to configDir's tools.json with the engine's file mode, atomically.
+// WriteManifest validates content as ParseManifest does, refusing too a member
+// Manifest does not define, and writes it verbatim to configDir's tools.json with the engine's file mode, atomically.
 // It is for a consumer with no engine running on configDir (use
 // Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not
@@ -48,7 +48,7 @@ func WriteManifest(configDir string, content []byte) error {
 	if configDir == "" {
 		return errors.New("toolbelt: WriteManifest needs a config dir")
 	}
-	if _, err := ParseManifest(content); err != nil {
+	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
 	_, err := atomicWrite(filepath.Join(configDir, manifestFile), content)
@@ -57,11 +57,12 @@ func WriteManifest(configDir string, content []byte) error {
 
 // ReplaceManifest writes content verbatim as tools.json under the store lock,
 // then enqueues a ReconcileMissing pass. It writes nothing and returns
-// ErrShuttingDown once Shutdown has begun, and returns the refusal when check (nil accepts) refuses the bytes on disk (nil when the
-// file is absent or not a regular file), when check is set and a file there
-// cannot be read (the read's error), when ParseManifest refuses content, or
-// when content drops a row the current manifest holds and the live catalog
-// marks essential (an *EssentialError naming the tool).
+// ErrShuttingDown once Shutdown has begun, and returns the refusal when check
+// (nil accepts) refuses the bytes on disk (nil for an absent or non-regular
+// file), when check is set and a file there cannot be read, when ParseManifest
+// refuses content or content holds a member Manifest does not define, or when
+// content drops a row of the current manifest the live catalog marks essential
+// (an *EssentialError naming the tool).
 func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) error) error {
 	done, err := e.admit()
 	if err != nil {
@@ -171,7 +172,7 @@ func (s *store) refusal(r *manifestRead) error {
 }
 
 func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) error {
-	next, err := ParseManifest(content)
+	next, err := parseManifest(content, true)
 	if err != nil {
 		return err
 	}
