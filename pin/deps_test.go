@@ -5,7 +5,6 @@ package pin
 import (
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -24,9 +23,12 @@ func TestPinLinksNoEngineDependency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
-	allowed := []string{"github.com/cplieger/toolbelt/v3/", "github.com/cplieger/go/", "github.com/hashicorp/go-version"}
+	allowed := func(dep string) bool {
+		return dep == "github.com/hashicorp/go-version" ||
+			strings.HasPrefix(dep, "github.com/cplieger/toolbelt/v3/") || strings.HasPrefix(dep, "github.com/cplieger/go/")
+	}
 	for dep := range strings.FieldsSeq(string(out)) {
-		if !slices.ContainsFunc(allowed, func(p string) bool { return strings.HasPrefix(dep, p) }) {
+		if !allowed(dep) {
 			t.Errorf("pin links %s, a third-party package", dep)
 		}
 	}

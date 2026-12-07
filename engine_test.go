@@ -2158,7 +2158,7 @@ func TestLinkPMBins_PreservesOwnershipAcrossUpdates(t *testing.T) {
 		}
 	}
 	// Update run: nothing newly added, previous ownership known.
-	owned, err := in.linkPMBins(pmBin, nil, []string{"tsc", "tsserver"}, "typescript")
+	owned, err := in.linkPMBins(pmBin, nil, []string{"tsc", "tsserver"}, "typescript", func() error { t.Error("undo ran on an update"); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -5211,6 +5211,17 @@ func TestPatch_OriginAndProbe(t *testing.T) {
 		}
 		if !inventoryRow(t, e, "m").Installed {
 			t.Error("row with the probe cleared, want installed")
+		}
+	})
+	t.Run("a probe holding NUL is refused", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		addManual(t, e, "m", nil)
+		probe := "a\x00b"
+		if _, err := e.Patch("m", PatchRequest{Probe: &probe}); err == nil || !strings.Contains(err.Error(), "probe") {
+			t.Errorf("Patch(probe with NUL) = %v, want the probe refused", err)
+		}
+		if m, _ := e.store.LoadManifest(); m.Tools["m"].Probe != "" {
+			t.Errorf("stored probe = %q, want none", m.Tools["m"].Probe)
 		}
 	})
 }

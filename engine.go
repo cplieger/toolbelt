@@ -1992,7 +1992,6 @@ func (e *Engine) unhydratedError(name string, t *Tool) error {
 func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error {
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
-		s.Source = t.Source
 		s.InstalledAt = time.Now().UTC()
 		s.Python = t.Python
 		s.Bins = res.bins
@@ -2067,12 +2066,14 @@ func (e *Engine) pruneSuperseded(name string, t *Tool) {
 // runUninstall removes the named tools' installs. The job carries the
 // removed manifest entries (Remove deletes them before enqueueing), so
 // source-specific cleanup — npm/pip package removal, manual uninstall
-// commands — runs with the real Tool definition.
+// commands — runs with the real Tool definition. A failed backend uninstall
+// fails the job and the rest still run.
 func (e *Engine) runUninstall(ctx context.Context, j *job) error {
 	st, err := e.store.State()
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, n := range j.names {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -2085,25 +2086,37 @@ func (e *Engine) runUninstall(ctx context.Context, j *job) error {
 			t = Tool{Source: SourceManual}
 		}
 		status := st.Tools[n]
-		if err := e.inst.uninstall(ctx, n, &t, &status); err != nil {
-			return err
+		if err := e.dropFootprint(ctx, n, &t, &status); err != nil {
+			if !errors.Is(err, errBackendUninstall) {
+				return errors.Join(append(errs, err)...)
+			}
+			errs = append(errs, err)
 		}
-		if err := e.store.dropToolStatus(n); err != nil {
-			return fmt.Errorf("drop install state for %s: %w", n, err)
-		}
-		e.probes.forget(n)
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// dropFootprint uninstalls n and drops its state row. A failed backend
+// uninstall (errBackendUninstall) still drops the row, since its bins and opt
+// dir are gone and nothing retries it; any other failure keeps the row.
+func (e *Engine) dropFootprint(ctx context.Context, n string, t *Tool, status *ToolStatus) error {
+	err := e.inst.uninstall(ctx, n, t, status)
+	if err != nil && !errors.Is(err, errBackendUninstall) {
+		return err
+	}
+	if derr := e.store.dropToolStatus(n); derr != nil {
+		return errors.Join(err, fmt.Errorf("drop install state for %s: %w", n, derr))
+	}
+	e.probes.forget(n)
+	return err
 }
 
 // runDisable uninstalls the engine-owned footprint of each name. A manifest
 // row is a disabled template that stays; any other name is an orphaned state
-// row (a crash between Remove's manifest write and its job, or an uninstall
-// that failed and kept its row), which runs its recorded source's backend
-// uninstall: a manual script died with its manifest row, so only its bins and
-// opt dir go. A name with no owned state is left alone. Backends run last, and
-// a failed uninstall keeps its row and its backend for the next pass while the
-// rest still run; the failures return joined.
+// row (a crash between Remove's manifest write and its job), whose real Tool
+// died with the manifest row, so only its recorded bins and opt dir go. A name
+// with no owned state is left alone. Backends run last, a failure never stops
+// the rest, and the failures return joined.
 func (e *Engine) runDisable(ctx context.Context, names []string, output func(string)) error {
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -2113,63 +2126,33 @@ func (e *Engine) runDisable(ctx context.Context, names []string, output func(str
 	if err != nil {
 		return err
 	}
-	backends := e.cat().Backends
-	sourceOf := func(n string) string {
-		t, _ := footprintTool(m, &st, n)
-		return t.Source
+	tool := func(n string) (Tool, bool) {
+		if t, ok := m.Tools[n]; ok {
+			return t, true
+		}
+		return Tool{Source: SourceManual}, false
 	}
 	var errs []error
-	held := map[string]bool{}
-	for _, n := range backendsLast(names, sourceOf, backends) {
+	for _, n := range backendsLast(names, func(n string) string { t, _ := tool(n); return t.Source }, e.cat().Backends) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		status := st.Tools[n]
-		switch {
-		case !status.owned():
+		if !status.owned() {
 			output(fmt.Sprintf("%s has no engine-owned install, so the template was kept", n))
 			continue
-		case held[n]:
-			errs = append(errs, fmt.Errorf("kept %s: a tool that needs it failed to uninstall", n))
-			continue
 		}
-		t, inManifest := footprintTool(m, &st, n)
-		if err := e.disableOne(ctx, n, &t, &status, inManifest, output); err != nil {
+		t, template := tool(n)
+		if template {
+			output(fmt.Sprintf("disabling %s, uninstalling it and keeping the template", n))
+		} else {
+			output(fmt.Sprintf("sweeping orphaned install state: %s", n))
+		}
+		if err := e.dropFootprint(ctx, n, &t, &status); err != nil {
 			errs = append(errs, err)
-			if b, ok := backendFor(backends, sourceKind(t.Source)); ok {
-				held[b] = true
-			}
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// footprintTool is n's manifest row, or for an orphan a Tool of its recorded
-// source (manual when none was recorded); template reports a manifest row.
-func footprintTool(m *Manifest, st *State, n string) (t Tool, template bool) {
-	if t, ok := m.Tools[n]; ok {
-		return t, true
-	}
-	return Tool{Source: cmp.Or(st.Tools[n].Source, SourceManual)}, false
-}
-
-// disableOne uninstalls one footprint for runDisable and drops its row.
-func (e *Engine) disableOne(ctx context.Context, n string, t *Tool, status *ToolStatus, template bool, output func(string)) error {
-	verb := "sweep orphaned"
-	if template {
-		verb = "disable"
-		output(fmt.Sprintf("disabling %s, uninstalling it and keeping the template", n))
-	} else {
-		output(fmt.Sprintf("sweeping orphaned install state: %s", n))
-	}
-	if err := e.inst.uninstall(ctx, n, t, status); err != nil {
-		return fmt.Errorf("%s %s: %w", verb, n, err)
-	}
-	if err := e.store.dropToolStatus(n); err != nil {
-		return fmt.Errorf("drop install state for %s: %w", n, err)
-	}
-	e.probes.forget(n)
-	return nil
 }
 
 // runUpdate refreshes latest-version data and reinstalls outdated,

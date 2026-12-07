@@ -355,7 +355,8 @@ func (in *installer) refuseUnverified(name, version string, cause error) error {
 // declared executables there, and only then swaps the tree in as the live
 // version dir, returning it and the executables to publish. An artifact
 // missing a declared file is refused while the previous version is still
-// live, and the staging tree is removed on every pre-publish failure.
+// live, and the staging tree is removed on every pre-publish failure,
+// including a declared name whose bin/ entry claimBin refuses.
 // publishStaged owns the swap and its window.
 func (in *installer) extractAndSwap(ctx context.Context, name, version string, spec *InstallSpec, artifact *io.SectionReader) (string, []declaredBin, error) {
 	// Asserting the encoded name is one path component is what stops a value
@@ -367,6 +368,14 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 	versDir := filepath.Join(in.optDir(), name, dir)
 	staging := residue(versDir, stagingSuffix)
 	declared, err := in.stageArtifact(ctx, name, version, spec, artifact, staging)
+	for _, b := range declared {
+		if err != nil {
+			break
+		}
+		if cerr := in.claimBin(b.name); cerr != nil {
+			err = b.file.fail("could not be linked", cerr)
+		}
+	}
 	if err == nil {
 		err = in.publishStaged(name, version, staging, versDir)
 	}
@@ -557,14 +566,9 @@ func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]dec
 }
 
 // linkDeclaredBins publishes each resolved executable as bin/<name> and
-// returns the names published.
+// returns the names published. extractAndSwap claimed every name already.
 func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]string, error) {
 	names := make([]string, 0, len(bins))
-	for _, b := range bins {
-		if err := in.claimBin(b.name); err != nil {
-			return nil, b.file.fail("could not be linked", err)
-		}
-	}
 	for _, b := range bins {
 		if err := in.linkBin(b.name, filepath.Join(versDir, b.rel)); err != nil {
 			return nil, b.file.fail("could not be linked", err)
@@ -1282,7 +1286,9 @@ func (in *installer) installNpm(ctx context.Context, pkg, version string, prev [
 	if err != nil {
 		return nil, err
 	}
-	return in.linkPMBins(pmBin, added, prev, pkg)
+	return in.linkPMBins(pmBin, added, prev, pkg, func() error {
+		return in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), pkg)
+	})
 }
 
 // anyManagedPython is the uv request for a pip: entry without one: uv takes
@@ -1313,7 +1319,7 @@ func (in *installer) installPip(ctx context.Context, pkg string, t *Tool, prev [
 	if err != nil {
 		return nil, err
 	}
-	return in.linkPMBins(pmBin, added, prev, pkg)
+	return in.linkPMBins(pmBin, added, prev, pkg, func() error { return in.runPM(ctx, "uv", "tool", "uninstall", pkg) })
 }
 
 // ownedBins resolves what a tool owns in dir after a diff-based install: the
@@ -1348,20 +1354,34 @@ func ownedBins(dir string, added, prev []string, fallback string) []string {
 }
 
 // linkPMBins symlinks package-manager bin entries into the engine bin
-// dir and returns the tool's owned bin set.
-func (in *installer) linkPMBins(pmBin string, added, prev []string, pkg string) ([]string, error) {
+// dir and returns the tool's owned bin set. A first install (no prev) that
+// cannot link runs undo, the package manager's uninstall, since a failed
+// install leaves no record to remove the package by.
+func (in *installer) linkPMBins(pmBin string, added, prev []string, pkg string, undo func() error) ([]string, error) {
 	owned := ownedBins(pmBin, added, prev, pkgBinName(pkg))
+	err := in.linkOwned(pmBin, owned)
+	if err != nil && len(prev) == 0 {
+		err = errors.Join(err, undo())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return owned, nil
+}
+
+// linkOwned claims every name in owned, then links each to pmBin's entry.
+func (in *installer) linkOwned(pmBin string, owned []string) error {
 	for _, b := range owned {
 		if err := in.claimBin(b); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	for _, b := range owned {
 		if err := in.linkBin(b, filepath.Join(pmBin, b)); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return owned, nil
+	return nil
 }
 
 // pkgBinName maps a package ref to its conventional bin name
@@ -1481,8 +1501,7 @@ func (in *installer) removeBins(bins []string) error {
 // cargo and manual installs write regular files straight into bin/, so for
 // them a regular file is also the recorded output. It returns the names to
 // remove: a link another tool has since pointed into its own tree is left.
-// The orphan sweep passes the recorded source, or manual for a row recorded
-// with none.
+// The orphan sweep passes manual.
 func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string, error) {
 	direct := kind == SourceGo || kind == SourceCargo || kind == SourceManual
 	own := []string{filepath.Join(in.optDir(), name)}
@@ -1517,11 +1536,17 @@ func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string,
 	return keep, nil
 }
 
+// errBackendUninstall marks an uninstall whose bins and opt dir are gone but
+// whose package manager or uninstall command failed: the caller drops the
+// state row and fails the job.
+var errBackendUninstall = errors.New("uninstall failed")
+
 // uninstall removes a tool's engine-owned footprint: recorded bin
 // symlinks, versioned opt dirs, and (for pm backends) the package
 // itself. It never touches files the engine has no record of, and refuses
 // the whole removal before changing anything when a recorded bin name now
-// holds something else (removableBins) or the backend's own uninstall fails.
+// holds something else (removableBins). A failed backend uninstall still
+// removes the rest and is returned matching errBackendUninstall.
 func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *ToolStatus) error {
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	bins, err := in.removableBins(name, kind, st)
@@ -1536,43 +1561,37 @@ func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *To
 		in.logf("dropped the %s entry. The Debian package stays until the container is recreated, because apt packages are not on the persistent volume", name)
 		return nil
 	}
-	if err := in.uninstallBackend(ctx, name, kind, ref, t); err != nil {
-		return err
-	}
+	backendErr := in.uninstallBackend(ctx, name, kind, ref, t)
 	if err := in.removeBins(bins); err != nil {
-		return err
+		return errors.Join(err, backendErr)
 	}
 	if err := os.RemoveAll(filepath.Join(in.optDir(), name)); err != nil {
-		return err
+		return errors.Join(err, backendErr)
+	}
+	if backendErr != nil {
+		return backendErr
 	}
 	in.logf("uninstalled %s", name)
 	return nil
 }
 
 // uninstallBackend runs the package manager's or the manual script's own
-// uninstall. It runs before any bin or opt removal, so a failure leaves the
-// caller's state row and the orphan sweep retries from it.
+// uninstall.
 func (in *installer) uninstallBackend(ctx context.Context, name, kind, ref string, t *Tool) error {
+	var label string
+	var err error
 	switch kind {
 	case SourceNpm:
-		if err := in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), ref); err != nil {
-			return fmt.Errorf("npm uninstall of %s: %w", name, err)
-		}
+		label, err = "npm uninstall", in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), ref)
 	case SourcePip:
-		// uv fails on a tool it does not have, and an absent venv is
-		// already the outcome a retried removal wants.
-		if _, err := os.Lstat(filepath.Join(pythonToolDir(in.toolsDir), pipVenvName(ref))); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
-		if err := in.runPM(ctx, "uv", "tool", "uninstall", ref); err != nil {
-			return fmt.Errorf("uv tool uninstall of %s: %w", name, err)
-		}
+		label, err = "uv tool uninstall", in.runPM(ctx, "uv", "tool", "uninstall", ref)
 	case SourceManual:
 		if strings.TrimSpace(t.Uninstall) != "" {
-			if err := in.runShell(ctx, t.Uninstall, t.Version, filepath.Join(in.optDir(), name)); err != nil {
-				return fmt.Errorf("the uninstall command of %s: %w", name, err)
-			}
+			label, err = "the uninstall command", in.runShell(ctx, t.Uninstall, t.Version, filepath.Join(in.optDir(), name))
 		}
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %s of %s: %w", errBackendUninstall, label, name, err)
 	}
 	return nil
 }

@@ -105,10 +105,6 @@ type ToolStatus struct {
 	InstalledAt time.Time `json:"installed_at,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
-	// Source is the Tool.Source that install came from, so the orphan sweep
-	// can run the backend's own uninstall once the manifest row is gone.
-	// Empty on a row recorded before the field existed.
-	Source string `json:"source,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`
@@ -543,12 +539,44 @@ func (s *store) readStateLocked() (State, error) {
 	if err != nil {
 		return State{}, fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, s.statePath, err)
 	}
-	var st State
-	if err := json.Unmarshal(data, &st); err != nil {
-		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, jsonDecodeError(reflect.TypeFor[State](), err))
+	st, err := decodeState(data)
+	if err != nil {
+		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
 	}
-	if st.Tools == nil {
-		st.Tools = map[string]ToolStatus{}
+	return st, nil
+}
+
+// decodeState decodes a state document strictly: an unknown member, a
+// missing or null tools object, a null row or a recorded bin name that is
+// not one path component is refused, since every row's bins are later
+// joined onto bin/ for removal and the install check. Every member any
+// release wrote is still a ToolStatus field.
+func decodeState(data []byte) (State, error) {
+	var doc struct {
+		Tools map[string]*ToolStatus `json:"tools"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
+		return State{}, jsonDecodeError(reflect.TypeFor[State](), err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return State{}, errors.New("data after the document")
+	}
+	if doc.Tools == nil {
+		return State{}, errors.New("no tools object")
+	}
+	st := State{Tools: make(map[string]ToolStatus, len(doc.Tools))}
+	for name, row := range doc.Tools {
+		if row == nil {
+			return State{}, errors.New("a tools row is null")
+		}
+		for _, b := range slices.Concat(row.Bins, row.PMBins) {
+			if !pathComponent(b) {
+				return State{}, errors.New("a recorded bin name is not one path component")
+			}
+		}
+		st.Tools[name] = *row
 	}
 	return st, nil
 }

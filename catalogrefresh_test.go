@@ -701,6 +701,39 @@ func TestCatalogRefreshJob(t *testing.T) {
 		}
 	})
 
+	t.Run("an older published catalog carrying a script is refused under a newer baked one", func(t *testing.T) {
+		older := bigCatalog("new-marker", "2026-07-01T12:00:00Z")
+		older.Entries["new-marker"] = CatalogEntry{Name: "new-marker", Source: SourceManual, Install: "true"}
+		srv := serve(t, catalogJSON(t, older))
+		dir := t.TempDir()
+		baked := writeBaked(t, dir, bigCatalog("old-marker", "2026-08-01T12:00:00Z"))
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+			Refresh: &CatalogRefresh{URL: srv.URL},
+		})
+		if final := refreshAndWait(t, e); final.State != JobFailed {
+			t.Errorf("job = %s, want failed: the document carries a script", final.State)
+		}
+		if info := e.CatalogInfo(); info.Source != CatalogSourceBaked || !strings.Contains(info.LastError, "entries.new-marker.source") {
+			t.Errorf("info = %+v, want baked kept with the refusal recorded", info)
+		}
+	})
+
+	t.Run("a fetched essential mark is dropped", func(t *testing.T) {
+		fresh := bigCatalog("new-marker", "gen-new")
+		marked := fresh.Entries["new-marker"]
+		marked.Essential = true
+		fresh.Entries["new-marker"] = marked
+		srv := serve(t, catalogJSON(t, fresh))
+		e, _ := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("job = %s (%s)", final.State, final.Error)
+		}
+		if got, _ := e.cat().Lookup("new-marker"); got.Essential {
+			t.Error("new-marker is essential after the refresh, want the publisher's mark dropped")
+		}
+	})
+
 	t.Run("published backends survive the refresh", func(t *testing.T) {
 		fresh := bigCatalog("new-marker", "gen-new")
 		fresh.Backends = map[string]string{SourceNpm: "new-marker"}
@@ -730,13 +763,16 @@ func TestCatalogRefreshJob(t *testing.T) {
 	})
 
 	t.Run("failed cache write repairs on the next refresh", func(t *testing.T) {
-		// Simulate a cache diverged from the live catalog (the residue
-		// of a failed write): a refresh serving the same live content
+		// The live catalog came from these bytes, then the cache diverged
+		// (the residue of a failed write): the same bytes fetched again
 		// must fall through the short-circuit and re-persist the cache.
 		fresh := bigCatalog("new-marker", "gen-new")
 		body := catalogJSON(t, fresh)
 		srv := serve(t, body)
 		e, dir := setup(t, srv.URL, nil)
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("first refresh = %s (%s)", final.State, final.Error)
+		}
 		if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), []byte("{diverged"), 0o600); err != nil {
 			t.Fatal(err)
 		}

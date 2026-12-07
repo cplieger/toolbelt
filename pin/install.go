@@ -5,6 +5,7 @@ package pin
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -62,6 +63,15 @@ type runCommand func(ctx context.Context, c *command) ([]byte, error)
 // shorten it.
 var waitDelay = 5 * time.Second
 
+// requestWindow bounds client.Do, from the request to the final response's
+// headers. net/http drains up to 2 KiB of each redirect's body inside it,
+// before the stall watchdog runs. A variable so the tests can shorten it.
+var requestWindow = stallWindow
+
+// fetchTLSConfig is nil (the system roots) except in tests, which trust an
+// httptest server through it.
+var fetchTLSConfig *tls.Config
+
 // execRunner is the production runner: one bounded, context-cancellable
 // subprocess with no shell in the path.
 func execRunner(ctx context.Context, c *command) ([]byte, error) {
@@ -96,10 +106,15 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: connectTimeout,
 		ForceAttemptHTTP2:     true,
+		TLSClientConfig:       fetchTLSConfig,
 	}}
 	client := &http.Client{Transport: transport, CheckRedirect: httpsRedirect}
 	defer client.CloseIdleConnections()
+	timer := time.AfterFunc(requestWindow, cancel)
 	resp, err := client.Do(req)
+	if !timer.Stop() && err != nil {
+		return fmt.Errorf("fetching the archive: no response within %s", requestWindow)
+	}
 	if err != nil {
 		if transport.err == nil {
 			// Every round trip answered, so the client refused a redirect.
@@ -117,8 +132,11 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 // maxRedirects is net/http's own default, which a CheckRedirect replaces.
 const maxRedirects = 10
 
-// httpsRedirect refuses a redirect to anything but https.
+// httpsRedirect refuses a redirect to anything but https. It drops the
+// Referer net/http has already set to the previous URL, whose path and query
+// can carry a credential.
 func httpsRedirect(req *http.Request, via []*http.Request) error {
+	req.Header.Del("Referer")
 	if req.URL.Scheme != "https" {
 		return errors.New("redirect is not https")
 	}

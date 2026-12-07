@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -123,10 +124,14 @@ func TestParseManifest_RefusesANulVersionArg(t *testing.T) {
 // TestParseManifest_RefusesAProbePath: the probe name is joined onto bin/,
 // so anything but one path component would probe or link outside it.
 func TestParseManifest_RefusesAProbePath(t *testing.T) {
-	for name, probe := range map[string]string{"parent": "../x", "nested": "a/b", "dot": ".", "backslash": `a\b`} {
+	for name, probe := range map[string]string{"parent": "../x", "nested": "a/b", "dot": ".", "backslash": `a\b`, "nul": "a\x00b"} {
 		t.Run(name, func(t *testing.T) {
-			doc := fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","probe":%q}}}`, ManifestVersion, probe)
-			_, err := ParseManifest([]byte(doc))
+			quoted, err := json.Marshal(probe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","probe":%s}}}`, ManifestVersion, quoted)
+			_, err = ParseManifest([]byte(doc))
 			if !errors.Is(err, ErrManifestInvalid) || !strings.Contains(err.Error(), "tools.t.probe:") {
 				t.Errorf("ParseManifest(probe %q) = %v, want ErrManifestInvalid naming tools.t.probe", probe, err)
 			}

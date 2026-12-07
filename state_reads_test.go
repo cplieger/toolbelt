@@ -20,6 +20,14 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 		"wrong shape": func(t *testing.T, e *Engine) {
 			writeStateFile(t, e, []byte(`{"tools":[{"bins":["a"]}]}`))
 		},
+		"null document":     func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`null`)) },
+		"empty object":      func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{}`)) },
+		"null tools":        func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":null}`)) },
+		"misspelled tools":  func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tool":{}}`)) },
+		"null row":          func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{"a":null}}`)) },
+		"traversing bin":    func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{"a":{"bins":["../x"]}}}`)) },
+		"traversing pm bin": func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{"a":{"pm_bins":["../x"]}}}`)) },
+		"trailing data":     func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{}} {}`)) },
 		"fifo": func(t *testing.T, e *Engine) {
 			removeStateFile(t, e)
 			if err := syscall.Mkfifo(e.store.statePath, 0o644); err != nil {
@@ -65,6 +73,18 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 				t.Errorf("second boot State() = %v, want ErrStateUnreadable", err)
 			}
 		})
+	}
+}
+
+// TestStateEmptyToolsIsEmpty: an empty tools object, the file a fresh
+// engine writes, is an empty state, and a row omitting optional members reads.
+func TestStateEmptyToolsIsEmpty(t *testing.T) {
+	for doc, want := range map[string]int{`{"tools":{}}`: 0, `{"tools":{"a":{"installed_version":"1"}}}`: 1} {
+		e := newTestEngine(t, nil)
+		writeStateFile(t, e, []byte(doc))
+		if st, err := e.store.State(); err != nil || len(st.Tools) != want {
+			t.Errorf("State() of %s = %+v, %v, want %d rows", doc, st, err, want)
+		}
 	}
 }
 
