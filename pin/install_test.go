@@ -86,8 +86,8 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 
 	t.Run("Config.URLTemplate overrides the release's", func(t *testing.T) {
 		env := newFakeEnv(t)
-		m := env.manager(func(c *Config) { c.URLTemplate = "http://mirror.invalid/{arch}/{version}/a.zip" })
-		if got, want := m.archiveURL.Raw(), "http://mirror.invalid/x86_64-linux/2.14.2/a.zip"; got != want {
+		m := env.manager(func(c *Config) { c.URLTemplate = "https://mirror.invalid/{arch}/{version}/a.zip" })
+		if got, want := m.archiveURL.Raw(), "https://mirror.invalid/x86_64-linux/2.14.2/a.zip"; got != want {
 			t.Errorf("archiveURL = %q, want %q", got, want)
 		}
 	})

@@ -96,6 +96,9 @@ func canonicalFormat(format string) string {
 // archive. The largest catalog archives measured on 2026-11-05: codeql 2.27.4
 // (zip, 3,831 entries, 772 MB), zig 0.17.1 (20,792 entries, 374 MB), temurin
 // 21 (542 entries, 362 MB); the Go 1.27.3 toolchain tree is 17,374 entries.
+// archive/zip reads the whole central directory before the entry count
+// applies, measured on go1.27.4 at about 240 bytes of heap per entry: 57 MB
+// at this limit, 0.9 GB for a 385 MB archive of 4,000,000 empty entries.
 const (
 	maxExtractBytes   int64 = 16 << 30
 	maxExtractEntries       = 250_000

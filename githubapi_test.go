@@ -403,6 +403,11 @@ func TestGitHubAPITransport_RateLimitRefusalIsTyped(t *testing.T) {
 			wantLimit: 5000, wantReset: soon, wantAuth: true, wantSecond: true,
 		},
 		{
+			name: "bare 429", status: http.StatusTooManyRequests,
+			hdr:  map[string]string{"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "59"},
+			body: `{"message":"Too Many Requests"}`, wantLimit: 60, wantAfter: time.Minute,
+		},
+		{
 			name: "secondary Retry-After before the quota reset", status: http.StatusTooManyRequests,
 			hdr: map[string]string{
 				"X-RateLimit-Limit": "60", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": soonHdr, "Retry-After": "120",

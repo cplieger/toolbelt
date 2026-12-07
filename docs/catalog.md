@@ -16,12 +16,12 @@ The engine never fetches at construction. Call `RefreshCatalog` once your boot w
 
 Each fetched catalog goes through these steps before it is used:
 
-1. It must hold at least 400 entries and resolve every name in `Refresh.Require`, the same offline checks as `toolcatalog verify`.
+1. It must hold at least 400 entries and resolve every name in `Refresh.Require`, the same offline checks as `toolcatalog verify`. No entry may have the `manual` source or carry `install`, `uninstall`, `probe` or `version_args`: commands come only from your own manifest and overlays, never from a downloaded catalog. `VerifyPublished` is this check.
 2. Your `Config.CatalogOverlays` are applied to it again.
 3. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
 4. It replaces the live catalog in one step.
 
-On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp.
+On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp, and while the baked catalog serves, a fetched one with an older timestamp leaves it in place.
 
 `CatalogInfo()` reports the registry refs, the `generated` timestamp, the entry count, the last refresh error and whether a schedule runs. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
 

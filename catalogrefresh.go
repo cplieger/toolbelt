@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -107,7 +108,10 @@ type catalogState struct {
 	fetchedAt time.Time
 	source    string
 	lastError string
-	mu        sync.Mutex
+	// accepted is the SHA-256 of the raw fetched document the live catalog
+	// was prepared from, zero while the baked catalog serves.
+	accepted [sha256.Size]byte
+	mu       sync.Mutex
 }
 
 func (s *catalogState) set(fn func(*catalogState)) {
@@ -138,15 +142,16 @@ func (e *Engine) initCatalog(cfg *Config) {
 	if len(baked.Entries) == 0 {
 		source = CatalogSourceNone
 	}
+	var accepted [sha256.Size]byte
 	if cfg.Refresh != nil {
-		if cached, err := loadCatalogFile(e.cachedCatalogPath()); err == nil {
+		if raw, cached, err := readCachedCatalog(e.cachedCatalogPath()); err == nil {
 			switch {
 			case bakedIsNewer(baked.Generated, cached.Generated):
 				e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
 					"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
 			default:
 				if prepared, perr := e.prepareCatalog(cached); perr == nil {
-					chosen, source = prepared, CatalogSourceCached
+					chosen, source, accepted = prepared, CatalogSourceCached, sha256.Sum256(raw)
 					e.log.Info("toolbelt: catalog loaded from refresh cache",
 						"entries", len(prepared.Entries), "refs", prepared.Refs)
 				} else {
@@ -158,7 +163,18 @@ func (e *Engine) initCatalog(cfg *Config) {
 		}
 	}
 	e.catalog.Store(chosen)
-	e.catState.set(func(s *catalogState) { s.source = source })
+	e.catState.set(func(s *catalogState) { s.source, s.accepted = source, accepted })
+}
+
+// readCachedCatalog reads and parses the refresh cache, returning its raw
+// bytes too.
+func readCachedCatalog(path string) ([]byte, *Catalog, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := parseCatalog(raw)
+	return raw, c, err
 }
 
 // cachedCatalogPath is the engine-owned cache file for fetched catalogs.
@@ -203,6 +219,7 @@ func (e *Engine) overlaidCopy(c *Catalog) (*Catalog, error) {
 		Refs:      c.Refs,
 		Licenses:  c.Licenses,
 		Generated: c.Generated,
+		Backends:  c.Backends,
 		Entries:   maps.Clone(c.Entries),
 		// Carried explicitly. This copy enumerates fields rather than
 		// copying the struct, so a map omitted here is silently dropped on
@@ -339,20 +356,27 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		return fmt.Errorf("parse catalog: %w", err)
 	}
 	cur := e.cat()
-	// Currency short-circuit compares CONTENT, not metadata: the fetched
-	// bytes against the cache file. Byte equality proves both "nothing
-	// changed upstream" and "the cache is intact", so a refresh after a
-	// failed cache write cannot get stuck reporting current while the
-	// cache stays stale, and a publisher bug that reuses a generation
-	// stamp on different content still swaps. A missing or divergent
-	// cache falls through to the full pipeline, which re-persists it.
-	if cached, cerr := os.ReadFile(e.cachedCatalogPath()); cerr == nil && bytes.Equal(cached, body) {
+	digest := sha256.Sum256(body)
+	var current, baked bool
+	e.catState.set(func(s *catalogState) {
+		current = s.accepted == digest
+		baked = s.source == CatalogSourceBaked
+	})
+	// Current only when the live catalog came from these bytes AND the cache
+	// still holds them: a cache the boot refused, or a failed cache write,
+	// falls through to the full pipeline, which refuses or re-persists it.
+	if cached, cerr := os.ReadFile(e.cachedCatalogPath()); current && cerr == nil && bytes.Equal(cached, body) {
 		e.catState.set(func(s *catalogState) { s.fetchedAt = time.Now() })
 		if g := catalogStamp(cur.Generated); g != "" {
 			output(fmt.Sprintf("already current, generated %s with %d entries", g, len(cur.Entries)))
 		} else {
 			output(fmt.Sprintf("already current with %d entries", len(cur.Entries)))
 		}
+		return nil
+	}
+	if baked && bakedIsNewer(cur.Generated, fetched.Generated) {
+		e.catState.set(func(s *catalogState) { s.fetchedAt = time.Now() })
+		output(fmt.Sprintf("kept the baked catalog, generated %s, newer than the published one", cur.Generated))
 		return nil
 	}
 	prepared, err := e.prepareCatalog(fetched)
@@ -372,6 +396,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	e.catState.set(func(s *catalogState) {
 		s.source = CatalogSourceRemote
 		s.fetchedAt = time.Now()
+		s.accepted = digest
 	})
 	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, to %d entries, refs %v",
 		len(cur.Entries), cur.Refs, len(prepared.Entries), prepared.Refs))

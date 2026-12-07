@@ -1074,3 +1074,41 @@ func writePipStub(t *testing.T, e *Engine) {
 		t.Fatal(err)
 	}
 }
+
+// TestProbeTool_SignalDeathIsNoAnswer: a tool killed by a signal never
+// proved it runs, even with no version args declared.
+func TestProbeTool_SignalDeathIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	captureLogs(e)
+	writeStub(t, e, "tool", "kill -KILL $$")
+	tool := Tool{Source: SourceManual}
+	status := ToolStatus{InstalledVersion: "1.0.0", Bins: []string{"tool"}}
+	if v := e.probeTool(t.Context(), "tool", &tool, &status); v.OK || !strings.Contains(v.Reason, "cannot execute") {
+		t.Errorf("probe = %+v, want a failed probe that names the execution", v)
+	}
+}
+
+// TestProbeTool_TimeoutIsNotCached: a probe that ran out of time is asked
+// again, so a tool a loaded host slowed down passes once it answers.
+func TestProbeTool_TimeoutIsNotCached(t *testing.T) {
+	t.Parallel()
+	e := newTestEngine(t, nil)
+	captureLogs(e)
+	slow := filepath.Join(t.TempDir(), "slow")
+	if err := os.WriteFile(slow, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeStub(t, e, "tool", "if [ -e "+slow+" ]; then exec sleep 120; fi\necho 1.0.0")
+	tool := Tool{Source: SourceManual, VersionArgs: []string{"--version"}}
+	status := ToolStatus{InstalledVersion: "1.0.0", Bins: []string{"tool"}}
+	if v := e.probeTool(t.Context(), "tool", &tool, &status); v.OK || !strings.Contains(v.Reason, "did not answer") {
+		t.Fatalf("first probe = %+v, want a timeout", v)
+	}
+	if err := os.Remove(slow); err != nil {
+		t.Fatal(err)
+	}
+	if v := e.probeTool(t.Context(), "tool", &tool, &status); !v.OK {
+		t.Errorf("probe after the tool answers = %+v, want a pass", v)
+	}
+}

@@ -330,10 +330,10 @@ func validateAssertions(assertions []Assertion) error {
 	return nil
 }
 
-// validateURLTemplate refuses a template that is not an absolute http(s) URL
+// validateURLTemplate refuses a template that is not an absolute https URL
 // or does not carry {version}: without it every release would share one URL,
-// which the digest check would report as a mismatch of the pin. Plain http is
-// permitted, since the digest is the integrity guarantee.
+// which the digest check would report as a mismatch of the pin. httpFetch
+// holds every redirect to https too.
 func validateURLTemplate(field, tmpl string) error {
 	if tmpl == "" {
 		return fmt.Errorf("pin: %s is required", field)
@@ -345,8 +345,8 @@ func validateURLTemplate(field, tmpl string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("pin: %s is not a URL", field)
-	case u.Scheme != "http" && u.Scheme != "https":
-		return fmt.Errorf("pin: %s must be an http or https URL", field)
+	case u.Scheme != "https":
+		return fmt.Errorf("pin: %s must be an https URL", field)
 	case u.Host == "":
 		return fmt.Errorf("pin: %s has no host", field)
 	}
