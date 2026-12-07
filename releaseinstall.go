@@ -209,7 +209,7 @@ func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, versio
 }
 
 func (in *installer) getJSON(ctx context.Context, label string, u weburl.URL, out any) error {
-	return fetchJSON(ctx, in.client, label, u, releaseListingCap, out)
+	return fetchJSON(ctx, in.client, in.logger(), label, u, releaseListingCap, out)
 }
 
 // releaseListingCap bounds a release listing. A release with hundreds of

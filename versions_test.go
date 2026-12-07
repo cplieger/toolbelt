@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -769,7 +770,7 @@ func TestLatestNpm_UsesDistTagEndpoint(t *testing.T) {
 // newTestVersionResolver builds a resolver with no apt index: a test drives
 // httptest servers, so the index has nothing to contribute.
 func newTestVersionResolver(client *http.Client) *versionResolver {
-	return newVersionResolver(client, nil)
+	return newVersionResolver(client, nil, slog.Default())
 }
 
 // goProxy fakes proxy.golang.org: routes maps a request path to its body,

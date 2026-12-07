@@ -339,7 +339,7 @@ func New(cfg *Config) (*Engine, error) {
 	e.aptIdx = newAptIndex(log)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
-	e.versions = newVersionResolver(client, e.aptIdx)
+	e.versions = newVersionResolver(client, e.aptIdx, log)
 	e.inst = &installer{
 		toolsDir: cfg.ToolsDir,
 		client:   client,

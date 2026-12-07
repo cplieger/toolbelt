@@ -3,15 +3,20 @@ package toolbelt
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // requestMarkers sit in markedURL's userinfo, path, query key and query value.
@@ -209,6 +214,80 @@ func TestArtifactDownloadRendersOnlyTheOrigin(t *testing.T) {
 					"job error":  final.Error,
 					"job output": strings.Join(final.OutputTail, "\n"),
 				})
+			})
+		})
+	}
+}
+
+// TestArtifactTransportFailureDropsTheURLError pins that a transport failure,
+// which net/http reports as a *url.Error quoting the URL, keeps every marker
+// out of the default logger and leaves no *url.Error for a caller that
+// unwraps the download's error, while the retry and exhaustion lines keep the
+// fixed text.
+func TestArtifactTransportFailureDropsTheURLError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		in := &installer{output: func(string) {}, client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: syscall.ECONNREFUSED}
+		})}}
+
+		err := in.download(t.Context(), weburl.New(markedURL("tool.raw")), filepath.Join(t.TempDir(), "tool.raw"))
+		if err == nil {
+			t.Fatal("download = nil, want a transport failure")
+		}
+		if ue, ok := errors.AsType[*url.Error](err); ok {
+			t.Errorf("download error unwraps to *url.Error %q", ue.URL)
+		}
+		assertNoRequestMarker(t, logs, [][]string{
+			{"httpclient: request failed, retrying", "operation=artifact download", "error=download failed: refused"},
+			{"httpclient: retries exhausted", "operation=artifact download", "error=download failed: refused"},
+		}, map[string]string{"download error": err.Error()})
+	})
+}
+
+// TestRequestLinesGoToTheEngineLogger pins that the engine, the installer and
+// the version resolver hand their logger to httpclient, so a request's
+// exhaustion line reaches Config.Logger and not the default logger.
+func TestRequestLinesGoToTheEngineLogger(t *testing.T) {
+	failing := &http.Client{Transport: handlerTransport(func(w http.ResponseWriter, _ *http.Request) {
+		answerWith(w, answerServerError, nil)
+	})}
+	cases := map[string]struct {
+		run       func(t *testing.T, log *slog.Logger)
+		operation string
+	}{
+		"catalog refresh": {operation: "catalog refresh", run: func(t *testing.T, log *slog.Logger) {
+			dir := t.TempDir()
+			e := newRefreshEngine(t, &Config{
+				ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
+				CatalogPath: writeBaked(t, dir, bigCatalog("old", "0")),
+				Refresh:     &CatalogRefresh{URL: markedURL("catalog.json")},
+				Logger:      log,
+			})
+			e.client = failing
+			refreshAndWait(t, e)
+		}},
+		"artifact download": {operation: "artifact download", run: func(t *testing.T, log *slog.Logger) {
+			in := &installer{client: failing, log: log, output: func(string) {}}
+			_ = in.download(t.Context(), weburl.New(markedURL("tool.raw")), filepath.Join(t.TempDir(), "tool.raw"))
+		}},
+		"version lookup": {operation: "registry lookup", run: func(t *testing.T, log *slog.Logger) {
+			var doc struct{}
+			_ = newVersionResolver(failing, nil, log).getJSON(t.Context(), labelRegistry, weburl.New(markedURL("latest")), &doc)
+		}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				defaults := captureDefaultLog(t)
+				engine := &logCapture{}
+				tc.run(t, slog.New(engine))
+				if !engine.has("retries exhausted", "operation="+tc.operation) {
+					t.Errorf("engine logger has no exhaustion line:\n%s", strings.Join(engine.lines, "\n"))
+				}
+				if defaults.has("retries exhausted") {
+					t.Errorf("default logger has the exhaustion line:\n%s", strings.Join(defaults.lines, "\n"))
+				}
 			})
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -65,6 +66,7 @@ var errAllRetracted = errors.New("every published version is retracted")
 // and reconcile jobs.
 type versionResolver struct {
 	client *http.Client
+	log    *slog.Logger
 	cache  map[latestKey]string
 	// aptIdx ensures a package index exists before apt-cache runs: with
 	// /var/lib/apt/lists empty, apt-cache answers "no Candidate line" and a
@@ -74,8 +76,8 @@ type versionResolver struct {
 	mu sync.Mutex
 }
 
-func newVersionResolver(client *http.Client, aptIdx *aptIndex) *versionResolver {
-	return &versionResolver{client: client, cache: map[latestKey]string{}, aptIdx: aptIdx}
+func newVersionResolver(client *http.Client, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
+	return &versionResolver{client: client, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
@@ -792,7 +794,7 @@ const (
 func (v *versionResolver) getJSON(ctx context.Context, label string, u weburl.URL, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
-	return fetchJSON(ctx, v.client, label, u, versionResponseCap, out)
+	return fetchJSON(ctx, v.client, v.log, label, u, versionResponseCap, out)
 }
 
 func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, error) {
@@ -802,6 +804,7 @@ func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, e
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(versionResponseCap),
 		httpclient.WithLabel(labelRegistry),
+		httpclient.WithLogger(v.log),
 	)
 	if err != nil {
 		return nil, requestError(hostRequest(u), err)
@@ -809,14 +812,16 @@ func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, e
 	return body, nil
 }
 
-// fetchJSON GETs u into out, logging retries under label. Its errors name
-// the host, never the URL or the body: a decoder error can quote the response.
-func fetchJSON(ctx context.Context, client *http.Client, label string, u weburl.URL, maxBytes int64, out any) error {
+// fetchJSON GETs u into out, logging retries to log under label. Its errors
+// name the host, never the URL or the body: a decoder error can quote the
+// response.
+func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label string, u weburl.URL, maxBytes int64, out any) error {
 	op := hostRequest(u)
 	body, err := httpclient.GetBytes(ctx, client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(maxBytes),
 		httpclient.WithLabel(label),
+		httpclient.WithLogger(log),
 	)
 	if err != nil {
 		return requestError(op, err)

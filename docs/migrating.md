@@ -189,13 +189,14 @@ Steps:
 
 ### From the release after v3.16.0-dev.37: request log lines name the origin and the operation
 
-The module moved to `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`. No API changes, but the engine's log lines and the errors under its request failures do:
+The engine now depends on `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`. Toolbelt's API is unchanged; its request log lines and the error types under its request failures change:
 
 - The retry, exhaustion and slow-response lines of a catalog refresh, a checksum download and a version lookup (`http request failed, will retry`, `http retries exhausted` and `slow upstream response`) carry the request's scheme and host alone in `url`, with no path or query, and drop a default port. An `operation` attribute names the call: `catalog refresh`, `checksum download`, `github api`, `gitlab api`, `registry lookup` or `version feed`.
-- An artifact download logs `httpclient: request failed, retrying` and `httpclient: retries exhausted` with `operation` set to `artifact download`, where it logged `download failed, retrying` and `download retries exhausted`.
+- An artifact download logs `httpclient: request failed, retrying`, `httpclient: request succeeded after retry` and `httpclient: retries exhausted` with `operation` set to `artifact download`, where it logged `download failed, retrying`, `download succeeded after retry` and `download retries exhausted`.
+- These request lines go to `Config.Logger`, where they went to `slog.Default()` whatever `Config.Logger` held. With `Config.Logger` nil nothing moves.
 - A failed request's error text is unchanged. The error unwraps to httpclient v2's `*StatusError` and ssrf v2's `*Error`, so `errors.As` and `errors.Is` against the v1 types and sentinels no longer match.
 
 Steps:
 
-1. Update a log query that matched a request's path or the old download messages, and filter on `operation` instead.
+1. Update a log query that matched a request's path or the old download messages, and filter on `operation` instead. With `Config.Logger` set, read the request lines from that logger.
 2. Where your code matches the engine's errors against httpclient or ssrf types or sentinels, import `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`.
