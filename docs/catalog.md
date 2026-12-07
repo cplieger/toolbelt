@@ -8,6 +8,8 @@ The catalog is one JSON file that tells the engine how to install each tool by n
 
 An aqua package becomes an `aqua:` entry when it downloads an artifact, which is aqua's `github_release`, `http`, `github_content` and `github_archive` types. A `go_install` package becomes a `go:` entry and a `cargo` package a `cargo:` entry, when one package path or crate covers every version. Any other type is listed as unavailable with the type in its reason, such as `aqua type go_build (needs a source build)`. So is a definition with a version or platform that names something the engine does not implement, such as a checksum algorithm or archive format, and one with no version that installs on Linux. The compiler lists a tool that installs on at least one supported Linux architecture, so an amd64-only definition stays an entry. `verify -require` checks that every required tool installs on both amd64 and arm64, and names the missing architecture (below).
 
+The engine publishes each command as a symbolic link in `bin/`, where aqua and mise run the file at its real path. A script that finds its helper files next to its own path without resolving the link, such as adr-tools, therefore looks for them in `bin/` and fails its install check.
+
 ## Runtime refresh
 
 The catalog changes on its own schedule, separate from your image. With `Config.Refresh` set, the engine fetches the published catalog at the configured interval, and on demand through `RefreshCatalog` or the REST handler's refresh route.
