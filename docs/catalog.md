@@ -21,7 +21,7 @@ Each fetched catalog goes through these steps before it is used:
 3. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
 4. It replaces the live catalog in one step.
 
-On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp, and while the baked catalog serves, a fetched one with an older timestamp leaves it in place.
+On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp, and while the baked catalog serves, a fetched one with an older or no valid timestamp leaves it in place.
 
 `CatalogInfo()` reports the registry refs, the `generated` timestamp, the entry count, the last refresh error and whether a schedule runs. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
 

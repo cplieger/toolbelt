@@ -60,7 +60,7 @@ func TestLinkBin_RefusesAnEntryItDidNotMake(t *testing.T) {
 
 			err := in.linkBin("tool", target)
 
-			if err == nil || !strings.Contains(err.Error(), "tool in the bin dir was not installed by this engine") {
+			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, npm or python tree") {
 				t.Errorf("linkBin over a %s = %v, want a refusal naming tool", name, err)
 			}
 			if after, aerr := os.Lstat(link); aerr != nil || after.Mode() != before.Mode() || after.Size() != before.Size() {
@@ -77,6 +77,7 @@ func TestLinkBin_ReplacesItsOwnLinks(t *testing.T) {
 		"npm link": func(in *installer) string { return filepath.Join(npmBinDir(in.toolsDir), "tool") },
 		"pip link": func(in *installer) string { return filepath.Join(pythonBinDir(in.toolsDir), "tool") },
 		"dangling": func(in *installer) string { return filepath.Join(in.optDir(), "gone", "1", "tool") },
+		"relative": func(*installer) string { return filepath.Join("..", "opt", "tool", "0", "tool") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			in, target := ownershipInstaller(t)
@@ -130,7 +131,7 @@ func TestUninstall_RefusesAnEntryItDidNotMake(t *testing.T) {
 
 			err := in.uninstall(t.Context(), "tool", &Tool{Source: "aqua:o/tool"}, &ToolStatus{InstalledVersion: "1", Bins: []string{"tool"}})
 
-			if err == nil || !strings.Contains(err.Error(), "tool in the bin dir was not installed by this engine") {
+			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, npm or python tree") {
 				t.Errorf("uninstall over a %s = %v, want a refusal naming tool", name, err)
 			}
 			if _, err := os.Lstat(link); err != nil {
@@ -174,5 +175,26 @@ func TestUninstall_RefusesARecordedPath(t *testing.T) {
 	}
 	if _, err := os.Stat(outside); err != nil {
 		t.Errorf("file outside bin/ after uninstall: %v, want kept", err)
+	}
+}
+
+// TestUninstall_LeavesALinkAnotherToolTook: tool and other both publish x and
+// other linked it last, so removing tool keeps other's command.
+func TestUninstall_LeavesALinkAnotherToolTook(t *testing.T) {
+	in, _ := ownershipInstaller(t)
+	link := filepath.Join(in.binDir(), "x")
+	other := filepath.Join(in.optDir(), "other", "1", "x")
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := in.uninstall(t.Context(), "tool", &Tool{Source: "aqua:o/tool"}, &ToolStatus{InstalledVersion: "1", Bins: []string{"x"}}); err != nil {
+		t.Fatalf("uninstall: %v", err)
+	}
+	if got, err := os.Readlink(link); err != nil || got != other {
+		t.Errorf("bin/x -> %q, %v, want other's link %q kept", got, err, other)
+	}
+	if _, err := os.Lstat(filepath.Join(in.optDir(), "tool")); !os.IsNotExist(err) {
+		t.Errorf("opt/tool after uninstall: %v, want removed", err)
 	}
 }

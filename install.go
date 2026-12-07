@@ -994,25 +994,23 @@ func (in *installer) claimBin(name string) error {
 		return nil
 	case err != nil:
 		return err
-	case in.engineLink(link):
+	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir()):
 		return nil
 	}
-	return fmt.Errorf("%s in the bin dir was not installed by this engine; move it away first", textsafe.SanitizeSingleLine(name))
+	return fmt.Errorf("bin/%s is not a link into this engine's opt, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
 }
 
-// engineLink reports whether link is a symlink whose target lies under
-// opt/, npm/ or python/, the trees every engine-made bin link points into.
-func (in *installer) engineLink(link string) bool {
+// linkInto reports whether link is a symlink whose target, a relative one
+// read from the link's own dir, lies strictly inside one of trees.
+func linkInto(link string, trees ...string) bool {
 	target, err := os.Readlink(link)
 	if err != nil {
 		return false
 	}
-	for _, tree := range []string{in.optDir(), in.npmDir(), in.pythonDir()} {
-		if rel, err := filepath.Rel(tree, target); err == nil && rel != "." && filepath.IsLocal(rel) {
-			return true
-		}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
 	}
-	return false
+	return slices.ContainsFunc(trees, func(tree string) bool { return insideStrictly(pathinside.Root(tree), target) })
 }
 
 // linkBin publishes bin/<name> as a symlink to target by renaming a
@@ -1060,13 +1058,13 @@ func (in *installer) swapLink(link, target string) error {
 // published cur, no longer publishes, when the link still points into the
 // tool's own opt tree: a name another tool has linked since is not touched.
 func (in *installer) retireLinks(name string, prev, cur []string) {
-	tree := filepath.Join(in.optDir(), name) + string(filepath.Separator)
+	tree := filepath.Join(in.optDir(), name)
 	for _, b := range prev {
 		if slices.Contains(cur, b) || !pathComponent(b) {
 			continue
 		}
 		link := filepath.Join(in.binDir(), b)
-		if target, err := os.Readlink(link); err != nil || !strings.HasPrefix(target, tree) {
+		if !linkInto(link, tree) {
 			continue
 		}
 		if err := os.Remove(link); err != nil {
@@ -1481,23 +1479,42 @@ func (in *installer) removeBins(bins []string) error {
 
 // removableBins applies claimBin to every recorded bin name, except that go,
 // cargo and manual installs write regular files straight into bin/, so for
-// them a regular file is also the recorded output. The orphan sweep has no
-// definition left and passes manual, which keeps those files removable.
-func (in *installer) removableBins(kind string, st *ToolStatus) ([]string, error) {
+// them a regular file is also the recorded output. It returns the names to
+// remove: a link another tool has since pointed into its own tree is left.
+// The orphan sweep passes the recorded source, or manual for a row recorded
+// with none.
+func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string, error) {
 	direct := kind == SourceGo || kind == SourceCargo || kind == SourceManual
-	bins := slices.Concat(st.Bins, st.PMBins)
-	for _, b := range bins {
+	own := []string{filepath.Join(in.optDir(), name)}
+	switch kind {
+	case SourceNpm:
+		own = append(own, in.npmDir())
+	case SourcePip:
+		own = append(own, in.pythonDir())
+	}
+	var keep []string
+	for _, b := range slices.Concat(st.Bins, st.PMBins) {
 		if !pathComponent(b) {
 			return nil, fmt.Errorf("recorded bin name %q is not a path component", textsafe.SanitizeSingleLine(b))
 		}
-		if info, err := os.Lstat(filepath.Join(in.binDir(), b)); err == nil && direct && info.Mode().IsRegular() {
+		link := filepath.Join(in.binDir(), b)
+		info, err := os.Lstat(link)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			continue
+		case err == nil && direct && info.Mode().IsRegular():
+		default:
+			if err := in.claimBin(b); err != nil {
+				return nil, err
+			}
+			if !linkInto(link, own...) {
+				in.logf("left bin/%s: it now points into another tool's install", b)
+				continue
+			}
 		}
-		if err := in.claimBin(b); err != nil {
-			return nil, err
-		}
+		keep = append(keep, b)
 	}
-	return bins, nil
+	return keep, nil
 }
 
 // uninstall removes a tool's engine-owned footprint: recorded bin
@@ -1507,7 +1524,7 @@ func (in *installer) removableBins(kind string, st *ToolStatus) ([]string, error
 // holds something else (removableBins) or the backend's own uninstall fails.
 func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *ToolStatus) error {
 	kind, ref, _ := strings.Cut(t.Source, ":")
-	bins, err := in.removableBins(kind, st)
+	bins, err := in.removableBins(name, kind, st)
 	if err != nil {
 		return err
 	}
