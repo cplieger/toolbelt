@@ -23,7 +23,7 @@ Each fetched catalog goes through these steps before it is used:
 
 On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp.
 
-`CatalogInfo()` reports the registry refs, the `generated` timestamp, the entry count, the last refresh error and whether a schedule runs. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
+`CatalogInfo()` reports the registry refs (each a `tag` and the `commit` it named), the `generated` timestamp, the entry count, the last refresh error and whether a schedule runs. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
 
 ## The toolcatalog command
 
@@ -34,13 +34,13 @@ Importing the library does not pull the compiler's TOML and YAML parsers into yo
 ```sh
 go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
     -mise mise-checkout/registry -aqua aqua-registry-checkout/pkgs \
-    -overlay overlays.json -refs mise=<ref>,aqua=<ref> -out tool-catalog.json
+    -overlay overlays.json -refs mise=<tag>@<commit>,aqua=<tag>@<commit> -out tool-catalog.json
 
 go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
     verify -catalog tool-catalog.json -require required-tools.txt
 ```
 
-Compiling requires `-mise <dir>` and `-aqua <dir>`. It also takes any number of `-overlay <file>`, plus `-refs k=v,...` and `-out <file>`, which defaults to `tool-catalog.json`. The compiler has no curated tool set of its own. Your bundled tools reach the catalog through `-overlay`, or at run time through `Config.CatalogOverlays`. It reads each registry's `LICENSE` from the directory above the one you name. It stops when one is missing, so the MIT notice travels with every copy.
+Compiling requires `-mise <dir>` and `-aqua <dir>`. It also takes any number of `-overlay <file>`, plus `-refs name=<tag>@<commit>,...` (each registry's tag and the commit it named; a malformed or repeated pair stops the compile) and `-out <file>`, which defaults to `tool-catalog.json`. The compiler has no curated tool set of its own. Your bundled tools reach the catalog through `-overlay`, or at run time through `Config.CatalogOverlays`. It reads each registry's `LICENSE` from the directory above the one you name. It stops when one is missing, so the MIT notice travels with every copy.
 
 `verify` takes `-catalog <file>`, `-require <file>` and any number of `-overlay <file>`, applied before the check. It exits non-zero when a required name is missing from the catalog. It also fails when a required entry cannot install on Linux amd64 and arm64, for example with no source or a template it cannot read. For an `aqua:` entry it resolves the root and every version override of the definition on both architectures, each with its platform override and, where an override names a `libc` variant, under glibc and musl, through the code an install uses but without fetching anything. It fails when any of them names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement, or a `version_prefix` that forms no version an install accepts, and the error names the override, such as `(version_overrides[2] on linux/arm64)`. It also fails when no version of the definition installs on one of the two architectures, naming it. A version range upstream fences off with `no_asset`, `error_message` or `supported_envs` is skipped, as is a version or platform override that switches to a package type the `aqua:` source does not install, such as an old `go_install` range. Registry changes then show up when you publish or build an image, not in a boot job.
 

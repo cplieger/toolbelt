@@ -36,7 +36,7 @@ The handler has no authentication, no origin or CSRF check and no media-type che
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `tool_essential` whatever `force` says |
 | `GET {prefix}/jobs` | `Jobs` | The active job carries its output tail. A cancelled job carries `cancel_cause`. A failed job carries `error_code` when the engine names its reason: `github_rate_limited`, with `rate_limit`, or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
-| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `url` carries only the refresh URL's scheme and host |
+| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its `tag` and `commit`; `url` carries only the refresh URL's scheme and host |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
 | `POST {prefix}/reconcile` | `Reconcile` | `{"mode": "missing"}` or `{"mode": "full"}`. 202 `{job}`, with a null job when the manifest and the state are empty |
 | `GET {prefix}/manifest` | `ManifestBytes` | `tools.json` as it is on disk, a file the engine refuses included, with an `ETag` of its SHA-256. 404 when there is no file |

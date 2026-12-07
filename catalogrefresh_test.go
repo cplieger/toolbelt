@@ -23,7 +23,7 @@ import (
 // Require verification has something real to check.
 func bigCatalog(marker, generated string) *Catalog {
 	c := &Catalog{
-		Refs:      map[string]string{"mise": marker},
+		Refs:      map[string]RegistryRef{"mise": {Tag: marker, Commit: "c0ffee"}},
 		Generated: generated,
 		Entries:   map[string]CatalogEntry{},
 	}
@@ -191,7 +191,7 @@ func TestApplyOverlay(t *testing.T) {
 
 func TestParseCatalog(t *testing.T) {
 	t.Run("nil entries normalize", func(t *testing.T) {
-		c, err := parseCatalog([]byte(`{"refs":{"mise":"v1"}}`))
+		c, err := parseCatalog([]byte(`{"refs":{"mise":{"tag":"v1","commit":"c0ffee"}}}`))
 		if err != nil {
 			t.Fatal(err)
 		}

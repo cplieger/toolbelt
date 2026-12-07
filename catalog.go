@@ -62,11 +62,18 @@ type CatalogEntry struct {
 	Essential bool `json:"essential,omitempty"`
 }
 
+// RegistryRef is one upstream registry's tag and the commit it named when
+// the catalog was compiled; the commit tells a moved tag apart.
+type RegistryRef struct {
+	Tag    string `json:"tag"`
+	Commit string `json:"commit"`
+}
+
 // Catalog is the compiled tool-catalog.json document.
 type Catalog struct {
 	// Refs records the upstream registry refs this catalog was
-	// compiled from (informational).
-	Refs map[string]string `json:"refs,omitempty"`
+	// compiled from, keyed by registry name (informational).
+	Refs map[string]RegistryRef `json:"refs,omitempty"`
 	// Licenses carries the upstream registries' license texts, keyed by
 	// registry name (mise, aqua-registry). The compiled catalog embeds
 	// data derived from both (MIT), and MIT requires the copyright +

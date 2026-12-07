@@ -620,13 +620,13 @@ func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 	httpserver.WriteJSON(w, info)
 }
 
-// displayRefs cleans each ref key and value. Keys that clean to the same text
-// are all dropped, since no one of them is the right answer.
-func displayRefs(refs map[string]string) map[string]string {
+// displayRefs cleans each ref key, tag and commit. Keys that clean to the
+// same text are all dropped, since no one of them is the right answer.
+func displayRefs(refs map[string]toolbelt.RegistryRef) map[string]toolbelt.RegistryRef {
 	if refs == nil {
 		return nil
 	}
-	out := make(map[string]string, len(refs))
+	out := make(map[string]toolbelt.RegistryRef, len(refs))
 	collided := map[string]bool{}
 	for k, v := range refs {
 		key := textsafe.SanitizeSingleLine(k)
@@ -635,7 +635,10 @@ func displayRefs(refs map[string]string) map[string]string {
 			collided[key] = true
 			continue
 		}
-		out[key] = textsafe.SanitizeSingleLine(v)
+		out[key] = toolbelt.RegistryRef{
+			Tag:    textsafe.SanitizeSingleLine(v.Tag),
+			Commit: textsafe.SanitizeSingleLine(v.Commit),
+		}
 	}
 	return out
 }
