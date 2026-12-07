@@ -118,9 +118,9 @@ func (t githubAPITransport) RoundTrip(req *http.Request) (*http.Response, error)
 // providerError carries a token provider's failure across the HTTP client
 // with no Unwrap method: httpclient's log reduction replaces each *url.Error
 // in a chain by its cause and drops the wrappers above it, so a provider's
-// own *url.Error would bring its text into a retry line and lose its
-// identity. requestError restores the cause behind fixed text. The provider's
-// text can name the credential or its store, so none of it is shown.
+// own *url.Error would lose this wrapper and its identity. requestError
+// restores the cause behind fixed text. The provider's text can name the
+// credential or its store, so none of it is shown.
 type providerError struct{ err error }
 
 func (*providerError) Error() string { return "github token provider failed" }
