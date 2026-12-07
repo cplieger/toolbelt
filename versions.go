@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"path"
@@ -15,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
 	"golang.org/x/mod/modfile"
@@ -65,6 +66,7 @@ var errAllRetracted = errors.New("every published version is retracted")
 // and reconcile jobs.
 type versionResolver struct {
 	client *http.Client
+	log    *slog.Logger
 	cache  map[latestKey]string
 	// aptIdx ensures a package index exists before apt-cache runs: with
 	// /var/lib/apt/lists empty, apt-cache answers "no Candidate line" and a
@@ -74,8 +76,8 @@ type versionResolver struct {
 	mu sync.Mutex
 }
 
-func newVersionResolver(client *http.Client, aptIdx *aptIndex) *versionResolver {
-	return &versionResolver{client: client, cache: map[latestKey]string{}, aptIdx: aptIdx}
+func newVersionResolver(client *http.Client, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
+	return &versionResolver{client: client, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
@@ -193,7 +195,7 @@ func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef
 		TagName string `json:"tag_name"`
 	}
 	api := "https://api.github.com/repos/" + url.PathEscape(rr.Owner) + "/" + url.PathEscape(rr.Repo) + "/releases/latest"
-	if err := v.getJSON(ctx, weburl.New(api), &rel); err != nil {
+	if err := v.getJSON(ctx, labelGitHubAPI, weburl.New(api), &rel); err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -212,7 +214,7 @@ func (v *versionResolver) latestGitLabRelease(ctx context.Context, rr releaseRef
 		TagName string `json:"tag_name"`
 	}
 	project := url.PathEscape(rr.Owner + "/" + rr.Repo)
-	rels, err := walkPages[release](ctx, v, func(page int) string {
+	rels, err := walkPages[release](ctx, v, labelGitLabAPI, func(page int) string {
 		return fmt.Sprintf("https://gitlab.com/api/v4/projects/%s/releases?per_page=%d&page=%d", project, listPageSize, page)
 	})
 	if err != nil {
@@ -266,7 +268,7 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	var rel struct {
 		TagName string `json:"tag_name"`
 	}
-	if err := v.getJSON(ctx, weburl.New("https://api.github.com/repos/"+owner+"/"+repo+"/releases/latest"), &rel); err != nil {
+	if err := v.getJSON(ctx, labelGitHubAPI, weburl.New("https://api.github.com/repos/"+owner+"/"+repo+"/releases/latest"), &rel); err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -310,7 +312,7 @@ func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL
 	var releases []struct {
 		Version string `json:"version"`
 	}
-	if err := v.getJSON(ctx, feedURL, &releases); err != nil {
+	if err := v.getJSON(ctx, labelVersionFeed, feedURL, &releases); err != nil {
 		return "", err
 	}
 	var candidates []string
@@ -340,11 +342,11 @@ const listPageSize = 100
 // walkPages decodes pages 1 to listPageCap of pageURL until a short page.
 // Neither forge orders these lists by version, so a cap page still full is
 // errIncompleteWalk rather than a truncated answer.
-func walkPages[T any](ctx context.Context, v *versionResolver, pageURL func(page int) string) ([]T, error) {
+func walkPages[T any](ctx context.Context, v *versionResolver, label string, pageURL func(page int) string) ([]T, error) {
 	var all []T
 	for page := 1; page <= listPageCap; page++ {
 		var items []T
-		if err := v.getJSON(ctx, weburl.New(pageURL(page)), &items); err != nil {
+		if err := v.getJSON(ctx, label, weburl.New(pageURL(page)), &items); err != nil {
 			return nil, err
 		}
 		all = append(all, items...)
@@ -371,7 +373,7 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 	type tag struct {
 		Name string `json:"name"`
 	}
-	tags, err := walkPages[tag](ctx, v, func(page int) string {
+	tags, err := walkPages[tag](ctx, v, labelGitHubAPI, func(page int) string {
 		return fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=%d&page=%d", owner, repo, listPageSize, page)
 	})
 	if err != nil {
@@ -493,7 +495,7 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string) (string, er
 	var doc struct {
 		Version string `json:"version"`
 	}
-	if err := v.getJSON(ctx, weburl.New("https://registry.npmjs.org/"+url.PathEscape(pkg)+"/latest"), &doc); err != nil {
+	if err := v.getJSON(ctx, labelRegistry, weburl.New("https://registry.npmjs.org/"+url.PathEscape(pkg)+"/latest"), &doc); err != nil {
 		return "", err
 	}
 	if doc.Version == "" {
@@ -508,7 +510,7 @@ func (v *versionResolver) latestPyPI(ctx context.Context, pkg string) (string, e
 			Version string `json:"version"`
 		} `json:"info"`
 	}
-	if err := v.getJSON(ctx, weburl.New("https://pypi.org/pypi/"+url.PathEscape(pkg)+"/json"), &doc); err != nil {
+	if err := v.getJSON(ctx, labelRegistry, weburl.New("https://pypi.org/pypi/"+url.PathEscape(pkg)+"/json"), &doc); err != nil {
 		return "", err
 	}
 	if doc.Info.Version == "" {
@@ -524,7 +526,7 @@ func (v *versionResolver) latestCrate(ctx context.Context, name string) (string,
 			Newest    string `json:"newest_version"`
 		} `json:"crate"`
 	}
-	if err := v.getJSON(ctx, weburl.New("https://crates.io/api/v1/crates/"+url.PathEscape(name)), &doc); err != nil {
+	if err := v.getJSON(ctx, labelRegistry, weburl.New("https://crates.io/api/v1/crates/"+url.PathEscape(name)), &doc); err != nil {
 		return "", err
 	}
 	if doc.Crate.MaxStable != "" {
@@ -695,7 +697,7 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	var doc struct {
 		Version string `json:"Version"`
 	}
-	err = v.getJSON(ctx, weburl.New(base+"latest"), &doc)
+	err = v.getJSON(ctx, labelRegistry, weburl.New(base+"latest"), &doc)
 	if isNotFound(err) {
 		return "", false, nil
 	}
@@ -781,10 +783,18 @@ func isNotFound(err error) bool {
 	return ok && (se.Code == http.StatusNotFound || se.Code == http.StatusGone)
 }
 
-func (v *versionResolver) getJSON(ctx context.Context, u weburl.URL, out any) error {
+// Labels name a lookup in httpclient's log lines (its operation attribute).
+const (
+	labelGitHubAPI   = "github api"
+	labelGitLabAPI   = "gitlab api"
+	labelRegistry    = "registry lookup"
+	labelVersionFeed = "version feed"
+)
+
+func (v *versionResolver) getJSON(ctx context.Context, label string, u weburl.URL, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
-	return fetchJSON(ctx, v.client, u, versionResponseCap, out)
+	return fetchJSON(ctx, v.client, v.log, label, u, versionResponseCap, out)
 }
 
 func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, error) {
@@ -793,6 +803,8 @@ func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, e
 	body, err := httpclient.GetBytes(ctx, v.client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(versionResponseCap),
+		httpclient.WithLabel(labelRegistry),
+		httpclient.WithLogger(v.log),
 	)
 	if err != nil {
 		return nil, requestError(hostRequest(u), err)
@@ -800,13 +812,16 @@ func (v *versionResolver) getBytes(ctx context.Context, u weburl.URL) ([]byte, e
 	return body, nil
 }
 
-// fetchJSON GETs u into out. Its errors name the host, never the URL or the
-// body: a decoder error can quote the response.
-func fetchJSON(ctx context.Context, client *http.Client, u weburl.URL, maxBytes int64, out any) error {
+// fetchJSON GETs u into out, logging retries to log under label. Its errors
+// name the host, never the URL or the body: a decoder error can quote the
+// response.
+func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label string, u weburl.URL, maxBytes int64, out any) error {
 	op := hostRequest(u)
 	body, err := httpclient.GetBytes(ctx, client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
 		httpclient.WithMaxBodyBytes(maxBytes),
+		httpclient.WithLabel(label),
+		httpclient.WithLogger(log),
 	)
 	if err != nil {
 		return requestError(op, err)

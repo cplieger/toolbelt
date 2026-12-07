@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/cplieger/go/httpclient"
-	"github.com/cplieger/go/ssrf"
+	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -15,8 +15,8 @@ import (
 // chain, the status code, the SSRF refusal's kind or the failure's class, in
 // that precedence. Every other part of the error can quote the URL or a
 // server's free text, so none of it is shown.
-// The cause is reduced first: httpclient's log helper drops any wrapper above
-// a *url.Error, which would bring the cause's text back into a retry line.
+// The cause is reduced first, so a *url.Error neither drops this text from
+// httpclient's retry line nor hands the raw URL to a caller that unwraps.
 // A provider failure keeps the provider's own error as the cause.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)

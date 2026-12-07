@@ -27,7 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
@@ -712,7 +712,8 @@ func binDirRank(p string) int {
 func (in *installer) download(ctx context.Context, u weburl.URL, dest string) error {
 	_, err := httpclient.Do(ctx, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, in.downloadOnce(ctx, u, dest)
-	}, httpclient.WithMaxAttempts(2), httpclient.WithLabel("download"))
+	}, httpclient.WithMaxAttempts(2), httpclient.WithLabel("artifact download"),
+		httpclient.WithLogger(in.logger()))
 	return err
 }
 
@@ -785,7 +786,8 @@ func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *I
 		return err
 	}
 	body, err := httpclient.GetBytes(ctx, in.client, weburl.New(spec.ChecksumURL).Raw(),
-		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20))
+		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(1<<20),
+		httpclient.WithLabel("checksum download"), httpclient.WithLogger(in.logger()))
 	if err != nil {
 		return requestError("fetch checksum", err)
 	}

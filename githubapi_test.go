@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/httpclient"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -139,10 +140,10 @@ func TestGitHubAPITransport_TokenReachesOnlyTheAPI(t *testing.T) {
 				t.Fatalf("listReleaseAssets(o/r v1.0.0) = %v", err)
 			}
 			var doc struct{}
-			if err := fetchJSON(t.Context(), client, weburl.New(releaseDownloadURL(rr, "v1.0.0", "r.json")), 1<<10, &doc); err != nil {
+			if err := fetchJSON(t.Context(), client, slog.Default(), labelGitHubAPI, weburl.New(releaseDownloadURL(rr, "v1.0.0", "r.json")), 1<<10, &doc); err != nil {
 				t.Fatalf("fetchJSON(download URL) = %v", err)
 			}
-			if err := fetchJSON(t.Context(), client, weburl.New("https://api.github.com/repos/o/r/moved"), 1<<10, &doc); err != nil {
+			if err := fetchJSON(t.Context(), client, slog.Default(), labelGitHubAPI, weburl.New("https://api.github.com/repos/o/r/moved"), 1<<10, &doc); err != nil {
 				t.Fatalf("fetchJSON(redirecting API URL) = %v", err)
 			}
 
