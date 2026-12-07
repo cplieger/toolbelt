@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -102,23 +103,55 @@ func TestLinkBin_ReplacesItsOwnLinks(t *testing.T) {
 	}
 }
 
-// TestLinkDeclaredBins_ClaimsEveryNameFirst: a refused second name leaves
-// the first name's old link in place.
-func TestLinkDeclaredBins_ClaimsEveryNameFirst(t *testing.T) {
-	in, target := ownershipInstaller(t)
+// TestExtractAndSwap_ARefusedNameLeavesNothingBehind: a second declared
+// command colliding with a hand-installed bin/b refuses the install before
+// the version tree is published, and bin/a keeps its old link.
+func TestExtractAndSwap_ARefusedNameLeavesNothingBehind(t *testing.T) {
+	in, _ := ownershipInstaller(t)
 	old := filepath.Join(in.optDir(), "tool", "0", "a")
 	if err := os.Symlink(old, filepath.Join(in.binDir(), "a")); err != nil {
 		t.Fatal(err)
 	}
 	foreignBins["regular file"](t, filepath.Join(in.binDir(), "b"))
-	versDir := filepath.Dir(target)
-	bins := []declaredBin{{name: "a", rel: "tool"}, {name: "b", rel: "tool"}}
+	artifact := filepath.Join(t.TempDir(), "tool.tar.gz")
+	if err := os.WriteFile(artifact, tarGz(t, map[string]string{"a": "#!/bin/sh\n", "b": "#!/bin/sh\n"}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := &InstallSpec{Format: "tar.gz", Files: []AquaFile{{Name: "a", Src: "a"}, {Name: "b", Src: "b"}}}
 
-	if _, err := in.linkDeclaredBins(versDir, bins); err == nil {
-		t.Fatal("linkDeclaredBins published over a foreign bin/b")
+	_, _, err := in.extractAndSwap(t.Context(), "tool", "2", spec, openArtifact(t, artifact))
+	if err == nil || !strings.Contains(err.Error(), "bin/b") {
+		t.Fatalf("extractAndSwap = %v, want bin/b refused", err)
+	}
+	if got := dirNames(t, filepath.Join(in.optDir(), "tool")); !slices.Equal(got, []string{"1"}) {
+		t.Errorf("opt/tool holds %v after the refusal, want only the existing [1]", got)
 	}
 	if got, _ := os.Readlink(filepath.Join(in.binDir(), "a")); got != old {
 		t.Errorf("bin/a -> %q, want the old link %q kept", got, old)
+	}
+}
+
+// TestInstallNpm_ARefusedFirstInstallUninstallsThePackage: npm installed the
+// package, but its command collides with a hand-installed bin/ entry, so the
+// install fails and runs npm uninstall, leaving no unrecorded package.
+func TestInstallNpm_ARefusedFirstInstallUninstallsThePackage(t *testing.T) {
+	in, _ := ownershipInstaller(t)
+	fake := t.TempDir()
+	argv := filepath.Join(fake, "argv")
+	script := "#!/bin/sh\necho \"$1\" >> " + argv + "\n" +
+		"[ \"$1\" = install ] && printf '#!/bin/sh\\n' > \"$NPM_BIN/x\" && chmod +x \"$NPM_BIN/x\"\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(fake, "npm"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("NPM_BIN", npmBinDir(in.toolsDir))
+	foreignBins["regular file"](t, filepath.Join(in.binDir(), "x"))
+
+	if _, err := in.installNpm(t.Context(), "x", "1.0.0", nil); err == nil || !strings.Contains(err.Error(), "bin/x") {
+		t.Fatalf("installNpm = %v, want bin/x refused", err)
+	}
+	if got := readArgv(t, argv); !slices.Equal(got, []string{"install", "uninstall"}) {
+		t.Errorf("npm runs = %q, want install then uninstall", got)
 	}
 }
 

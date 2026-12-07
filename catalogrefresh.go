@@ -131,7 +131,7 @@ func (s *catalogState) set(fn func(*catalogState)) {
 func (e *Engine) initCatalog(cfg *Config) {
 	baked := loadCatalog(cfg.CatalogPath, e.log)
 	chosen := baked
-	if overlaid, err := e.overlaidCopy(baked); err == nil {
+	if overlaid, err := e.overlaidCopy(baked, false); err == nil {
 		chosen = overlaid
 	} else {
 		// Transactional degrade: the ORIGINAL baked catalog, never a
@@ -188,7 +188,8 @@ func (e *Engine) cachedCatalogPath() string {
 // can neither mask a gutted publisher artifact nor be refused for their own
 // scripts), then the consumer overlays applied to a COPY (a failure leaves
 // no partial mutation behind), then the consumer's required-name
-// verification. c itself is never modified.
+// verification. c itself is never modified, and the copy drops c's
+// essential marks: only the app's own baked catalog and overlays declare one.
 func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 	if len(c.Entries) < minCatalogEntries {
 		return nil, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
@@ -196,7 +197,7 @@ func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 	if err := VerifyPublished(c); err != nil {
 		return nil, err
 	}
-	prepared, err := e.overlaidCopy(c)
+	prepared, err := e.overlaidCopy(c, true)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +215,7 @@ func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
 // SKIPPED with a warning rather than failing the load — a cosmetic
 // patch must never veto freshness. Source-bearing entries and
 // definition-less aqua entries (no runtime registry checkout) stay strict.
-func (e *Engine) overlaidCopy(c *Catalog) (*Catalog, error) {
+func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) {
 	cp := &Catalog{
 		Refs:      c.Refs,
 		Licenses:  c.Licenses,
@@ -226,6 +227,15 @@ func (e *Engine) overlaidCopy(c *Catalog) (*Catalog, error) {
 		// every load AND every refresh, which reads as the compiler never
 		// having emitted it.
 		Unavailable: maps.Clone(c.Unavailable),
+	}
+	if dropEssential {
+		for _, entries := range []map[string]CatalogEntry{cp.Entries, cp.Unavailable} {
+			for n := range entries {
+				ce := entries[n]
+				ce.Essential = false
+				entries[n] = ce
+			}
+		}
 	}
 	for _, path := range e.catalogOverlays {
 		ov, err := readOverlayDoc(path)
@@ -341,19 +351,9 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		})
 	}()
 	output("fetching the published catalog")
-	// Own deadline, far under jobTimeout: the refresh runs on the SAME
-	// single-flight worker as installs, so a slow-drip response must not
-	// monopolize the queue. Two minutes is generous for a ~1 MB document.
-	fetchCtx, cancel := context.WithTimeout(ctx, catalogFetchBudget)
-	defer cancel()
-	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refreshURL.Raw(),
-		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes))
+	body, fetched, err := e.fetchPublished(ctx)
 	if err != nil {
-		return requestError("fetch catalog", err)
-	}
-	fetched, err := parseCatalog(body)
-	if err != nil {
-		return fmt.Errorf("parse catalog: %w", err)
+		return err
 	}
 	cur := e.cat()
 	digest := sha256.Sum256(body)
@@ -403,6 +403,30 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	e.log.Info("toolbelt: catalog refreshed",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "generated", catalogStamp(prepared.Generated))
 	return nil
+}
+
+// fetchPublished fetches, parses and runs VerifyPublished on the published
+// catalog. The check runs before any currency check, so a refused document
+// never reads as current.
+func (e *Engine) fetchPublished(ctx context.Context) ([]byte, *Catalog, error) {
+	// Own deadline, far under jobTimeout: the refresh runs on the SAME
+	// single-flight worker as installs, so a slow-drip response must not
+	// monopolize the queue. Two minutes is generous for a ~1 MB document.
+	fetchCtx, cancel := context.WithTimeout(ctx, catalogFetchBudget)
+	defer cancel()
+	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refreshURL.Raw(),
+		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes))
+	if err != nil {
+		return nil, nil, requestError("fetch catalog", err)
+	}
+	fetched, err := parseCatalog(body)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse catalog: %w", err)
+	}
+	if err := VerifyPublished(fetched); err != nil {
+		return nil, nil, fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
+	}
+	return body, fetched, nil
 }
 
 // bakedIsNewer reports whether the baked catalog's stamp is a later instant

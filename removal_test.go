@@ -10,28 +10,18 @@ import (
 	"testing"
 )
 
-// TestRemove_AFailedNpmUninstallKeepsTheRowForTheSweep: a removal whose npm
-// uninstall fails keeps its state row and fails the job; the next reconcile
-// finds the orphan and runs npm again from the recorded source.
-func TestRemove_AFailedNpmUninstallKeepsTheRowForTheSweep(t *testing.T) {
+// TestRemove_AFailedNpmUninstallFailsTheJob: the job fails naming the tool
+// and npm's error, and the row is dropped with nothing left to retry.
+func TestRemove_AFailedNpmUninstallFailsTheJob(t *testing.T) {
 	const pkg = "@scope/pkg"
 	fake := t.TempDir()
-	npm := filepath.Join(fake, "npm")
-	argv := filepath.Join(fake, "argv")
-	writeNpm := func(exit string) {
-		script := "#!/bin/sh\necho \"$*\" >> " + argv + "\nexit " + exit + "\n"
-		if err := os.WriteFile(npm, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(fake, "npm"), []byte("#!/bin/sh\necho npm-broke >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	writeNpm("1")
 	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourceNpm: ""}})
 	editManifest(t, e, func(m *Manifest) { m.Tools[pkg] = Tool{Source: "npm:" + pkg, Version: "1.0.0"} })
-	if err := e.store.setToolStatus(pkg, func(s *ToolStatus) {
-		s.InstalledVersion = "1.0.0"
-		s.Source = "npm:" + pkg
-	}); err != nil {
+	if err := e.store.setToolStatus(pkg, func(s *ToolStatus) { s.InstalledVersion = "1.0.0" }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -39,26 +29,12 @@ func TestRemove_AFailedNpmUninstallKeepsTheRowForTheSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final := waitJob(t, e, jv.ID); final.State != JobFailed {
-		t.Fatalf("removal job = %s, want failed (tail %v)", final.State, final.OutputTail)
+	final := waitJob(t, e, jv.ID)
+	if final.State != JobFailed || !strings.Contains(final.Error, "npm uninstall of "+pkg) {
+		t.Errorf("removal job = %s %q, want failed naming npm uninstall of %s", final.State, final.Error, pkg)
 	}
-	if _, ok := mustState(t, e.store).Tools[pkg]; !ok {
-		t.Fatal("state row dropped after a failed npm uninstall: nothing left to retry from")
-	}
-
-	writeNpm("0")
-	jv, _, err = e.Reconcile(ReconcileMissing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := waitJob(t, e, jv.ID); final.State != JobDone {
-		t.Fatalf("reconcile job = %s, want done (tail %v)", final.State, final.OutputTail)
-	}
-	if _, ok := mustState(t, e.store).Tools[pkg]; ok {
-		t.Error("state row kept after the sweep's npm uninstall succeeded")
-	}
-	if got := readArgv(t, argv); len(got) != 2 || !strings.HasPrefix(got[1], "uninstall -g") || !strings.HasSuffix(got[1], pkg) {
-		t.Errorf("npm runs = %q, want the sweep to rerun npm uninstall %s", got, pkg)
+	if st, ok := mustState(t, e.store).Tools[pkg]; ok {
+		t.Errorf("state row after the failed removal = %+v, want it dropped", st)
 	}
 }
 
@@ -88,8 +64,8 @@ func nodeWithNpm(t *testing.T, e *Engine, script func(argv string) string) strin
 		t.Fatal(err)
 	}
 	for name, s := range map[string]ToolStatus{
-		"node":     {InstalledVersion: "1", Source: SourceManual, Bins: []string{"npm"}},
-		"prettier": {InstalledVersion: "1.0.0", Source: "npm:prettier"},
+		"node":     {InstalledVersion: "1", Bins: []string{"npm"}},
+		"prettier": {InstalledVersion: "1.0.0"},
 	} {
 		if err := e.store.setToolStatus(name, func(st *ToolStatus) { *st = s }); err != nil {
 			t.Fatal(err)
@@ -167,54 +143,13 @@ func TestReconcile_SweepsAnOrphanedBackendAfterADisabledDependent(t *testing.T) 
 	assertBackendLast(t, e, jv.ID, argv)
 }
 
-// TestReconcile_KeepsTheBackendOfAFailedUninstall: both rows are orphans and
-// prettier's npm uninstall fails once. The first pass keeps node, so the
-// second can still run npm and then remove node.
-func TestReconcile_KeepsTheBackendOfAFailedUninstall(t *testing.T) {
-	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}})
-	argv := nodeWithNpm(t, e, func(argv string) string {
-		return "#!/bin/sh\necho \"$*\" >> " + argv + "\n[ \"$(wc -l < " + argv + ")\" -gt 1 ]\n"
-	})
-
-	jv, _, err := e.Reconcile(ReconcileMissing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := waitJob(t, e, jv.ID); final.State != JobFailed || !strings.Contains(final.Error, "kept node") {
-		t.Fatalf("first reconcile = %s %q, want failed keeping node", final.State, final.Error)
-	}
-	st := mustState(t, e.store)
-	for _, n := range []string{"node", "prettier"} {
-		if _, ok := st.Tools[n]; !ok {
-			t.Errorf("%s row dropped by the failed pass", n)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(e.toolsDir, "bin", "npm")); err != nil {
-		t.Errorf("bin/npm after the failed pass: %v, want it kept", err)
-	}
-
-	jv, _, err = e.Reconcile(ReconcileMissing)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := waitJob(t, e, jv.ID); final.State != JobDone {
-		t.Fatalf("second reconcile = %s %q, want done", final.State, final.Error)
-	}
-	if left := mustState(t, e.store).Tools; len(left) != 0 {
-		t.Errorf("state rows after the retry = %v, want none", left)
-	}
-	if got := readArgv(t, argv); len(got) != 2 || !strings.HasSuffix(got[1], "prettier") {
-		t.Errorf("bin/npm runs = %q, want prettier's uninstall twice", got)
-	}
-}
-
 // TestReconcile_AnUnreadableStateStopsBeforeInstalls: the state file turns
 // unreadable after Reconcile planned, so the uninstall pass refuses and no
 // install runs.
 func TestReconcile_AnUnreadableStateStopsBeforeInstalls(t *testing.T) {
 	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}})
 	editManifest(t, e, func(m *Manifest) { m.Tools["good"] = manualEntry("good") })
-	if err := e.store.setToolStatus("orphan", func(s *ToolStatus) { *s = ToolStatus{InstalledVersion: "1", Source: SourceManual} }); err != nil {
+	if err := e.store.setToolStatus("orphan", func(s *ToolStatus) { *s = ToolStatus{InstalledVersion: "1"} }); err != nil {
 		t.Fatal(err)
 	}
 	// Reads 1 and 2 are Reconcile's admission and plan; read 3 is the pass's.
@@ -242,21 +177,16 @@ func TestReconcile_AnUnreadableStateStopsBeforeInstalls(t *testing.T) {
 	}
 }
 
-// TestReconcile_AFailedSweepStillInstalls: an orphan whose npm uninstall
-// fails keeps its row and fails the job, and the missing entry still installs.
-func TestReconcile_AFailedSweepStillInstalls(t *testing.T) {
-	const pkg = "@scope/pkg"
-	fake := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fake, "npm"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
-	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourceNpm: ""}})
-	editManifest(t, e, func(m *Manifest) { m.Tools["good"] = manualEntry("good") })
-	if err := e.store.setToolStatus(pkg, func(s *ToolStatus) {
-		s.InstalledVersion = "1.0.0"
-		s.Source = "npm:" + pkg
-	}); err != nil {
+// TestReconcile_AFailedDisableStillInstalls: a disabled template whose
+// uninstall command fails fails the job, its row goes, and the missing entry
+// still installs.
+func TestReconcile_AFailedDisableStillInstalls(t *testing.T) {
+	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}})
+	editManifest(t, e, func(m *Manifest) {
+		m.Tools["good"] = manualEntry("good")
+		m.Tools["bad"] = Tool{Source: SourceManual, Install: "true", Uninstall: "exit 1", Disabled: true}
+	})
+	if err := e.store.setToolStatus("bad", func(s *ToolStatus) { s.InstalledVersion = "1" }); err != nil {
 		t.Fatal(err)
 	}
 
@@ -265,28 +195,15 @@ func TestReconcile_AFailedSweepStillInstalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := waitJob(t, e, jv.ID)
-	if final.State != JobFailed || !strings.Contains(final.Error, pkg) {
-		t.Errorf("reconcile job = %s %q, want failed naming %s", final.State, final.Error, pkg)
+	if final.State != JobFailed || !strings.Contains(final.Error, "uninstall command of bad") {
+		t.Errorf("reconcile job = %s %q, want failed naming bad's uninstall command", final.State, final.Error)
 	}
 	st := mustState(t, e.store)
-	if _, ok := st.Tools[pkg]; !ok {
-		t.Error("orphan row dropped after its npm uninstall failed")
+	if _, ok := st.Tools["bad"]; ok {
+		t.Error("bad's row kept after its uninstall command failed, want it dropped")
 	}
 	if st.Tools["good"].InstalledVersion != "1" {
 		t.Errorf("good after reconcile = %+v, want installed at 1", st.Tools["good"])
-	}
-}
-
-// TestUninstall_AbsentVenvIsAlreadyRemoved: uv fails on a tool it does not
-// have, so a retried pip removal whose venv is gone must not run it.
-func TestUninstall_AbsentVenvIsAlreadyRemoved(t *testing.T) {
-	argv := fakeUV(t)
-	in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
-	if err := in.uninstall(t.Context(), "x", &Tool{Source: "pip:x"}, &ToolStatus{}); err != nil {
-		t.Fatalf("uninstall = %v, want an absent venv read as removed", err)
-	}
-	if got := readArgv(t, argv); got != nil {
-		t.Errorf("uv runs = %q, want none", got)
 	}
 }
 

@@ -20,7 +20,7 @@ The same check runs as the last step of an install, and an install that it does 
 
 ## Writing to disk
 
-Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live.
+Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live, unless putting the previous directory back also fails, as the next paragraph describes.
 
 Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
 
@@ -85,6 +85,8 @@ The engine unpacks an archive itself, from the same open file it checked the che
 A refused archive fails the install, and the previous version keeps serving.
 
 ## Binaries the engine installs
+
+Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 

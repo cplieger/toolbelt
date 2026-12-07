@@ -377,7 +377,7 @@ func TestLinkPMBins_OwnershipFallback(t *testing.T) {
 		in := &installer{toolsDir: dir, output: func(string) {}}
 		pmBin := pmBinWith(t, in, "tsc")
 
-		owned, err := in.linkPMBins(pmBin, nil, nil, "tsc")
+		owned, err := in.linkPMBins(pmBin, nil, nil, "tsc", noUndo)
 		if err != nil {
 			t.Fatalf("linkPMBins: %v", err)
 		}
@@ -390,7 +390,7 @@ func TestLinkPMBins_OwnershipFallback(t *testing.T) {
 		in := &installer{toolsDir: dir, output: func(string) {}}
 		pmBin := pmBinWith(t, in, "tsc", "typescript")
 
-		owned, err := in.linkPMBins(pmBin, nil, []string{"tsc"}, "typescript")
+		owned, err := in.linkPMBins(pmBin, nil, []string{"tsc"}, "typescript", noUndo)
 		if err != nil {
 			t.Fatalf("linkPMBins: %v", err)
 		}
@@ -631,24 +631,24 @@ func TestUninstall_ReportsWhatItRemoved(t *testing.T) {
 	}
 }
 
-// TestUninstall_AFailedUninstallCommandRemovesNothing: the manual script is
-// the tool's own cleanup, so its failure fails the removal before the bins
-// and opt tree go, leaving the caller a footprint to retry from.
-func TestUninstall_AFailedUninstallCommandRemovesNothing(t *testing.T) {
+// TestUninstall_AFailedUninstallCommandStillRemovesTheFootprint: the
+// script's failure is the returned error, and the recorded bin link and opt
+// tree still go, since nothing retries the removal.
+func TestUninstall_AFailedUninstallCommandStillRemovesTheFootprint(t *testing.T) {
 	in, target := ownershipInstaller(t)
 	if err := in.linkBin("tool", target); err != nil {
 		t.Fatal(err)
 	}
 	tool := &Tool{Source: SourceManual, Version: "1", Uninstall: "exit 1"}
 	err := in.uninstall(t.Context(), "tool", tool, &ToolStatus{Bins: []string{"tool"}})
-	if err == nil || !strings.Contains(err.Error(), "uninstall command of tool") {
-		t.Fatalf("uninstall = %v, want the failed command as the error", err)
+	if !errors.Is(err, errBackendUninstall) || !strings.Contains(err.Error(), "uninstall command of tool") {
+		t.Errorf("uninstall = %v, want the failed command as the error", err)
 	}
-	if _, err := os.Lstat(filepath.Join(in.binDir(), "tool")); err != nil {
-		t.Errorf("bin link after a failed removal: %v, want it kept", err)
+	if _, err := os.Lstat(filepath.Join(in.binDir(), "tool")); !os.IsNotExist(err) {
+		t.Errorf("bin link after the removal: %v, want it removed", err)
 	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("opt tree after a failed removal: %v, want it kept", err)
+	if _, err := os.Lstat(filepath.Join(in.optDir(), "tool")); !os.IsNotExist(err) {
+		t.Errorf("opt tree after the removal: %v, want it removed", err)
 	}
 }
 
@@ -1489,3 +1489,6 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 		t.Errorf("the retained v1.0.old version = %q, %v; want it untouched", body, err)
 	}
 }
+
+// noUndo is a linkPMBins undo for a link that succeeds.
+func noUndo() error { return nil }
