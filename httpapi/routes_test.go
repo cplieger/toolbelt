@@ -15,11 +15,15 @@ import (
 
 // The route table lists exactly the codes the package writes:
 // TestCodeSpecs_matchSource holds that set to the source, so the table is
-// compared against its keys rather than a second scan.
+// compared against its keys rather than a second scan. method_not_allowed is
+// Handler's 405 for a method the path does not serve, which no route lists: a
+// host that binds Routes answers it itself.
 func TestRoutes_CodesAreTheCodesWritten(t *testing.T) {
 	var written []string
 	for _, c := range httpserverWritten {
-		written = append(written, string(c))
+		if c != "method_not_allowed" {
+			written = append(written, string(c))
+		}
 	}
 	for c := range CodeSpecs() {
 		written = append(written, string(c))

@@ -245,6 +245,7 @@ func TestFormerLinkDirsSkipADirAliasingLinkDir(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
 			env := newFakeEnv(t)
 			if err := os.MkdirAll(filepath.Join(env.root, tc.real), 0o755); err != nil {
 				t.Fatalf("MkdirAll: %v", err)
@@ -257,6 +258,9 @@ func TestFormerLinkDirsSkipADirAliasingLinkDir(t *testing.T) {
 			link := filepath.Join(env.root, testLinkDir, toolName)
 			if got, err := os.Readlink(link); err != nil || got != m.Path() {
 				t.Errorf("Readlink(%s) = %q, %v, want the active artifact %q", link, got, err, m.Path())
+			}
+			if got := logs.messages(slog.LevelWarn); len(got) != 0 {
+				t.Errorf("warnings = %q, want none: an aliased link dir is a supported layout", got)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -52,8 +53,11 @@ func WriteManifest(configDir string, content []byte) error {
 	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
-	_, err := atomicWrite(filepath.Join(configDir, manifestFile), content)
-	return err
+	path := filepath.Join(configDir, manifestFile)
+	if _, err := atomicWrite(path, content); err != nil {
+		return fmt.Errorf("toolbelt: write %s: %w", path, err)
+	}
+	return nil
 }
 
 // ReplaceManifest writes content verbatim as tools.json under the store lock,

@@ -17,19 +17,47 @@ func TestPinLinksNoEngineDependency(t *testing.T) {
 	if err != nil {
 		t.Skip("no go command on PATH")
 	}
-	cmd := exec.CommandContext(t.Context(), gobin, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", ".")
+	// A replace keeps the import path and changes who supplies the code, so the
+	// supplier (.Module.Replace) is judged too; a directory replace fails.
+	format := "{{if not .Standard}}{{.ImportPath}}{{with .Module}}{{with .Replace}} {{.Path}}{{end}}{{end}}\n{{end}}"
+	cmd := exec.CommandContext(t.Context(), gobin, "list", "-deps", "-f", format, ".")
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("go list -deps: %v", err)
 	}
-	allowed := func(dep string) bool {
-		return dep == "github.com/hashicorp/go-version" ||
-			strings.HasPrefix(dep, "github.com/cplieger/toolbelt/v3/") || strings.HasPrefix(dep, "github.com/cplieger/go/")
+	for line := range strings.Lines(string(out)) {
+		for path := range strings.FieldsSeq(line) {
+			if !allowedDep(path) {
+				t.Errorf("pin links %s, which is third party", strings.TrimSpace(line))
+			}
+		}
 	}
-	for dep := range strings.FieldsSeq(string(out)) {
-		if !allowed(dep) {
-			t.Errorf("pin links %s, a third-party package", dep)
+}
+
+// allowedDep reports whether pin may link the package at path: first party
+// under either module owner the fleet publishes from, or the one
+// third-party module internal/retain needs.
+func allowedDep(path string) bool {
+	return path == "github.com/hashicorp/go-version" ||
+		strings.HasPrefix(path, "github.com/cplieger/") || strings.HasPrefix(path, "go.escarcelle.dev/")
+}
+
+func TestAllowedDep(t *testing.T) {
+	for path, want := range map[string]bool{
+		"github.com/cplieger/go/ssrf/v2":         true,
+		"github.com/cplieger/toolbelt/v3/pin":    true,
+		"github.com/cplieger/another-repo/v2":    true,
+		"github.com/CPlieger/another-repo/v2":    false,
+		"go.escarcelle.dev/ssrf":                 true,
+		"github.com/hashicorp/go-version":        true,
+		"go.escarcelle.dev.evil/x":               false,
+		"github.com/cplieger-evil/x":             false,
+		"github.com/hashicorp/go-version-evil/x": false,
+		"golang.org/x/sys/unix":                  false,
+	} {
+		if got := allowedDep(path); got != want {
+			t.Errorf("allowedDep(%q) = %v, want %v", path, got, want)
 		}
 	}
 }

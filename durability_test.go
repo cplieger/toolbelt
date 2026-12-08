@@ -520,3 +520,26 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 		})
 	}
 }
+
+// filesafe's errors name no path, so the engine's own store writes name the
+// file that failed: an operator reading the log has to know which one.
+func TestStoreWriteErrors_NameTheFile(t *testing.T) {
+	failing := func(string, []byte) (bool, error) { return false, syscall.ENOSPC }
+	swapBarriers(t, nil, nil, failing)
+	dir := t.TempDir()
+	s := newStore(dir, nil, slog.New(slog.DiscardHandler))
+	checks := map[string]struct {
+		err  error
+		path string
+	}{
+		"manifest commit": {s.commitManifestLocked([]byte(`{"version":2,"tools":{}}`)), filepath.Join(dir, manifestFile)},
+		"WriteManifest":   {WriteManifest(dir, []byte(`{"version":2,"tools":{}}`)), filepath.Join(dir, manifestFile)},
+	}
+	for name, c := range checks {
+		t.Run(name, func(t *testing.T) {
+			if !errors.Is(c.err, syscall.ENOSPC) || !strings.Contains(c.err.Error(), c.path) {
+				t.Errorf("error = %v, want ENOSPC naming %s", c.err, c.path)
+			}
+		})
+	}
+}
