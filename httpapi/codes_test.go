@@ -14,7 +14,7 @@ import (
 )
 
 // httpserverWritten are the httpserver codes this package answers.
-var httpserverWritten = []httpserver.ErrorCode{"bad_request", "internal_error", "not_found"}
+var httpserverWritten = []httpserver.ErrorCode{"bad_request", "internal_error", "method_not_allowed", "not_found"}
 
 // The source writes exactly the codes CodeSpecs and httpserver's own CodeSpecs
 // list, and CodeSpecs claims none of httpserver's, so a catalog's AddOwned

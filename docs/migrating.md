@@ -6,7 +6,7 @@ This page lists each change that needs something from your code or your operator
 
 ### From v3.16.0-dev.8: refusal bodies are the v2 error envelope
 
-The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal a route of the REST handler writes now carries `code`, `message`, `remediation` and `request_id`. The router's own 404 and 405, for a path or a method no route matches, stay Go's plain-text replies. The refusal text moved from `error` to `message`. A failed job still carries its own reason in the job's `error` field, which did not change. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields, and their `Code` is an `httpserver.ErrorCode` instead of a `string`.
+The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal a route of the REST handler writes now carries `code`, `message`, `remediation` and `request_id`. The refusal text moved from `error` to `message`. A failed job still carries its own reason in the job's `error` field, which did not change. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields, and their `Code` is an `httpserver.ErrorCode` instead of a `string`.
 
 `request_id` is the request ID that httpserver v2's `WithRequestID` stored in the request's context, or a fresh one when the context has none ([`NewErrorResponse`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L127)). The handler sets `X-Request-ID` to it only when the response has no `X-Request-ID` yet ([`WriteErrorBody`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L151)). A middleware that sets the header but stores its ID where v2 cannot read it, such as httpserver v1's `Logging`, therefore gets a body whose `request_id` differs from the header.
 
@@ -200,3 +200,12 @@ Steps:
 
 1. Update a log query that matched a request's path or the old download messages, and filter on `operation` instead. With `Config.Logger` set, read the request lines from that logger.
 2. Where your code matches the engine's errors against httpclient or ssrf types or sentinels, import `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`.
+
+### From the release after v3.16.0-dev.38: `Handler` answers an unrouted request in the envelope
+
+`httpapi.Handler` used to answer a path no route matches with status 404 and the plain-text body `404 page not found`, and a method the path does not serve with status 405 and the plain-text body `Method Not Allowed`. Both are now the standard error envelope (`code`, `message`, `remediation`, `request_id`), written through the `WithErrors` writer: `404 not_found`, and `405 method_not_allowed` with the same `Allow` header as before. A host that binds `Routes` itself is unaffected.
+
+Steps:
+
+1. Where a client matched the plain-text body of these two replies, read `code` from the JSON body instead.
+2. With `WithErrors` set, add `method_not_allowed` to your error catalog if it lacks it. It is one of httpserver's own codes, so `httpserver.CodeSpecs()` already lists it.

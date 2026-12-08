@@ -98,7 +98,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 - `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, malformed or trailing JSON is `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`.
 - `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file, or replace it through `ReplaceManifest`.
 - Every route that queues a job answers `503 tool_shutting_down` once the engine is shutting down, except `POST /reconcile` over an empty manifest and state, which answers `202` with a null job.
-- A path or method no route matches gets Go's plain-text 404 or 405.
+- A path no route matches is `404 not_found`, and a method its path does not serve is `405 method_not_allowed` with an `Allow` header naming the methods it does serve. Both are the standard envelope, written through `WithErrors`' writer. A host that binds `Routes` itself answers these.
 
 | Route | Refusals |
 | --- | --- |

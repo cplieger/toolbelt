@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,4 +125,91 @@ func TestOptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A path or method no route serves is refused in the envelope, through the
+// configured writer: RFC 9110 15.5.6 requires a 405 to carry Allow naming
+// what the path does serve, and the mux's own plain-text body never shows.
+func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
+	e, h := newHandler(t)
+	cases := map[string]struct {
+		method, path string
+		status       int
+		code, allow  string
+	}{
+		"method the prefix does not serve":  {http.MethodPut, "/api/tools", http.StatusMethodNotAllowed, "method_not_allowed", "GET, HEAD, POST"},
+		"method a tool path does not serve": {http.MethodGet, "/api/tools/gh", http.StatusMethodNotAllowed, "method_not_allowed", "DELETE, PATCH"},
+		"no route at all":                   {http.MethodGet, "/api/tools/jobs/a/b/c", http.StatusNotFound, "not_found", ""},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, http.NoBody))
+			var env httpserver.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("%s %s: decode %q: %v", tc.method, tc.path, rec.Body.String(), err)
+			}
+			if rec.Code != tc.status || env.Code != httpserver.ErrorCode(tc.code) {
+				t.Errorf("%s %s = %d %q, want %d %q", tc.method, tc.path, rec.Code, env.Code, tc.status, tc.code)
+			}
+			if got := rec.Result().Header.Get("Allow"); got != tc.allow {
+				t.Errorf("Allow = %q, want %q", got, tc.allow)
+			}
+		})
+	}
+	// net/http's ServeMux doc: a request for an unclean path is redirected to
+	// the equivalent cleaner one, which then answers in its own right.
+	t.Run("unclean path keeps the mux redirect", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/tools/x/../gh", http.NoBody))
+		if loc := rec.Result().Header.Get("Location"); rec.Code != http.StatusTemporaryRedirect || loc != "/api/tools/gh" {
+			t.Errorf("PUT /api/tools/x/../gh = %d Location %q, want 307 to /api/tools/gh", rec.Code, loc)
+		}
+	})
+	// A host that presets Content-Length (http.Error deletes it) still gets the
+	// whole envelope, as the mux's own reply did.
+	t.Run("host preset Content-Length", func(t *testing.T) {
+		preset := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "0")
+			h.ServeHTTP(w, r)
+		})
+		srv := httptest.NewServer(preset)
+		t.Cleanup(srv.Close)
+		resp, err := srv.Client().Get(srv.URL + "/api/tools/jobs/a/b/c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var env httpserver.ErrorResponse
+		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil || resp.StatusCode != http.StatusNotFound || env.Code != "not_found" {
+			t.Errorf("GET unrouted = %d %q (%v), want 404 not_found in the body", resp.StatusCode, env.Code, err)
+		}
+	})
+	// net/http's ServeMux answers a request for "*" with 400 before any match,
+	// which needs no URL.
+	t.Run("asterisk request keeps the mux 400", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, &http.Request{Method: http.MethodGet, RequestURI: "*", Header: http.Header{}, ProtoMajor: 1, ProtoMinor: 1})
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("GET * = %d, want 400", rec.Code)
+		}
+	})
+	t.Run("through WithErrors", func(t *testing.T) {
+		var got []httpserver.ErrorCode
+		custom := WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+			got = append(got, code)
+			httpserver.WriteErrorBody(w, http.StatusTeapot, httpserver.NewErrorResponse(r, code, msg))
+		})
+		hc := Handler(e, "/api/tools", custom)
+		for _, req := range [][2]string{{http.MethodPut, "/api/tools"}, {http.MethodGet, "/api/tools/jobs/a/b/c"}} {
+			rec := httptest.NewRecorder()
+			hc.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), req[0], req[1], http.NoBody))
+			if rec.Code != http.StatusTeapot {
+				t.Errorf("%s %s = %d, want the custom writer's 418", req[0], req[1], rec.Code)
+			}
+		}
+		if want := []httpserver.ErrorCode{"method_not_allowed", "not_found"}; !slices.Equal(got, want) {
+			t.Errorf("custom writer saw %q, want %q", got, want)
+		}
+	})
 }

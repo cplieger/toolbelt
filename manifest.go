@@ -384,7 +384,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 func (s *store) commitManifestLocked(data []byte) error {
 	durable, err := atomicWrite(s.manifestPath, data)
 	if err != nil {
-		return storefault.Wrap(err)
+		return storefault.Wrap(fmt.Errorf("write %s: %w", s.manifestPath, err))
 	}
 	s.applied = manifestRead{kind: SeenValid, data: data}
 	if !durable {

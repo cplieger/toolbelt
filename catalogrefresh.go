@@ -391,7 +391,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		// restart persistence, and the next refresh repairs it (the
 		// content short-circuit above misses on a divergent cache).
 		// Swap anyway, but surface it.
-		e.log.Warn("toolbelt: refresh cache not persisted", "error", err)
+		e.log.Warn("toolbelt: refresh cache not persisted", "path", e.cachedCatalogPath(), "error", err)
 		output("warning: refresh cache not persisted: " + err.Error())
 	}
 	e.catalog.Store(prepared)
