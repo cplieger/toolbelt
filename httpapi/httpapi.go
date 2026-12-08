@@ -460,9 +460,9 @@ type refusalProbe struct {
 	status int
 }
 
-func (p *refusalProbe) Header() http.Header         { return p.header }
-func (p *refusalProbe) Write(b []byte) (int, error) { return len(b), nil }
-func (p *refusalProbe) WriteHeader(status int)      { p.status = status }
+func (p *refusalProbe) Header() http.Header       { return p.header }
+func (*refusalProbe) Write(b []byte) (int, error) { return len(b), nil }
+func (p *refusalProbe) WriteHeader(status int)    { p.status = status }
 
 // withNoStore states the package's cache policy before h runs: upstream
 // of every route, every error writer, and the mux's own 404/405/redirect
