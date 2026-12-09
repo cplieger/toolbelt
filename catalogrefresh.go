@@ -14,7 +14,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/scheduler/v2"
+	"github.com/cplieger/go/scheduler/v3"
 )
 
 // CatalogRefresh configures the runtime catalog refresh: the engine
