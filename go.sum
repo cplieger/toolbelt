@@ -1,13 +1,15 @@
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
+github.com/cplieger/go/errcode v1.0.0-dev.2 h1:hF01h02boBFOCpbxlibmA6ihaozk52NIbtFhQIegn/8=
+github.com/cplieger/go/errcode v1.0.0-dev.2/go.mod h1:Nlix0YJ9gZH2HaZS/1XLrxyBIGNiGyF5wSBRXL87zSw=
 github.com/cplieger/go/filesafe v1.3.0-dev.2 h1:mrPts+KxdrGB3ZQyacN8IbhljVtUbVQp1qwwhsPKTFk=
 github.com/cplieger/go/filesafe v1.3.0-dev.2/go.mod h1:mBUmKnS8ppoHjE3nfEz2GW7AGfbzG0j9dombWfLbaZU=
 github.com/cplieger/go/health/v2 v2.1.0-dev.3 h1:5t+1Uv20WzEIF+m1pWavh2rI3hfT2BYw5Nb9bZlgHJ4=
 github.com/cplieger/go/health/v2 v2.1.0-dev.3/go.mod h1:X9I5HLjT+ENlg61hNPZWNDldiW3wXPG3anNmcBRNPPM=
 github.com/cplieger/go/httpclient/v2 v2.0.0-dev.2 h1:qiwhVcoFBGllHQ6TdHu08m8ibrIm0DAvPedE3QSuVXM=
 github.com/cplieger/go/httpclient/v2 v2.0.0-dev.2/go.mod h1:mKUdAIspebymYGRQf8GE3KQVMS0nVwCe5T5PH9VrL5w=
-github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16 h1:cY0c40shHSwzcNFfA/WSATVvnwyLWjCJGRD2ro6qiCs=
-github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16/go.mod h1:9hLy9zR2SLEC/2SNIjcJNbqDFlS54THthyUQ5gIB3rk=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.6 h1:HtsWPOS14NuJqZx8Grz1jk3Dw9jWSQQSnqPLn5aLEvU=
+github.com/cplieger/go/httpserver/v3 v3.0.0-dev.6/go.mod h1:JXjWdkFdXmGcv+ibfXABVSYbIctoEBmMfxAGlNFRuRM=
 github.com/cplieger/go/keyenc v1.4.0-dev.1 h1:LZofEQzAweuuBjsYs0RF2V+bqHS/EiGmBPtoPmMlZrM=
 github.com/cplieger/go/keyenc v1.4.0-dev.1/go.mod h1:F4G3o+fODH4nV5WoPqz33eXxQYN0DJhpRDQsuWRZL9E=
 github.com/cplieger/go/pathinside v1.2.0-dev.2 h1:NI6syXkX6pb9DV5pZMpqYnixRH7jwPTCGtbH1FUF0F0=

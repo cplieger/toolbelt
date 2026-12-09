@@ -209,3 +209,13 @@ Steps:
 
 1. Where a client matched the plain-text body of these two replies, read `code` from the JSON body instead.
 2. With `WithErrors` set, add `method_not_allowed` to your error catalog if it lacks it. It is one of httpserver's own codes, so `httpserver.CodeSpecs()` already lists it.
+
+### From the release after v3.16.0-dev.45: httpserver v3 and errcode on the REST surface
+
+The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com/cplieger/go/errcode` in place of `httpserver/v2`. The HTTP wire format, every code string and every status are unchanged. In Go, httpapi's surface takes errcode's types: `WithErrors` takes any function `func(http.ResponseWriter, *http.Request, int, errcode.Code, string)`, so an httpserver v3 `ErrorResponder` and `httpserver.WriteError` pass as they are. `CodeSpecs` returns `map[errcode.Code]errcode.Spec`. The `Code` and embedded `ErrorResponse` of `DependentsResponse`, `EssentialResponse` and `RateLimitResponse` are `errcode.Code` and httpserver v3's `ErrorResponse`.
+
+Steps:
+
+1. If your error catalog comes from httpwire, move to httpwire in the same change, to the release whose catalog takes `errcode` codes and httpserver v3, so `CodeSpecs()` goes into your catalog and its responder into `WithErrors`. Follow httpwire's `docs/migrating.md` for its calls. Until that httpwire release is tagged, stay on v3.16.0-dev.45 or earlier.
+2. Move your own `httpserver/v2` imports to `httpserver/v3`, following httpserver's `docs/migrating.md`.
+3. Rewrite `httpserver.ErrorCode` as `errcode.Code` and `httpserver.CodeSpec` as `errcode.Spec` where you read those values.
