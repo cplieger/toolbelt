@@ -10,8 +10,8 @@ github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16 h1:cY0c40shHSwzcNFfA/WSATVvnw
 github.com/cplieger/go/httpserver/v2 v2.0.0-dev.16/go.mod h1:9hLy9zR2SLEC/2SNIjcJNbqDFlS54THthyUQ5gIB3rk=
 github.com/cplieger/go/keyenc v1.4.0-dev.1 h1:LZofEQzAweuuBjsYs0RF2V+bqHS/EiGmBPtoPmMlZrM=
 github.com/cplieger/go/keyenc v1.4.0-dev.1/go.mod h1:F4G3o+fODH4nV5WoPqz33eXxQYN0DJhpRDQsuWRZL9E=
-github.com/cplieger/go/pathinside v1.2.0-dev.1 h1:nmKcl9r4GsnuCBiyA/9mXCQaYoHQ4vPDJdrrv2JGGlc=
-github.com/cplieger/go/pathinside v1.2.0-dev.1/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
+github.com/cplieger/go/pathinside v1.2.0-dev.2 h1:NI6syXkX6pb9DV5pZMpqYnixRH7jwPTCGtbH1FUF0F0=
+github.com/cplieger/go/pathinside v1.2.0-dev.2/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.3 h1:muRhr5pGOf+BxdPZabq4d9GWsve8CLzGkPM1RWKC4Ks=
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.3/go.mod h1:bnNfP+AKxj/Gr29qLWi9DYyLnO9af2R8Rl2U4oVT3fo=
 github.com/cplieger/go/ssrf v1.1.0 h1:gyP7pYm1415RkHmIdod1YCvuX+I1xD1dXiRa8tvz8Bg=
