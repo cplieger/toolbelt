@@ -22,5 +22,5 @@ require (
 	github.com/cplieger/go/health/v2 v2.1.0-dev.1 // indirect
 	github.com/cplieger/go/ssrf v1.1.0 // indirect
 	github.com/cplieger/go/urlform v1.2.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 )
