@@ -17,7 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/toolbelt/v3"
 )
 
@@ -1446,7 +1447,7 @@ func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 			logs.Reset()
 			rec, _ := serve(t, h, tc.method, tc.path, tc.body)
 			var body httpserver.ErrorResponse
-			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != tc.status || body.Code != httpserver.ErrorCode(tc.code) {
+			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != tc.status || body.Code != errcode.Code(tc.code) {
 				t.Errorf("%s %s = %d %s, want %d %s", tc.method, tc.path, rec.Code, rec.Body.String(), tc.status, tc.code)
 			}
 			if strings.Contains(rec.Body.String(), dir) {

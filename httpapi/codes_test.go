@@ -8,13 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
-	"github.com/cplieger/go/httpserver/v2/httpservertest"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/httpserver/v3/httpservertest"
 	"github.com/cplieger/toolbelt/v3"
 )
 
 // httpserverWritten are the httpserver codes this package answers.
-var httpserverWritten = []httpserver.ErrorCode{"bad_request", "internal_error", "method_not_allowed", "not_found"}
+var httpserverWritten = []errcode.Code{"bad_request", "internal_error", "method_not_allowed", "not_found"}
 
 // The source writes exactly the codes CodeSpecs and httpserver's own CodeSpecs
 // list, and CodeSpecs claims none of httpserver's, so a catalog's AddOwned
@@ -44,7 +45,7 @@ func TestRoutesCodes_matchSpecs(t *testing.T) {
 	maps.Copy(all, CodeSpecs())
 	for _, rt := range Routes() {
 		for _, c := range rt.Codes {
-			spec, ok := all[httpserver.ErrorCode(c.Code)]
+			spec, ok := all[errcode.Code(c.Code)]
 			if !ok || spec.Status != c.Status || spec.Remediation == "" {
 				t.Errorf("%s %s: code %q status %d has no matching spec with a remediation (%+v)", rt.Method, rt.Suffix, c.Code, c.Status, spec)
 			}
@@ -78,8 +79,8 @@ func TestRefusalsCarryRemediation(t *testing.T) {
 		t.Errorf("default writer answered %s, want tool_disabled with its remediation", rec.Body.String())
 	}
 
-	var got []httpserver.ErrorCode
-	custom := Handler(e, "/api/tools", WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+	var got []errcode.Code
+	custom := Handler(e, "/api/tools", WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 		got = append(got, code)
 		httpserver.WriteError(w, r, status, code, msg)
 	}))

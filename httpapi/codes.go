@@ -7,14 +7,15 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/toolbelt/v3"
 )
 
 // codeSpecs holds exactly the codes this package answers besides the
 // httpserver codes it writes; httpservertest.CheckCodeSpecs holds it to the
 // source. Every refusal here changes nothing, so each is safe to resend.
-var codeSpecs = map[httpserver.ErrorCode]httpserver.CodeSpec{
+var codeSpecs = map[errcode.Code]errcode.Spec{
 	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log names the error under this request id.", NoEffect: true},
 	"tool_exists":                       {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
 	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
@@ -38,7 +39,7 @@ const (
 )
 
 // codeFacts holds each code's [Code] facts besides its code and status.
-var codeFacts = map[httpserver.ErrorCode]Code{
+var codeFacts = map[errcode.Code]Code{
 	"tool_has_dependents":               {Detail: reflect.TypeFor[DependentsDetail]()},
 	"tool_essential":                    {Detail: reflect.TypeFor[EssentialDetail]()},
 	toolbelt.ErrorCodeGitHubRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
@@ -49,32 +50,35 @@ var codeFacts = map[httpserver.ErrorCode]Code{
 // CodeSpecs returns every code this package answers that httpserver's own
 // CodeSpecs does not list, with its status and default remediation, for an
 // application's error catalog. The map is the caller's own copy.
-func CodeSpecs() map[httpserver.ErrorCode]httpserver.CodeSpec {
+func CodeSpecs() map[errcode.Code]errcode.Spec {
 	return maps.Clone(codeSpecs)
 }
 
-// codeOf is the route table's entry for c, its status read from the one spec
-// that owns c: this package's, else httpserver's.
-func codeOf(c httpserver.ErrorCode) Code {
+// codeOf is the route table's entry for name, its status read from the one
+// spec that owns it: this package's, else httpserver's. name is a plain string
+// because httpservertest.CheckCodeSpecs counts a constant passed as an
+// errcode.Code as a write, which would hide a code no refusal answers.
+func codeOf(name string) Code {
+	c := errcode.Code(name)
 	spec, ok := codeSpecs[c]
 	if !ok {
 		spec = httpserver.CodeSpecs()[c]
 	}
 	out := codeFacts[c]
-	out.Code, out.Status = string(c), spec.Status
+	out.Code, out.Status = name, spec.Status
 	return out
 }
 
 // Option configures Handler and Routes; a nil Option is skipped.
 type Option func(*server)
 
-// WithErrors sets the ErrorResponder that writes every plain refusal, such as
-// an app's catalog responder; the last one given wins. Nil means the default,
-// which answers the standard envelope with this package's own remediation. The
-// refusals that carry extra fields (tool_has_dependents, tool_essential and
-// github_rate_limited) are always written here, with their remediation from
-// CodeSpecs.
-func WithErrors(r httpserver.ErrorResponder) Option {
+// WithErrors sets the writer of every plain refusal, such as an app's catalog
+// responder; the last one given wins, and nil means the default envelope with
+// this package's remediation. The type is unnamed, so any httpserver major's
+// ErrorResponder over errcode.Code passes as it is. The refusals with extra
+// fields (tool_has_dependents, tool_essential, github_rate_limited) are always
+// written here, with their remediation from CodeSpecs.
+func WithErrors(r func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string)) Option {
 	if r == nil {
 		r = writeError
 	}
@@ -84,7 +88,7 @@ func WithErrors(r httpserver.ErrorResponder) Option {
 // server is what every route reads: the engine and the refusal writer.
 type server struct {
 	e    *toolbelt.Engine
-	errs httpserver.ErrorResponder
+	errs func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string)
 }
 
 func newRouteServer(e *toolbelt.Engine, opts []Option) *server {
@@ -99,7 +103,7 @@ func newRouteServer(e *toolbelt.Engine, opts []Option) *server {
 
 // refuse writes a plain refusal through the configured writer, with the
 // Retry-After its code states.
-func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 	if d := codeFacts[code].RetryAfter; d > 0 {
 		setRetryAfter(w, d)
 	}
@@ -113,13 +117,13 @@ func setRetryAfter(w http.ResponseWriter, d time.Duration) {
 
 // writeError is the default refusal writer: httpserver's envelope, with this
 // package's remediation for a code httpserver does not list.
-func writeError(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+func writeError(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 	httpserver.WriteErrorBody(w, status, newErrorResponse(r, code, msg))
 }
 
 // newErrorResponse is httpserver.NewErrorResponse with the remediation of a
 // code this package owns.
-func newErrorResponse(r *http.Request, code httpserver.ErrorCode, msg string) httpserver.ErrorResponse {
+func newErrorResponse(r *http.Request, code errcode.Code, msg string) httpserver.ErrorResponse {
 	env := httpserver.NewErrorResponse(r, code, msg)
 	if spec, ok := codeSpecs[code]; ok && env.Remediation == "" {
 		env.Remediation = spec.Remediation

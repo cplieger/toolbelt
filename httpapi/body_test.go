@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/httpserver/v2"
+	"github.com/cplieger/go/errcode"
+	"github.com/cplieger/go/httpserver/v3"
 )
 
 // postCode sends body to path through h and returns the status and the code
@@ -89,15 +90,20 @@ func TestAddRoute_ExistingNameIs409(t *testing.T) {
 	}
 }
 
+// catalogResponder stands for a catalog's own defined responder type, the
+// shape an app passes: WithErrors must take it without a conversion.
+type catalogResponder httpserver.ErrorResponder
+
 // Both constructors skip a nil Option and let the last WithErrors win, nil
 // restoring the default writer.
 func TestOptions(t *testing.T) {
 	e, _ := newHandler(t)
 	var calls int
-	custom := WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+	var write catalogResponder = func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 		calls++
 		httpserver.WriteErrorBody(w, http.StatusTeapot, httpserver.NewErrorResponse(r, code, msg))
-	})
+	}
+	custom := WithErrors(write)
 	builders := map[string]func(opts ...Option) http.Handler{
 		"Handler": func(opts ...Option) http.Handler { return Handler(e, "/api/tools", opts...) },
 		"Routes": func(opts ...Option) http.Handler {
@@ -149,7 +155,7 @@ func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 				t.Fatalf("%s %s: decode %q: %v", tc.method, tc.path, rec.Body.String(), err)
 			}
-			if rec.Code != tc.status || env.Code != httpserver.ErrorCode(tc.code) {
+			if rec.Code != tc.status || env.Code != errcode.Code(tc.code) {
 				t.Errorf("%s %s = %d %q, want %d %q", tc.method, tc.path, rec.Code, env.Code, tc.status, tc.code)
 			}
 			if got := rec.Result().Header.Get("Allow"); got != tc.allow {
@@ -195,8 +201,8 @@ func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
 		}
 	})
 	t.Run("through WithErrors", func(t *testing.T) {
-		var got []httpserver.ErrorCode
-		custom := WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code httpserver.ErrorCode, msg string) {
+		var got []errcode.Code
+		custom := WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 			got = append(got, code)
 			httpserver.WriteErrorBody(w, http.StatusTeapot, httpserver.NewErrorResponse(r, code, msg))
 		})
@@ -208,7 +214,7 @@ func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
 				t.Errorf("%s %s = %d, want the custom writer's 418", req[0], req[1], rec.Code)
 			}
 		}
-		if want := []httpserver.ErrorCode{"method_not_allowed", "not_found"}; !slices.Equal(got, want) {
+		if want := []errcode.Code{"method_not_allowed", "not_found"}; !slices.Equal(got, want) {
 			t.Errorf("custom writer saw %q, want %q", got, want)
 		}
 	})
