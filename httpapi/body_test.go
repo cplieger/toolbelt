@@ -2,15 +2,19 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/toolbelt/v3"
 )
 
 // postCode sends body to path through h and returns the status and the code
@@ -218,4 +222,71 @@ func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
 			t.Errorf("custom writer saw %q, want %q", got, want)
 		}
 	})
+}
+
+// Refusal bodies carry no host path and no echo of the sender's bytes: an
+// unreadable state file is a server fault (500 with fixed text), and a body
+// that fails to decode gets a fixed 400 whatever member it misnamed.
+func TestRefusals_CarryNoPathOrEcho(t *testing.T) {
+	t.Run("unreadable state file", func(t *testing.T) {
+		dir := t.TempDir()
+		e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { shutdownForTest(t, e) })
+		if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "x", Source: "manual", Version: "1", Disabled: true}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		state := filepath.Join(dir, "tools-state.json")
+		_ = os.Remove(state)
+		if err := os.Mkdir(state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		Handler(e, "/api/tools").ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/reconcile", strings.NewReader(`{"mode":"missing"}`)))
+		var env httpserver.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode %q: %v", rec.Body.String(), err)
+		}
+		if rec.Code != http.StatusInternalServerError || env.Code != "internal_error" || env.Message != "internal error" {
+			t.Errorf("reconcile = %d %q (%s), want 500 internal_error", rec.Code, env.Code, env.Message)
+		}
+		if strings.Contains(rec.Body.String(), dir) || strings.Contains(rec.Body.String(), "tools-state") {
+			t.Errorf("body %q names the state file", rec.Body.String())
+		}
+	})
+	t.Run("body that fails to decode", func(t *testing.T) {
+		_, h := newHandler(t)
+		// Distinct failures answer one fixed message, so no part of any body,
+		// whole or partial, can be in it.
+		for _, body := range []string{`{"secretish_member":1}`, `{"names":"secretish_value"}`, `{"names":[secretish_token`} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(body)))
+			var env httpserver.ErrorResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+				t.Fatalf("decode %q: %v", rec.Body.String(), err)
+			}
+			if rec.Code != http.StatusBadRequest || env.Code != "bad_request" || env.Message != badBodyReason {
+				t.Errorf("update %s = %d %q %q, want 400 bad_request with the fixed reason", body, rec.Code, env.Code, env.Message)
+			}
+		}
+	})
+}
+
+// A body reader that wraps a sentinel with detail of its own still answers
+// the sentinel's fixed text alone.
+func TestBodyRefusal_WritesTheSentinelTextOnly(t *testing.T) {
+	for _, sentinel := range []error{errNoBody, httpserver.ErrTrailingData} {
+		rec := httptest.NewRecorder()
+		s := newRouteServer(nil, nil)
+		s.bodyRefusal(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), fmt.Errorf("%w: near secretish_input", sentinel))
+		var env httpserver.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode %q: %v", rec.Body.String(), err)
+		}
+		if rec.Code != http.StatusBadRequest || env.Message != sentinel.Error() {
+			t.Errorf("bodyRefusal(%v) = %d %q, want 400 %q", sentinel, rec.Code, env.Message, sentinel.Error())
+		}
+	}
 }

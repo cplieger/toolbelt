@@ -138,7 +138,12 @@ type State struct {
 	Tools map[string]ToolStatus `json:"tools"`
 }
 
-const manifestFile = "tools.json"
+const (
+	manifestFile = "tools.json"
+	// stateFile names the state file in errors by base name: their text
+	// reaches job records and the access log, never the config dir's path.
+	stateFile = "tools-state.json"
+)
 
 // store owns tools.json (user intent) and tools-state.json (machine
 // state). It is the ONLY writer of both files; every read-modify-write
@@ -167,7 +172,7 @@ func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
 		seed:         seed,
 		log:          log,
 		manifestPath: filepath.Join(configDir, manifestFile),
-		statePath:    filepath.Join(configDir, "tools-state.json"),
+		statePath:    filepath.Join(configDir, stateFile),
 	}
 }
 
@@ -505,7 +510,8 @@ func (s *store) MutateManifest(fn func(*Manifest) error) error {
 }
 
 // State returns the current machine state. Only an absent file reads as
-// empty; any other failure matches ErrStateUnreadable.
+// empty; any other failure matches ErrStateUnreadable and is a storefault, so
+// the REST handler answers it 500 with fixed text.
 func (s *store) State() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -525,23 +531,23 @@ func (s *store) readStateLocked() (State, error) {
 		return State{Tools: map[string]ToolStatus{}}, nil
 	}
 	if err != nil {
-		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
 	}
 	if !info.Mode().IsRegular() {
-		return State{}, fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, s.statePath)
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, stateFile))
 	}
 	data, err := io.ReadAll(f)
 	if err != nil {
-		return State{}, fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, s.statePath, err)
+		return State{}, storefault.Wrap(fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
 	}
 	st, err := decodeState(data)
 	if err != nil {
-		return State{}, fmt.Errorf("%w: %s: %w", ErrStateUnreadable, s.statePath, err)
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
 	}
 	return st, nil
 }
@@ -601,10 +607,10 @@ func (s *store) MutateState(fn func(*State)) error {
 	}
 	durable, err := atomicWrite(s.statePath, append(data, '\n'))
 	if err != nil {
-		return storefault.Wrap(fmt.Errorf("write %s: %w", s.statePath, err))
+		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}
 	if !durable {
-		return storefault.Wrap(fmt.Errorf("write %s: %w", s.statePath, errNotDurable))
+		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, errNotDurable))
 	}
 	return nil
 }
@@ -624,4 +630,13 @@ func (s *store) dropToolStatus(name string) error {
 	return s.MutateState(func(st *State) {
 		delete(st.Tools, name)
 	})
+}
+
+// withoutPath drops the host path an *fs.PathError renders, keeping its
+// operation's cause, so errors.Is against the errno still matches.
+func withoutPath(err error) error {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Err
+	}
+	return err
 }
