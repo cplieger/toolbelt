@@ -13,7 +13,7 @@ require (
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.5
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.6
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
-	github.com/expr-lang/expr v1.18.1
+	github.com/expr-lang/expr v1.18.2
 	github.com/hashicorp/go-version v1.9.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/mod v0.44.0
