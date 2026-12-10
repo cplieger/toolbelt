@@ -90,7 +90,7 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 			}}
 			client := http.DefaultClient
 			if tc.policy {
-				client = newEngineClient(nil)
+				client = newEngineClient(nil, nil, nil)
 			}
 			e := newTestEngineClient(t, cat, client, nil)
 			engineLogs := captureLogs(e)

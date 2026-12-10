@@ -46,6 +46,8 @@ The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for a
 
 `URLTemplate` must be an https URL, and the download follows only https redirects, sends no `Referer` on one, and fails a request that has no response within 60 seconds. The format comes from the extension of the URL `New` resolves: `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image, which pin runs with a `PATH` of those two directories alone, as the engine does. The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's: one archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
+The archive download dials direct unless `Config.Proxy` names a proxy. It takes the `http.Transport.Proxy` shape that `httpclient.ProxyFunc` returns, so pass the function your app builds from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. A function of your own must choose by the request's scheme and host alone, since a redirect to the same host can reuse a connection without asking it again. A proxy that cannot be reached, or an `https://` proxy whose certificate fails, reads `fetching the archive failed at the proxy:` with the failure's class, such as `refused`.
+
 ## Unsupported by design
 
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.

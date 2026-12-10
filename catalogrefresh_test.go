@@ -475,7 +475,7 @@ func TestCatalogRefreshJob(t *testing.T) {
 	t.Run("a policy-refused URL names the refusal without quoting the URL", func(t *testing.T) {
 		const marker = "notARealToken123"
 		e, _ := setup(t, "http://example.com/"+marker+"/catalog.json", nil)
-		e.client = newEngineClient(nil)
+		e.client = newEngineClient(nil, nil, nil)
 		final := refreshAndWait(t, e)
 		if final.State != JobFailed {
 			t.Fatalf("job = %s, want failed", final.State)
@@ -987,7 +987,7 @@ func TestCatalogSwapIsRaceSafe(t *testing.T) {
 // non-443, and private targets before any dial, and the redirect
 // policy must accept the GitHub release-download hop chain.
 func TestEngineClientPolicyComposition(t *testing.T) {
-	client := newEngineClient(nil)
+	client := newEngineClient(nil, nil, nil)
 	// A per-attempt timeout of zero is no timeout at all: a stalled
 	// release download would hold the single-flight job worker (and any
 	// boot gate waiting on it) forever.

@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -77,6 +78,14 @@ type Config struct {
 	// Nil means every GitHub API request is anonymous. Must be safe for
 	// concurrent use.
 	GitHubToken func(ctx context.Context) (string, error)
+	// Proxy picks the outbound proxy for the engine's own fetches (catalog
+	// refresh, downloads, version lookups), the http.Transport.Proxy shape
+	// httpclient.ProxyFunc returns; nil dials direct. The destination is still
+	// address-checked, and an https proxy is verified against the system
+	// roots. It is asked once per new connection with only scheme://host:port/,
+	// so it decides on the URL alone and must be safe for concurrent use.
+	// Installer children read HTTP_PROXY and friends themselves.
+	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default().
 	Logger *slog.Logger
 	// Seed is the manifest written when none exists: by New on a fresh
@@ -216,18 +225,20 @@ func (t urlPolicyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // newEngineClient builds the engine's outbound HTTP client. Downloads
 // and version checks go to registry-defined public URLs: validate every
 // initial target and redirect before SafeTransport enforces public
-// resolved and connected IPs at the dial boundary.
-func newEngineClient(token func(context.Context) (string, error)) *http.Client {
+// resolved and connected IPs at the dial boundary. Its refusal lines go to
+// log; nil is slog.Default.
+func newEngineClient(token func(context.Context) (string, error), proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
+	policy := ssrf.NewURLPolicy().WithLogger(log)
 	return &http.Client{
 		Transport: githubAPITransport{
 			next: urlPolicyTransport{
-				next:   ssrf.SafeTransport(ssrf.WithAllowedPorts(443)),
-				policy: ssrf.NewURLPolicy(),
+				next:   ssrf.SafeTransport(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy), ssrf.WithLogger(log)),
+				policy: policy,
 			},
 			token:  token,
 			limits: &rateLimitGate{},
 		},
-		CheckRedirect: ssrf.SafeRedirectPolicy(nil),
+		CheckRedirect: policy.RedirectPolicy(nil),
 		// Per-attempt bound: retry loops (httpclient.GetBytes / httpclient.Do) sit
 		// OUTSIDE client.Do, so this caps one attempt, not the sequence.
 		Timeout: 15 * time.Minute,
@@ -316,7 +327,7 @@ func New(cfg *Config) (*Engine, error) {
 			return nil, fmt.Errorf("toolbelt: %w", err)
 		}
 	}
-	client := newEngineClient(cfg.GitHubToken)
+	client := newEngineClient(cfg.GitHubToken, cfg.Proxy, log)
 	e := &Engine{
 		store:           st,
 		refresh:         clampRefresh(cfg.Refresh),

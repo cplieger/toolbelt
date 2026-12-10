@@ -12,8 +12,9 @@ import (
 
 // requestError renders a failed outbound request as op with the token
 // provider's failure, the GitHub rate limit, a fixed text already in the
-// chain, the status code, the SSRF refusal's kind or the failure's class, in
-// that precedence. Every other part of the error can quote the URL or a
+// chain, the status code, the SSRF refusal's kind, the cancellation, the
+// proxy failure's host, port and reason or the failure's class, in that
+// precedence. Every other part of the error can quote the URL or a
 // server's free text, so none of it is shown.
 // The cause is reduced first, so a *url.Error neither drops this text from
 // httpclient's retry line nor hands the raw URL to a caller that unwraps.
@@ -34,6 +35,8 @@ func requestError(op string, err error) error {
 		msg = fmt.Sprintf("%s refused: %s", op, re.Kind)
 	} else if errors.Is(cause, context.Canceled) {
 		msg = op + " canceled"
+	} else if pe, ok := errors.AsType[*ssrf.ProxyError](cause); ok {
+		msg = op + " failed: " + pe.Error()
 	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
 		msg = fmt.Sprintf("%s failed: %s", op, c)
 	}

@@ -4,10 +4,12 @@ package pin
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
@@ -63,7 +65,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
-			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil)
 			if err == nil {
 				t.Fatal("httpFetch succeeded")
 			}
@@ -95,7 +97,7 @@ func TestHTTPFetchBodyFailureOmitsTheCause(t *testing.T) {
 		_ = conn.Close()
 	}))
 	defer srv.Close()
-	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil)
 	if err == nil || err.Error() != "reading the archive body failed: reset" {
 		t.Errorf("error = %v, want the fixed reset class with no address", err)
 	}
@@ -124,7 +126,7 @@ func TestHTTPFetchRedirectMustBeHTTPS(t *testing.T) {
 	}))
 	defer srv.Close()
 	trustTLS(t, srv)
-	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed at a redirect") || strings.Contains(err.Error(), marker) {
 		t.Errorf("error = %v, want a refused redirect naming no part of it", err)
 	}
@@ -150,7 +152,7 @@ func TestHTTPFetchCrossOriginRedirectSendsNoReferer(t *testing.T) {
 	defer origin.Close()
 	trustTLS(t, origin)
 	var got strings.Builder
-	if err := httpFetch(t.Context(), weburl.New(origin.URL+"/"+marker+"/a.zip?sig="+marker), &got); err != nil {
+	if err := httpFetch(t.Context(), weburl.New(origin.URL+"/"+marker+"/a.zip?sig="+marker), &got, nil); err != nil {
 		t.Fatalf("httpFetch = %v, want the redirect followed", err)
 	}
 	if got.String() != "archive" {
@@ -186,7 +188,7 @@ func TestHTTPFetchStalledRedirectBodyTimesOut(t *testing.T) {
 			defer close(release)
 			trustTLS(t, srv)
 			start := time.Now()
-			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil)
 			if err == nil || !strings.Contains(err.Error(), "no response within") {
 				t.Errorf("error = %v, want the request window's timeout", err)
 			}
@@ -211,11 +213,103 @@ func TestHTTPFetchNonOKDoesNotWaitForTheBody(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 	start := time.Now()
-	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard)
+	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil)
 	if err == nil || !strings.Contains(err.Error(), "unexpected status 500") {
 		t.Errorf("error = %v, want the status", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("httpFetch took %v on a stalled error body", d)
+	}
+}
+
+// TestConfigProxy_ReachesTheArchiveFetch pins that Config.Proxy is the proxy
+// the manager's archive download asks, and that neither the func's error
+// nor a proxy's CONNECT answer puts the proxy password into the fetch error.
+func TestConfigProxy_ReachesTheArchiveFetch(t *testing.T) {
+	const canary = "S3cretProxyPW"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	connects := make(chan string, 8)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			buf := make([]byte, 4096)
+			n, _ := c.Read(buf)
+			line, _, _ := strings.Cut(string(buf[:n]), "\r\n")
+			connects <- line
+			_, _ = io.WriteString(c, "HTTP/1.1 407 Denied "+canary+"\r\nContent-Length: 0\r\n\r\n")
+			_ = c.Close()
+		}
+	}()
+	proxyURL := &url.URL{Scheme: "http", User: url.UserPassword("user", canary), Host: ln.Addr().String()}
+	for name, proxy := range map[string]func(*http.Request) (*url.URL, error){
+		"func error":     func(*http.Request) (*url.URL, error) { return nil, errors.New("proxy refused " + proxyURL.String()) },
+		"407 from proxy": func(*http.Request) (*url.URL, error) { return proxyURL, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked []string
+			env := newFakeEnv(t)
+			m, err := New(env.config(func(c *Config) {
+				c.Proxy = func(r *http.Request) (*url.URL, error) {
+					asked = append(asked, r.URL.Host)
+					return proxy(r)
+				}
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard)
+			if err == nil {
+				t.Fatal("fetch through a refusing proxy succeeded")
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				for _, text := range []string{e.Error(), fmt.Sprintf("%+v", e), fmt.Sprintf("%#v", e)} {
+					if strings.Contains(text, canary) || strings.Contains(text, "user:") {
+						t.Errorf("fetch error chain holds a proxy credential at %T", e)
+					}
+				}
+			}
+			if len(asked) == 0 || asked[0] != "archive.example.test" {
+				t.Errorf("proxy asked for %q, want the archive host", asked)
+			}
+			if name == "407 from proxy" {
+				select {
+				case line := <-connects:
+					if line != "CONNECT archive.example.test:443 HTTP/1.1" {
+						t.Errorf("proxy got %q, want the CONNECT for the archive host", line)
+					}
+				default:
+					t.Error("the fetch never reached the proxy")
+				}
+			}
+		})
+	}
+}
+
+// TestConfigProxy_ADeadProxyIsNamed pins that a proxy which refuses the
+// connection reads as the proxy failing, not the archive host.
+func TestConfigProxy_ADeadProxyIsNamed(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	_ = ln.Close()
+	env := newFakeEnv(t)
+	m, err := New(env.config(func(c *Config) {
+		c.Proxy = func(*http.Request) (*url.URL, error) { return dead, nil }
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "fetching the archive failed at the proxy: refused"
+	if err := m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard); err == nil || err.Error() != want {
+		t.Errorf("fetch through a dead proxy = %v, want %q", err, want)
 	}
 }

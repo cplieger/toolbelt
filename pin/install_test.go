@@ -471,7 +471,7 @@ func TestHTTPFetchRefusesEmptyAndNonOK(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
-			err := httpFetch(t.Context(), weburl.New(srv.URL), io.Discard)
+			err := httpFetch(t.Context(), weburl.New(srv.URL), io.Discard, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("httpFetch error = %v, want one mentioning %q", err, tc.want)
 			}
@@ -493,7 +493,7 @@ func TestHTTPFetchErrorsOmitTheURLCredential(t *testing.T) {
 	}
 	for name, rawURL := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := httpFetch(t.Context(), weburl.New(rawURL), io.Discard)
+			err := httpFetch(t.Context(), weburl.New(rawURL), io.Discard, nil)
 			if err == nil {
 				t.Fatalf("httpFetch(%s) succeeded", name)
 			}
@@ -516,7 +516,7 @@ func TestHTTPFetchStreamsABodyThrough(t *testing.T) {
 	}))
 	defer srv.Close()
 	var got strings.Builder
-	if err := httpFetch(t.Context(), weburl.New(srv.URL), &got); err != nil {
+	if err := httpFetch(t.Context(), weburl.New(srv.URL), &got, nil); err != nil {
 		t.Fatalf("httpFetch: %v", err)
 	}
 	if got.String() != body {
