@@ -5,7 +5,8 @@
 // Engine's Config callbacks or the jobs route.
 //
 // A route with a request type takes exactly one JSON value, not null, with no
-// unknown member: anything else is 400 bad_request, and a body over 64 KiB is
+// unknown or repeated member and only Unicode text: anything else is 400
+// bad_request, and a body over 64 KiB is
 // 413 tool_body_too_large. A route without one ignores any body. A change over
 // a tools.json on disk the engine refuses is 400 tool_manifest_invalid.
 //
@@ -41,6 +42,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpserver/v3"
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
@@ -785,7 +787,8 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 }
 
 // decodeBody decodes the body into v as exactly one JSON value, not null, with
-// no unknown member, answering the refusal itself; it reports whether v holds
+// no unknown or repeated member and only Unicode text, answering the refusal
+// itself; it reports whether v holds
 // the body. The whole body is read first, so the size cap is judged on every
 // byte sent, with or without a Content-Length, before any syntax error.
 func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -801,23 +804,22 @@ func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 	return true
 }
 
-// decodeStrict is decodeBody's judgement of the bytes read.
+// decodeStrict is decodeBody's judgement of the bytes read: jsonx refuses
+// text that is not Unicode, a repeated member and trailing data, then a strict
+// encoding/json pass refuses an unknown member, which jsonx does not.
 func decodeStrict(data []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var raw json.RawMessage
-	if err := dec.Decode(&raw); errors.Is(err, io.EOF) {
+	data = bytes.Trim(data, " \t\r\n")
+	// A null decodes into v as a no-op, which would read as the defaults.
+	if len(data) == 0 || string(data) == "null" {
 		return errNoBody
+	}
+	lim := jsonx.Limits{MaxBytes: len(data), RefuseNoncharacters: true}
+	if err := jsonx.Unmarshal(data, v, lim); errors.Is(err, jsonx.ErrTrailingData) {
+		return httpserver.ErrTrailingData
 	} else if err != nil {
 		return err
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return httpserver.ErrTrailingData
-	}
-	// A null decodes into v as a no-op, which would read as the defaults.
-	if string(raw) == "null" {
-		return errNoBody
-	}
-	strict := json.NewDecoder(bytes.NewReader(raw))
+	strict := json.NewDecoder(bytes.NewReader(data))
 	strict.DisallowUnknownFields()
 	return strict.Decode(v)
 }
@@ -838,9 +840,20 @@ func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) 
 		msg = errNoBody.Error()
 	case errors.Is(err, httpserver.ErrTrailingData):
 		msg = httpserver.ErrTrailingData.Error()
+	case errors.Is(err, jsonx.ErrInvalidUTF8):
+		msg = errBodyText.Error()
+	case errors.Is(err, jsonx.ErrDuplicateKey):
+		msg = errBodyRepeat.Error()
 	}
 	s.refuse(w, r, http.StatusBadRequest, "bad_request", msg)
 }
+
+// errBodyText and errBodyRepeat are the 400 texts for a body the JSON grammar
+// accepts and decodeStrict still refuses.
+var (
+	errBodyText   = errors.New("a string in the request body is not valid Unicode text or holds a noncharacter; remove that character and resend")
+	errBodyRepeat = errors.New("the request body names one member twice; send each member once")
+)
 
 // badBodyReason is the 400 text for any body that failed to read or decode:
 // malformed JSON, a wrong type, an unknown member, or a read the client cut

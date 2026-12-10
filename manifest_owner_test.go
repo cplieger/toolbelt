@@ -192,7 +192,7 @@ func TestSyncManifest_ConvergesOnAnEditFoldedIntoAnEngineWrite(t *testing.T) {
 
 func TestParseManifest_ErrorsMatchErrManifestInvalid(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, text string }{
-		"bad json":    {`{"version":2,"tools":{`, "parse: not valid JSON at offset 22"},
+		"bad json":    {`{"version":2,"tools":{`, "parse: malformed JSON: last complete token ends at byte 22"},
 		"bad version": {`{"version":1,"tools":{}}`, "unsupported manifest schema version, want 2"},
 		"bad name":    {`{"version":2,"tools":{"..":{}}}`, "invalid tool name: a key must be at most 80 letters, digits or '.', '-', '_', '+', '@', with '/' only in @scope/name and no '.' or '..' component"},
 	} {

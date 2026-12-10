@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -597,10 +598,15 @@ type overlayDoc struct {
 }
 
 // decodeOverlay decodes an overlay document, ignoring one leading UTF-8
-// byte-order mark.
+// byte-order mark. A repeated tool name or member is refused, since an
+// operator's hand edit would otherwise lose one of the two silently.
 func decodeOverlay(data []byte) (overlayDoc, error) {
 	var ov overlayDoc
-	if err := json.Unmarshal(stripBOM(data), &ov); err != nil {
+	if err := jsonx.Unmarshal(stripBOM(data), &ov, jsonx.Limits{}); err != nil {
+		if errors.Is(err, jsonx.ErrDuplicateKey) {
+			// jsonx quotes the key, which has not been validated.
+			return ov, weburl.Fixed("a member name is repeated in one object", err)
+		}
 		return ov, sanitizedError(err)
 	}
 	return ov, nil
