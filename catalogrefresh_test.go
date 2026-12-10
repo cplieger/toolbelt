@@ -897,6 +897,35 @@ func TestCatalogScheduleTicks(t *testing.T) {
 	}
 }
 
+// TestCatalogSchedule_DoesNotFireOnStart pins CatalogRefresh.Interval's
+// contract: the schedule's first refresh waits a whole interval, so a boot's
+// own jobs are queued first. The interval is far longer than the window
+// watched, jitter included.
+func TestCatalogSchedule_DoesNotFireOnStart(t *testing.T) {
+	var mu sync.Mutex
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		_, _ = w.Write(catalogJSON(t, bigCatalog("sched-marker", "gen-sched")))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
+	e := newRefreshEngine(t, &Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: baked,
+		Refresh: &CatalogRefresh{URL: srv.URL, Interval: time.Hour},
+	})
+	time.Sleep(500 * time.Millisecond)
+	mu.Lock()
+	got := hits
+	mu.Unlock()
+	if got != 0 || e.CatalogInfo().Source == CatalogSourceRemote {
+		t.Errorf("the schedule refreshed %d times within 500ms of start, want none before one interval", got)
+	}
+}
+
 // TestCatalogSchedule_ZeroIntervalIsOnDemandOnly pins what CatalogInfo
 // promises for the configuration most consumers ship: a refresh URL with
 // no interval. Reporting a schedule that is not running tells an operator

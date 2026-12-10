@@ -465,8 +465,9 @@ func (e *Engine) startCatalogSchedule() {
 				e.log.Warn("toolbelt: scheduled catalog refresh not enqueued", "error", err)
 			}
 		}, scheduler.LoopOptions{
-			Interval: e.refresh.Interval,
-			Jitter:   0.1,
+			Cadence: scheduler.Scheduled(e.refresh.Interval),
+			Last:    time.Now(),
+			Jitter:  0.1,
 		})
 	})
 }
