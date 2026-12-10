@@ -36,11 +36,13 @@ func TestPinLinksNoEngineDependency(t *testing.T) {
 }
 
 // allowedDep reports whether pin may link the package at path: first party
-// under either module owner the fleet publishes from, or the one
-// third-party module internal/retain needs.
+// under either module owner the fleet publishes from, the one third-party
+// module internal/retain needs, or the golang.org/x/net and x/text packages
+// httpclient's proxy support (httpproxy) links.
 func allowedDep(path string) bool {
 	return path == "github.com/hashicorp/go-version" ||
-		strings.HasPrefix(path, "github.com/cplieger/") || strings.HasPrefix(path, "go.escarcelle.dev/")
+		strings.HasPrefix(path, "github.com/cplieger/") || strings.HasPrefix(path, "go.escarcelle.dev/") ||
+		strings.HasPrefix(path, "golang.org/x/net/") || strings.HasPrefix(path, "golang.org/x/text/")
 }
 
 func TestAllowedDep(t *testing.T) {
@@ -54,7 +56,11 @@ func TestAllowedDep(t *testing.T) {
 		"go.escarcelle.dev.evil/x":               false,
 		"github.com/cplieger-evil/x":             false,
 		"github.com/hashicorp/go-version-evil/x": false,
+		"golang.org/x/net/http/httpproxy":        true,
+		"golang.org/x/text/unicode/norm":         true,
 		"golang.org/x/sys/unix":                  false,
+		"golang.org/x/mod/modfile":               false,
+		"golang.org/x/network/x":                 false,
 	} {
 		if got := allowedDep(path); got != want {
 			t.Errorf("allowedDep(%q) = %v, want %v", path, got, want)

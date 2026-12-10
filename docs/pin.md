@@ -2,7 +2,7 @@
 
 The `pin` package installs one upstream release at a version and SHA-256 you pin, keeps it running across restarts and keeps the previous version as a fallback. This page is for a developer whose server must ship a binary it cannot bake into its image, such as a proprietary CLI, and run that binary as the server's own user.
 
-`pin` is separate from the engine. A program that imports only `pin` links none of the engine's third-party modules.
+`pin` is separate from the engine. A program that imports only `pin` links none of the engine's third-party modules. It links `github.com/hashicorp/go-version`, and the `golang.org/x/net` and `golang.org/x/text` packages that `httpclient`'s proxy support uses.
 
 ## What a start does
 
