@@ -252,8 +252,10 @@ func New(cfg *Config) (*Manager, error) {
 		c.MaxAttempts = defaultMaxAttempts
 	}
 	return &Manager{
-		opSem:       make(chan struct{}, 1),
-		fetch:       httpFetch,
+		opSem: make(chan struct{}, 1),
+		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
+			return httpFetch(ctx, u, dst, c.Proxy)
+		},
 		run:         execRunner,
 		fsync:       fsyncPath,
 		rename:      renameIn,

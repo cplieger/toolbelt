@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -93,6 +94,11 @@ type Config struct {
 	// Logger receives every log line. Nil uses [slog.Default] as it is when
 	// [New] runs.
 	Logger *slog.Logger
+	// Proxy picks the proxy for the archive download, the http.Transport.Proxy
+	// shape httpclient.ProxyFunc returns; nil dials direct. It must decide on
+	// the request's scheme and host alone: a redirect to the same host can
+	// reuse a connection without asking again.
+	Proxy func(*http.Request) (*url.URL, error)
 
 	// goarch selects the architecture in tests. Empty resolves runtime.GOARCH.
 	goarch string

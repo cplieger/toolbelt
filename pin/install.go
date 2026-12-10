@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -95,14 +96,15 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 // URL or of the server's answer beyond the status code: net/http quotes the
 // URL, a redirect's Location and a reason phrase, any of which can carry a
 // credential.
-func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
+func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*http.Request) (*url.URL, error)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
-		return weburl.Fixed("building the archive request failed", withoutURL(err))
+		return fetchFailure("building the archive request failed", err)
 	}
 	transport := &lastTripTransport{next: &http.Transport{
+		Proxy:                 proxy,
 		TLSHandshakeTimeout:   connectTimeout,
 		ResponseHeaderTimeout: connectTimeout,
 		ForceAttemptHTTP2:     true,
@@ -118,7 +120,7 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer) error {
 	if err != nil {
 		if transport.err == nil {
 			// Every round trip answered, so the client refused a redirect.
-			return weburl.Fixed("fetching the archive failed at a redirect", withoutURL(err))
+			return fetchFailure("fetching the archive failed at a redirect", err)
 		}
 		return transferError("fetching the archive", err)
 	}
@@ -161,19 +163,49 @@ func (t *lastTripTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func (t *lastTripTransport) CloseIdleConnections() { t.next.CloseIdleConnections() }
 
-// transferError renders a failed transfer as op with its cancellation or its
-// failure's class. The cause's own text can quote the URL or a server's GOAWAY
-// debug data, so it is never shown.
+// transferError renders a failed transfer as op with its cancellation, whether
+// the proxy failed, and its failure's class.
 func transferError(op string, err error) error {
 	cause := withoutURL(err)
-	msg := op + " failed"
 	if errors.Is(cause, context.Canceled) {
-		msg = op + " canceled"
-	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
-		msg = fmt.Sprintf("%s failed: %s", op, c)
+		return fetchFailure(op+" canceled", cause)
 	}
-	return weburl.Fixed(msg, cause)
+	msg := op + " failed"
+	// net/http marks a failed dial or TLS handshake to the proxy this way.
+	if oe, ok := errors.AsType[*net.OpError](cause); ok && oe.Op == "proxyconnect" {
+		msg += " at the proxy"
+	}
+	if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
+		msg = fmt.Sprintf("%s: %s", msg, c)
+	}
+	return fetchFailure(msg, cause)
 }
+
+// fetchError is a failed fetch: a fixed message, and a cause that errors.Is
+// can match but nothing can reach. The cause's text can quote the URL, the
+// proxy's address or password, the proxy's answer or a server's GOAWAY debug
+// data, so it has no Unwrap and every format verb prints the message. The
+// cause sits behind a pointer as well, so a reflective dump of a dereferenced
+// fetchError, which skips Format, prints an address.
+type fetchError struct {
+	cause *fetchCause
+	msg   string
+}
+
+type fetchCause struct{ err error }
+
+func fetchFailure(msg string, cause error) error {
+	return &fetchError{msg: msg, cause: &fetchCause{err: cause}}
+}
+
+func (e *fetchError) Error() string { return e.msg }
+
+// Is reports whether the cause matches target, such as context.Canceled or
+// syscall.ECONNRESET.
+func (e *fetchError) Is(target error) bool { return errors.Is(e.cause.err, target) }
+
+// Format prints the message for every verb, %#v included.
+func (e *fetchError) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, e.msg) }
 
 // withoutURL unwraps a *url.Error, which renders the raw request URL with
 // its userinfo username and query intact, to its cause.

@@ -216,6 +216,14 @@ The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com
 
 Steps:
 
-1. If your error catalog comes from httpwire, move to httpwire in the same change, to the release whose catalog takes `errcode` codes and httpserver v3, so `CodeSpecs()` goes into your catalog and its responder into `WithErrors`. Follow httpwire's `docs/migrating.md` for its calls. Until that httpwire release is tagged, stay on v3.16.0-dev.45 or earlier.
+1. If your error catalog comes from httpwire, move to httpwire in the same change, to the release whose catalog takes `errcode` codes and httpserver v3, so `CodeSpecs()` goes into your catalog and its responder into `WithErrors`. Follow httpwire's `docs/migrating.md` for its calls. That release is httpwire v1.0.0-dev.29.
 2. Move your own `httpserver/v2` imports to `httpserver/v3`, following httpserver's `docs/migrating.md`.
 3. Rewrite `httpserver.ErrorCode` as `errcode.Code` and `httpserver.CodeSpec` as `errcode.Spec` where you read those values.
+
+### From the release after v3.16.0-dev.58: an explicit outbound proxy
+
+`Config.Proxy` and `pin.Config.Proxy` take the proxy an app chose. The engine's own fetches and pin's archive download have always dialled direct, whatever `HTTP_PROXY` or `HTTPS_PROXY` held, and they still do unless you set the field. Installer children inherit the process environment as before.
+
+Steps:
+
+1. Behind a proxy, build the function once at start, `proxy, err := envx.Proxy(httpclient.ProxyFunc)`, refuse to start on `err`, and pass `proxy` as `Config.Proxy` and `pin.Config.Proxy`. Nothing changes for an app that sets neither field.
