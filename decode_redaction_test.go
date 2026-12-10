@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cplieger/go/jsonx"
 )
 
 // TestManifestDecodeErrorsOmitTheValue keeps a value from the operator's
@@ -29,7 +31,29 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 			fmt.Sprintf(`{"version":%d,"tools":{"a.%s.b":{"requires":"%s"}}}`, ManifestVersion, marker, marker),
 			"parse: field tools.*.requires: want an array",
 		},
-		"syntax": {`{"version":2,"tools":{"` + marker + `" x}}`, "parse: not valid JSON at offset 36"},
+		"syntax": {`{"version":2,"tools":{"` + marker + `" x}}`, "parse: malformed JSON: last complete token ends at byte 34"},
+		"invalid UTF-8": {
+			fmt.Sprintf(`{"version":%d,"tools":{"t":{"version":"%s`+"\xff"+`"}}}`, ManifestVersion, marker),
+			"parse: invalid Unicode text in a string: in the string after byte 36",
+		},
+		"lone surrogate": {
+			fmt.Sprintf(`{"version":%d,"tools":{"t":{"version":"%s\ud800"}}}`, ManifestVersion, marker),
+			"parse: invalid Unicode text in a string: in the string after byte 36",
+		},
+		"repeated tool": {
+			fmt.Sprintf(`{"version":%d,"tools":{"k%s":{},"k%s":{}}}`, ManifestVersion, marker, marker),
+			"parse: a member name is repeated in one object",
+		},
+		"repeated member in another case": {
+			fmt.Sprintf(`{"version":%d,"Version":%s}`, ManifestVersion, marker),
+			"parse: a member name is repeated in one object",
+		},
+		"nesting past the bound": {
+			fmt.Sprintf(`{"version":%d,"tools":{"t":{"requires":%s"%s"%s}}}`, ManifestVersion, strings.Repeat("[", 62), marker, strings.Repeat("]", 62)),
+			// The 65th opener is the 62nd "[", whose following byte is 38+62.
+			"parse: nesting depth over 64 at byte 100",
+		},
+		"trailing data": {fmt.Sprintf(`{"version":%d} {"k":"%s"}`, ManifestVersion, marker), "parse: trailing data after top-level value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseManifest([]byte(tc.doc))
@@ -79,5 +103,35 @@ func TestCatalogDecodeErrorIsSanitized(t *testing.T) {
 				t.Errorf("decode error = %q, want the decoder's text with no control byte", err)
 			}
 		})
+	}
+}
+
+// TestOverlayRefusesARepeatedNameOrInvalidText pins that an overlay with one
+// tool twice, or with text that is not Unicode, is refused rather than
+// decoded with one row lost or the text replaced.
+func TestOverlayRefusesARepeatedNameOrInvalidText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc    string
+		target error
+	}{
+		"repeated tool":  {`{"entries":{"SECRET-a":{"description":"one"},"SECRET-a":{"description":"two"}}}`, jsonx.ErrDuplicateKey},
+		"invalid UTF-8":  {`{"entries":{"tool-a":{"description":"` + "\xff" + `"}}}`, jsonx.ErrInvalidUTF8},
+		"lone surrogate": {`{"entries":{"tool-a":{"description":"\ud800"}}}`, jsonx.ErrInvalidUTF8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := decodeOverlay([]byte(tc.doc)); !errors.Is(err, tc.target) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("decodeOverlay = %v, want %v naming no key", err, tc.target)
+			}
+		})
+	}
+}
+
+// TestWriteManifestRefusesAnUnknownMemberByName keeps the name of a member
+// Manifest does not define out of the strict pass's refusal.
+func TestWriteManifestRefusesAnUnknownMemberByName(t *testing.T) {
+	const marker = "SECRETFIELD4242"
+	err := WriteManifest(t.TempDir(), fmt.Appendf(nil, `{"version":%d,"tools":{},"%s":1}`, ManifestVersion, marker))
+	if !errors.Is(err, ErrManifestInvalid) || err.Error() != "parse: a member is not a tools.json field" {
+		t.Errorf("WriteManifest = %v, want ErrManifestInvalid with the fixed text", err)
 	}
 }

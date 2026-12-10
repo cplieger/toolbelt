@@ -57,6 +57,7 @@ func TestRequestBodies(t *testing.T) {
 		"a malformed prefix of an oversized body is 413": {"/api/tools/update", io.MultiReader(strings.NewReader("{x"), strings.NewReader(strings.Repeat(" ", maxBodyBytes))), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
 		"a second value of an oversized body is 413":     {"/api/tools/update", io.MultiReader(strings.NewReader("{} {}"), strings.NewReader(strings.Repeat(" ", maxBodyBytes))), http.StatusRequestEntityTooLarge, "tool_body_too_large"},
 		"an add with an unknown member":                  {"/api/tools", strings.NewReader(`{"name":"x","source":"manual","bogus":1}`), http.StatusBadRequest, "bad_request"},
+		"a padded null body is refused":                  {"/api/tools/update", strings.NewReader(" null\n"), http.StatusBadRequest, "bad_request"},
 		"a bodyless route ignores a body":                {"/api/tools/catalog/refresh", strings.NewReader(`{"anything":true}`), http.StatusConflict, "tool_not_configured"},
 	}
 	for name, tc := range cases {
@@ -64,6 +65,34 @@ func TestRequestBodies(t *testing.T) {
 			status, code := postCode(t, h, tc.path, tc.body)
 			if status != tc.status || code != tc.wantCode {
 				t.Errorf("POST %s = %d %q, want %d %q", tc.path, status, code, tc.status, tc.wantCode)
+			}
+		})
+	}
+}
+
+// TestRequestBodies_RefuseTextAndRepeats pins that a body the JSON grammar
+// accepts but whose text is not Unicode, that names a member twice, or that
+// carries a second value is refused as a body with its own message, before
+// the engine sees it.
+func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
+	_, h := newHandler(t)
+	for name, tc := range map[string]struct{ body, want string }{
+		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, errBodyRepeat.Error()},
+		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", errBodyText.Error()},
+		"a lone surrogate":       {`{"names":["a\ud800"]}`, errBodyText.Error()},
+		"a noncharacter":         {`{"names":["a\ufdd0"]}`, errBodyText.Error()},
+		"a second value":         {`{} {}`, httpserver.ErrTrailingData.Error()},
+		"trailing bytes":         {`{}x`, httpserver.ErrTrailingData.Error()},
+		"two nulls":              {`null null`, httpserver.ErrTrailingData.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(tc.body)))
+			var env struct {
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != http.StatusBadRequest || env.Message != tc.want {
+				t.Errorf("POST /api/tools/update %s = %d %s, want 400 with %q", name, rec.Code, rec.Body.String(), tc.want)
 			}
 		})
 	}

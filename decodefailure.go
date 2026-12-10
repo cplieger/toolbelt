@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -20,7 +21,13 @@ import (
 // timestamp), and a value in an operator's file can be a secret.
 func jsonDecodeError(root reflect.Type, err error) error {
 	msg := "does not decode"
-	if se, ok := errors.AsType[*json.SyntaxError](err); ok {
+	if errors.Is(err, jsonx.ErrDuplicateKey) {
+		// jsonx quotes the key, which has not been validated.
+		msg = "a member name is repeated in one object"
+	} else if jsonxRefusal(err) {
+		// These texts carry an offset and no document bytes.
+		msg = strings.TrimPrefix(err.Error(), "jsonx: ")
+	} else if se, ok := errors.AsType[*json.SyntaxError](err); ok {
 		msg = fmt.Sprintf("not valid JSON at offset %d", se.Offset)
 	} else if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		want := jsonKind(te.Type)
@@ -36,6 +43,17 @@ func jsonDecodeError(root reflect.Type, err error) error {
 		}
 	}
 	return weburl.Fixed(msg, err)
+}
+
+// jsonxRefusal reports a jsonx.Unmarshal refusal whose text names no part
+// of the document.
+func jsonxRefusal(err error) bool {
+	for _, sentinel := range []error{jsonx.ErrMalformed, jsonx.ErrInvalidUTF8, jsonx.ErrTrailingData, jsonx.ErrLimit} {
+		if errors.Is(err, sentinel) {
+			return true
+		}
+	}
+	return false
 }
 
 // sanitizedError renders err's text through textsafe, keeping err for

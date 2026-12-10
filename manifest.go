@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // Tool is one manifest entry: the user's intent for a single tool.
@@ -269,16 +271,18 @@ func ParseManifest(data []byte) (*Manifest, error) {
 func parseManifest(data []byte, strict bool) (*Manifest, error) {
 	data = stripBOM(data)
 	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := jsonx.Unmarshal(data, &m, jsonx.Limits{}); err != nil {
 		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
 	}
 	if strict {
-		// Unmarshal has accepted the syntax, the types and the end of the
-		// input, so an unknown member is all this decode can refuse.
+		// Unmarshal has accepted the syntax, the text, the types, every
+		// member name once and the end of the input, so an unknown member is
+		// all this decode can refuse.
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(new(Manifest)); err != nil {
-			return nil, invalidManifest(fmt.Errorf("parse: %w", err))
+			// The decoder's text quotes the member's name.
+			return nil, invalidManifest(fmt.Errorf("parse: %w", weburl.Fixed("a member is not a tools.json field", err)))
 		}
 	}
 	if m.Version != ManifestVersion {

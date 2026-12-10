@@ -21,7 +21,7 @@ A host that binds every route itself, with its own types and access rule per rou
 - `converging`: a repeat changes nothing once the first applied (add, patch, remove, cancel).
 - `duplicating`: a repeat queues more work (install, update, reconcile, catalog refresh).
 
-The handler has no authentication, no origin or CSRF check and no media-type check. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value and refuses an empty or `null` body, an unknown member, malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body, and a body over 64 KiB, counted on the bytes read, with `413 tool_body_too_large`. A route that takes no body ignores one.
+The handler has no authentication, no origin or CSRF check and no media-type check. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value. It refuses an empty or `null` body, an unknown member, a member named twice, even in another case, text that is not Unicode or holds a noncharacter, and malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body. A body over 64 KiB, counted on the bytes read, is `413 tool_body_too_large`. A route that takes no body ignores one.
 
 ## Routes
 

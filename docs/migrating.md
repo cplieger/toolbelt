@@ -227,3 +227,16 @@ Steps:
 Steps:
 
 1. Behind a proxy, build the function once at start, `proxy, err := envx.Proxy(httpclient.ProxyFunc)`, refuse to start on `err`, and pass `proxy` as `Config.Proxy` and `pin.Config.Proxy`. Nothing changes for an app that sets neither field.
+
+### From the release after v3.16.0-dev.60: `tools.json`, overlays and request bodies refuse a repeated key and text that is not Unicode
+
+`ParseManifest`, the engine's reads of `tools.json` and every catalog overlay now refuse more documents. A tool name or overlay entry that appears twice is refused, as is a field such as `version` spelled twice, even when the second spelling differs only in case, such as `Version`. Two tool names that differ only in case, such as `jq` and `JQ`, are still two tools.
+
+A string that is not valid UTF-8 or holds an unpaired surrogate escape is refused, as is anything after the document. So is a document over 8 MiB, over 100,000 members and elements, or nested deeper than 64 levels. Before, the last of two repeated rows won silently, and invalid text was replaced with U+FFFD. A syntax error now reads `parse: malformed JSON: last complete token ends at byte N`, where it read `parse: not valid JSON at offset N`.
+
+Steps:
+
+1. If your app writes `tools.json` for a person, merge a repeated tool into one row before saving, since `ReplaceManifest` and `WriteManifest` now refuse the document.
+2. If you match a `tools.json` refusal's text, match `ErrManifestInvalid` with `errors.Is` instead. `ReplaceManifest` and `WriteManifest` now refuse an unknown member as `parse: a member is not a tools.json field`, without its name.
+3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`; show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`: at start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`, a catalog refresh fails and keeps the catalog it has, and `ApplyOverlay` returns the reason.
+4. A REST request body is held to the same rules, and also refuses a Unicode noncharacter, with `400 bad_request`. A body with text that is not Unicode answers `a string in the request body is not valid Unicode text or holds a noncharacter`, and one that names a member twice answers `the request body names one member twice`. A browser's `JSON.stringify` can send a lone surrogate or a noncharacter from pasted text, so show that message to the user.
