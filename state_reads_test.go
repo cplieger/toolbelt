@@ -6,14 +6,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
 // TestStateUnreadableRefusesEveryOperation breaks tools-state.json each way
 // a read can fail and checks that readers and writers refuse with
 // ErrStateUnreadable, that nothing rewrites the file, and that a second store
-// on the same directory (the next boot) refuses it too.
+// on the same directory (the next boot) refuses it too, as a storefault.
 func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 	for name, put := range map[string]func(t *testing.T, e *Engine){
 		"corrupt": func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":`)) },
@@ -38,6 +41,23 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 			removeStateFile(t, e)
 			if err := os.Mkdir(e.store.statePath, 0o755); err != nil {
 				t.Fatalf("Setup: %v", err)
+			}
+		},
+		"stat error": func(t *testing.T, e *Engine) {
+			e.store.open = func(path string) (*os.File, error) {
+				f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+				if err == nil && path == e.store.statePath {
+					_ = f.Close()
+				}
+				return f, err
+			}
+		},
+		"read error": func(t *testing.T, e *Engine) {
+			e.store.open = func(path string) (*os.File, error) {
+				if path == e.store.statePath {
+					return os.OpenFile(path, os.O_WRONLY, 0)
+				}
+				return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 			}
 		},
 		"open error": func(t *testing.T, e *Engine) {
@@ -69,8 +89,14 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 			}
 			next := newStore(filepath.Dir(e.store.statePath), nil, slog.Default())
 			next.open = e.store.open
-			if _, err := next.State(); !errors.Is(err, ErrStateUnreadable) {
+			_, err := next.State()
+			if !errors.Is(err, ErrStateUnreadable) {
 				t.Errorf("second boot State() = %v, want ErrStateUnreadable", err)
+			}
+			// A storefault is answered 500 with fixed text, and the text names
+			// the file by base name only, since it also reaches job records.
+			if !storefault.Is(err) || strings.Contains(err.Error(), filepath.Dir(e.store.statePath)) {
+				t.Errorf("State() = %v, want a storefault naming no host path", err)
 			}
 		})
 	}

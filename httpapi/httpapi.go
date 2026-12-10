@@ -825,14 +825,27 @@ func decodeStrict(data []byte, v any) error {
 // errNoBody refuses an empty or null body on a route that takes one.
 var errNoBody = errors.New("a JSON request body is required; send {} for the defaults")
 
-// bodyRefusal answers a failed body read: 413 past the route's cap, else 400.
+// bodyRefusal answers a failed body read: 413 past the route's cap, else 400
+// with fixed text, since a decoder's message quotes the sender's own bytes.
 func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) {
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		s.refuse(w, r, http.StatusRequestEntityTooLarge, "tool_body_too_large", fmt.Sprintf("request body exceeds %d KiB", tooLarge.Limit>>10))
 		return
 	}
-	s.refuse(w, r, http.StatusBadRequest, "bad_request", err.Error())
+	msg := badBodyReason
+	switch {
+	case errors.Is(err, errNoBody):
+		msg = errNoBody.Error()
+	case errors.Is(err, httpserver.ErrTrailingData):
+		msg = httpserver.ErrTrailingData.Error()
+	}
+	s.refuse(w, r, http.StatusBadRequest, "bad_request", msg)
 }
+
+// badBodyReason is the 400 text for any body that failed to read or decode:
+// malformed JSON, a wrong type, an unknown member, or a read the client cut
+// short.
+const badBodyReason = "the request body is not a JSON object this route accepts; check the member names and types in the API reference"
 
 // writeEngineError maps engine sentinels onto wire responses. A store
 // failure is checked first: its text names host paths, whatever it wraps.
