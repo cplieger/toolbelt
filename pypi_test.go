@@ -104,13 +104,11 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 			if strings.Contains(name, "Retry-After") && time.Since(start) < 2*time.Second {
 				t.Errorf("retried after %v, want the 2 s Retry-After", time.Since(start))
 			}
-			if got := ""; err != nil {
-				got = err.Error()
-				if got != tc.want || errors.Is(err, ErrUpstream) != tc.upstream {
-					t.Errorf("latestPyPI = %q (ErrUpstream %v), want %q (%v)", got, errors.Is(err, ErrUpstream), tc.want, tc.upstream)
-				}
-			} else if tc.want != "" {
+			switch {
+			case err == nil && tc.want != "":
 				t.Errorf("latestPyPI succeeded, want %q", tc.want)
+			case err != nil && (err.Error() != tc.want || errors.Is(err, ErrUpstream) != tc.upstream):
+				t.Errorf("latestPyPI = %q (ErrUpstream %v), want %q (%v)", err, errors.Is(err, ErrUpstream), tc.want, tc.upstream)
 			}
 			if attempts != tc.attempts {
 				t.Errorf("attempts = %d, want %d", attempts, tc.attempts)
