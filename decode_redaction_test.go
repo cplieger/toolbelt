@@ -127,11 +127,19 @@ func TestOverlayRefusesARepeatedNameOrInvalidText(t *testing.T) {
 }
 
 // TestWriteManifestRefusesAnUnknownMemberByName keeps the name of a member
-// Manifest does not define out of the strict pass's refusal.
+// Manifest does not define out of the strict parse's refusal, which names
+// where the member ends instead.
 func TestWriteManifestRefusesAnUnknownMemberByName(t *testing.T) {
 	const marker = "SECRETFIELD4242"
-	err := WriteManifest(t.TempDir(), fmt.Appendf(nil, `{"version":%d,"tools":{},"%s":1}`, ManifestVersion, marker))
-	if !errors.Is(err, ErrManifestInvalid) || err.Error() != "parse: a member is not a tools.json field" {
-		t.Errorf("WriteManifest = %v, want ErrManifestInvalid with the fixed text", err)
+	for name, tc := range map[string]struct{ doc, want string }{
+		"at the top": {fmt.Sprintf(`{"version":%d,"tools":{},"%s":1}`, ManifestVersion, marker), "parse: object member names no struct field: the member name ending at byte 41"},
+		"in a row":   {fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","%s":1}}}`, ManifestVersion, marker), "parse: object member names no struct field: the member name ending at byte 62"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := WriteManifest(t.TempDir(), []byte(tc.doc))
+			if !errors.Is(err, ErrManifestInvalid) || err.Error() != tc.want {
+				t.Errorf("WriteManifest = %v, want ErrManifestInvalid with %q", err, tc.want)
+			}
+		})
 	}
 }
