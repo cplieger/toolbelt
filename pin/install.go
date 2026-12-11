@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -73,6 +74,10 @@ var requestWindow = stallWindow
 // httptest server through it.
 var fetchTLSConfig *tls.Config
 
+// fetchTestOptions is nil except in tests, which admit a loopback server's
+// address and port through it.
+var fetchTestOptions []ssrf.TransportOption
+
 // execRunner is the production runner: one bounded, context-cancellable
 // subprocess with no shell in the path.
 func execRunner(ctx context.Context, c *command) ([]byte, error) {
@@ -96,20 +101,22 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 // URL or of the server's answer beyond the status code: net/http quotes the
 // URL, a redirect's Location and a reason phrase, any of which can carry a
 // credential.
-func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*http.Request) (*url.URL, error)) error {
+func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*http.Request) (*url.URL, error), log *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
 		return fetchFailure("building the archive request failed", err)
 	}
-	transport := &lastTripTransport{next: &http.Transport{
-		Proxy:                 proxy,
-		TLSHandshakeTimeout:   connectTimeout,
-		ResponseHeaderTimeout: connectTimeout,
-		ForceAttemptHTTP2:     true,
-		TLSClientConfig:       fetchTLSConfig,
-	}}
+	// Every hop dials through the address check, and a proxy gets a CONNECT
+	// to the checked IP address.
+	base := ssrf.SafeTransport(append([]ssrf.TransportOption{
+		ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy), ssrf.WithLogger(log),
+	}, fetchTestOptions...)...)
+	base.TLSHandshakeTimeout = connectTimeout
+	base.ResponseHeaderTimeout = connectTimeout
+	base.TLSClientConfig = fetchTLSConfig
+	transport := &lastTripTransport{next: base}
 	client := &http.Client{Transport: transport, CheckRedirect: httpsRedirect}
 	defer client.CloseIdleConnections()
 	timer := time.AfterFunc(requestWindow, cancel)
@@ -121,6 +128,18 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 		if transport.err == nil {
 			// Every round trip answered, so the client refused a redirect.
 			return fetchFailure("fetching the archive failed at a redirect", err)
+		}
+		if se, ok := errors.AsType[*ssrf.Error](err); ok {
+			// The host is the configured one, never a redirect's.
+			host, _ := u.Hostname()
+			verb := "refused"
+			if se.Kind == ssrf.KindDNSFailed {
+				verb = "failed"
+			}
+			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", host, verb, se.Kind), err)
+		}
+		if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
+			return fetchFailure("fetching the archive failed: "+pe.Error(), err)
 		}
 		return transferError("fetching the archive", err)
 	}
@@ -163,18 +182,14 @@ func (t *lastTripTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func (t *lastTripTransport) CloseIdleConnections() { t.next.CloseIdleConnections() }
 
-// transferError renders a failed transfer as op with its cancellation, whether
-// the proxy failed, and its failure's class.
+// transferError renders a failed transfer as op with its cancellation or its
+// failure's class.
 func transferError(op string, err error) error {
 	cause := withoutURL(err)
 	if errors.Is(cause, context.Canceled) {
 		return fetchFailure(op+" canceled", cause)
 	}
 	msg := op + " failed"
-	// net/http marks a failed dial or TLS handshake to the proxy this way.
-	if oe, ok := errors.AsType[*net.OpError](cause); ok && oe.Op == "proxyconnect" {
-		msg += " at the proxy"
-	}
 	if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
 		msg = fmt.Sprintf("%s: %s", msg, c)
 	}

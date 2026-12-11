@@ -95,9 +95,9 @@ type Config struct {
 	// [New] runs.
 	Logger *slog.Logger
 	// Proxy picks the proxy for the archive download, the http.Transport.Proxy
-	// shape httpclient.ProxyFunc returns; nil dials direct. It must decide on
-	// the request's scheme and host alone: a redirect to the same host can
-	// reuse a connection without asking again.
+	// shape httpclient.ProxyFunc returns; nil dials direct. It is asked once
+	// per new connection with only scheme://host:port/, so it decides on the
+	// URL alone, and the proxy gets a CONNECT to the checked IP address.
 	Proxy func(*http.Request) (*url.URL, error)
 
 	// goarch selects the architecture in tests. Empty resolves runtime.GOARCH.

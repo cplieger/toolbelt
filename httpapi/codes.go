@@ -27,6 +27,7 @@ var codeSpecs = map[errcode.Code]errcode.Spec{
 	"tool_not_configured":               {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
 	toolbelt.ErrorCodeAptUnavailable:    {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
 	"tool_queue_full":                   {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
+	"tool_upstream_failed":              {Status: http.StatusBadGateway, Remediation: "The tool's registry or the outbound proxy failed or sent an answer that does not decode; retry later, and check the proxy if one is set.", NoEffect: true},
 	"tool_shutting_down":                {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
 }
 

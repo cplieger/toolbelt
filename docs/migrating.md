@@ -240,3 +240,14 @@ Steps:
 2. If you match a `tools.json` refusal's text, match `ErrManifestInvalid` with `errors.Is` instead. `ReplaceManifest` and `WriteManifest` now refuse an unknown member as `parse: a member is not a tools.json field`, without its name.
 3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`; show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`: at start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`, a catalog refresh fails and keeps the catalog it has, and `ApplyOverlay` returns the reason.
 4. A REST request body is held to the same rules, and also refuses a Unicode noncharacter, with `400 bad_request`. A body with text that is not Unicode answers `a string in the request body is not valid Unicode text or holds a noncharacter`, and one that names a member twice answers `the request body names one member twice`. A browser's `JSON.stringify` can send a lone surrogate or a noncharacter from pasted text, so show that message to the user.
+
+### From the release after v3.16.0-dev.67: pin's address check and `502 tool_upstream_failed`
+
+pin's archive download now goes through the same address check as the engine's fetches. An archive host on a private address or on a port other than 443 is refused, on every redirect too, and through `pin.Config.Proxy` the proxy is asked for a tunnel to the checked IP address, not the name. A refusal names the host in `URLTemplate` and the reason. A failed proxy now reads `fetching the archive failed: ssrf proxy <host>:<port>: <reason>`, where it read `fetching the archive failed at the proxy: <class>`. pin's ssrf log lines go to `Config.Logger`.
+
+The engine exports `ErrUpstream`, which marks a failed request to a registry, a download host or the outbound proxy that a retry can clear. That is a registry's 5xx, 408 or 429, an answer that does not decode, or a proxy that cannot be reached, times out, closes the connection or answers a 5xx. A 4xx about the tool, an answer over the size cap, a refused TLS handshake, an address-check refusal and any other proxy answer do not carry it. The REST handler answers a `POST {prefix}` with no version whose latest-version lookup failed that way with `502 tool_upstream_failed`, where it answered `400 bad_request`. `CodeSpecs()` gains the row.
+
+Steps:
+
+1. If your app pins an archive on a private address or another port, such as a mirror on your network, it is refused now; move the archive to a public https host on 443.
+2. If your UI words REST refusals by code, word `tool_upstream_failed` as a temporary failure to retry, as you word `github_rate_limited`.

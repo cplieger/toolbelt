@@ -254,7 +254,7 @@ func New(cfg *Config) (*Manager, error) {
 	return &Manager{
 		opSem: make(chan struct{}, 1),
 		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
-			return httpFetch(ctx, u, dst, c.Proxy)
+			return httpFetch(ctx, u, dst, c.Proxy, c.Logger)
 		},
 		run:         execRunner,
 		fsync:       fsyncPath,

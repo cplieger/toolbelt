@@ -1,0 +1,111 @@
+package toolbelt
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
+)
+
+// TestErrUpstream_MarksWhatTheUpstreamCaused pins which failures carry
+// ErrUpstream: those a retry can clear do; a cancellation, an answer over the
+// cap, an untrusted certificate, a 4xx other than 408 and 429, an address
+// refusal and any other proxy answer or setting do not.
+func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
+	if err := requestError("x", errors.New("dial failed")); !errors.Is(err, ErrUpstream) {
+		t.Errorf("requestError(dial failure) = %v, want ErrUpstream", err)
+	}
+	if got := requestError("x", &ssrf.Error{Kind: ssrf.KindDNSFailed}).Error(); got != "x failed: dns_failed" {
+		t.Errorf("requestError(failed lookup) = %q, want %q", got, "x failed: dns_failed")
+	}
+	if err := requestError("x", context.Canceled); errors.Is(err, ErrUpstream) {
+		t.Errorf("requestError(canceled) = %v, want no ErrUpstream", err)
+	}
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a private destination":                {&ssrf.Error{Kind: ssrf.KindNonPublicIP}, false},
+		"a failed lookup":                      {&ssrf.Error{Kind: ssrf.KindDNSFailed}, true},
+		"a proxy that is down":                 {&ssrf.ProxyError{Reason: ssrf.ProxyDialFailed}, true},
+		"a proxy that says no":                 {&ssrf.ProxyError{Reason: ssrf.ProxyRefused}, false},
+		"a rejected login":                     {&ssrf.ProxyError{Reason: ssrf.ProxyAuthRequired}, false},
+		"a bad proxy URL":                      {&ssrf.ProxyError{Reason: ssrf.ProxyInvalidURL}, false},
+		"a refused proxy scheme":               {&ssrf.ProxyError{Reason: ssrf.ProxySchemeRefused}, false},
+		"a failed proxy function":              {&ssrf.ProxyError{Reason: ssrf.ProxyFuncFailed}, false},
+		"a proxy that closes in its handshake": {&ssrf.ProxyError{Reason: ssrf.ProxyTLSFailed}, true},
+		"a proxy that times out":               {&ssrf.ProxyError{Reason: ssrf.ProxyTimeout}, true},
+		"a proxy that answers a 5xx":           {&ssrf.ProxyError{Reason: ssrf.ProxyUnavailable}, true},
+		"a proxy that is not a proxy":          {&ssrf.ProxyError{Reason: ssrf.ProxyBadResponse}, false},
+		"an untrusted certificate":             {&tls.CertificateVerificationError{Err: errors.New("x509")}, false},
+		"an answer over the cap":               {&http.MaxBytesError{Limit: 1}, false},
+	} {
+		if got := errors.Is(requestError("x", tc.err), ErrUpstream); got != tc.want {
+			t.Errorf("requestError(%s) carries ErrUpstream = %v, want %v", name, got, tc.want)
+		}
+	}
+	for code, want := range map[int]bool{404: false, 400: false, 403: false, 408: true, 429: true, 500: true, 503: true} {
+		if err := requestError("x", &httpclient.StatusError{Code: code}); errors.Is(err, ErrUpstream) != want {
+			t.Errorf("requestError(HTTP %d) carries ErrUpstream = %v, want %v", code, !want, want)
+		}
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not json")) }))
+	defer srv.Close()
+	var out struct{}
+	if err := fetchJSON(t.Context(), srv.Client(), nil, "t", weburl.New(srv.URL), 1<<10, &out); !errors.Is(err, ErrUpstream) {
+		t.Errorf("fetchJSON(bad answer) = %v, want ErrUpstream", err)
+	}
+}
+
+// TestErrUpstream_HTTPSProxyHandshake pins that an https proxy which closes
+// during its TLS handshake is a failure a retry can clear, and one that
+// answers TLS with something that is not TLS is a refusal that repeats.
+func TestErrUpstream_HTTPSProxyHandshake(t *testing.T) {
+	for name, tc := range map[string]struct {
+		serve func(net.Conn)
+		want  bool
+	}{
+		"closed in the handshake": {func(c net.Conn) { _ = c.Close() }, true},
+		"answered with plain HTTP": {func(c net.Conn) {
+			_, _ = c.Read(make([]byte, 1024))
+			_, _ = io.WriteString(c, "HTTP/1.1 400 Bad Request\r\n\r\n")
+			_ = c.Close()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					tc.serve(c)
+				}
+			}()
+			proxy := &url.URL{Scheme: "https", Host: ln.Addr().String()}
+			client := newEngineClient(nil, func(*http.Request) (*url.URL, error) { return proxy, nil }, nil)
+			res, err := client.Get("https://1.1.1.1/")
+			if err == nil {
+				_ = res.Body.Close()
+				t.Fatal("fetch through a failing proxy succeeded")
+			}
+			if got := errors.Is(requestError("x", err), ErrUpstream); got != tc.want {
+				t.Errorf("requestError(%v) carries ErrUpstream = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
