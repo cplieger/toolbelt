@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1463,4 +1465,95 @@ func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAddRoute_UpstreamFailureIs502 pins that an add whose latest-version
+// lookup fails in a way a retry can clear, such as a proxy that is down,
+// answers 502 tool_upstream_failed, while a failure of the app's own token or
+// proxy function stays a 400.
+func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	_ = ln.Close()
+	busy := connectAnswering(t, "503 Service Unavailable")
+	denied := connectAnswering(t, "403 Forbidden")
+	for name, tc := range map[string]struct {
+		cfg    func(*toolbelt.Config)
+		status int
+		code   string
+	}{
+		"the proxy is down": {
+			cfg: func(c *toolbelt.Config) {
+				c.Proxy = func(*http.Request) (*url.URL, error) { return dead, nil }
+			},
+			status: http.StatusBadGateway, code: "tool_upstream_failed",
+		},
+		"the proxy answers 503": {
+			cfg: func(c *toolbelt.Config) {
+				c.Proxy = func(*http.Request) (*url.URL, error) { return busy, nil }
+			},
+			status: http.StatusBadGateway, code: "tool_upstream_failed",
+		},
+		"the proxy answers 403": {
+			cfg: func(c *toolbelt.Config) {
+				c.Proxy = func(*http.Request) (*url.URL, error) { return denied, nil }
+			},
+			status: http.StatusBadRequest, code: "bad_request",
+		},
+		"the proxy function fails": {
+			cfg: func(c *toolbelt.Config) {
+				c.Proxy = func(*http.Request) (*url.URL, error) { return nil, errors.New("no proxy") }
+			},
+			status: http.StatusBadRequest, code: "bad_request",
+		},
+		"the token function fails": {
+			cfg: func(c *toolbelt.Config) {
+				c.GitHubToken = func(context.Context) (string, error) { return "", errors.New("vault sealed") }
+			},
+			status: http.StatusBadRequest, code: "bad_request",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()}
+			tc.cfg(cfg)
+			e, err := toolbelt.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { shutdownForTest(t, e) })
+			rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+			var env struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != tc.status || env.Code != tc.code {
+				t.Errorf("POST /api/tools = %d %s, want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
+			}
+		})
+	}
+}
+
+// connectAnswering is an http proxy that answers every CONNECT with status.
+func connectAnswering(t *testing.T, status string) *url.URL {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Read(make([]byte, 4096))
+			_, _ = io.WriteString(c, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\n\r\n")
+			_ = c.Close()
+		}
+	}()
+	return &url.URL{Scheme: "http", Host: ln.Addr().String()}
 }

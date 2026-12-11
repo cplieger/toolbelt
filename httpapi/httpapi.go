@@ -291,6 +291,7 @@ var (
 		codeOf(toolbelt.ErrorCodeAptUnavailable),
 		codeOf("tool_queue_full"),
 		codeShuttingDown,
+		codeOf("tool_upstream_failed"),
 		codeOf("tool_manifest_invalid"),
 		codeOf("bad_request"),
 		codeInternal,
@@ -903,6 +904,8 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 		s.refuse(w, r, http.StatusServiceUnavailable, "tool_queue_full", err.Error())
 	case errors.Is(err, toolbelt.ErrShuttingDown):
 		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
+	case errors.Is(err, toolbelt.ErrUpstream):
+		s.refuse(w, r, http.StatusBadGateway, "tool_upstream_failed", err.Error())
 	case errors.Is(err, toolbelt.ErrManifestInvalid):
 		s.refuse(w, r, http.StatusBadRequest, "tool_manifest_invalid", err.Error())
 	default:

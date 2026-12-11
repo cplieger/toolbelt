@@ -471,7 +471,8 @@ func TestHTTPFetchRefusesEmptyAndNonOK(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
-			err := httpFetch(t.Context(), weburl.New(srv.URL), io.Discard, nil)
+			admitLoopback(t, srv.URL)
+			err := httpFetch(t.Context(), weburl.New(srv.URL), io.Discard, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("httpFetch error = %v, want one mentioning %q", err, tc.want)
 			}
@@ -487,13 +488,14 @@ func TestHTTPFetchErrorsOmitTheURLCredential(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	host := strings.TrimPrefix(srv.URL, "http://")
 	srv.Close()
+	admitLoopback(t, srv.URL)
 	tests := map[string]string{
 		"refused connection":  "http://" + secret + "@" + host + "/a.zip?token=" + secret,
 		"unbuildable request": "http://" + secret + "@x.example/a.zip?token=" + secret + "\x7f",
 	}
 	for name, rawURL := range tests {
 		t.Run(name, func(t *testing.T) {
-			err := httpFetch(t.Context(), weburl.New(rawURL), io.Discard, nil)
+			err := httpFetch(t.Context(), weburl.New(rawURL), io.Discard, nil, nil)
 			if err == nil {
 				t.Fatalf("httpFetch(%s) succeeded", name)
 			}
@@ -515,8 +517,9 @@ func TestHTTPFetchStreamsABodyThrough(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 	defer srv.Close()
+	admitLoopback(t, srv.URL)
 	var got strings.Builder
-	if err := httpFetch(t.Context(), weburl.New(srv.URL), &got, nil); err != nil {
+	if err := httpFetch(t.Context(), weburl.New(srv.URL), &got, nil, nil); err != nil {
 		t.Fatalf("httpFetch: %v", err)
 	}
 	if got.String() != body {
