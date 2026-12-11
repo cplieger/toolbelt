@@ -1,31 +1,10 @@
 // Package httpapi is the HTTP projection of a toolbelt Engine: one REST
-// route per Engine method, JSON in and out, no auth and no SSE. Consumers
-// wrap the handler in their own stack, behind their own origin and CSRF
-// guard, which this package does not apply, and follow jobs through the
-// Engine's Config callbacks or the jobs route.
-//
-// A route with a request type takes exactly one JSON value, not null, with no
-// unknown or repeated member and only Unicode text: anything else is 400
-// bad_request, and a body over 64 KiB is
-// 413 tool_body_too_large. A route without one ignores any body. A change over
-// a tools.json on disk the engine refuses is 400 tool_manifest_invalid.
-//
-// Mutations return 202 with the enqueued job (null when none was needed). A
-// refusal is 409 coded tool_exists,
-// tool_has_dependents, tool_essential, tool_disabled, tool_not_configured or
-// tool_apt_unavailable. A GitHub API rate limit is 503 coded
-// github_rate_limited; a job it failed carries error_code and rate_limit. A
-// job the queue cannot take is 503 coded tool_queue_full or
-// tool_shutting_down, and once the engine is shutting down GET {prefix} is
-// 503 tool_shutting_down too. Each code's detail member and Retry-After wait
-// are its [Code] facts. A failure of the engine's own files is 500 with fixed
-// text (tool_inventory_failed on GET {prefix}, internal_error elsewhere); its
-// detail goes onto the host's access log line through httpserver.AddLogAttrs,
-// beside the request id.
-//
-// GET /search returns installable hits, and with &unavailable=1 the catalog
-// entries nothing can install (see [SearchResponse]). Every response carries
-// Cache-Control: no-store; a value already set is left as deliberate.
+// route per Engine method, JSON in and out, with no auth, no SSE and no
+// origin or CSRF check; docs/http-api.md says how to mount it. [Routes] lists
+// each route's success status and codes with their statuses and Retry-After
+// waits, and [CodeSpecs] the remediation of the codes this package adds to
+// httpserver's. Every response carries Cache-Control: no-store unless the
+// host set one.
 package httpapi
 
 import (
@@ -106,18 +85,11 @@ type SearchHit struct {
 	Apt bool `json:"apt,omitempty"`
 }
 
-// SearchResponse is the search route's body: installable hits merged
-// into one relevance order via [toolbelt.Match] (catalog and Debian, not
-// concatenated — a bare concatenation put every catalog hit ahead of
-// every Debian one regardless of score), then the opt-in unavailable
-// block, kept separate and unranked since ranking a dead end above a
-// live option would be wrong.
-//
-// AptAvailable distinguishes "no Debian package matched" from "the
-// package list could not be consulted" — identical in an empty result,
-// opposite in meaning. AptState says which of the two reasons the list
-// could not be consulted, which is what lets a client report a pending
-// condition instead of asserting an absence.
+// SearchResponse is the search route's body: catalog and Debian hits merged
+// into one [toolbelt.Match] order, then the opt-in unavailable block after
+// them, not merged into that order. AptAvailable tells "no Debian package matched" from
+// "the package list could not be consulted", and AptState says why it could
+// not, so a client can report a pending list instead of an absence.
 type SearchResponse struct {
 	// AptState names what the Debian corpus could say — see
 	// [toolbelt.AptState] for the three values. Absent from an engine
@@ -542,16 +514,10 @@ func searchReply(sc *toolbelt.SearchCounts, q string, withUnavailable bool) Sear
 	return res
 }
 
-// mergeSearchHits projects both installable corpora into ONE
-// relevance-ordered list, stamping each hit's match kind on the way.
-//
-// A pure function of its inputs: apt needs root, so a test driving the
-// route can only exercise this merge on a privileged host — this way
-// the ordering gets a test that runs on every CI runner.
-//
-// Sort is skipped for an empty query (the featured set): every hit
-// scores 0 then, so sorting would discard Featured's by-name order for
-// the length tie-break instead.
+// mergeSearchHits projects both installable corpora into one relevance
+// order, stamping each hit's match kind. It is pure so the ordering is
+// tested without root, which apt needs. An empty query is not sorted: every
+// hit scores 0, and sorting would replace Featured's by-name order.
 func mergeSearchHits(catalog []toolbelt.CatalogEntry, apt []toolbelt.AptHit, query string) []SearchHit {
 	// The score is an implementation detail of the ranking and never
 	// reaches the wire, unlike the match kind, which is a contract.
