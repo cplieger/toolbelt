@@ -11,7 +11,7 @@ require (
 	github.com/cplieger/go/jsonx v1.2.0-dev.3
 	github.com/cplieger/go/keyenc v1.4.0-dev.2
 	github.com/cplieger/go/pathinside v1.2.0-dev.4
-	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.5
+	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.6
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.8
 	github.com/cplieger/go/textsafe v1.2.0-dev.2
 	github.com/expr-lang/expr v1.18.2
