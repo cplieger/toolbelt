@@ -81,7 +81,7 @@ type Catalog struct {
 	Licenses map[string]string       `json:"licenses,omitempty"`
 	Entries  map[string]CatalogEntry `json:"entries"`
 	// Unavailable holds registry entries with no install source at all,
-	// each carrying a Reason; cmd/toolcatalog keeps its keys out of Entries.
+	// each carrying a Reason, under names Entries does not hold.
 	// It is a separate map because an older engine ignores an unknown
 	// top-level key but would offer a sourceless row in Entries and then fail
 	// its Add. Membership does not depend on architecture.
@@ -129,8 +129,10 @@ func parseCatalog(data []byte) (*Catalog, error) {
 var commitPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
 
 // validateCatalog refuses a catalog with a name, alias, source or dependency
-// name outside its grammar, an unavailable entry that carries a source, or a
-// commit that is not hex or names no ref. A
+// name outside its grammar, an unavailable entry that carries a source, a
+// name in both entries and unavailable, which would make Search and
+// SearchUnavailable disagree about one tool, or a commit that is not hex or
+// names no ref. A
 // catalog is checked before the engine publishes or traverses it, so its
 // names are public identifiers afterwards; an error names a key only once
 // the key passed the tool-name grammar.
@@ -140,6 +142,11 @@ func validateCatalog(c *Catalog) error {
 	}
 	if err := validateEntryMap("unavailable", c.Unavailable, true); err != nil {
 		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Unavailable)) {
+		if _, dup := c.Entries[name]; dup {
+			return fmt.Errorf("unavailable.%s: the name is also in entries", name)
+		}
 	}
 	for i, name := range slices.Sorted(maps.Keys(c.Commits)) {
 		if _, ok := c.Refs[name]; !ok {
@@ -431,8 +438,8 @@ func ParseRequireList(raw string) []string {
 }
 
 // VerifyCatalog checks, offline, that the catalog is one the engine would
-// load (every name, alias, source and dependency name in its grammar, and no
-// source on an unavailable entry) and that every required name resolves to
+// load, by the rules the engine applies when it loads one, and that every
+// required name resolves to
 // install knowledge the engine can act on (for aqua, every variant on linux
 // amd64 and arm64, see AquaPackage.Verify).
 // The structural refusal comes first, then one error per failing name; a

@@ -612,3 +612,31 @@ func TestVerifyRefusesCommandsInTheCatalogOnly(t *testing.T) {
 		}
 	})
 }
+
+// TestCatalogInvariantsRefuseANameInBothMaps pins that the compiler still
+// refuses a catalog that offers one tool as installable and unavailable.
+func TestCatalogInvariantsRefuseANameInBothMaps(t *testing.T) {
+	c := &toolbelt.Catalog{
+		Entries:     map[string]toolbelt.CatalogEntry{"jq": {Name: "jq", Source: "npm:jq"}},
+		Unavailable: map[string]toolbelt.CatalogEntry{"jq": {Name: "jq", Reason: "core:jq"}},
+		Backends:    toolbelt.DefaultBackends(),
+	}
+	if err := catalogInvariants(c); err == nil || !strings.Contains(err.Error(), "unavailable.jq: the name is also in entries") {
+		t.Errorf("catalogInvariants = %v, want the overlap refused", err)
+	}
+}
+
+// TestVerifyJudgesTheCatalogBeforeOverlays pins that verify refuses a
+// published catalog the engine would refuse, even when an overlay would
+// repair it: the engine loads the document before any overlay.
+func TestVerifyJudgesTheCatalogBeforeOverlays(t *testing.T) {
+	dir := t.TempDir()
+	req := writeFile(t, dir, "req.txt", "jq\n")
+	cat := writeFile(t, dir, "both.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}},"unavailable":{"jq":{"name":"jq","reason":"core:jq"}}}`)
+	ov := writeFile(t, dir, "ov.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}}}`)
+	_, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req, "-overlay", ov)
+	wantCode(t, code, 1)
+	if !strings.Contains(stderr, "unavailable.jq: the name is also in entries") {
+		t.Errorf("stderr = %q, want the overlap named", stderr)
+	}
+}
