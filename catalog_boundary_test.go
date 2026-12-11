@@ -180,6 +180,23 @@ func TestUnavailableEntryMayNotCarryASource(t *testing.T) {
 	}
 }
 
+// TestCatalogRefusesANameInBothMaps pins that a loaded catalog may not offer
+// one tool as both installable and unavailable.
+func TestCatalogRefusesANameInBothMaps(t *testing.T) {
+	doc := `{"entries":{"jq":{"name":"jq","source":"npm:jq"}},"unavailable":{"jq":{"name":"jq","reason":"core:jq"}}}`
+	_, err := parseCatalog([]byte(doc))
+	if err == nil || err.Error() != "unavailable.jq: the name is also in entries" {
+		t.Errorf("parseCatalog = %v", err)
+	}
+	// A key outside the grammar in both maps is refused by the grammar check,
+	// which runs first, so the overlap message never prints it.
+	bad := `a/b/` + boundaryMarker
+	doc = `{"entries":{"` + bad + `":{"source":"npm:x"}},"unavailable":{"` + bad + `":{"reason":"core:x"}}}`
+	if _, err := parseCatalog([]byte(doc)); err == nil || strings.Contains(err.Error(), boundaryMarker) {
+		t.Errorf("parseCatalog = %v, want a refusal that names no unvalidated key", err)
+	}
+}
+
 // TestCatalogDependencyNamesAreCheckedBeforePlanning pins that a catalog
 // entry's requires names are checked at load, so closure planning only walks
 // tool names.

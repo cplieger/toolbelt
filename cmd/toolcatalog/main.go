@@ -153,6 +153,11 @@ func runVerify(args []string) {
 	if err := toolbelt.VerifyPublished(catalog); err != nil {
 		fatalf("toolcatalog verify: %s: %v", *catalogPath, err)
 	}
+	// The engine loads the document as published, before any overlay, so
+	// an overlay must not be able to repair what it would refuse.
+	if errs := toolbelt.VerifyCatalog(catalog, nil); len(errs) > 0 {
+		fatalf("toolcatalog verify: %s: %v", *catalogPath, errors.Join(errs...))
+	}
 	// A nil aqua resolver: this gate judges the catalog the engine will
 	// actually hold at runtime, so a bundled tool with a bare aqua:
 	// source must fail HERE rather than at a consumer's boot.
@@ -290,13 +295,6 @@ func catalogInvariants(catalog *toolbelt.Catalog) error {
 		e := catalog.Entries[name]
 		if e.Source == "" {
 			return fmt.Errorf("installable entry %q has no source", name)
-		}
-		// Disjointness. An overlay supplying a source for a skipped tool
-		// must evict it from the other map (ApplyOverlay does); a name in
-		// both makes Search and SearchUnavailable disagree about one tool
-		// with no way for a consumer to tell which answer is true.
-		if _, dup := catalog.Unavailable[name]; dup {
-			return fmt.Errorf("%q is in both entries and unavailable", name)
 		}
 	}
 	for name := range catalog.Unavailable {
