@@ -109,3 +109,61 @@ func TestErrUpstream_HTTPSProxyHandshake(t *testing.T) {
 		})
 	}
 }
+
+// TestErrUpstream_ProxyAnswers pins how an http proxy's answer classifies,
+// through the engine's own client to an IP literal so no DNS is involved: a
+// proxy that is down or answers 503 is a failure a retry can clear, and one
+// that answers 403 is a refusal.
+func TestErrUpstream_ProxyAnswers(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	_ = ln.Close()
+	for name, tc := range map[string]struct {
+		proxy *url.URL
+		want  bool
+	}{
+		"down":        {dead, true},
+		"answers 503": {connectAnswering(t, "503 Service Unavailable"), true},
+		"answers 403": {connectAnswering(t, "403 Forbidden"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newEngineClient(nil, func(*http.Request) (*url.URL, error) { return tc.proxy, nil }, nil)
+			res, err := client.Get("https://1.1.1.1/")
+			if err == nil {
+				_ = res.Body.Close()
+				t.Fatal("fetch through a failing proxy succeeded")
+			}
+			if _, ok := errors.AsType[*ssrf.ProxyError](err); !ok {
+				t.Fatalf("fetch error = %v, want the proxy's failure", err)
+			}
+			if got := errors.Is(requestError("x", err), ErrUpstream); got != tc.want {
+				t.Errorf("requestError(%v) carries ErrUpstream = %v, want %v", err, got, tc.want)
+			}
+		})
+	}
+}
+
+// connectAnswering is an http proxy that answers every CONNECT with status.
+func connectAnswering(t *testing.T, status string) *url.URL {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Read(make([]byte, 4096))
+			_, _ = io.WriteString(c, "HTTP/1.1 "+status+"\r\nContent-Length: 0\r\n\r\n")
+			_ = c.Close()
+		}
+	}()
+	return &url.URL{Scheme: "http", Host: ln.Addr().String()}
+}
