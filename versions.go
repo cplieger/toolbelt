@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -504,19 +505,116 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string) (string, er
 	return doc.Version, nil
 }
 
+// latestPyPI reads info.version from PyPI's JSON for pkg. The document also
+// holds every release's files, several MiB for a busy package, and info
+// comes first, so the read stops after it, under versionResponseCap.
 func (v *versionResolver) latestPyPI(ctx context.Context, pkg string) (string, error) {
-	var doc struct {
-		Info struct {
-			Version string `json:"version"`
-		} `json:"info"`
+	u := weburl.New("https://pypi.org/pypi/" + url.PathEscape(pkg) + "/json")
+	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
+	defer cancel()
+	version, err := httpclient.Do(ctx, func(ctx context.Context) (string, error) {
+		return v.pypiVersionOnce(ctx, u)
+	}, httpclient.WithMaxAttempts(3), httpclient.WithLabel(labelRegistry), httpclient.WithLogger(v.log),
+		httpclient.WithRateLimitRetry(httpclient.RetryAfterCap))
+	if err != nil {
+		return "", requestError(hostRequest(u), err)
 	}
-	if err := v.getJSON(ctx, labelRegistry, weburl.New("https://pypi.org/pypi/"+url.PathEscape(pkg)+"/json"), &doc); err != nil {
-		return "", err
-	}
-	if doc.Info.Version == "" {
+	if version == "" {
 		return "", fmt.Errorf("pypi package %q has no version", pkg)
 	}
-	return doc.Info.Version, nil
+	return version, nil
+}
+
+// pypiVersionOnce is one attempt. Its errors are raw for latestPyPI to
+// render; a status keeps its Retry-After for httpclient.Do, and a failure a
+// retry cannot change is Permanent, as GetBytes leaves a body read unretried.
+func (v *versionResolver) pypiVersionOnce(ctx context.Context, u weburl.URL) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
+	if err != nil {
+		return "", httpclient.Permanent(err)
+	}
+	res, err := v.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if statusErr := httpclient.CheckStatus(res); statusErr != nil {
+		return "", retryAfterError{err: statusErr, wait: httpclient.ParseRetryAfter(res.Header.Get("Retry-After"))}
+	}
+	body := &countingReader{r: io.LimitReader(res.Body, versionResponseCap)}
+	version, err := infoVersion(body)
+	switch {
+	case body.err != nil:
+		return "", httpclient.Permanent(body.err)
+	case err != nil && body.n >= versionResponseCap:
+		// info was not in the first versionResponseCap bytes, which a retry
+		// does not change.
+		return "", weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", versionResponseCap), httpclient.NewResponseTooLargeError(versionResponseCap))
+	case err != nil:
+		return "", httpclient.Permanent(weburl.Fixed("response is not the expected JSON", err))
+	}
+	return version, nil
+}
+
+// retryAfterError carries a status answer's Retry-After to httpclient.Do, as
+// GetBytes honours it.
+type retryAfterError struct {
+	err  error
+	wait time.Duration
+}
+
+func (h retryAfterError) Error() string                 { return h.err.Error() }
+func (h retryAfterError) Unwrap() error                 { return h.err }
+func (h retryAfterError) RetryAfterHint() time.Duration { return h.wait }
+
+// countingReader counts the bytes read through it and keeps the first read
+// failure, so a reset mid-body is not taken for a bad document.
+type countingReader struct {
+	r   io.Reader
+	err error
+	n   int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	if err != nil && !errors.Is(err, io.EOF) && c.err == nil {
+		c.err = err
+	}
+	return n, err
+}
+
+// infoVersion walks a JSON object to its "info" member and returns that
+// member's "version", reading no further.
+func infoVersion(r io.Reader) (string, error) {
+	dec := json.NewDecoder(r)
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	if tok != json.Delim('{') {
+		return "", errors.New("not a JSON object")
+	}
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return "", err
+		}
+		if key == "info" {
+			var info struct {
+				Version string `json:"version"`
+			}
+			if err := dec.Decode(&info); err != nil {
+				return "", err
+			}
+			return info.Version, nil
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
 }
 
 func (v *versionResolver) latestCrate(ctx context.Context, name string) (string, error) {
