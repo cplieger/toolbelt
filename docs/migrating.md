@@ -251,3 +251,11 @@ Steps:
 
 1. If your app pins an archive on a private address or another port, such as a mirror on your network, it is refused now; move the archive to a public https host on 443.
 2. If your UI words REST refusals by code, word `tool_upstream_failed` as a temporary failure to retry, as you word `github_rate_limited`.
+
+### From the release after v3.16.0-dev.69: an unknown `tools.json` member is named by position
+
+`ReplaceManifest` and `WriteManifest` now refuse a member `Manifest` does not define as `parse: object member names no struct field: the member name ending at byte N`, where they answered `parse: a member is not a tools.json field`. The member's name is still not shown. When a document has several faults, an unknown member is now the one reported, ahead of a type error or a later syntax fault; the document is refused either way. A REST body follows the same order, and its unknown member still answers `400 bad_request` with the fixed body text.
+
+Steps:
+
+1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead.

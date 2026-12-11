@@ -30,7 +30,6 @@ package httpapi
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -805,24 +804,20 @@ func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 	return true
 }
 
-// decodeStrict is decodeBody's judgement of the bytes read: jsonx refuses
-// text that is not Unicode, a repeated member and trailing data, then a strict
-// encoding/json pass refuses an unknown member, which jsonx does not.
+// decodeStrict is decodeBody's judgement of the bytes read: text that is not
+// Unicode, a repeated or unknown member and trailing data are refused.
 func decodeStrict(data []byte, v any) error {
 	data = bytes.Trim(data, " \t\r\n")
 	// A null decodes into v as a no-op, which would read as the defaults.
 	if len(data) == 0 || string(data) == "null" {
 		return errNoBody
 	}
-	lim := jsonx.Limits{MaxBytes: len(data), RefuseNoncharacters: true}
-	if err := jsonx.Unmarshal(data, v, lim); errors.Is(err, jsonx.ErrTrailingData) {
+	lim := jsonx.Limits{MaxBytes: len(data), RefuseNoncharacters: true, RefuseUnknownFields: true}
+	err := jsonx.Unmarshal(data, v, lim)
+	if errors.Is(err, jsonx.ErrTrailingData) {
 		return httpserver.ErrTrailingData
-	} else if err != nil {
-		return err
 	}
-	strict := json.NewDecoder(bytes.NewReader(data))
-	strict.DisallowUnknownFields()
-	return strict.Decode(v)
+	return err
 }
 
 // errNoBody refuses an empty or null body on a route that takes one.

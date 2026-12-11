@@ -48,7 +48,7 @@ func jsonDecodeError(root reflect.Type, err error) error {
 // jsonxRefusal reports a jsonx.Unmarshal refusal whose text names no part
 // of the document.
 func jsonxRefusal(err error) bool {
-	for _, sentinel := range []error{jsonx.ErrMalformed, jsonx.ErrInvalidUTF8, jsonx.ErrTrailingData, jsonx.ErrLimit} {
+	for _, sentinel := range []error{jsonx.ErrMalformed, jsonx.ErrInvalidUTF8, jsonx.ErrTrailingData, jsonx.ErrLimit, jsonx.ErrUnknownField} {
 		if errors.Is(err, sentinel) {
 			return true
 		}
