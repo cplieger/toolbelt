@@ -80,15 +80,11 @@ type Catalog struct {
 	// makes every copy (baked, cached, fetched) self-contained.
 	Licenses map[string]string       `json:"licenses,omitempty"`
 	Entries  map[string]CatalogEntry `json:"entries"`
-	// Unavailable holds registry entries with no install source at all
-	// (mise core:/vfox:/conda:/gem:/spm: backends, uncovered aqua types),
-	// each carrying a Reason. A SEPARATE map, not a state field on
-	// Entries: a sourceless row inside Entries would reach an older
-	// engine's Search and fail Add on a row its UI had offered, where an
-	// unknown top-level key is instead ignored wholesale by old engines.
-	// The two key sets are disjoint (compile-time asserted); membership
-	// is architecture-INDEPENDENT — "no source exists" is a registry
-	// fact, "no asset for your arch" is the install job's own answer.
+	// Unavailable holds registry entries with no install source at all,
+	// each carrying a Reason; cmd/toolcatalog keeps its keys out of Entries.
+	// It is a separate map because an older engine ignores an unknown
+	// top-level key but would offer a sourceless row in Entries and then fail
+	// its Add. Membership does not depend on architecture.
 	Unavailable map[string]CatalogEntry `json:"unavailable,omitempty"`
 	// Backends names the tool each source kind needs installed first:
 	// npm needs node, pip needs uv (see backendFor). DATA rather than an
@@ -286,15 +282,10 @@ func (c *Catalog) Search(query string) []CatalogEntry {
 	return rankEntries(c.Entries, q)
 }
 
-// SearchUnavailable ranks the entries no install source exists for
-// (see [Catalog.Unavailable]) with the same scoring Search uses, so a
-// consumer can tell a user that a tool is known and why it cannot be
-// installed instead of showing an empty result. An empty query returns
-// nothing: the unavailable set has no featured members and listing 200
-// uninstallable tools is not a browse surface.
-//
-// The returned entries alias the catalog: do not mutate their slice fields
-// (see [CatalogEntry]).
+// SearchUnavailable ranks [Catalog.Unavailable] with Search's scoring, so a
+// consumer can say a tool is known and why it cannot be installed. An empty
+// query returns nothing: the unavailable set is not a browse surface. The
+// returned entries alias the catalog: do not mutate their slice fields.
 func (c *Catalog) SearchUnavailable(query string) []CatalogEntry {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
@@ -331,15 +322,10 @@ func rankEntries(entries map[string]CatalogEntry, q string) []CatalogEntry {
 	return out
 }
 
-// MatchKind names WHICH field a search query hit. It is the one ranking
-// fact a client cannot re-derive: aliases do not travel on the wire, so
-// from the outside a hit on `rg` is indistinguishable from a description
-// match on ripgrep's summary.
-//
-// It exists because a description hit is both the weakest kind and by far
-// the most numerous — "python" appears in the description of every tool
-// written in Python — so a consumer that groups, labels or filters results
-// needs to tell it from the rest.
+// MatchKind names which field a search query hit, the one ranking fact a
+// client cannot re-derive, since aliases do not travel on the wire. A
+// description hit is the weakest and most numerous kind, so a consumer that
+// groups or filters results needs to tell it from the rest.
 type MatchKind string
 
 // The kinds, ordered by how strongly they answer the query.
@@ -355,19 +341,11 @@ const (
 	MatchDescription MatchKind = "description"
 )
 
-// Match reports how query hits an entry, and how strongly, on one scale
-// every corpus this package searches shares.
-//
-// ONE function rather than one per corpus. The catalog and the Debian
-// package list carried byte-identical tier tables that differed only in
-// that a package has no aliases, and two copies of a ranking rule is how
-// a merged response ends up ordered by neither of them. Pass a nil alias
-// slice for a corpus that has none.
-//
-// Score 0 means no match and pairs with MatchNone; every other score is
-// strictly ordered, so a caller merging two corpora sorts on it directly
-// (see [CompareRank]). An empty query scores 0: it selects the featured
-// set rather than matching anything, and that set carries its own order.
+// Match reports how query hits an entry, and how strongly, on the one scale
+// every corpus shares, so a merged list sorts on it directly (see
+// [CompareRank]). Pass nil aliases for a corpus that has none. Score 0 means
+// no match and pairs with MatchNone, and an empty query scores 0;
+// [Catalog.Search] answers that query with the featured set instead.
 func Match(name string, aliases []string, description, query string) (kind MatchKind, score int) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
@@ -407,20 +385,10 @@ type Rank struct {
 }
 
 // CompareRank orders two scored hits: score descending, then name length
-// ascending, then name ascending.
-//
-// Exported because THREE corpora order by it — the catalog, the Debian
-// package list, and the merged response a consumer renders — and a merged
-// list sorted by a different rule than the two lists feeding it is sorted
-// by neither.
-//
-// The length tie-break is load-bearing rather than cosmetic. Every prefix
-// match scores alike, so with a name-ascending tie-break alone a short
-// near-exact name loses to every alphabetically-earlier longer one that
-// shares its prefix. Measured over Debian trixie's 68,799 package names,
-// `python3` ranked 909th of 6,607 hits for "python" (behind
-// python-acme-doc and 907 siblings) and `nodejs` ranked 1,701st for
-// "node"; with the length tie-break they rank 1st and 3rd.
+// ascending, then name ascending. The catalog, the Debian list and a merged
+// response all order by it. The length tie-break is load-bearing: every
+// prefix match scores alike, and by name alone `python3` ranked 909th of
+// 6,607 Debian trixie hits for "python"; with it, 1st.
 func CompareRank(a, b Rank) int {
 	return cmp.Or(
 		cmp.Compare(b.Score, a.Score),
@@ -615,12 +583,10 @@ func decodeOverlay(data []byte) (overlayDoc, error) {
 // ApplyOverlay merges one overlay JSON document into the catalog, ignoring one
 // leading UTF-8 byte-order mark.
 //
-// resolveAqua, when non-nil, loads an aqua install definition for a
-// source-bearing `aqua:` entry that does not embed one — the compile
-// case, where cmd/toolcatalog passes a registry-checkout loader. At
-// runtime there is no registry checkout: pass nil, and source-bearing
-// aqua entries must carry their definition inline (display-field
-// patches, the common runtime overlay, need no definition at all).
+// resolveAqua loads the aqua definition a source-bearing `aqua:` entry does
+// not embed; pass one only with a registry checkout, as cmd/toolcatalog does.
+// With nil, such an entry must carry its definition, and a display-field
+// patch needs none.
 func ApplyOverlay(c *Catalog, data []byte, resolveAqua func(ref string) (*AquaPackage, error)) error {
 	ov, err := decodeOverlay(data)
 	if err != nil {
