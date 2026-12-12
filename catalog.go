@@ -579,8 +579,7 @@ func decodeOverlay(data []byte) (overlayDoc, error) {
 	var ov overlayDoc
 	if err := jsonx.Unmarshal(stripBOM(data), &ov, jsonx.Limits{}); err != nil {
 		if errors.Is(err, jsonx.ErrDuplicateKey) {
-			// jsonx quotes the key, which has not been validated.
-			return ov, weburl.Fixed("a member name is repeated in one object", err)
+			return ov, weburl.Fixed(repeatedMember(err), err)
 		}
 		return ov, sanitizedError(err)
 	}

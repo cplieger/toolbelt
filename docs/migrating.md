@@ -259,3 +259,11 @@ Steps:
 Steps:
 
 1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead.
+
+### From the release after v3.16.0-dev.81: a repeated member is named by position
+
+A `tools.json` that names one member twice is now refused as `parse: a member name is repeated in one object: the repeated name starts at byte N`, and an overlay as the same text without the `parse:` prefix, where they read `parse: a member name is repeated in one object` and `a member name is repeated in one object`. N is the byte offset of the second name's opening quote, counted after any leading byte-order mark, as the other positions are. The name is still not shown. A REST body that names a member twice still answers `400 bad_request` with the fixed body text.
+
+Steps:
+
+1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead; an overlay refusal matches `jsonx.ErrDuplicateKey`.
