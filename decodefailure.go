@@ -22,8 +22,7 @@ import (
 func jsonDecodeError(root reflect.Type, err error) error {
 	msg := "does not decode"
 	if errors.Is(err, jsonx.ErrDuplicateKey) {
-		// jsonx quotes the key, which has not been validated.
-		msg = "a member name is repeated in one object"
+		msg = repeatedMember(err)
 	} else if jsonxRefusal(err) {
 		// These texts carry an offset and no document bytes.
 		msg = strings.TrimPrefix(err.Error(), "jsonx: ")
@@ -43,6 +42,17 @@ func jsonDecodeError(root reflect.Type, err error) error {
 		}
 	}
 	return weburl.Fixed(msg, err)
+}
+
+// repeatedMember renders a jsonx duplicate-key refusal by the byte where the
+// repeated name starts: jsonx's own text quotes the key, which has not been
+// validated.
+func repeatedMember(err error) string {
+	msg := "a member name is repeated in one object"
+	if oe, ok := errors.AsType[*jsonx.OffsetError](err); ok {
+		msg += fmt.Sprintf(": the repeated name starts at byte %d", oe.Offset)
+	}
+	return msg
 }
 
 // jsonxRefusal reports a jsonx.Unmarshal refusal whose text names no part

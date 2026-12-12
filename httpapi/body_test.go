@@ -77,10 +77,10 @@ func TestRequestBodies(t *testing.T) {
 func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
 	_, h := newHandler(t)
 	for name, tc := range map[string]struct{ body, want string }{
-		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, errBodyRepeat.Error()},
-		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", errBodyText.Error()},
-		"a lone surrogate":       {`{"names":["a\ud800"]}`, errBodyText.Error()},
-		"a noncharacter":         {`{"names":["a\ufdd0"]}`, errBodyText.Error()},
+		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, bodyRepeatReason},
+		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", bodyTextReason},
+		"a lone surrogate":       {`{"names":["a\ud800"]}`, bodyTextReason},
+		"a noncharacter":         {`{"names":["a\ufdd0"]}`, bodyTextReason},
 		"a second value":         {`{} {}`, httpserver.ErrTrailingData.Error()},
 		"trailing bytes":         {`{}x`, httpserver.ErrTrailingData.Error()},
 		"two nulls":              {`null null`, httpserver.ErrTrailingData.Error()},
@@ -101,11 +101,11 @@ func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
 // An empty or null body names what to send instead of decoder text.
 func TestRequestBodies_MissingNamesTheFix(t *testing.T) {
 	_, h := newHandler(t)
-	for _, body := range []string{"", "null"} {
+	for _, body := range []string{"", " \r\n\t", "null", " null\n"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(body)))
-		if !strings.Contains(rec.Body.String(), errNoBody.Error()) {
-			t.Errorf("body %q answers %d %s, want the %q message", body, rec.Code, rec.Body.String(), errNoBody)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), noBodyReason) {
+			t.Errorf("body %q answers %d %s, want the %q message", body, rec.Code, rec.Body.String(), noBodyReason)
 		}
 	}
 }
@@ -303,10 +303,10 @@ func TestRefusals_CarryNoPathOrEcho(t *testing.T) {
 	})
 }
 
-// A body reader that wraps a sentinel with detail of its own still answers
-// the sentinel's fixed text alone.
-func TestBodyRefusal_WritesTheSentinelTextOnly(t *testing.T) {
-	for _, sentinel := range []error{errNoBody, httpserver.ErrTrailingData} {
+// An error of a classified kind, wrapped with detail of its own, answers that
+// kind's fixed text alone.
+func TestBodyRefusal_WritesTheFixedTextOnly(t *testing.T) {
+	for sentinel, want := range map[error]string{io.EOF: noBodyReason, httpserver.ErrTrailingData: httpserver.ErrTrailingData.Error()} {
 		rec := httptest.NewRecorder()
 		s := newRouteServer(nil, nil)
 		s.bodyRefusal(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), fmt.Errorf("%w: near secretish_input", sentinel))
@@ -314,8 +314,8 @@ func TestBodyRefusal_WritesTheSentinelTextOnly(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
 			t.Fatalf("decode %q: %v", rec.Body.String(), err)
 		}
-		if rec.Code != http.StatusBadRequest || env.Message != sentinel.Error() {
-			t.Errorf("bodyRefusal(%v) = %d %q, want 400 %q", sentinel, rec.Code, env.Message, sentinel.Error())
+		if rec.Code != http.StatusBadRequest || env.Message != want {
+			t.Errorf("bodyRefusal(%v) = %d %q, want 400 %q", sentinel, rec.Code, env.Message, want)
 		}
 	}
 }

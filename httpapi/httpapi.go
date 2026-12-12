@@ -8,7 +8,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -752,42 +751,17 @@ func postCancel(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, OKResponse{OK: true})
 }
 
-// decodeBody decodes the body into v as exactly one JSON value, not null, with
-// no unknown or repeated member and only Unicode text, answering the refusal
-// itself; it reports whether v holds
-// the body. The whole body is read first, so the size cap is judged on every
-// byte sent, with or without a Content-Length, before any syntax error.
+// decodeBody decodes the body into v with httpserver.DecodeJSONInto, which
+// reads the whole body first, so the size cap is judged on every byte sent
+// before any syntax error; it answers the refusal itself and reports whether
+// v holds the body.
 func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	httpserver.LimitBody(w, r, maxBodyBytes)
-	data, err := io.ReadAll(r.Body)
-	if err == nil {
-		err = decodeStrict(data, v)
-	}
-	if err != nil {
+	if err := httpserver.DecodeJSONInto(w, r, v, maxBodyBytes); err != nil {
 		s.bodyRefusal(w, r, err)
 		return false
 	}
 	return true
 }
-
-// decodeStrict is decodeBody's judgement of the bytes read: text that is not
-// Unicode, a repeated or unknown member and trailing data are refused.
-func decodeStrict(data []byte, v any) error {
-	data = bytes.Trim(data, " \t\r\n")
-	// A null decodes into v as a no-op, which would read as the defaults.
-	if len(data) == 0 || string(data) == "null" {
-		return errNoBody
-	}
-	lim := jsonx.Limits{MaxBytes: len(data), RefuseNoncharacters: true, RefuseUnknownFields: true}
-	err := jsonx.Unmarshal(data, v, lim)
-	if errors.Is(err, jsonx.ErrTrailingData) {
-		return httpserver.ErrTrailingData
-	}
-	return err
-}
-
-// errNoBody refuses an empty or null body on a route that takes one.
-var errNoBody = errors.New("a JSON request body is required; send {} for the defaults")
 
 // bodyRefusal answers a failed body read: 413 past the route's cap, else 400
 // with fixed text, since a decoder's message quotes the sender's own bytes.
@@ -798,23 +772,24 @@ func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) 
 	}
 	msg := badBodyReason
 	switch {
-	case errors.Is(err, errNoBody):
-		msg = errNoBody.Error()
+	case errors.Is(err, io.EOF):
+		msg = noBodyReason
 	case errors.Is(err, httpserver.ErrTrailingData):
 		msg = httpserver.ErrTrailingData.Error()
 	case errors.Is(err, jsonx.ErrInvalidUTF8):
-		msg = errBodyText.Error()
+		msg = bodyTextReason
 	case errors.Is(err, jsonx.ErrDuplicateKey):
-		msg = errBodyRepeat.Error()
+		msg = bodyRepeatReason
 	}
 	s.refuse(w, r, http.StatusBadRequest, "bad_request", msg)
 }
 
-// errBodyText and errBodyRepeat are the 400 texts for a body the JSON grammar
-// accepts and decodeStrict still refuses.
-var (
-	errBodyText   = errors.New("a string in the request body is not valid Unicode text or holds a noncharacter; remove that character and resend")
-	errBodyRepeat = errors.New("the request body names one member twice; send each member once")
+// The fixed 400 texts: an empty or null body (DecodeJSONInto's io.EOF),
+// a string that is not Unicode text, and a member sent twice.
+const (
+	noBodyReason     = "a JSON request body is required; send {} for the defaults"
+	bodyTextReason   = "a string in the request body is not valid Unicode text or holds a noncharacter; remove that character and resend"
+	bodyRepeatReason = "the request body names one member twice; send each member once"
 )
 
 // badBodyReason is the 400 text for any body that failed to read or decode:

@@ -42,11 +42,11 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 		},
 		"repeated tool": {
 			fmt.Sprintf(`{"version":%d,"tools":{"k%s":{},"k%s":{}}}`, ManifestVersion, marker, marker),
-			"parse: a member name is repeated in one object",
+			"parse: a member name is repeated in one object: the repeated name starts at byte 39",
 		},
 		"repeated member in another case": {
 			fmt.Sprintf(`{"version":%d,"Version":%s}`, ManifestVersion, marker),
-			"parse: a member name is repeated in one object",
+			"parse: a member name is repeated in one object: the repeated name starts at byte 13",
 		},
 		"nesting past the bound": {
 			fmt.Sprintf(`{"version":%d,"tools":{"t":{"requires":%s"%s"%s}}}`, ManifestVersion, strings.Repeat("[", 62), marker, strings.Repeat("]", 62)),
@@ -123,6 +123,16 @@ func TestOverlayRefusesARepeatedNameOrInvalidText(t *testing.T) {
 				t.Errorf("decodeOverlay = %v, want %v naming no key", err, tc.target)
 			}
 		})
+	}
+}
+
+// TestOverlayRepeatedNameNamesItsByte pins that the refusal points at the
+// opening quote of the second "SECRET-a" instead of quoting it.
+func TestOverlayRepeatedNameNamesItsByte(t *testing.T) {
+	const doc = `{"entries":{"SECRET-a":{"description":"one"},"SECRET-a":{"description":"two"}}}`
+	const want = "a member name is repeated in one object: the repeated name starts at byte 45"
+	if _, err := decodeOverlay([]byte(doc)); err == nil || err.Error() != want {
+		t.Errorf("decodeOverlay = %v, want %q", err, want)
 	}
 }
 
