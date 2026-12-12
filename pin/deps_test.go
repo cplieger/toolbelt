@@ -36,7 +36,7 @@ func TestPinLinksNoEngineDependency(t *testing.T) {
 }
 
 // allowedDep reports whether pin may link the package at path: first party
-// under either module owner the fleet publishes from, the one third-party
+// under either module owner the cplieger libraries publish from, the one third-party
 // module internal/retain needs, or the golang.org/x/net and x/text packages
 // httpclient's proxy support (httpproxy) links.
 func allowedDep(path string) bool {
