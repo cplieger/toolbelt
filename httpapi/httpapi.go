@@ -788,7 +788,7 @@ func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) 
 // a string that is not Unicode text, and a member sent twice.
 const (
 	noBodyReason     = "a JSON request body is required; send {} for the defaults"
-	bodyTextReason   = "a string in the request body is not valid Unicode text or holds a noncharacter; remove that character and resend"
+	bodyTextReason   = "a string in the request body is not valid Unicode text; remove that character and resend"
 	bodyRepeatReason = "the request body names one member twice; send each member once"
 )
 

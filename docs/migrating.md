@@ -267,3 +267,12 @@ A `tools.json` that names one member twice is now refused as `parse: a member na
 Steps:
 
 1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead; an overlay refusal matches `jsonx.ErrDuplicateKey`.
+
+### From the release after v3.16.0-dev.84: request bodies accept noncharacters
+
+A REST request body may now hold a Unicode noncharacter, such as U+FFFF or U+FDD0, raw or escaped, and it is stored as sent. Before, such a body answered `400 bad_request`. A noncharacter is valid Unicode text, and `tools.json` and overlays already accepted one, so a description the engine lists can now be sent back unchanged. Invalid UTF-8 and lone surrogates are still refused, and that refusal now reads `a string in the request body is not valid Unicode text; remove that character and resend`, without "or holds a noncharacter".
+
+Steps:
+
+1. If your UI strips noncharacters before sending a body, you can stop. Keep stripping lone surrogates, which are still refused.
+2. If you match the old refusal text, match the new text, or show the refusal's `message` as sent. Don't match the `bad_request` code alone, which every body refusal shares.
