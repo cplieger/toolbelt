@@ -80,7 +80,6 @@ func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
 		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, bodyRepeatReason},
 		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", bodyTextReason},
 		"a lone surrogate":       {`{"names":["a\ud800"]}`, bodyTextReason},
-		"a noncharacter":         {`{"names":["a\ufdd0"]}`, bodyTextReason},
 		"a second value":         {`{} {}`, httpserver.ErrTrailingData.Error()},
 		"trailing bytes":         {`{}x`, httpserver.ErrTrailingData.Error()},
 		"two nulls":              {`null null`, httpserver.ErrTrailingData.Error()},
@@ -107,6 +106,31 @@ func TestRequestBodies_MissingNamesTheFix(t *testing.T) {
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), noBodyReason) {
 			t.Errorf("body %q answers %d %s, want the %q message", body, rec.Code, rec.Body.String(), noBodyReason)
 		}
+	}
+}
+
+// A noncharacter is Unicode text, so a body carrying one, raw or escaped, is
+// accepted and stored as sent: the server takes back the text it serves.
+func TestRequestBodies_AdmitNoncharacters(t *testing.T) {
+	e, h := newHandler(t)
+	for name, tc := range map[string]struct{ tool, desc, want string }{
+		"escaped": {"nc-escaped", `a\uffff\ufdd0`, "a\uffff\ufdd0"},
+		"raw":     {"nc-raw", "b\uffff", "b\uffff"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"name":"` + tc.tool + `","source":"manual","version":"1","disabled":true,"description":"` + tc.desc + `"}`
+			if status, code := postCode(t, h, "/api/tools", strings.NewReader(body)); status != http.StatusAccepted {
+				t.Fatalf("add = %d %q, want 202", status, code)
+			}
+			inv, err := e.Inventory()
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(inv.Tools, func(ti toolbelt.ToolInfo) bool { return ti.Name == tc.tool })
+			if i < 0 || inv.Tools[i].Description != tc.want {
+				t.Errorf("inventory row for %s = %d, want description %+q", tc.tool, i, tc.want)
+			}
+		})
 	}
 }
 
