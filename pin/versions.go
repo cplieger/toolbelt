@@ -165,8 +165,10 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 		m.log.Error("pruning a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
 			"package", m.cfg.Name, "version", version, "reported", a.reported, "path", a.bin)
 		return retain.Prunable
+	case stageActivatable:
+		return retain.Fallback
 	}
-	return retain.Fallback
+	return retain.Immune
 }
 
 // completeVersions lists the completed version directories in retain.Order:
@@ -258,16 +260,16 @@ func (m *Manager) wideArtifact(dir string) (name, reason string) {
 func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 	for _, version := range preferPin(m.completeVersions(), m.cfg.Version) {
 		a := m.activatable(ctx, version)
-		if a.stage == stageUntrusted {
+		switch a.stage {
+		case stageActivatable:
+			if m.cfg.Untrusted {
+				m.log.Error("activating a version on degraded evidence: Config.Untrusted declares this tree shared, so all that is known is that this process published this version from a verified archive earlier, not that its artifact is unchanged since",
+					"package", m.cfg.Name, "version", version, "reason", a.verdict)
+			}
+			return a.sel, true
+		case stageUntrusted:
 			m.log.Warn("ignoring an existing version directory because this process does not exclusively control the installation tree; only a freshly verified install may be activated",
 				"package", m.cfg.Name, "version", version, "reason", a.verdict, "untrusted", m.cfg.Untrusted)
-			continue
-		}
-		if m.cfg.Untrusted {
-			m.log.Error("activating a version on degraded evidence: Config.Untrusted declares this tree shared, so all that is known is that this process published this version from a verified archive earlier, not that its artifact is unchanged since",
-				"package", m.cfg.Name, "version", version, "reason", a.verdict)
-		}
-		switch a.stage {
 		case stageWideEntry:
 			if a.entry == "." {
 				m.log.Error("excluding a version directory: the directory itself is not provably private to this process, so any entry in it can be replaced whatever its own mode says",
@@ -276,11 +278,9 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 				m.log.Error("excluding a version directory: an entry in it is not provably private to this process, so it is a file this process may execute and cannot vouch for",
 					"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", a.reason)
 			}
-			continue
 		case stageProbeFailed:
 			m.log.Warn("excluding a version directory: its artifact did not answer the version probe",
 				"package", m.cfg.Name, "version", version, "path", a.bin, "error", a.err)
-			continue
 		case stageVersionMismatch:
 			m.log.Error("removing a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
 				"package", m.cfg.Name, "version", version, "reported", a.reported,
@@ -288,9 +288,7 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 			// activatable probes only under a clean custody verdict, so this is a
 			// delete mayMutateTree allows.
 			m.removeUnderRoot([]string{version})
-			continue
 		}
-		return a.sel, true
 	}
 	return selection{}, false
 }

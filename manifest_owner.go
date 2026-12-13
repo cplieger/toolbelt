@@ -147,8 +147,9 @@ func (s *store) base(r *manifestRead, merge bool) (*Manifest, error) {
 		return ParseManifest(from.data)
 	case SeenAbsent:
 		return s.seedManifest(), nil
+	default:
+		return nil, s.refusal(r)
 	}
-	return nil, s.refusal(r)
 }
 
 // refusal is r's own error when r has refused bytes or nothing unreadable was

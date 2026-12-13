@@ -284,6 +284,41 @@ func TestSyncManifest_AnAdoptedAbsenceIsReplacedByTheSeed(t *testing.T) {
 	})
 }
 
+// TestInitFiles_AdoptsAValidFile pins that the manifest valid at start is the
+// applied one: an absence after it answers its rows, not the seed, and the
+// same bytes coming back are no change.
+func TestInitFiles_AdoptsAValidFile(t *testing.T) {
+	dir := t.TempDir()
+	seed := &Manifest{Version: ManifestVersion, Tools: map[string]Tool{"seedtool": {Disabled: true}}}
+	body := manifestDoc(templateRow("hand"))
+	st := newStore(dir, seed, slog.Default())
+	if err := os.WriteFile(st.manifestPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.initFiles(); err != nil {
+		t.Fatalf("initFiles = %v", err)
+	}
+	if err := os.Remove(st.manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.LoadManifest()
+	if err != nil {
+		t.Fatalf("LoadManifest = %v", err)
+	}
+	if got := sortedToolNames(m); got != "hand" {
+		t.Errorf("LoadManifest over an absence after adopting a valid file = %s, want hand", got)
+	}
+	if _, err := os.Stat(st.manifestPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("LoadManifest wrote tools.json: %v", err)
+	}
+	if err := os.WriteFile(st.manifestPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := st.sync(body, SeenValid); changed || err != nil {
+		t.Errorf("sync of the adopted bytes = %v, %v; want false, nil", changed, err)
+	}
+}
+
 func TestMutateManifest_AHeldAbsenceStartsFromTheAppliedManifest(t *testing.T) {
 	seed := &Manifest{Version: ManifestVersion, Tools: map[string]Tool{"gopls": {Disabled: true}}}
 

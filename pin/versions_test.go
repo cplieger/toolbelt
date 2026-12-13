@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -907,4 +908,39 @@ func TestRescanRemovesAReplacedPin(t *testing.T) {
 		t.Errorf("fetches = %d, want none: a rescan only re-derives from disk", got)
 	}
 	assertMismatchLoggedOnce(t, logs, pinnedVersion)
+}
+
+// TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates pins that under
+// Config.Untrusted the degraded-evidence ERROR names a version selection
+// activates, never one it then excludes.
+func TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tamper   bool
+		selected bool
+	}{
+		"activated": {false, true},
+		"excluded":  {true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newFakeEnv(t)
+			dir := env.placeVersion(pinnedVersion)
+			if tc.tamper {
+				if err := writeFakeBinary(filepath.Join(dir, toolName), "9.9.9"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs bytes.Buffer
+			m := env.manager(func(c *Config) {
+				c.Untrusted = true
+				c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+			})
+			m.installed[pinnedVersion] = true
+			if _, ok := m.selectActive(t.Context()); ok != tc.selected {
+				t.Errorf("selectActive selected = %v, want %v", ok, tc.selected)
+			}
+			if got := strings.Contains(logs.String(), "degraded evidence"); got != tc.selected {
+				t.Errorf("degraded-evidence line logged = %v, want %v; logs:\n%s", got, tc.selected, logs.String())
+			}
+		})
+	}
 }
