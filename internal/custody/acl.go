@@ -110,8 +110,9 @@ func (p principal) String() string {
 		return fmt.Sprintf("uid %d", p.id)
 	case principalGroup:
 		return fmt.Sprintf("gid %d", p.id)
+	default:
+		return "everyone"
 	}
-	return "everyone"
 }
 
 // POSIX.1e access ACL layout, little-endian kernel ABI

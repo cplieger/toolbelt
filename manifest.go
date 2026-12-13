@@ -190,9 +190,10 @@ func (s *store) initFiles() error {
 		return s.writeSeedLocked()
 	case SeenUnreadable:
 		return r.err
+	default:
+		s.applied = r
+		return nil
 	}
-	s.applied = r
-	return nil
 }
 
 // writeSeedLocked is the only write of the seed.
