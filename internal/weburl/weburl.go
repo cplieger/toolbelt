@@ -10,6 +10,7 @@ package weburl
 import (
 	"fmt"
 	"net/url"
+	"strings"
 )
 
 // invalid is what a URL with no parseable scheme and host renders as.
@@ -57,11 +58,38 @@ func (u URL) Hostname() (string, bool) {
 }
 
 func (u URL) parse() (*url.URL, bool) {
-	p, err := url.Parse(u.Raw())
-	if err != nil || p.Scheme == "" || p.Host == "" || !printableASCII(p.Scheme) || !printableASCII(p.Host) {
+	raw := u.Raw()
+	p, err := url.Parse(raw)
+	if err != nil || p.Scheme == "" || p.Host == "" || !printableASCII(p.Scheme) || !printableASCII(p.Host) || cutUserinfo(raw, p) {
 		return nil, false
 	}
 	return p, true
+}
+
+// cutUserinfo reports an '@' after the authority's end that may close a
+// credential: an unencoded '/', '?' or '#' in userinfo ends the authority
+// early, so the parsed host is a slice of the credential (RFC 3986 section
+// 3.2). It withholds when such an '@' exists and the parse already took
+// userinfo, the host has no dot and is not a bracketed IPv6 literal, or the
+// '@' sits inside a segment. An '@' that opens a segment of a dotted host, as
+// in npm's /@scope/name or the module proxy's /@v/, is a path.
+func cutUserinfo(raw string, p *url.URL) bool {
+	_, rest, _ := strings.Cut(raw, "//")
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 || !strings.Contains(rest[end:], "@") {
+		return false
+	}
+	if p.User != nil || !strings.Contains(p.Hostname(), ".") && !strings.HasPrefix(p.Host, "[") {
+		return true
+	}
+	for seg := range strings.SplitSeq(rest[end+1:], "/") {
+		seg, _, _ = strings.Cut(seg, "?")
+		seg, _, _ = strings.Cut(seg, "#")
+		if strings.Index(seg, "@") > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func printableASCII(s string) bool {
