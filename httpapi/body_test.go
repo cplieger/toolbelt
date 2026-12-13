@@ -147,16 +147,12 @@ func TestAddRoute_ExistingNameIs409(t *testing.T) {
 	}
 }
 
-// catalogResponder stands for a catalog's own defined responder type, the
-// shape an app passes: WithErrors must take it without a conversion.
-type catalogResponder httpserver.ErrorResponder
-
 // Both constructors skip a nil Option and let the last WithErrors win, nil
 // restoring the default writer.
 func TestOptions(t *testing.T) {
 	e, _ := newHandler(t)
 	var calls int
-	var write catalogResponder = func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
+	var write httpserver.ErrorResponder = func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
 		calls++
 		httpserver.WriteErrorBody(w, http.StatusTeapot, httpserver.NewErrorResponse(r, code, msg))
 	}

@@ -75,11 +75,10 @@ type Option func(*server)
 
 // WithErrors sets the writer of every plain refusal, such as an app's catalog
 // responder; the last one given wins, and nil means the default envelope with
-// this package's remediation. The type is unnamed, so any httpserver major's
-// ErrorResponder over errcode.Code passes as it is. The refusals with extra
-// fields (tool_has_dependents, tool_essential, github_rate_limited) are always
+// this package's remediation. The refusals with extra fields
+// (tool_has_dependents, tool_essential, github_rate_limited) are always
 // written here, with their remediation from CodeSpecs.
-func WithErrors(r func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string)) Option {
+func WithErrors(r httpserver.ErrorResponder) Option {
 	if r == nil {
 		r = writeError
 	}
@@ -89,7 +88,7 @@ func WithErrors(r func(w http.ResponseWriter, r *http.Request, status int, code 
 // server is what every route reads: the engine and the refusal writer.
 type server struct {
 	e    *toolbelt.Engine
-	errs func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string)
+	errs httpserver.ErrorResponder
 }
 
 func newRouteServer(e *toolbelt.Engine, opts []Option) *server {
