@@ -238,11 +238,18 @@ func newEngineClient(token func(context.Context) (string, error), proxy func(*ht
 			token:  token,
 			limits: &rateLimitGate{},
 		},
-		CheckRedirect: policy.RedirectPolicy(nil),
+		CheckRedirect: policy.RedirectPolicy(dropReferer),
 		// Per-attempt bound: retry loops (httpclient.GetBytes / httpclient.Do) sit
 		// OUTSIDE client.Do, so this caps one attempt, not the sequence.
 		Timeout: 15 * time.Minute,
 	}
+}
+
+// dropReferer drops the Referer net/http has already set on a followed hop to
+// the previous URL, whose path and query can carry a credential.
+func dropReferer(req *http.Request, _ []*http.Request) error {
+	req.Header.Del("Referer")
+	return nil
 }
 
 // refreshURL is the configured refresh source, empty without one.
@@ -362,17 +369,14 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Shutdown stops admitting jobs and manifest changes, then signals every
-// participant before waiting on any: the catalog-refresh schedule, an apt
-// index refresh, the job worker (each job it cancels has CancelCause
-// CancelShutdown) and the probes and apt reads of calls in flight, an
-// Inventory call's included, which then returns ErrShuttingDown. It waits for
-// a manifest write already begun. It returns nil once all have stopped; when
-// ctx ends while that cleanup is incomplete, it sends SIGKILL to the group of
-// each command the engine started that still runs and returns ctx.Err(). Add's
-// version lookup ends with Add's ctx. A host stopping sooner than the 2-minute
-// apt grace may leave dpkg interrupted (ErrDpkgInterrupted). A later call waits
-// for the same cleanup, under its ctx.
+// Shutdown stops admitting jobs and manifest changes, signals every
+// participant (the refresh schedule, an apt index refresh, the job worker,
+// whose jobs get CancelCause CancelShutdown, and in-flight probes and apt
+// reads, which return ErrShuttingDown), then waits for them and for a manifest
+// write already begun, and returns nil. If ctx ends first, it SIGKILLs the
+// group of each command still running and returns ctx.Err(); a host stopping
+// inside the 2-minute apt grace may leave dpkg interrupted (ErrDpkgInterrupted).
+// A later call waits for the same cleanup under its ctx.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
 		e.queue.stop()

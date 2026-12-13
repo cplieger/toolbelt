@@ -510,7 +510,8 @@ type AddRequest struct {
 
 // Add records a new tool in the manifest and, unless the request marks
 // it disabled, enqueues its install. Present-and-enabled is the default
-// intent: adding means "have this installed".
+// intent: adding means "have this installed". Its latest-version lookup, for
+// a request with no version, ends with ctx, not with Shutdown.
 func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	name := strings.TrimSpace(req.Name)
 	if !validToolName(name) {

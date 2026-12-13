@@ -70,3 +70,19 @@ func TestEngineClient_RedirectRefusalLogsToTheEngineLogger(t *testing.T) {
 		t.Errorf("engine logger got %q, want ssrf's redirect line", logs.String())
 	}
 }
+
+// TestEngineClient_RedirectDropsTheReferer pins that a followed hop carries
+// no Referer: net/http sets it to the previous URL, whose path and query can
+// hold a credential.
+func TestEngineClient_RedirectDropsTheReferer(t *testing.T) {
+	client := newEngineClient(nil, nil, slog.New(slog.DiscardHandler))
+	first, _ := http.NewRequest(http.MethodGet, "https://1.1.1.1/MARKER/catalog.json?token=MARKER", http.NoBody)
+	hop, _ := http.NewRequest(http.MethodGet, "https://1.0.0.1/catalog.json", http.NoBody)
+	hop.Header.Set("Referer", first.URL.String())
+	if err := client.CheckRedirect(hop, []*http.Request{first}); err != nil {
+		t.Fatalf("CheckRedirect = %v, want the https hop admitted", err)
+	}
+	if got := hop.Header.Values("Referer"); len(got) != 0 {
+		t.Errorf("hop Referer = %q, want none", got)
+	}
+}
