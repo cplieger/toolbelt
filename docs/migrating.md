@@ -212,7 +212,7 @@ Steps:
 
 ### From the release after v3.16.0-dev.45: httpserver v3 and errcode on the REST surface
 
-The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com/cplieger/go/errcode` in place of `httpserver/v2`. The HTTP wire format, every code string and every status are unchanged. In Go, httpapi's surface takes errcode's types: `WithErrors` takes any function `func(http.ResponseWriter, *http.Request, int, errcode.Code, string)`, so an httpserver v3 `ErrorResponder` and `httpserver.WriteError` pass as they are. `CodeSpecs` returns `map[errcode.Code]errcode.Spec`. The `Code` and embedded `ErrorResponse` of `DependentsResponse`, `EssentialResponse` and `RateLimitResponse` are `errcode.Code` and httpserver v3's `ErrorResponse`.
+The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com/cplieger/go/errcode` in place of `httpserver/v2`. The HTTP wire format, every code string and every status are unchanged. In Go, httpapi's surface takes errcode's types: `WithErrors` takes a function with the signature `func(http.ResponseWriter, *http.Request, int, errcode.Code, string)`, so an httpserver v3 `ErrorResponder` and `httpserver.WriteError` pass as they are. `CodeSpecs` returns `map[errcode.Code]errcode.Spec`. The `Code` and embedded `ErrorResponse` of `DependentsResponse`, `EssentialResponse` and `RateLimitResponse` are `errcode.Code` and httpserver v3's `ErrorResponse`.
 
 Steps:
 
@@ -276,3 +276,11 @@ Steps:
 
 1. If your UI strips noncharacters before sending a body, you can stop. Keep stripping lone surrogates, which are still refused.
 2. If you match the old refusal text, match the new text, or show the refusal's `message` as sent. Don't match the `bad_request` code alone, which every body refusal shares.
+
+### From the release after v3.16.0-dev.96: `WithErrors` takes `httpserver.ErrorResponder`
+
+`httpapi.WithErrors` now takes `httpserver.ErrorResponder` from `github.com/cplieger/go/httpserver/v3`, where it took an unnamed function type with the same signature. A function, a function literal, `httpserver.WriteError` and an `httpserver.ErrorResponder` value, such as httpwire's `Catalog.Responder()`, all still pass as they are.
+
+Steps:
+
+1. If you pass a value of your own named responder type, convert it: `httpapi.WithErrors(httpserver.ErrorResponder(mine))`.
