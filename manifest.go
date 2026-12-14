@@ -139,10 +139,11 @@ type State struct {
 }
 
 const (
+	// manifestFile and stateFile name the store's files in errors by base
+	// name: their text reaches job records and the engine's log lines, never the
+	// config dir's path.
 	manifestFile = "tools.json"
-	// stateFile names the state file in errors by base name: their text
-	// reaches job records and the access log, never the config dir's path.
-	stateFile = "tools-state.json"
+	stateFile    = "tools-state.json"
 	// maxStoreFileBytes bounds the tools.json and state reads at the 8 MiB
 	// jsonx's DefaultLimits refuses past, so a larger file is unreadable
 	// before it is held in memory.
@@ -234,28 +235,28 @@ func (s *store) readManifestLocked() manifestRead {
 	if err != nil {
 		// A socket's open fails with ENXIO before any descriptor exists to refuse.
 		if info, serr := os.Stat(s.manifestPath); serr == nil && !info.Mode().IsRegular() {
-			return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", s.manifestPath, filesafe.ErrNotRegular)}
+			return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
 		}
-		return manifestRead{kind: SeenUnreadable, err: err}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, withoutPath(err))}
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: err}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, withoutPath(err))}
 	}
 	if !info.Mode().IsRegular() {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", s.manifestPath, filesafe.ErrNotRegular)}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
 	}
 	data, err := filesafe.ReadBoundedFile(context.Background(), f, maxStoreFileBytes)
 	if errors.Is(err, filesafe.ErrFileTooLarge) {
-		return manifestRead{kind: SeenUnreadable, oversize: true, err: fmt.Errorf("%s: %w", s.manifestPath, invalidManifest(fmt.Errorf("read: %w", err)))}
+		return manifestRead{kind: SeenUnreadable, oversize: true, err: fmt.Errorf("%s: %w", manifestFile, invalidManifest(fmt.Errorf("read: %w", err)))}
 	}
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", s.manifestPath, err)}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", manifestFile, withoutPath(err))}
 	}
 	m, err := ParseManifest(data)
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, data: data, err: fmt.Errorf("%s: %w", s.manifestPath, err)}
+		return manifestRead{kind: SeenUnreadable, data: data, err: fmt.Errorf("%s: %w", manifestFile, err)}
 	}
 	return manifestRead{kind: SeenValid, data: data, m: m}
 }
@@ -388,7 +389,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 func (s *store) commitManifestLocked(data []byte) error {
 	durable, err := atomicWrite(s.manifestPath, data)
 	if err != nil {
-		return storefault.Wrap(fmt.Errorf("write %s: %w", s.manifestPath, err))
+		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
 	s.applied = manifestRead{kind: SeenValid, data: data}
 	if !durable {

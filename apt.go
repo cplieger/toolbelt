@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 )
 
 // apt writes into /usr, the container layer, so an apt entry dies with the
@@ -75,7 +75,7 @@ func (in *installer) syncAptHold(ctx context.Context, pkg string, hold bool) err
 	if hold {
 		action = "hold"
 	}
-	cmd, err := systembin.Command(ctx, "apt-mark", action, "--", pkg)
+	cmd, err := systemCommand(ctx, "apt-mark", action, "--", pkg)
 	if err != nil {
 		return err
 	}
@@ -121,7 +121,7 @@ const aptUnknownPackage = "dpkg-query: no packages found matching "
 // reads as the zero aptStatus; every other failure is an error, so a caller
 // never takes an unread record for an absent one.
 func aptQuery(ctx context.Context, pkg string) (aptStatus, error) {
-	cmd, err := systembin.Command(ctx, "dpkg-query", "-W", aptStatusFormat, "--", pkg)
+	cmd, err := systemCommand(ctx, "dpkg-query", "-W", aptStatusFormat, "--", pkg)
 	if err != nil {
 		return aptStatus{}, err
 	}
@@ -224,7 +224,7 @@ func archIndependent(arch string) bool { return arch == "all" || arch == "" }
 
 // dpkgNativeArch is dpkg's native architecture (dpkg(1), --print-architecture).
 func dpkgNativeArch(ctx context.Context) (string, error) {
-	cmd, err := systembin.Command(ctx, "dpkg", "--print-architecture")
+	cmd, err := systemCommand(ctx, "dpkg", "--print-architecture")
 	if err != nil {
 		return "", err
 	}
@@ -256,7 +256,7 @@ func aptPolicyCandidate(ctx context.Context, idx *aptIndex, pkg string) (string,
 	if err := idx.knownName(ctx, pkg); err != nil {
 		return "", err
 	}
-	cmd, err := systembin.Command(ctx, "apt-cache", "policy", "--", pkg)
+	cmd, err := systemCommand(ctx, "apt-cache", "policy", "--", pkg)
 	if err != nil {
 		return "", err
 	}
@@ -406,7 +406,7 @@ func foreignHoldError(err error, pkg string, foreignHeld []string) error {
 // error carries the end of stdout, then of stderr (commandFailed).
 func (in *installer) aptGetInstall(ctx context.Context, pkgs []string, opts ...string) error {
 	args := aptGetArgs(slices.Concat([]string{"install"}, opts, []string{"--"}, pkgs)...)
-	cmd, err := systembin.Command(ctx, "apt-get", args...)
+	cmd, err := systemCommand(ctx, "apt-get", args...)
 	if err != nil {
 		return err
 	}
@@ -450,23 +450,28 @@ func dpkgInterrupted(line string) bool {
 		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
 }
 
-// aptEnv is the environment every apt-family spawn runs under: the inherited
-// PATH with the trusted directories prepended, so bin/ cannot precede them for
-// whatever apt or a dpkg maintainer script resolves for itself (systembin.PATHFirst).
+// aptEnv is the environment every apt-family spawn runs under. PATH is the
+// inherited one behind systembin.SearchPath, so bin/ cannot precede the system
+// directories for whatever apt or a dpkg maintainer script resolves; prepended,
+// not replaced, because Debian policy lets a maintainer script rely on /usr/sbin.
 //
-// DEBIAN_FRONTEND=noninteractive is not optional: a package whose
-// maintainer script asks debconf a question would otherwise block on a
-// prompt no operator can see, and the job would hang until its context
-// expired rather than failing. Nothing here reads a terminal.
+// DEBIAN_FRONTEND=noninteractive is required: a debconf question from a
+// maintainer script would block on a prompt no operator sees until the job's
+// context expired.
 func aptEnv() []string {
-	return systembin.PATHFirst(append(os.Environ(),
+	path := systembin.SearchPath()
+	if inherited := os.Getenv("PATH"); inherited != "" {
+		path += string(os.PathListSeparator) + inherited
+	}
+	return append(os.Environ(),
 		"DEBIAN_FRONTEND=noninteractive",
 		"DEBCONF_NONINTERACTIVE_SEEN=true",
 		// The engine matches apt and dpkg messages, which both translate. The
 		// last value of a repeated key wins (os/exec), and gettext ignores
 		// LANGUAGE under the C locale.
 		"LC_ALL=C",
-	))
+		"PATH="+path,
+	)
 }
 
 // aptStop stops apt-get with SIGINT to it alone, then the group SIGTERM once

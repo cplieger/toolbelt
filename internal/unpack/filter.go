@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/cplieger/go/systembin"
 )
 
 // filterWaitDelay bounds how long reaping a filter waits on a descendant that
@@ -65,6 +67,9 @@ func (x *extractor) filtered(ctx context.Context, filter FilterFunc, name string
 	cmd.Stdout = w
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = filterWaitDelay
+	// Pinning argv[0] does not pin what the child resolves: a system binary can
+	// be a script calling others by bare name (/usr/bin/gunzip calls gzip).
+	cmd.Env = []string{"PATH=" + systembin.SearchPath()}
 	err = cmd.Start()
 	_ = w.Close() // the child holds its own copy
 	if err != nil {

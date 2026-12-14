@@ -12,7 +12,6 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
@@ -70,12 +69,12 @@ func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, de
 	switch format {
 	case formatTarGz, formatTarXz, formatTarBz2, formatTarZst, formatTar, formatZip:
 		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Archive(ctx, artifact, format, root, lim, systembin.Filter)
+			return unpack.Archive(ctx, artifact, format, root, lim, systemCommand)
 		})
 	case formatRaw, formatGz, formatBz2, formatXz, formatZst:
 		name := filepath.Base(binName)
 		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Single(ctx, artifact, format, root, name, lim, systembin.Filter)
+			return unpack.Single(ctx, artifact, format, root, name, lim, systemCommand)
 		})
 	default:
 		return fmt.Errorf("unsupported archive format %q", textsafe.SanitizeSingleLine(format))

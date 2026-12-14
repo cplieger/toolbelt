@@ -16,7 +16,7 @@ import (
 // httpserver codes it writes; httpservertest.CheckCodeSpecs holds it to the
 // source. Every refusal here changes nothing, so each is safe to resend.
 var codeSpecs = map[errcode.Code]errcode.Spec{
-	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log names the error under this request id.", NoEffect: true},
+	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log's line for this request id carries the operating-system reason, when the failure has one.", NoEffect: true},
 	"tool_exists":                       {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
 	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
 	"tool_manifest_invalid":             {Status: http.StatusBadRequest, Remediation: "Fix the key or field the message names in tools.json on disk.", NoEffect: true},

@@ -1,6 +1,6 @@
 // Package storefault marks a failure of the engine's own files (tools.json and
 // the state file), so the HTTP projection answers it as a server fault and
-// keeps its text, which names host paths, off the wire.
+// keeps its text off the wire.
 package storefault
 
 import "errors"

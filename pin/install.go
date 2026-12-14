@@ -21,7 +21,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -301,6 +301,9 @@ const (
 // megabytes, so these are sanity bounds against a hostile or corrupt response.
 var extractLimits = unpack.Limits{MaxBytes: 3 << 30, MaxEntries: 20000}
 
+// systemCommand is a variable so a test can point the decompressor at a stub.
+var systemCommand = systembin.Command
+
 // stageTree is one in-progress installation: the extracted archive and the
 // version directory that will be renamed into place. Both live under the
 // installation root, so the publish stays a same-filesystem rename.
@@ -382,7 +385,7 @@ func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *
 		return fmt.Errorf("opening the extraction directory: %w", err)
 	}
 	defer func() { _ = dst.Close() }()
-	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, systembin.Filter); err != nil {
+	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, systemCommand); err != nil {
 		return fmt.Errorf("unpacking the archive: %w", err)
 	}
 	return nil
@@ -702,6 +705,10 @@ func syncFile(path string) error {
 	return nil
 }
 
+// flushDir is filesafe.SyncDir, a package var so a test can return the
+// not-Durable verdict filesafe never gives on Linux.
+var flushDir = filesafe.SyncDir
+
 // syncDir commits dir's entries, which makes a rename or removal in it
 // durable. The path is resolved first because filesafe.SyncDir refuses a final
 // symlink, and a symlinked Root, LinkDir or versions directory is a supported
@@ -711,7 +718,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	res, err := filesafe.SyncDir(resolved)
+	res, err := flushDir(resolved)
 	if err != nil {
 		return err
 	}

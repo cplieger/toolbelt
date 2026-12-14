@@ -29,7 +29,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a
@@ -4166,9 +4166,7 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			t.Fatalf("Setup: %v", err)
 		}
 	}
-	prev := systembin.Dirs
-	systembin.Dirs = append([]string{s.dir}, prev...)
-	t.Cleanup(func() { systembin.Dirs = prev })
+	useSystemBins(t, s.dir, systembin.Path)
 	return s
 }
 

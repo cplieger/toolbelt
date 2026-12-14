@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/textsafe"
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
@@ -271,7 +270,7 @@ func (e *Engine) installedFor(ctx context.Context, name string, t *Tool, s *Tool
 func (e *Engine) systemTools() []SystemTool {
 	out := make([]SystemTool, 0, len(e.system))
 	for _, b := range e.system {
-		out = append(out, SystemTool{Name: b, Installed: systembin.Has(b)})
+		out = append(out, SystemTool{Name: b, Installed: hasSystemBin(b)})
 	}
 	return out
 }

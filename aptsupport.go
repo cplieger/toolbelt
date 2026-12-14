@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 )
 
 // The reasons apt cannot install here, as a user reads them on an apt: row
@@ -18,6 +18,13 @@ const (
 // geteuid is a variable so tests can drive the apt paths against stub
 // binaries without running as root.
 var geteuid = os.Geteuid
+
+// systemCommand and hasSystemBin are variables so tests can point the
+// image-baked binaries every spawn and presence gate use at stubs.
+var (
+	systemCommand = systembin.Command
+	hasSystemBin  = systembin.Has
+)
 
 // AptUnavailableReason says why this process cannot install apt packages, or
 // is empty when it can. apt-get's presence and root are read on every call;
@@ -34,7 +41,7 @@ func AptUnavailableReason() string {
 }
 
 // aptManagesHost reports whether apt is this host's package manager.
-func aptManagesHost() bool { return systembin.Has("apt-get") }
+func aptManagesHost() bool { return hasSystemBin("apt-get") }
 
 // AptAvailable reports whether this process can install apt packages (see
 // [AptUnavailableReason]). Consumers surface it rather than offering an

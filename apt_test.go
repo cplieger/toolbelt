@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 )
 
 // stubSystemBin stages an executable stand-in for an image-baked binary and
-// points systembin.Dirs at it for the rest of the test. It reassigns a package
-// var, so a test using it must not call t.Parallel; a PATH fake would be
-// silently ineffective, since a pinned spawn never reads PATH.
+// makes its directory the only one systemCommand and hasSystemBin search for
+// the rest of the test. A PATH fake would be silently ineffective, since a
+// pinned spawn never reads PATH.
 func stubSystemBin(t *testing.T, name, script string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -28,10 +28,38 @@ func stubSystemBin(t *testing.T, name, script string) string {
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("Setup: stage %s stub: %v", name, err)
 	}
-	prev := systembin.Dirs
-	systembin.Dirs = []string{dir}
-	t.Cleanup(func() { systembin.Dirs = prev })
+	useSystemBins(t, dir, nil)
 	return path
+}
+
+// useSystemBins resolves system binaries from dir, then through next when it
+// is non-nil, for the rest of the test. It reassigns package vars, so a test
+// using it must not call t.Parallel.
+func useSystemBins(t *testing.T, dir string, next func(string) (string, error)) {
+	t.Helper()
+	resolve := func(name string) (string, error) {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path, nil
+		}
+		if next != nil {
+			return next(name)
+		}
+		return "", fmt.Errorf("%w: %q", systembin.ErrNotFound, name)
+	}
+	prevCommand, prevHas := systemCommand, hasSystemBin
+	systemCommand = func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+		path, err := resolve(name)
+		if err != nil {
+			return nil, err
+		}
+		return exec.CommandContext(ctx, path, args...), nil
+	}
+	hasSystemBin = func(name string) bool {
+		_, err := resolve(name)
+		return err == nil
+	}
+	t.Cleanup(func() { systemCommand, hasSystemBin = prevCommand, prevHas })
 }
 
 // TestAptValidName covers the grammar gate. Every rejected case below is
@@ -671,13 +699,11 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 
 	t.Run("apt is not usable on this host", func(t *testing.T) {
 		e := newAptEngine(t)
-		// An empty trusted set is how systembin.Has fails to find
-		// apt-get, which is what AptAvailable reads. On an unprivileged
-		// runner the euid check already answers false and this changes
-		// nothing, so the case holds either way.
-		prev := systembin.Dirs
-		systembin.Dirs = []string{t.TempDir()}
-		t.Cleanup(func() { systembin.Dirs = prev })
+		// An empty directory is how hasSystemBin fails to find apt-get,
+		// which is what AptAvailable reads. On an unprivileged runner the
+		// euid check already answers false and this changes nothing, so
+		// the case holds either way.
+		useSystemBins(t, t.TempDir(), nil)
 
 		sc := e.SearchWithCounts("gcc")
 		if sc.AptState != AptStateUnavailable {
@@ -955,9 +981,7 @@ func TestAptAutoInstalledRefusesAnOversizeOrNonRegularFile(t *testing.T) {
 	}
 }
 
-// TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH pins the wiring
-// rather than the primitive, and it is here because a mutant that removed the
-// systembin.PATHFirst call from aptEnv survived every other test in the package.
+// TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH pins the wiring.
 //
 // It matters beyond tidiness: pinning argv[0] does not reach what apt itself, or
 // a dpkg maintainer script, resolves for ITSELF. Without the reorder the
@@ -972,7 +996,7 @@ func TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH(t *testing.T) {
 			gotPATH = rest
 		}
 	}
-	trusted := strings.Join(systembin.Dirs, ":")
+	trusted := systembin.SearchPath()
 	if !strings.HasPrefix(gotPATH, trusted+":") {
 		t.Errorf("aptEnv PATH = %q, want it to start with the trusted set %q", gotPATH, trusted)
 	}
@@ -988,5 +1012,15 @@ func TestAptEnv_PutsTheTrustedDirectoriesAheadOfTheInheritedPATH(t *testing.T) {
 		if !slices.Contains(aptEnv(), want) {
 			t.Errorf("aptEnv() dropped %q", want)
 		}
+	}
+}
+
+// TestAptEnv_WithNoInheritedPATHIsTheTrustedSetAlone: a trailing separator
+// would add an empty element, which resolves to the working directory.
+func TestAptEnv_WithNoInheritedPATHIsTheTrustedSetAlone(t *testing.T) {
+	t.Setenv("PATH", "")
+	env := aptEnv()
+	if got, want := env[len(env)-1], "PATH="+systembin.SearchPath(); got != want {
+		t.Errorf("aptEnv() ends with %q, want %q", got, want)
 	}
 }
