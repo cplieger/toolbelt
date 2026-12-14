@@ -284,3 +284,11 @@ Steps:
 Steps:
 
 1. If you pass a value of your own named responder type, convert it: `httpapi.WithErrors(httpserver.ErrorResponder(mine))`.
+
+### From the release after v3.16.0-dev.102: `New` creates the whole managed tree
+
+`New` now creates every managed directory under `ToolsDir` at start: `bin/`, `opt/`, `npm/` with `npm/bin`, `npm/lib` and `npm/lib/node_modules`, and `python/` with `python/bin`, `python/tools` and `python/interpreters`. It creates each one owner-writable only and verifies the mode the filesystem stored, as it did for `bin/` alone. Before, all but `bin/` were created by the first install that needed them. A regular file or other non-directory at one of those paths now fails `New`, where it failed that install. With `VerifyRootIntegrity` set, the check now judges all of them from the first start.
+
+Steps:
+
+1. If your container's entrypoint creates these directories itself, delete a creation line only when nothing before the server starts still needs that directory to exist. `New` creates them inside the process, after the entrypoint has finished. An entrypoint step that refuses a missing path, or tightens its mode, before it starts the server still needs the directory, so keep both until you also remove that step. `New` with `VerifyRootIntegrity` judges each directory, but it changes no mode of one that already exists.
