@@ -975,7 +975,7 @@ func TestExtractAndSwap_restoresThePreviousTreeWhenTheCommitBarrierFails(t *test
 		if filepath.Base(p) == "tool" && filepath.Base(filepath.Dir(p)) == "opt" {
 			return enospc(p)
 		}
-		return syncPath(p)
+		return syncDir(p)
 	}, nil)
 	second := filepath.Join(base, "second-download")
 	if err := os.WriteFile(second, []byte("#!/bin/sh\necho replacement\n"), 0o600); err != nil {

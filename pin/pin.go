@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -38,6 +39,9 @@ const (
 	versionsSuffix = "-versions"
 	// stateSuffix names the diagnostic state record under Root.
 	stateSuffix = "-state.json"
+	// staleTempAge is the age past which a state-record temp under Root is a
+	// crash orphan; one write holds its temp for milliseconds.
+	staleTempAge = time.Hour
 	// stagePrefix prefixes every in-progress staging tree under the
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
@@ -156,9 +160,10 @@ type Manager struct {
 	// rename is root-RELATIVE, so every rename this package performs is confined
 	// by the kernel rather than by the caller having built the two paths
 	// correctly. See [Manager.renameIn] for why that is the seam's shape.
-	rename func(root *os.Root, oldname, newname string) error
-	now    func() time.Time
-	sleep  func(ctx context.Context, d time.Duration) error
+	rename      func(root *os.Root, oldname, newname string) error
+	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
 
 	// installed records the versions this process published from a verified
 	// archive, so an untrusted tree can still become ready after a reinstall.
@@ -262,6 +267,7 @@ func New(cfg *Config) (*Manager, error) {
 		run:         execRunner,
 		fsync:       fsyncPath,
 		rename:      renameIn,
+		writeInRoot: filesafe.WriteFileInRoot,
 		now:         time.Now,
 		sleep:       sleepCtx,
 		installed:   map[string]bool{},
@@ -739,7 +745,7 @@ func (m *Manager) saveState(s *stateRecord) {
 		return
 	}
 
-	if err := m.writeFileDurably(m.stateName, append(blob, '\n'), fileMode); err != nil {
+	if err := m.writeFileDurably(m.stateName, append(blob, '\n')); err != nil {
 		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
 			"package", m.cfg.Name, "path", m.statePath, "error", err)
 	}

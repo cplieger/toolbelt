@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // TestNewValidatesItsPins pins the architecture-dependent half of construction
@@ -191,7 +193,12 @@ func TestStateSaveFailureDoesNotAffectReadiness(t *testing.T) {
 	logs := captureLogs(t)
 	env := newFakeEnv(t)
 	env.placeVersion(pinnedVersion)
-	env.onRename = failRenameTo(env.statePath())
+	env.onWrite = func(path string) (filesafe.Result, error) {
+		if path == env.statePath() {
+			return filesafe.Result{Path: path}, nil
+		}
+		return filesafe.Result{Path: path, Durable: true}, nil
+	}
 	m := env.manager()
 
 	if err := m.Ensure(t.Context()); err != nil {
@@ -204,13 +211,6 @@ func TestStateSaveFailureDoesNotAffectReadiness(t *testing.T) {
 	// record silently stops being written leaves an operator reading a stale file.
 	if got := logs.at(slog.LevelWarn, "path"); len(got) != 1 || got[0].attrs["path"] != env.statePath() {
 		t.Errorf("Warn records naming a path = %v, want one naming %s", got, env.statePath())
-	}
-	// A failed durable write leaves no debris behind either: the staged temp name is
-	// removed on every failure path, so a Root this package shares with another owner
-	// does not collect one per failed start.
-	tmp := filepath.Join(env.root, "."+toolName+stateSuffix+".tmp")
-	if exists(tmp) {
-		t.Errorf("Root holds %s, want the staged temp removed after the rename failed", tmp)
 	}
 }
 

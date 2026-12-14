@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -383,7 +384,7 @@ func TestEnsureInstallsFromAnArchiveThatAlreadyHoldsTheArtifact(t *testing.T) {
 	for _, call := range env.called() {
 		if !strings.HasPrefix(call, "probe ") && !strings.HasPrefix(call, "assert ") &&
 			!strings.HasPrefix(call, "fetch ") && !strings.HasPrefix(call, "fsync ") &&
-			!strings.HasPrefix(call, "rename ") {
+			!strings.HasPrefix(call, "rename ") && !strings.HasPrefix(call, "write ") {
 			t.Errorf("unexpected boundary crossing %q", call)
 		}
 	}
@@ -653,39 +654,67 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 	}
 }
 
-// TestWriteFileDurablyLeavesNoTempOnFailure pins that the durable-write helper
-// cleans up after itself: a failed sync or rename must not leave a dot-prefixed
-// temp file next to the record it failed to write.
-func TestWriteFileDurablyLeavesNoTempOnFailure(t *testing.T) {
-	target := "record.json"
-	tests := map[string]func(env *fakeEnv, dir string){
-		"sync fails": func(env *fakeEnv, dir string) {
-			env.onSync = func(path string) error {
-				if strings.Contains(path, target) {
-					return errors.New("injected sync failure")
-				}
-				return nil
+// TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite pins the
+// durable-write helper: the record lands at the requested owner-only mode
+// whatever the umask allows, with no staged temp left beside it, and a write
+// whose directory flush failed is refused rather than reported as written.
+func TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
+	const target = "record.json"
+	t.Run("published", func(t *testing.T) {
+		env := newFakeEnv(t)
+		if err := env.manager().writeFileDurably(target, []byte("x")); err != nil {
+			t.Fatalf("writeFileDurably: %v", err)
+		}
+		fi, err := os.Stat(filepath.Join(env.root, target))
+		if err != nil {
+			t.Fatalf("Stat the record: %v", err)
+		}
+		if got := fi.Mode().Perm(); got != fileMode {
+			t.Errorf("record mode = %#o, want %#o", got, fileMode)
+		}
+		entries, err := os.ReadDir(env.root)
+		if err != nil {
+			t.Fatalf("ReadDir Root: %v", err)
+		}
+		for _, e := range entries {
+			if e.Name() != target {
+				t.Errorf("Root holds %s beside the record, want no staged temp left", e.Name())
 			}
-		},
-		"rename fails": func(env *fakeEnv, dir string) {
-			env.onRename = failRenameTo(filepath.Join(dir, target))
-		},
-	}
-	for name, arrange := range tests {
-		t.Run(name, func(t *testing.T) {
-			env := newFakeEnv(t)
-			dir := filepath.Join(env.root, "records")
-			arrange(env, dir)
-			m := env.manager()
-
-			if err := m.writeFileDurably(filepath.Join(dir, target), []byte("x"), fileMode); err == nil {
-				t.Fatal("writeFileDurably returned nil despite the injected failure")
+		}
+	})
+	t.Run("sweeps a stale temp", func(t *testing.T) {
+		env := newFakeEnv(t)
+		stale := filepath.Join(env.root, filesafe.TempName())
+		fresh := filepath.Join(env.root, filesafe.TempName())
+		for _, p := range []string{stale, fresh} {
+			if err := os.WriteFile(p, []byte("x"), fileMode); err != nil {
+				t.Fatalf("plant %s: %v", p, err)
 			}
-			if exists(filepath.Join(dir, "."+target+".tmp")) {
-				t.Error("the staged temp file survived the failure")
-			}
-		})
-	}
+		}
+		old := time.Now().Add(-2 * staleTempAge)
+		if err := os.Chtimes(stale, old, old); err != nil {
+			t.Fatalf("age the stale temp: %v", err)
+		}
+		if err := env.manager().writeFileDurably(target, []byte("x")); err != nil {
+			t.Fatalf("writeFileDurably: %v", err)
+		}
+		if _, err := os.Lstat(stale); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Lstat(stale temp) = %v, want it swept", err)
+		}
+		if _, err := os.Lstat(fresh); err != nil {
+			t.Errorf("Lstat(fresh temp) = %v, want it kept: a concurrent write may own it", err)
+		}
+	})
+	t.Run("not durable", func(t *testing.T) {
+		env := newFakeEnv(t)
+		env.onWrite = func(path string) (filesafe.Result, error) {
+			return filesafe.Result{Path: path}, nil
+		}
+		err := env.manager().writeFileDurably(target, []byte("x"))
+		if !errors.Is(err, errNotDurable) {
+			t.Errorf("writeFileDurably over an unflushed directory = %v, want errNotDurable", err)
+		}
+	})
 }
 
 // TestExecRunnerBoundsAndIsolatesASubprocess pins the production runner, the one

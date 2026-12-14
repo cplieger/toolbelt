@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // swapBarriers installs sync/write seams for one test and restores them
@@ -40,33 +42,60 @@ func enospc(path string) error {
 	return &os.PathError{Op: "fsync", Path: path, Err: syscall.ENOSPC}
 }
 
-// TestSyncPath_FlushesFilesAndDirs pins the real barrier (the seams above
-// stand in for it everywhere else): it accepts both a regular file and a
-// directory — on Linux fsync of a directory is what commits a rename — and
-// reports a path it cannot open instead of pretending the flush happened.
-func TestSyncPath_FlushesFilesAndDirs(t *testing.T) {
+// TestSyncPath_FlushesFiles pins the real content barrier (the seams above
+// stand in for it everywhere else): it flushes a regular file and reports
+// a path it cannot open instead of pretending the flush happened.
+func TestSyncPath_FlushesFiles(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "f")
 	if err := os.WriteFile(file, []byte("payload"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := syncPath(file); err != nil {
+		t.Errorf("syncPath(regular file) = %v, want nil", err)
+	}
+	if err := syncPath(filepath.Join(dir, "nope")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("syncPath(missing) = %v, want fs.ErrNotExist", err)
+	}
+}
+
+// TestSyncDir_FollowsALinkAndRefusesAFile pins the real directory barrier:
+// a symlinked bin/ is a supported layout, so a final symlink to a
+// directory is flushed, while a non-directory or a missing name fails, and
+// a relative tools dir still reaches filesafe as an absolute path.
+func TestSyncDir_FollowsALinkAndRefusesAFile(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "bin")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(base, "f")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name string
 		path string
-		// wantIs is the error a caller must be able to classify. nil says
-		// the barrier must report success, which is what errors.Is
-		// compares a nil target against.
+		// wantIs nil says the barrier must succeed: errors.Is(err, nil)
+		// holds only for a nil err.
 		wantIs error
 	}{
-		{name: "regular file", path: file},
-		{name: "directory", path: dir},
-		{name: "missing path", path: filepath.Join(dir, "nope"), wantIs: fs.ErrNotExist},
+		{name: "directory", path: target},
+		{name: "symlink to a directory", path: link},
+		{name: "relative path", path: "real"},
+		{name: "regular file", path: file, wantIs: filesafe.ErrNotDirectory},
+		{name: "missing path", path: filepath.Join(base, "nope"), wantIs: fs.ErrNotExist},
 	}
+	t.Chdir(base)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := syncPath(tc.path)
+			err := syncDir(tc.path)
 			if !errors.Is(err, tc.wantIs) {
-				t.Fatalf("syncPath(%s) = %v, want an error matching %v", tc.path, err, tc.wantIs)
+				t.Fatalf("syncDir(%s) = %v, want an error matching %v", tc.path, err, tc.wantIs)
 			}
 		})
 	}
@@ -226,7 +255,7 @@ func TestInstall_PublishBarriersAreWired(t *testing.T) {
 	var files, dirs []string
 	swapBarriers(t,
 		func(p string) error { files = append(files, p); return syncPath(p) },
-		func(p string) error { dirs = append(dirs, p); return syncPath(p) },
+		func(p string) error { dirs = append(dirs, p); return syncDir(p) },
 		nil)
 
 	if final := installVersion(t, e, "v1.0.0"); final.State != JobDone {
@@ -289,7 +318,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 				if strings.HasSuffix(p, stagingSuffix) {
 					return enospc(p)
 				}
-				return syncPath(p)
+				return syncDir(p)
 			},
 			wantErr:   "flush staged install",
 			wantState: "v1.0.0", wantLink: "v1.0.0",
@@ -300,7 +329,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 				if filepath.Base(p) == "tool" && filepath.Base(filepath.Dir(p)) == "opt" {
 					return enospc(p)
 				}
-				return syncPath(p)
+				return syncDir(p)
 			},
 			wantErr:   "commit install",
 			wantState: "v1.0.0", wantLink: "v1.0.0",
@@ -311,7 +340,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 				if filepath.Base(p) == "bin" {
 					return enospc(p)
 				}
-				return syncPath(p)
+				return syncDir(p)
 			},
 			wantErr:   "commit bin link",
 			wantState: "v1.0.0", wantLink: "v1.0.0",
