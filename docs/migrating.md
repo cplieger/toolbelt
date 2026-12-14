@@ -330,3 +330,12 @@ Steps:
 2. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
 3. If you ship a catalog overlay, rename any scoped key the same way.
 4. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.
+
+### From the release after v3.16.0-dev.110: bounded wire integers
+
+The wire's integers now have types that state their range, 0 to 2^53-1, which a client generated for JavaScript needs because a larger number is not exact there. `UnixMillis` (an `int64`) is the type of `Job.CreatedAt`, `StartedAt` and `EndedAt`, `ToolInfo.InstalledAt` and `UpdatedAt`, `CatalogInfo.FetchedAt` and `GitHubRateLimit.ResetAt`. `Count` (an `int`) is the type of `CatalogInfo.Entries` and `Unavailable`, `GitHubRateLimit.Limit` and `httpapi.SearchResponse.Matched`. Each has a `Range() (lo, hi int64)` method. The JSON is unchanged.
+
+Steps:
+
+1. Convert where you assign or compare one of these fields: `time.UnixMilli(int64(j.CreatedAt))`, `int(info.Entries)`, or `toolbelt.UnixMillis(t.UnixMilli())` when you build one.
+2. If you generate a client with wiregen, regenerate it: the fields now carry their range.

@@ -319,8 +319,8 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 		Refs:        maps.Clone(c.Refs),
 		Commits:     maps.Clone(c.Commits),
 		Generated:   catalogStamp(c.Generated),
-		Entries:     len(c.Entries),
-		Unavailable: len(c.Unavailable),
+		Entries:     Count(len(c.Entries)),
+		Unavailable: Count(len(c.Unavailable)),
 		Scheduled:   e.refresh != nil && e.refresh.Interval > 0,
 	}
 	if e.refresh != nil {
@@ -329,9 +329,7 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 	e.catState.set(func(s *catalogState) {
 		info.Source = s.source
 		info.LastError = s.lastError
-		if !s.fetchedAt.IsZero() {
-			info.FetchedAt = s.fetchedAt.UnixMilli()
-		}
+		info.FetchedAt = unixMilli(s.fetchedAt)
 	})
 	return info
 }

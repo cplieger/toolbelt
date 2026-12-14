@@ -3375,7 +3375,7 @@ func TestToolInfo_CarriesInstallTimesOnlyWhileInstalled(t *testing.T) {
 		t.Fatalf("state after install = %+v, want an install time", st)
 	}
 	row := inventoryRow(t, e, "hello")
-	if row.InstalledAt != st.InstalledAt.UnixMilli() || row.UpdatedAt != st.UpdatedAt.UnixMilli() {
+	if row.InstalledAt != unixMilli(st.InstalledAt) || row.UpdatedAt != unixMilli(st.UpdatedAt) {
 		t.Errorf("Inventory row times = %d, %d; want %d, %d", row.InstalledAt, row.UpdatedAt, st.InstalledAt.UnixMilli(), st.UpdatedAt.UnixMilli())
 	}
 

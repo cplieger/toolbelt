@@ -70,16 +70,33 @@ const ErrorCodeDpkgInterrupted = "tool_dpkg_interrupted"
 // [ErrAptUnavailable]; Job.Error is then the reason.
 const ErrorCodeAptUnavailable = "tool_apt_unavailable"
 
+// UnixMillis is a time on the wire, in Unix milliseconds.
+type UnixMillis int64
+
+// Range is the values a JavaScript number holds exactly, which a generated
+// client relies on.
+func (UnixMillis) Range() (lo, hi int64) { return 0, maxSafeInteger }
+
+// Count is a count on the wire.
+type Count int
+
+// Range is the values a JavaScript number holds exactly, which a generated
+// client relies on.
+func (Count) Range() (lo, hi int64) { return 0, maxSafeInteger }
+
+// maxSafeInteger is 2^53-1, JavaScript's Number.MAX_SAFE_INTEGER.
+const maxSafeInteger = 1<<53 - 1
+
 // GitHubRateLimit is the wire form of a [GitHubRateLimitError].
 type GitHubRateLimit struct {
 	// ResetAt is when GitHub allows the next request, in Unix
 	// milliseconds: a minute after the refusal for a secondary limit
 	// that names no time, absent for a primary one that names none.
-	ResetAt int64 `json:"reset_at,omitempty"`
+	ResetAt UnixMillis `json:"reset_at,omitempty"`
 	// Limit is X-RateLimit-Limit, absent when GitHub did not send it.
-	Limit         int  `json:"limit,omitempty"`
-	Authenticated bool `json:"authenticated"`
-	Secondary     bool `json:"secondary,omitempty"`
+	Limit         Count `json:"limit,omitempty"`
+	Authenticated bool  `json:"authenticated"`
+	Secondary     bool  `json:"secondary,omitempty"`
 }
 
 // Job is one queued/running/finished unit of engine work.
@@ -107,9 +124,9 @@ type Job struct {
 	// Config.OnJobOutput callback).
 	OutputTail []string `json:"output_tail,omitempty"`
 	// Timestamps are Unix milliseconds.
-	CreatedAt int64 `json:"created_at"`
-	StartedAt int64 `json:"started_at,omitempty"`
-	EndedAt   int64 `json:"ended_at,omitempty"`
+	CreatedAt UnixMillis `json:"created_at"`
+	StartedAt UnixMillis `json:"started_at,omitempty"`
+	EndedAt   UnixMillis `json:"ended_at,omitempty"`
 }
 
 // Err returns the error that failed the job: nil unless State is JobFailed,
@@ -169,10 +186,10 @@ type ToolInfo struct {
 	// included, in Unix milliseconds. Both travel only with an installed
 	// row, as Checksum does; InstalledAt is absent for a row installed
 	// before the engine recorded it, until its next install.
-	InstalledAt int64 `json:"installed_at,omitempty"`
-	UpdatedAt   int64 `json:"updated_at,omitempty"`
-	Pin         bool  `json:"pin,omitempty"`
-	Disabled    bool  `json:"disabled,omitempty"`
+	InstalledAt UnixMillis `json:"installed_at,omitempty"`
+	UpdatedAt   UnixMillis `json:"updated_at,omitempty"`
+	Pin         bool       `json:"pin,omitempty"`
+	Disabled    bool       `json:"disabled,omitempty"`
 	// Essential marks a tool this application NEEDS: the engine
 	// refuses to remove it (ErrEssential), so a consumer renders it apart
 	// from the tools a user chose and offers no delete control. Disable
@@ -252,16 +269,16 @@ type CatalogInfo struct {
 	// LastError is the most recent refresh failure ("" after a
 	// successful refresh).
 	LastError string `json:"last_error,omitempty"`
-	Entries   int    `json:"entries"`
+	Entries   Count  `json:"entries"`
 	// Unavailable counts the entries the catalog knows about and cannot
 	// install. Beside Entries it is the operator's read on whether a
 	// registry bump changed what is reachable: a jump in this number with
 	// Entries falling is upstream moving tools onto a backend the
 	// compiler does not support.
-	Unavailable int `json:"unavailable"`
+	Unavailable Count `json:"unavailable"`
 	// FetchedAt is the last successful refresh (Unix milliseconds; 0
 	// before the first).
-	FetchedAt int64 `json:"fetched_at,omitempty"`
+	FetchedAt UnixMillis `json:"fetched_at,omitempty"`
 	// Scheduled reports whether the engine-owned background refresh
 	// loop is running.
 	Scheduled bool `json:"scheduled"`

@@ -22,3 +22,13 @@ github.com/cplieger/toolbelt/v3/pin: Purge: removed
 # The extended error envelopes embed their detail structs.
 github.com/cplieger/toolbelt/v3/httpapi: DependentsResponse.Dependents: removed
 github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: removed
+# Bounded wire integers, UnixMillis and Count, for generated JavaScript clients.
+github.com/cplieger/toolbelt/v3: CatalogInfo.Entries: changed from int to Count
+github.com/cplieger/toolbelt/v3: CatalogInfo.FetchedAt: changed from int64 to UnixMillis
+github.com/cplieger/toolbelt/v3: CatalogInfo.Unavailable: changed from int to Count
+github.com/cplieger/toolbelt/v3: GitHubRateLimit.Limit: changed from int to Count
+github.com/cplieger/toolbelt/v3: GitHubRateLimit.ResetAt: changed from int64 to UnixMillis
+github.com/cplieger/toolbelt/v3: Job.CreatedAt: changed from int64 to UnixMillis
+github.com/cplieger/toolbelt/v3: Job.EndedAt: changed from int64 to UnixMillis
+github.com/cplieger/toolbelt/v3: Job.StartedAt: changed from int64 to UnixMillis
+github.com/cplieger/toolbelt/v3/httpapi: SearchResponse.Matched: changed from int to github.com/cplieger/toolbelt/v3.Count
