@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -561,13 +560,8 @@ func decodeState(data []byte) (State, error) {
 	var doc struct {
 		Tools map[string]*ToolStatus `json:"tools"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
+	if err := jsonx.Unmarshal(data, &doc, jsonx.Limits{RefuseUnknownFields: true}); err != nil {
 		return State{}, jsonDecodeError(reflect.TypeFor[State](), err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return State{}, errors.New("data after the document")
 	}
 	if doc.Tools == nil {
 		return State{}, errors.New("no tools object")

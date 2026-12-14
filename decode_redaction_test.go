@@ -75,6 +75,9 @@ func TestStateDecodeErrorOmitsTheValue(t *testing.T) {
 		"timestamp":      {`{"tools":{"jq":{"installed_at":"` + marker + `"}}}`, "field tools.*.updated_at or tools.*.installed_at: want an RFC 3339 timestamp string"},
 		"timestamp type": {`{"tools":{"` + marker + `":{"updated_at":false}}}`, "field tools.*.updated_at: want an RFC 3339 timestamp string"},
 		"wrong type":     {`{"tools":{"` + marker + `":{"bins":"` + marker + `"}}}`, "field tools.*.bins: want an array"},
+		"repeated tool":  {`{"tools":{"` + marker + `":{},"` + marker + `":{}}}`, "a member name is repeated in one object: the repeated name starts at byte 25"},
+		"unknown member": {`{"tools":{},"` + marker + `":1}`, "object member names no struct field: the member name ending at byte 23"},
+		"trailing data":  {`{"tools":{}} {"` + marker + `":1}`, "trailing data after top-level value"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

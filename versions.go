@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
 	"golang.org/x/mod/modfile"
@@ -584,37 +585,31 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// errInfoRead stops infoVersion's walk once the info member is decoded.
+var errInfoRead = errors.New("info read")
+
 // infoVersion walks a JSON object to its "info" member and returns that
 // member's "version", reading no further.
 func infoVersion(r io.Reader) (string, error) {
-	dec := json.NewDecoder(r)
-	tok, err := dec.Token()
-	if err != nil {
+	dec := jsonx.NewDecoder(r, 0)
+	var version string
+	err := dec.Object(func(key string) error {
+		if key != "info" {
+			return dec.Skip()
+		}
+		var info struct {
+			Version string `json:"version"`
+		}
+		if err := dec.Decode(&info); err != nil {
+			return err
+		}
+		version = info.Version
+		return errInfoRead
+	})
+	if err != nil && !errors.Is(err, errInfoRead) {
 		return "", err
 	}
-	if tok != json.Delim('{') {
-		return "", errors.New("not a JSON object")
-	}
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return "", err
-		}
-		if key == "info" {
-			var info struct {
-				Version string `json:"version"`
-			}
-			if err := dec.Decode(&info); err != nil {
-				return "", err
-			}
-			return info.Version, nil
-		}
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return "", err
-		}
-	}
-	return "", nil
+	return version, nil
 }
 
 func (v *versionResolver) latestCrate(ctx context.Context, name string) (string, error) {

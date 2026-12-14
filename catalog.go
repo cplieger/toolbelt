@@ -3,12 +3,12 @@ package toolbelt
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -105,14 +105,21 @@ type Catalog struct {
 	Generated string `json:"generated,omitempty"`
 }
 
+// maxCatalogElements bounds a catalog document's members and array elements,
+// counted over the whole document: maxCatalogBytes at 16 bytes each, where
+// the published catalog averages 22.
+const maxCatalogElements = maxCatalogBytes / 16
+
 // parseCatalog unmarshals a compiled catalog document, checks it with
 // validateCatalog and builds the alias index. Nil entries normalize to an
 // empty map (a degraded but usable catalog); a syntactically broken or
-// invalid document errors.
+// invalid document errors, as does a repeated member or one past
+// maxCatalogBytes or maxCatalogElements. An unknown member is ignored: a
+// later catalog format may add fields this engine must accept.
 func parseCatalog(data []byte) (*Catalog, error) {
 	var c Catalog
-	if err := json.Unmarshal(data, &c); err != nil {
-		return nil, sanitizedError(err)
+	if err := jsonx.Unmarshal(data, &c, jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements}); err != nil {
+		return nil, jsonDecodeError(reflect.TypeFor[Catalog](), err)
 	}
 	if err := validateCatalog(&c); err != nil {
 		return nil, err
