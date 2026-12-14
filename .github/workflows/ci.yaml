@@ -34,3 +34,4 @@ jobs:
     with:
       runner: ${{ vars.CI_RUNNER }}
       go-test-timeout: ${{ vars.GO_TEST_TIMEOUT }}
+      install-gitleaks: ${{ vars.CI_INSTALL_GITLEAKS == 'true' }}
