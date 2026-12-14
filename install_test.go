@@ -119,6 +119,47 @@ func TestNew_verifiesTheStoredModeOfTheBinDir(t *testing.T) {
 	}
 }
 
+// TestNew_createsTheWholeManagedTree pins that New, not each app, creates
+// every managed directory at the certified mode, so the root-integrity
+// check judges all of them from the first start.
+func TestNew_createsTheWholeManagedTree(t *testing.T) {
+	t.Parallel()
+	toolsDir := filepath.Join(setgidParent(t), "tools")
+	e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer shutdownForTest(t, e)
+	for _, rel := range []string{"bin", "opt", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
+		if got := storedDirMode(t, filepath.Join(toolsDir, rel)); got != managedDirStoredMode {
+			t.Errorf("mode of %s after New = %v, want %v", rel, got, managedDirStoredMode)
+		}
+	}
+}
+
+// A planted regular file at any managed path fails New, not the first
+// install that needs the directory.
+func TestNew_refusesAPlantedFileInTheManagedTree(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{"opt", "npm/lib", "python/interpreters"} {
+		t.Run(strings.ReplaceAll(rel, "/", "-"), func(t *testing.T) {
+			t.Parallel()
+			toolsDir := t.TempDir()
+			path := filepath.Join(toolsDir, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir}); err == nil {
+				shutdownForTest(t, e)
+				t.Errorf("New over a regular file at %s = nil error, want a refusal", rel)
+			}
+		})
+	}
+}
+
 // A caller that retries New after a failure must not accumulate job workers it can never shut down:
 // synctest fails the test when a goroutine New started is still blocked once it returns.
 func TestNew_leavesNoGoroutineWhenTheBinDirIsRefused(t *testing.T) {

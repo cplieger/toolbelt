@@ -241,9 +241,9 @@ func TestNew_VerifyRootIntegrityRefusesUnfitRoots(t *testing.T) {
 
 // TestNew_VerifyRootIntegrityAcceptsFreshVolume is the regression that
 // would break every first boot: on a fresh volume almost none of the
-// checked directories exist yet (New creates bin/ moments later, and
-// npm/ and python/ only ever appear when an ecosystem install runs), so
-// absence must be nothing to judge rather than a finding.
+// checked directories exist yet (New creates the managed tree moments
+// later, between its two checks), so absence must be nothing to judge
+// rather than a finding.
 func TestNew_VerifyRootIntegrityAcceptsFreshVolume(t *testing.T) {
 	cases := map[string]func(t *testing.T, configDir, toolsDir string){
 		"nothing exists yet": func(*testing.T, string, string) {},

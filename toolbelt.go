@@ -134,7 +134,7 @@ type Config struct {
 	// Off by default; turn it on when the tool tree lives on an
 	// operator-controlled volume and the process runs privileged. New
 	// checks before it writes anything and again after it creates
-	// ConfigDir and bin/. A failure returns ErrRootIntegrity as a
+	// ConfigDir and the managed tree under ToolsDir. A failure returns ErrRootIntegrity as a
 	// *RootIntegrityError (errors.As), logged at Error before New returns.
 	VerifyRootIntegrity bool
 }
@@ -298,13 +298,10 @@ func New(cfg *Config) (*Engine, error) {
 	}
 	trust := custody.Trust{UIDs: slices.Clone(cfg.TrustedUIDs)}
 	log := cmp.Or(cfg.Logger, slog.Default())
-	// Before newStore: initFiles writes tools.json and CREATES ConfigDir, so
-	// an unfit root that already exists (a symlinked ConfigDir) is refused
-	// before anything is written through it. Before the bin/ creation, which
-	// resolves every ancestor component by name (only the leaf mkdir refuses
-	// a symlink). And before newJobQueue, whose worker goroutine an error
-	// returned afterwards would leak (the caller gets a nil Engine and can
-	// never shut it down).
+	// Before newStore and the managed-tree creation, so an unfit root that
+	// already exists is refused before anything is written through it (only a
+	// leaf mkdir refuses a symlink); before newJobQueue, whose worker an error
+	// returned afterwards would leak.
 	if cfg.VerifyRootIntegrity {
 		if err := verifyRootIntegrity(log, cfg.ConfigDir, cfg.ToolsDir, trust); err != nil {
 			return nil, fmt.Errorf("toolbelt: %w", err)
@@ -317,18 +314,12 @@ func New(cfg *Config) (*Engine, error) {
 	if err := verifyConfigWritable(log, cfg.ConfigDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
-	// ensureManagedDir, not MkdirAll: this is where bin/ is normally BORN,
-	// so it is the only place the mode the filesystem stored for it can
-	// still be certified. linkBin re-establishes the same directory later
-	// and enforces there too, but by then this call has already created it,
-	// so leaving this one unverified would make that enforcement dead code
-	// in every flow that goes through New.
-	if err := ensureManagedDir(binDir(cfg.ToolsDir)); err != nil {
-		return nil, err
+	// ensureManagedDirs, not MkdirAll: where the tree is born is the only place
+	// its stored mode can still be certified.
+	if err := ensureManagedDirs(managedDirs(cfg.ToolsDir)...); err != nil {
+		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Again, now that ConfigDir, ToolsDir and bin/ exist: the first check
-	// skipped any root that was absent, and New created those through
-	// whatever mode the filesystem stores. Still before newJobQueue.
+	// Again: the first check skipped every absent root New has now created.
 	if cfg.VerifyRootIntegrity {
 		if err := verifyRootIntegrity(log, cfg.ConfigDir, cfg.ToolsDir, trust); err != nil {
 			return nil, fmt.Errorf("toolbelt: %w", err)
@@ -350,10 +341,8 @@ func New(cfg *Config) (*Engine, error) {
 	e.initLife()
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
-	// One index, shared by the three things that need a package list: the
-	// search corpus, the installer's literal-name oracle, and the version
-	// resolver's apt-cache read. Constructed before both so neither can
-	// hold a nil one.
+	// One index for the search corpus, the installer's name oracle and the
+	// version resolver, built before both so neither holds a nil one.
 	e.aptIdx = newAptIndex(log)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}

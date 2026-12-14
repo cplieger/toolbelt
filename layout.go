@@ -2,9 +2,10 @@ package toolbelt
 
 import "path/filepath"
 
-// The managed layout under a tools dir, defined once: the installer creates
-// these, New pins the stored mode of bin/, the probe resolves through bin/, and
-// VerifyRootIntegrity audits the whole set — a second spelling drifts.
+// The managed layout under a tools dir, defined once: New creates every one
+// and pins the stored mode of each it creates, an installer re-creates one
+// that went missing, the probe resolves through bin/, and VerifyRootIntegrity
+// audits the whole set — a second spelling drifts.
 
 // binDir is the single directory published on PATH.
 func binDir(toolsDir string) string { return filepath.Join(toolsDir, "bin") }
