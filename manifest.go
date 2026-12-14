@@ -144,6 +144,10 @@ const (
 	// stateFile names the state file in errors by base name: their text
 	// reaches job records and the access log, never the config dir's path.
 	stateFile = "tools-state.json"
+	// maxStoreFileBytes bounds the tools.json and state reads at the 8 MiB
+	// jsonx's DefaultLimits refuses past, so a larger file is unreadable
+	// before it is held in memory.
+	maxStoreFileBytes = 8 << 20
 )
 
 // store owns tools.json (user intent) and tools-state.json (machine
@@ -243,7 +247,10 @@ func (s *store) readManifestLocked() manifestRead {
 	if !info.Mode().IsRegular() {
 		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", s.manifestPath, filesafe.ErrNotRegular)}
 	}
-	data, err := io.ReadAll(f)
+	data, err := filesafe.ReadBoundedFile(context.Background(), f, maxStoreFileBytes)
+	if errors.Is(err, filesafe.ErrFileTooLarge) {
+		return manifestRead{kind: SeenUnreadable, oversize: true, err: fmt.Errorf("%s: %w", s.manifestPath, invalidManifest(fmt.Errorf("read: %w", err)))}
+	}
 	if err != nil {
 		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", s.manifestPath, err)}
 	}
@@ -534,7 +541,7 @@ func (s *store) readStateLocked() (State, error) {
 	if !info.Mode().IsRegular() {
 		return State{}, storefault.Wrap(fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, stateFile))
 	}
-	data, err := io.ReadAll(f)
+	data, err := filesafe.ReadBoundedFile(context.Background(), f, maxStoreFileBytes)
 	if err != nil {
 		return State{}, storefault.Wrap(fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
 	}

@@ -30,6 +30,9 @@ const (
 	// INSIDE the directory it describes, so it cannot drift from the artifact
 	// it vouches for, and it is written LAST.
 	sentinelName = ".complete"
+	// sentinelMaxBytes bounds the sentinel read: it holds one version, a
+	// path component of at most 255 bytes, and a newline.
+	sentinelMaxBytes = 256
 	// versionsSuffix names the version-addressed installation root, appended to
 	// the release name under Root.
 	versionsSuffix = "-versions"

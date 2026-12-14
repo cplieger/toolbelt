@@ -292,3 +292,16 @@ Steps:
 Steps:
 
 1. If your container's entrypoint creates these directories itself, delete a creation line only when nothing before the server starts still needs that directory to exist. `New` creates them inside the process, after the entrypoint has finished. An entrypoint step that refuses a missing path, or tightens its mode, before it starts the server still needs the directory, so keep both until you also remove that step. `New` with `VerifyRootIntegrity` judges each directory, but it changes no mode of one that already exists.
+
+### From the release after v3.16.0-dev.103: bounded reads and stricter documents
+
+The engine now reads each of its files with a size bound, and a file past the bound, or one that is not a regular file, is refused without being read.
+
+- A compiled catalog, the refresh cache or an overlay file larger than 16 MiB is refused as `file too large`, where it was read whole. A named pipe at one of those paths is refused at once, where the read waited for a writer. A refused baked catalog or cache leaves the engine on its other catalog, as any unreadable catalog does, and a refused overlay is logged as `catalog overlays not applied`.
+- A `tools.json` larger than 8 MiB, which was already refused once read, is now refused unread as `tools.json on disk is invalid: read: filesafe: file too large: N bytes (max 8388608)`, where it read `parse: document longer than 8388608 bytes`. It still matches `ErrManifestInvalid`. `ReplaceManifest` with a check over such a file returns that refusal, where it called the check with the file's bytes.
+- A `tools-state.json` larger than 8 MiB is refused as `ErrStateUnreadable`, where it was decoded whole.
+
+Steps:
+
+1. If you match the old `tools.json` size refusal text, match `ErrManifestInvalid` with `errors.Is` instead.
+2. If you ship a catalog or overlay larger than 16 MiB, split or trim it; the published catalog is about 1.2 MB.

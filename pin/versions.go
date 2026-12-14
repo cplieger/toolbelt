@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 )
 
@@ -68,7 +69,7 @@ func (m *Manager) versionDirComplete(version string) bool {
 	}
 	// #nosec G304 -- sentinel is built from Root plus a directory entry name, and
 	// it was just proved to be a regular file rather than a link.
-	raw, err := os.ReadFile(sentinel)
+	raw, err := filesafe.ReadBounded(context.Background(), sentinel, sentinelMaxBytes)
 	if err != nil || strings.TrimSpace(string(raw)) != version {
 		return false
 	}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
 // manifestDoc is a tools.json document holding rows, a comma-separated list
@@ -424,6 +425,38 @@ func sortedToolNames(m *Manifest) string {
 	}
 	slices.Sort(names)
 	return strings.Join(names, ",")
+}
+
+// TestReadManifest_AnOversizeFileIsRefusedUnread pins the read bound: a
+// tools.json past maxStoreFileBytes is refused as too large, never parsed.
+func TestReadManifest_AnOversizeFileIsRefusedUnread(t *testing.T) {
+	dir := t.TempDir()
+	doc := append(manifestDoc(templateRow("x")), bytes.Repeat([]byte(" "), maxStoreFileBytes)...)
+	if err := os.WriteFile(filepath.Join(dir, "tools.json"), doc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newStore(dir, nil, slog.Default()).LoadManifest(); !errors.Is(err, filesafe.ErrFileTooLarge) || !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("LoadManifest of a %d-byte tools.json = %v, want ErrFileTooLarge and ErrManifestInvalid", len(doc), err)
+	}
+}
+
+// TestSyncManifest_RefusesAnOversizeFileTheCallerRead pins that a caller
+// which read a tools.json past the store's bound whole, and passes it as
+// unreadable, gets the refusal rather than a stale-read no-op.
+func TestSyncManifest_RefusesAnOversizeFileTheCallerRead(t *testing.T) {
+	e := newTestEngine(t, nil)
+	doc := append(manifestDoc(templateRow("x")), bytes.Repeat([]byte(" "), maxStoreFileBytes)...)
+	writeManifestFile(t, e, doc)
+	if _, err := e.SyncManifest(doc, SeenUnreadable); !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("SyncManifest(the %d-byte file, SeenUnreadable) = %v, want ErrManifestInvalid", len(doc), err)
+	}
+	if _, err := e.SyncManifest(doc[:maxStoreFileBytes], SeenUnreadable); err != nil {
+		t.Errorf("SyncManifest(a shorter read than the file) = %v, want the stale-read nil", err)
+	}
+	err := e.ReplaceManifest(manifestDoc(templateRow("y")), func([]byte) error { return nil })
+	if !errors.Is(err, ErrManifestInvalid) || storefault.Is(err) {
+		t.Errorf("ReplaceManifest with a check over the oversize file = %v, want ErrManifestInvalid, not a store fault", err)
+	}
 }
 
 func TestReadManifest_AFIFOIsRefusedWithoutBlocking(t *testing.T) {

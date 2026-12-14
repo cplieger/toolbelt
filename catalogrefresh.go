@@ -169,7 +169,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 // readCachedCatalog reads and parses the refresh cache, returning its raw
 // bytes too.
 func readCachedCatalog(path string) ([]byte, *Catalog, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readCatalogDoc(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -255,7 +255,7 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) 
 // readOverlayDoc loads one overlay file, naming the file in every error
 // so a malformed consumer overlay is attributable.
 func readOverlayDoc(path string) (overlayDoc, error) {
-	data, err := os.ReadFile(path)
+	data, err := readCatalogDoc(path)
 	if err != nil {
 		return overlayDoc{}, fmt.Errorf("overlay %s: %w", path, err)
 	}
@@ -367,7 +367,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	// Current only when the live catalog came from these bytes AND the cache
 	// still holds them: a cache the boot refused, or a failed cache write,
 	// falls through to the full pipeline, which refuses or re-persists it.
-	if cached, cerr := os.ReadFile(e.cachedCatalogPath()); current && cerr == nil && bytes.Equal(cached, body) {
+	if cached, cerr := readCatalogDoc(e.cachedCatalogPath()); current && cerr == nil && bytes.Equal(cached, body) {
 		e.catState.set(func(s *catalogState) { s.fetchedAt = time.Now() })
 		if g := catalogStamp(cur.Generated); g != "" {
 			output(fmt.Sprintf("already current, generated %s with %d entries", g, len(cur.Entries)))

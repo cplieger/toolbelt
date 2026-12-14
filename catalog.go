@@ -2,16 +2,18 @@ package toolbelt
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -214,11 +216,23 @@ func entryFailure(field, name string, err error) error {
 
 // loadCatalogFile reads and parses one compiled catalog file.
 func loadCatalogFile(path string) (*Catalog, error) {
-	data, err := os.ReadFile(path)
+	data, err := readCatalogDoc(path)
 	if err != nil {
 		return nil, err
 	}
 	return parseCatalog(data)
+}
+
+// readCatalogDoc reads a catalog, cache or overlay document of at most
+// maxCatalogBytes; a FIFO or other non-regular file is refused without
+// blocking. filesafe.ReadBounded refuses a relative path, which Config's
+// catalog fields and ConfigDir admit, so the path is made absolute first.
+func readCatalogDoc(path string) ([]byte, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	return filesafe.ReadBounded(context.Background(), abs, maxCatalogBytes)
 }
 
 // loadCatalog reads the compiled tool catalog baked into the image. A
