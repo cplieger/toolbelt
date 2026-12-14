@@ -219,8 +219,11 @@ func TestFormerLinkDirsStayInsideRoot(t *testing.T) {
 		if got := readLink(t, filepath.Join(outside, toolName)); got != text {
 			t.Errorf("%s outside Root -> %q, want it untouched at %q", toolName, got, text)
 		}
-		if !warnedAbout(logs, dir) {
-			t.Errorf("no warning names %s, want one saying the former link dir could not be listed", dir)
+		if !warnedAbout(logs, formerLinkDir) {
+			t.Errorf("no warning names %s, want one saying the former link dir could not be listed", formerLinkDir)
+		}
+		if got := logs.mentioning(dir); len(got) != 0 {
+			t.Errorf("records naming the server path %s = %v, want none", dir, got)
 		}
 	})
 	t.Run("a missing former link dir is nothing to do", func(t *testing.T) {
@@ -229,8 +232,8 @@ func TestFormerLinkDirsStayInsideRoot(t *testing.T) {
 		if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
-		if dir := filepath.Join(env.root, formerLinkDir); warnedAbout(logs, dir) {
-			t.Errorf("a warning names the missing %s, want silence", dir)
+		if warnedAbout(logs, formerLinkDir) {
+			t.Errorf("a warning names the missing %s, want silence", formerLinkDir)
 		}
 	})
 }

@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -139,8 +140,9 @@ const managedDirMode os.FileMode = 0o755
 // setgid parent can both store a wider mode than requested. bin/ is why
 // this matters — a group-writable bin/ lets any group member repoint a
 // published PATH entry. Only a directory THIS call created is
-// chmod'ed; a pre-existing one is left alone.
-func ensureManagedDir(dir string) error {
+// chmod'ed; a pre-existing one is left alone. dir lies under toolsDir,
+// which the refusal names it relative to.
+func ensureManagedDir(toolsDir, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), managedDirMode); err != nil {
 		return err
 	}
@@ -155,7 +157,8 @@ func ensureManagedDir(dir string) error {
 			return statErr
 		}
 		if !fi.IsDir() {
-			return fmt.Errorf("%s exists and is not a directory", dir)
+			rel, _ := filepath.Rel(toolsDir, dir)
+			return fmt.Errorf("%s exists and is not a directory", rel)
 		}
 		return nil
 	}
@@ -166,9 +169,9 @@ func ensureManagedDir(dir string) error {
 // gets its own verdict. The caller decides where engine ownership starts
 // (ToolsDir stays a plain MkdirAll; opt/, opt/<tool>/, npm/, npm/bin/ are
 // certified).
-func ensureManagedDirs(dirs ...string) error {
+func ensureManagedDirs(toolsDir string, dirs ...string) error {
 	for _, dir := range dirs {
-		if err := ensureManagedDir(dir); err != nil {
+		if err := ensureManagedDir(toolsDir, dir); err != nil {
 			return err
 		}
 	}
@@ -346,7 +349,7 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 // returns the error that fails the install.
 func (in *installer) refuseUnverified(name, version string, cause error) error {
 	in.logger().Error("toolbelt: REFUSING install: declared checksum not verified",
-		"tool", name, "version", version, "error", cause)
+		"tool", name, "version", version, "reason", osReason(cause))
 	in.logf("REFUSING to install %s %s: declared checksum not verified: %v", name, version, cause)
 	return fmt.Errorf("refusing to install %s %s unverified: %w", name, version, cause)
 }
@@ -402,7 +405,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	}
 	// The mode certified on staging carries across: the publish is a
 	// rename of this same inode.
-	if err := ensureManagedDirs(in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
+	if err := ensureManagedDirs(in.toolsDir, in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
 		return nil, err
 	}
 	binName := name
@@ -455,7 +458,8 @@ func (in *installer) publishStaged(name, version, staging, versDir string) error
 	// Not fatal: a mis-ranked predecessor costs only which superseded tree is kept.
 	now := time.Now()
 	if err := os.Chtimes(versDir, now, now); err != nil {
-		in.logger().Warn("toolbelt: could not record the install time of a version directory", "path", versDir, "error", err)
+		in.logger().Warn("toolbelt: could not record the install time of a version directory",
+			"tool", name, "version", version, "reason", osReason(err))
 	}
 	_ = os.RemoveAll(backup)
 	return nil
@@ -1025,7 +1029,7 @@ func linkInto(link string, trees ...string) bool {
 // restores the previous link: the install is failing, and the tool that was
 // on PATH before must stay the one on PATH.
 func (in *installer) linkBin(name, target string) error {
-	if err := ensureManagedDir(in.binDir()); err != nil {
+	if err := ensureManagedDir(in.toolsDir, in.binDir()); err != nil {
 		return err
 	}
 	if err := in.claimBin(name); err != nil {
@@ -1228,7 +1232,7 @@ func (e *outputError) Error() string { return e.text }
 func (e *outputError) Unwrap() error { return e.cause }
 
 // LogValue names the operation, the exit status when the child exited, and a
-// fixed failure class. A wrapped outputError reaches it through loggedError.
+// fixed failure class. A wrapped outputError reaches it through loggedReason.
 func (e *outputError) LogValue() slog.Value {
 	attrs := []slog.Attr{slog.String("operation", e.op)}
 	exitErr, ok := errors.AsType[*exec.ExitError](e.cause)
@@ -1243,13 +1247,34 @@ func (e *outputError) LogValue() slog.Value {
 	return slog.GroupValue(attrs...)
 }
 
-// loggedError is err as a log attribute: the outputError in its chain when
-// there is one, so the logger receives its LogValue and not the child's output.
-func loggedError(err error) any {
+// loggedReason is err as the value of a "reason" log attribute: the
+// outputError in its chain, so the logger receives its LogValue and not the
+// child's output, and otherwise only the operating system's reason, since
+// err can name paths.
+func loggedReason(err error) any {
 	if oe, ok := errors.AsType[*outputError](err); ok {
 		return oe
 	}
-	return err
+	return osReason(err)
+}
+
+// osReason returns the operating system's own reason for err, "" when err
+// holds none. A syscall.Errno's text is a fixed table entry, so it names no
+// path, unlike the error text around it.
+func osReason(err error) string {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return errno.Error()
+	}
+	return ""
+}
+
+// withOSReason is class followed by err's operating-system reason, when it
+// has one.
+func withOSReason(class string, err error) string {
+	if r := osReason(err); r != "" {
+		return class + ": " + r
+	}
+	return class
 }
 
 // binDiff snapshots dir before fn and returns entries added by fn.
@@ -1278,7 +1303,7 @@ func binDiff(dir string, fn func() error) ([]string, error) {
 // installNpm installs one npm package globally under the engine's npm
 // prefix and symlinks its new bins into the bin dir.
 func (in *installer) installNpm(ctx context.Context, pkg, version string, prev []string) ([]string, error) {
-	if err := ensureManagedDirs(in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir)); err != nil {
+	if err := ensureManagedDirs(in.toolsDir, in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir)); err != nil {
 		return nil, err
 	}
 	pmBin := npmBinDir(in.toolsDir)
@@ -1304,7 +1329,7 @@ const anyManagedPython = "3"
 // its launcher points at the managed interpreter without the prefix's
 // site-packages, so every entry point dies with ModuleNotFoundError.
 func (in *installer) installPip(ctx context.Context, pkg string, t *Tool, prev []string) ([]string, error) {
-	if err := ensureManagedDirs(in.pythonDir(), pythonBinDir(in.toolsDir), pythonToolDir(in.toolsDir), pythonInterpreterDir(in.toolsDir)); err != nil {
+	if err := ensureManagedDirs(in.toolsDir, in.pythonDir(), pythonBinDir(in.toolsDir), pythonToolDir(in.toolsDir), pythonInterpreterDir(in.toolsDir)); err != nil {
 		return nil, err
 	}
 	python := cmp.Or(t.Python, anyManagedPython)
@@ -1431,7 +1456,7 @@ func (in *installer) installManual(ctx context.Context, name string, t *Tool, pr
 		return nil, fmt.Errorf("manual tool %s has no install command", name)
 	}
 	optDir := filepath.Join(in.optDir(), name)
-	if err := ensureManagedDirs(in.optDir(), optDir); err != nil {
+	if err := ensureManagedDirs(in.toolsDir, in.optDir(), optDir); err != nil {
 		return nil, err
 	}
 	added, err := binDiff(in.binDir(), func() error {

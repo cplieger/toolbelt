@@ -370,7 +370,7 @@ func (m *Manager) install(ctx context.Context) error {
 	m.installed[m.cfg.Version] = true
 	m.mu.Unlock()
 	m.log.Info("installed", "package", m.cfg.Name, "version", m.cfg.Version,
-		"dir", m.versionDir(m.cfg.Version))
+		"dir", m.rootRel(m.versionDir(m.cfg.Version)))
 	return nil
 }
 
@@ -543,7 +543,7 @@ func (m *Manager) assemble(stage *stageTree, src string) error {
 	if err != nil {
 		return fmt.Errorf("artifact %s: %w", m.primary, err)
 	}
-	if err := m.fsync(moved); err != nil {
+	if err := m.syncFile(moved); err != nil {
 		return fmt.Errorf("syncing %s: %w", m.primary, err)
 	}
 	if err := m.writeSentinel(stage.versionDir); err != nil {
@@ -554,7 +554,7 @@ func (m *Manager) assemble(stage *stageTree, src string) error {
 	// filesystem may store a wider mode than requested (an inherited NFSv4 ACE on
 	// OpenZFS), and publishing it would install a version selection refuses forever,
 	// each attempt reporting success.
-	if wide, reason := m.wideArtifact(stage.versionDir); wide != "" {
+	if wide, reason, cause := m.wideArtifact(stage.versionDir); wide != "" {
 		// Same wording discipline as selectActive's refusal in versions.go, because
 		// this is the same verdict reached one step earlier: name what is wrong in terms
 		// the operator can act on rather than echoing wideArtifact's "." marker. The
@@ -565,9 +565,9 @@ func (m *Manager) assemble(stage *stageTree, src string) error {
 			what = "the directory itself"
 		}
 		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the version directory %s, which selection would never activate, because %s %s",
-			stage.versionDir, what, reason)
+			stage.versionDir, what, withCause(reason, cause))
 	}
-	if err := m.fsync(stage.versionDir); err != nil {
+	if err := m.syncDir(stage.versionDir); err != nil {
 		return fmt.Errorf("syncing the staged version directory: %w", err)
 	}
 	return nil
@@ -591,8 +591,8 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	// refused: a writable artifact in a published version directory is a binary
 	// another principal can rewrite. It is refused, not repaired, with the
 	// predicate's own diagnosis.
-	if reason, private := m.trust.EntryPrivate(from, os.Geteuid()); !private {
-		return "", errors.New("this package will not publish an artifact it executes that it cannot prove is private: it " + reason)
+	if reason, private, cause := m.trust.EntryPrivate(from, os.Geteuid()); !private {
+		return "", errors.New("this package will not publish an artifact it executes that it cannot prove is private: it " + withCause(reason, cause))
 	}
 	toRel := filepath.Join(stageVersionDir, m.primary)
 	if err := m.rename(root, fromRel, toRel); err != nil {
@@ -613,7 +613,7 @@ func (m *Manager) writeSentinel(dir string) error {
 	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), fileMode); err != nil {
 		return fmt.Errorf("writing the completion sentinel: %w", err)
 	}
-	if err := m.fsync(path); err != nil {
+	if err := m.syncFile(path); err != nil {
 		return fmt.Errorf("syncing the completion sentinel: %w", err)
 	}
 	return nil
@@ -641,7 +641,7 @@ func (m *Manager) publish(stage *stageTree) error {
 	if err := m.rename(root, filepath.Join(stage.rel, stageVersionDir), m.cfg.Version); err != nil {
 		return fmt.Errorf("publishing the version directory: %w", err)
 	}
-	if err := m.fsync(m.versionsDir); err != nil {
+	if err := m.syncDir(m.versionsDir); err != nil {
 		return fmt.Errorf("syncing the installation root: %w", err)
 	}
 	return nil
@@ -664,7 +664,7 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 	swept, err := filesafe.CleanupStaleTempsInRoot(context.Background(), root, staleTempAge)
 	if err != nil || swept.Failed > 0 {
 		m.log.Warn("failed to sweep stale temps beside the state record",
-			"package", m.cfg.Name, "root", m.cfg.Root, "failed", swept.Failed, "error", err)
+			"package", m.cfg.Name, "failed", swept.Failed, "reason", osReason(err))
 	}
 	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
 	if err != nil {
@@ -688,9 +688,9 @@ func renameIn(root *os.Root, oldname, newname string) error {
 	return root.Rename(oldname, newname)
 }
 
-// fsyncPath commits the file or directory at path to stable storage. fsync on a
-// read-only descriptor is valid on Linux, so one helper covers both.
-func fsyncPath(path string) error {
+// syncFile commits the contents of the file at path to stable storage. fsync
+// on a read-only descriptor is valid on Linux.
+func syncFile(path string) error {
 	f, err := os.Open(path) // #nosec G304 -- path is always built from Root and this package's own constants.
 	if err != nil {
 		return err
@@ -698,6 +698,25 @@ func fsyncPath(path string) error {
 	defer f.Close()
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("fsync %s: %w", path, err)
+	}
+	return nil
+}
+
+// syncDir commits dir's entries, which makes a rename or removal in it
+// durable. The path is resolved first because filesafe.SyncDir refuses a final
+// symlink, and a symlinked Root, LinkDir or versions directory is a supported
+// layout; dir is built from the absolute Root, so the resolved path is too.
+func syncDir(dir string) error {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	res, err := filesafe.SyncDir(resolved)
+	if err != nil {
+		return err
+	}
+	if !res.Durable {
+		return errNotDurable
 	}
 	return nil
 }

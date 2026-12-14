@@ -373,7 +373,7 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
-		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "error", err)
+		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "reason", osReason(err))
 		return hits
 	}
 	out := hits[:0]

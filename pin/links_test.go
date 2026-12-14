@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -394,7 +395,7 @@ func TestConvenienceLinkSyncFailureWarns(t *testing.T) {
 	linkDir := filepath.Join(env.root, testLinkDir)
 	env.onSync = func(path string) error {
 		if path == linkDir {
-			return errors.New("injected sync failure")
+			return &fs.PathError{Op: "fsync", Path: path, Err: syscall.EIO}
 		}
 		return nil
 	}
@@ -406,9 +407,14 @@ func TestConvenienceLinkSyncFailureWarns(t *testing.T) {
 	if ready, why := m.Ready(); !ready {
 		t.Errorf("Ready() = false (%s), want true", why)
 	}
-	if got := logs.at(slog.LevelWarn, "error"); len(got) != 1 {
-		t.Errorf("Warn records carrying an error = %d, want 1 for the unsynced link directory; got %v",
-			len(got), logs.messages(slog.LevelWarn))
+	got := logs.at(slog.LevelWarn, "reason")
+	if len(got) != 1 || got[0].attrs["reason"] != syscall.EIO.Error() || got[0].attrs["path"] != testLinkDir {
+		t.Errorf("Warn records carrying a reason = %v, want 1 for the unsynced link directory naming %s and %q",
+			got, testLinkDir, syscall.EIO.Error())
+	}
+	// The injected error names the directory, as a real fsync failure does.
+	if leaked := logs.mentioning(env.root); len(leaked) != 0 {
+		t.Errorf("records naming the server path %s = %v, want none", env.root, leaked)
 	}
 }
 

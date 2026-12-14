@@ -91,7 +91,7 @@ func storedDirMode(t *testing.T, dir string) os.FileMode {
 func TestEnsureManagedDir_verifiesTheModeItCreated(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(setgidParent(t), "bin")
-	if err := ensureManagedDir(dir); err != nil {
+	if err := ensureManagedDir(filepath.Dir(dir), dir); err != nil {
 		t.Fatalf("ensureManagedDir: %v", err)
 	}
 	if got := storedDirMode(t, dir); got != managedDirStoredMode {
@@ -138,7 +138,8 @@ func TestNew_createsTheWholeManagedTree(t *testing.T) {
 }
 
 // A planted regular file at any managed path fails New, not the first
-// install that needs the directory.
+// install that needs the directory, with a refusal that names the path
+// relative to ToolsDir rather than the server path.
 func TestNew_refusesAPlantedFileInTheManagedTree(t *testing.T) {
 	t.Parallel()
 	for _, rel := range []string{"opt", "npm/lib", "python/interpreters"} {
@@ -152,9 +153,14 @@ func TestNew_refusesAPlantedFileInTheManagedTree(t *testing.T) {
 			if err := os.WriteFile(path, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir}); err == nil {
+			e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir})
+			if err == nil {
 				shutdownForTest(t, e)
-				t.Errorf("New over a regular file at %s = nil error, want a refusal", rel)
+				t.Fatalf("New over a regular file at %s = nil error, want a refusal", rel)
+			}
+			want := "toolbelt: managed tree: " + rel + " exists and is not a directory"
+			if err.Error() != want {
+				t.Errorf("New over a regular file at %s = %q, want %q", rel, err, want)
 			}
 		})
 	}
@@ -251,7 +257,7 @@ func TestEnsureManagedDir_leavesAPreExistingDirectoryAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureManagedDir(dir); err != nil {
+	if err := ensureManagedDir(filepath.Dir(dir), dir); err != nil {
 		t.Fatalf("ensureManagedDir on a pre-existing dir: %v", err)
 	}
 	fi, err := os.Lstat(dir)
@@ -274,7 +280,7 @@ func TestEnsureManagedDir_refusesAFileAtTheName(t *testing.T) {
 	if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureManagedDir(dir); err == nil {
+	if err := ensureManagedDir(filepath.Dir(dir), dir); err == nil {
 		t.Fatal("a regular file at the directory name was accepted")
 	}
 }
@@ -496,7 +502,7 @@ func TestOwnedBins_SurvivesAReinstall(t *testing.T) {
 func TestInstallManual_ReinstallKeepsTheRecordedBins(t *testing.T) {
 	dir := t.TempDir()
 	in := &installer{toolsDir: dir, output: func(string) {}}
-	if err := ensureManagedDirs(in.binDir()); err != nil {
+	if err := ensureManagedDirs(in.toolsDir, in.binDir()); err != nil {
 		t.Fatal(err)
 	}
 	tool := &Tool{

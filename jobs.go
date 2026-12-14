@@ -607,7 +607,7 @@ func (q *jobQueue) runOne(ctx context.Context, j *job) {
 		j.state = JobFailed
 		j.err = storedError(err)
 		j.failure = err
-		q.log.Warn("toolbelt: job failed", "job", j.id, "kind", j.kind, "error", loggedError(err))
+		q.log.Warn("toolbelt: job failed", "job", j.id, "kind", j.kind, "reason", loggedReason(err))
 	}
 	if j.state != JobCancelled {
 		// A cancellation that lost the race (the job finished, timed out,

@@ -209,8 +209,12 @@ func TestStateSaveFailureDoesNotAffectReadiness(t *testing.T) {
 	}
 	// Not on the readiness path is not the same as unreported: a volume whose state
 	// record silently stops being written leaves an operator reading a stale file.
-	if got := logs.at(slog.LevelWarn, "path"); len(got) != 1 || got[0].attrs["path"] != env.statePath() {
-		t.Errorf("Warn records naming a path = %v, want one naming %s", got, env.statePath())
+	want := filepath.Base(env.statePath())
+	if got := logs.at(slog.LevelWarn, "path"); len(got) != 1 || got[0].attrs["path"] != want {
+		t.Errorf("Warn records naming a path = %v, want one naming %s", got, want)
+	}
+	if got := logs.mentioning(env.root); len(got) != 0 {
+		t.Errorf("records naming the server path %s = %v, want none", env.root, got)
 	}
 }
 

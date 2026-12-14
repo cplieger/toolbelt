@@ -255,7 +255,7 @@ func (a *aptIndex) knownName(ctx context.Context, pkg string) error {
 	}
 	if a != nil {
 		if err := a.ensure(ctx); err != nil {
-			a.log.Warn("toolbelt: apt package index unavailable, falling back to the conservative name check", "error", loggedError(err))
+			a.log.Warn("toolbelt: apt package index unavailable, falling back to the conservative name check", "reason", loggedReason(err))
 		}
 	}
 	if a == nil || !a.ready() {
@@ -315,7 +315,7 @@ func (a *aptIndex) finishRefresh(names map[string]string, err error, updated boo
 	a.loading = false
 	if err != nil {
 		if !a.closed && updated {
-			a.log.Warn("toolbelt: apt package index refresh failed", "error", loggedError(err))
+			a.log.Warn("toolbelt: apt package index refresh failed", "reason", loggedReason(err))
 		}
 		return
 	}
@@ -350,7 +350,7 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 	if err := a.ensureLists(ctx); err != nil && !errors.Is(err, ErrAptUnavailable) {
 		// Not fatal to the parse: an index from a previous run may still
 		// be on disk, and a stale one yields false negatives only.
-		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "error", loggedError(err))
+		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "reason", loggedReason(err))
 	}
 	cmd, err := systembin.Command(ctx, "apt-cache", "dumpavail")
 	if err != nil {

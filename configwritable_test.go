@@ -104,8 +104,13 @@ func TestNew_WarnsOnProbeTeardownFailure(t *testing.T) {
 		t.Fatalf("New(ConfigDir=%q) with a teardown-only probe failure = %v, want success", dir, err)
 	}
 	shutdownForTest(t, e)
-	if !logs.has("WARN", "dir="+dir, "stage=remove probe file", "name=.probe-leftover", "leaked=true") {
-		t.Errorf("logs = %q, want a WARN naming dir, stage, name and leaked", logs.lines)
+	if !logs.has("WARN", "stage=remove probe file", "name=.probe-leftover", "leaked=true", "reason=device or resource busy") {
+		t.Errorf("logs = %q, want a WARN naming stage, name, leaked and reason", logs.lines)
+	}
+	for _, line := range logs.lines {
+		if strings.Contains(line, dir) {
+			t.Errorf("log line carries a server path: %q", line)
+		}
 	}
 }
 

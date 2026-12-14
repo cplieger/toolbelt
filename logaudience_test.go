@@ -126,6 +126,46 @@ func TestProbeOutputNeverReachesTheLogger(t *testing.T) {
 	}
 }
 
+// TestProbeVerdictLogsNoServerPath pins that a probe verdict naming the
+// probe target logs the operating system's reason and not the target's path.
+func TestProbeVerdictLogsNoServerPath(t *testing.T) {
+	dir := t.TempDir()
+	logger, logs := capture.New()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	targetDir := t.TempDir()
+	for name, tc := range map[string]struct{ body, logged string }{
+		"cannot execute": {"not a program\n", "reason=cannot execute: exec format error"},
+		"missing target": {"", "reason=cannot resolve the probe target: no such file or directory"},
+		"not executable": {"-", "reason=the probe target is not an executable file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := filepath.Join(targetDir, strings.ReplaceAll(name, " ", "-"))
+			switch tc.body {
+			case "":
+			case "-":
+				if err := os.WriteFile(target, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				writeExecutable(t, target, tc.body)
+			}
+			v := e.runProbe(t.Context(), target, []string{"--version"}, "9.9.9", true)
+			if !strings.Contains(v.Reason, target) {
+				t.Fatalf("verdict = %+v, want a reason naming the target", v)
+			}
+			e.logVerdict("tool", v)
+			logged := logged(logs)
+			if !strings.Contains(logged, tc.logged) || strings.Contains(logged, targetDir) {
+				t.Errorf("logger got %q, want %q and no server path", logged, tc.logged)
+			}
+		})
+	}
+}
+
 // TestInstallCheckFailureOutputNeverReachesTheLogger pins that an install
 // whose check fails keeps the probed binary's output in the job error and the
 // stored status, while the job-failed log line gets only the operation and a
@@ -228,7 +268,7 @@ func TestAptInstallCheckFailureLogsNoCommandOutput(t *testing.T) {
 				t.Fatalf("verifyInstalled = %v, want dpkg-query's answer in the error text", err)
 			}
 			logger, logs := capture.New()
-			logger.Warn("toolbelt: job failed", "error", loggedError(err))
+			logger.Warn("toolbelt: job failed", "reason", loggedReason(err))
 			logged := logged(logs)
 			if strings.Contains(logged, tc.mark) || !strings.Contains(logged, tc.logged) {
 				t.Errorf("logger got %q, want %q only", logged, tc.logged)

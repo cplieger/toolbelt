@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -134,9 +135,7 @@ func TestNestedProviderURLErrorStaysOutOfLogsAndChain(t *testing.T) {
 	const marker = "MARKER-vault.invalid"
 	provErr := &url.Error{Op: "Get", URL: "https://" + marker + "/token", Err: &net.DNSError{Name: marker, Err: "no such host", IsNotFound: true}}
 	retryLogs, engineLogs := &lockedBuffer{}, &lockedBuffer{}
-	prev := slog.Default()
-	t.Cleanup(func() { slog.SetDefault(prev) })
-	slog.SetDefault(slog.New(slog.NewTextHandler(retryLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	capture.SwapDefault(t, slog.New(slog.NewTextHandler(retryLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
 	srv, _ := githubFixture(t)
 	e := engineAgainst(t, srv, &Config{

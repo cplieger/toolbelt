@@ -99,7 +99,8 @@ type activation struct {
 	dir      string // the version directory, once trust let it be computed
 	bin      string // the primary artifact inside it, once the probe was reached
 	entry    string // wideArtifact's offender: an entry name, or "." for the directory itself
-	reason   string // why that entry is not provably private
+	reason   string // why that entry is not provably private, naming no path
+	cause    error  // what stopped that entry's check, whose text can name a path
 	reported string // the version the probe answered
 	stage    activationStage
 }
@@ -116,8 +117,8 @@ func (m *Manager) activatable(ctx context.Context, version string) activation {
 		return activation{stage: stageUntrusted, verdict: verdict}
 	}
 	dir := m.versionDir(version)
-	if entry, why := m.wideArtifact(dir); entry != "" {
-		return activation{stage: stageWideEntry, verdict: verdict, dir: dir, entry: entry, reason: why}
+	if entry, why, cause := m.wideArtifact(dir); entry != "" {
+		return activation{stage: stageWideEntry, verdict: verdict, dir: dir, entry: entry, reason: why, cause: cause}
 	}
 	bin := filepath.Join(dir, m.primary)
 	got, err := m.probeVersion(ctx, bin)
@@ -152,19 +153,19 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 			return retain.Prunable
 		}
 		m.log.Warn("not counting a version directory towards retention, and not deleting it: custody refused the tree, so this directory may be another principal's install",
-			"package", m.cfg.Name, "version", version, "verdict", a.verdict)
+			"package", m.cfg.Name, "version", version, "verdict", osReason(a.verdict))
 		return retain.Immune
 	case stageWideEntry:
 		m.log.Warn("not counting a version directory towards retention: selection would refuse it because an entry is not provably private to this process",
-			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", a.reason)
+			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", withOSReason(a.reason, a.cause))
 		return retain.Immune
 	case stageProbeFailed:
 		m.log.Warn("not counting a version directory towards retention: it would not survive selection's version probe",
-			"package", m.cfg.Name, "version", version, "error", a.err)
+			"package", m.cfg.Name, "version", version, "reason", osReason(a.err))
 		return retain.Immune
 	case stageVersionMismatch:
 		m.log.Error("pruning a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
-			"package", m.cfg.Name, "version", version, "reported", a.reported, "path", a.bin)
+			"package", m.cfg.Name, "version", version, "reported", a.reported, "path", m.rootRel(a.bin))
 		return retain.Prunable
 	case stageActivatable:
 		return retain.Fallback
@@ -231,25 +232,27 @@ func (m *Manager) trusted(version string) (mayActivate bool, verdict error) {
 // Every top-level entry counts, not only the primary: PathEntry puts the whole
 // directory on PATH, where an entry beside the primary resolves by bare name.
 // The reason travels with the name because an entry somebody can
-// write and one whose access list could not be read are fixed differently.
-func (m *Manager) wideArtifact(dir string) (name, reason string) {
+// write and one whose access list could not be read are fixed differently;
+// reason names no path, and cause is the failure behind a reason that is not
+// a verdict, whose text can.
+func (m *Manager) wideArtifact(dir string) (name, reason string, cause error) {
 	euid := os.Geteuid()
-	if why, private := m.trust.EntryPrivate(dir, euid); !private {
-		return ".", why
+	if why, private, cause := m.trust.EntryPrivate(dir, euid); !private {
+		return ".", why, cause
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ".", "could not be listed: " + err.Error()
+		return ".", "could not be listed", err
 	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
-		if why, private := m.trust.EntryPrivate(filepath.Join(dir, e.Name()), euid); !private {
-			return e.Name(), why
+		if why, private, cause := m.trust.EntryPrivate(filepath.Join(dir, e.Name()), euid); !private {
+			return e.Name(), why, cause
 		}
 	}
-	return "", ""
+	return "", "", nil
 }
 
 // selectActive picks the version to run: the pin when it is activatable, else the
@@ -265,27 +268,27 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 		case stageActivatable:
 			if m.cfg.Untrusted {
 				m.log.Error("activating a version on degraded evidence: Config.Untrusted declares this tree shared, so all that is known is that this process published this version from a verified archive earlier, not that its artifact is unchanged since",
-					"package", m.cfg.Name, "version", version, "reason", a.verdict)
+					"package", m.cfg.Name, "version", version, "reason", osReason(a.verdict))
 			}
 			return a.sel, true
 		case stageUntrusted:
 			m.log.Warn("ignoring an existing version directory because this process does not exclusively control the installation tree; only a freshly verified install may be activated",
-				"package", m.cfg.Name, "version", version, "reason", a.verdict, "untrusted", m.cfg.Untrusted)
+				"package", m.cfg.Name, "version", version, "reason", osReason(a.verdict), "untrusted", m.cfg.Untrusted)
 		case stageWideEntry:
 			if a.entry == "." {
 				m.log.Error("excluding a version directory: the directory itself is not provably private to this process, so any entry in it can be replaced whatever its own mode says",
-					"package", m.cfg.Name, "version", version, "dir", a.dir, "reason", a.reason)
+					"package", m.cfg.Name, "version", version, "dir", m.rootRel(a.dir), "reason", withOSReason(a.reason, a.cause))
 			} else {
 				m.log.Error("excluding a version directory: an entry in it is not provably private to this process, so it is a file this process may execute and cannot vouch for",
-					"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", a.reason)
+					"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", withOSReason(a.reason, a.cause))
 			}
 		case stageProbeFailed:
 			m.log.Warn("excluding a version directory: its artifact did not answer the version probe",
-				"package", m.cfg.Name, "version", version, "path", a.bin, "error", a.err)
+				"package", m.cfg.Name, "version", version, "path", m.rootRel(a.bin), "reason", osReason(a.err))
 		case stageVersionMismatch:
 			m.log.Error("removing a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
 				"package", m.cfg.Name, "version", version, "reported", a.reported,
-				"path", a.bin)
+				"path", m.rootRel(a.bin))
 			// activatable probes only under a clean custody verdict, so this is a
 			// delete mayMutateTree allows.
 			m.removeUnderRoot([]string{version})
@@ -330,9 +333,9 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string) {
 	}
 	m.log.Info("pruned superseded versions",
 		"package", m.cfg.Name, "removed", removed, "active", active, "retain", retainPredecessors)
-	if err := m.fsync(m.versionsDir); err != nil {
+	if err := m.syncDir(m.versionsDir); err != nil {
 		m.log.Warn("failed to sync the installation root after pruning",
-			"package", m.cfg.Name, "error", err)
+			"package", m.cfg.Name, "reason", osReason(err))
 	}
 }
 
@@ -375,7 +378,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root for pruning",
-			"package", m.cfg.Name, "error", err)
+			"package", m.cfg.Name, "reason", osReason(err))
 		return 0
 	}
 	defer root.Close()
@@ -383,7 +386,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	for _, name := range names {
 		if err := root.RemoveAll(name); err != nil {
 			m.log.Warn("failed to remove an install directory",
-				"package", m.cfg.Name, "entry", name, "error", err)
+				"package", m.cfg.Name, "entry", name, "reason", osReason(err))
 			continue
 		}
 		removed++

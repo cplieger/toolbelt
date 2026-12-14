@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -75,13 +75,7 @@ func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func captureDefaultLog(t *testing.T) *logCapture {
 	t.Helper()
 	c := &logCapture{}
-	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(c))
-	t.Cleanup(func() {
-		slog.SetDefault(prev)
-		log.SetOutput(prevWriter)
-		log.SetFlags(prevFlags)
-	})
+	capture.SwapDefault(t, slog.New(c))
 	return c
 }
 
