@@ -310,3 +310,12 @@ Steps:
 1. If you match the old `tools.json` size refusal text, match `ErrManifestInvalid` with `errors.Is` instead.
 2. If you ship a catalog or overlay larger than 16 MiB, split or trim it; the published catalog is about 1.2 MB.
 3. If you build a catalog by hand or with your own tool, check it repeats no member name in one object.
+
+### From the release after v3.16.0-dev.106: a 5xx no retry clears is `502 tool_upstream_refused`
+
+`ErrUpstream` now follows httpclient's `IsRetryableStatus`. A registry or download host that answers 501, 505, 506, 508, 510, 511 or 600 and above, which no retry clears, now matches the new `ErrUpstreamRefused` instead of `ErrUpstream`. The REST handler answers it `502 tool_upstream_refused`, whose remediation promises no retry, where it answered `502 tool_upstream_failed`. `CodeSpecs()` gains the row. Every other upstream failure answers as before.
+
+Steps:
+
+1. If your UI words REST refusals by code, word `tool_upstream_refused` as a registry refusal that a retry will not fix. If you build your error catalog from `httpapi.CodeSpecs()`, the row arrives with the bump.
+2. If you match `ErrUpstream` to offer a retry, match `ErrUpstreamRefused` too where you report the failure.

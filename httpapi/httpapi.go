@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/textsafe"
@@ -248,7 +249,7 @@ var (
 	codeInventoryFailed = codeOf("tool_inventory_failed")
 	codeNotFound        = codeOf("not_found")
 	codeInternal        = codeOf("internal_error")
-	codeShuttingDown    = codeOf("tool_shutting_down")
+	codeShuttingDown    = codeOf(shuttingDownCode)
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
 		codeOf("tool_exists"),
@@ -259,9 +260,10 @@ var (
 		codeOf("tool_disabled"),
 		codeOf("tool_not_configured"),
 		codeOf(toolbelt.ErrorCodeAptUnavailable),
-		codeOf("tool_queue_full"),
+		codeOf(queueFullCode),
 		codeShuttingDown,
 		codeOf("tool_upstream_failed"),
+		codeOf("tool_upstream_refused"),
 		codeOf("tool_manifest_invalid"),
 		codeOf("bad_request"),
 		codeInternal,
@@ -455,7 +457,7 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	inv, err := e.Inventory()
 	if errors.Is(err, toolbelt.ErrShuttingDown) {
-		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, err.Error())
 		return
 	}
 	if err != nil {
@@ -826,27 +828,34 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 			Tool:          ess.Tool,
 			Dependent:     ess.Dependent,
 		})
-	case errors.Is(err, toolbelt.ErrNotFound):
-		s.refuse(w, r, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, toolbelt.ErrExists):
-		s.refuse(w, r, http.StatusConflict, "tool_exists", err.Error())
-	case errors.Is(err, toolbelt.ErrDisabled):
-		s.refuse(w, r, http.StatusConflict, "tool_disabled", err.Error())
-	case errors.Is(err, toolbelt.ErrRefreshNotConfigured):
-		s.refuse(w, r, http.StatusConflict, "tool_not_configured", err.Error())
-	case errors.Is(err, toolbelt.ErrAptUnavailable):
-		s.refuse(w, r, http.StatusConflict, toolbelt.ErrorCodeAptUnavailable, err.Error())
-	case errors.Is(err, toolbelt.ErrQueueFull):
-		s.refuse(w, r, http.StatusServiceUnavailable, "tool_queue_full", err.Error())
-	case errors.Is(err, toolbelt.ErrShuttingDown):
-		s.refuse(w, r, http.StatusServiceUnavailable, "tool_shutting_down", err.Error())
-	case errors.Is(err, toolbelt.ErrUpstream):
-		s.refuse(w, r, http.StatusBadGateway, "tool_upstream_failed", err.Error())
-	case errors.Is(err, toolbelt.ErrManifestInvalid):
-		s.refuse(w, r, http.StatusBadRequest, "tool_manifest_invalid", err.Error())
 	default:
-		s.refuse(w, r, http.StatusBadRequest, "bad_request", err.Error())
+		code := "bad_request"
+		for _, m := range sentinelRefusals {
+			if errors.Is(err, m.err) {
+				code = string(m.code)
+				break
+			}
+		}
+		s.refuse(w, r, codeOf(code).Status, errcode.Code(code), err.Error())
 	}
+}
+
+// sentinelRefusals maps the engine's plain sentinels to their answers, in the
+// order writeEngineError tests them.
+var sentinelRefusals = []struct {
+	err  error
+	code errcode.Code
+}{
+	{toolbelt.ErrNotFound, "not_found"},
+	{toolbelt.ErrExists, "tool_exists"},
+	{toolbelt.ErrDisabled, "tool_disabled"},
+	{toolbelt.ErrRefreshNotConfigured, "tool_not_configured"},
+	{toolbelt.ErrAptUnavailable, toolbelt.ErrorCodeAptUnavailable},
+	{toolbelt.ErrQueueFull, queueFullCode},
+	{toolbelt.ErrShuttingDown, shuttingDownCode},
+	{toolbelt.ErrUpstream, "tool_upstream_failed"},
+	{toolbelt.ErrUpstreamRefused, "tool_upstream_refused"},
+	{toolbelt.ErrManifestInvalid, "tool_manifest_invalid"},
 }
 
 // logDetail puts a server fault's text on the host's access log line, which

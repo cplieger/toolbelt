@@ -53,9 +53,18 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 			t.Errorf("requestError(%s) carries ErrUpstream = %v, want %v", name, got, tc.want)
 		}
 	}
-	for code, want := range map[int]bool{404: false, 400: false, 403: false, 408: true, 429: true, 500: true, 503: true} {
-		if err := requestError("x", &httpclient.StatusError{Code: code}); errors.Is(err, ErrUpstream) != want {
-			t.Errorf("requestError(HTTP %d) carries ErrUpstream = %v, want %v", code, !want, want)
+	// The refused set is httpclient.IsRetryableStatus's: RFC 9110 and its
+	// siblings settle 501, 505, 506, 508, 510 and 511, and httpclient retries
+	// no invalid status of 600 or more.
+	for code, want := range map[int]error{
+		404: nil, 400: nil, 403: nil, 408: ErrUpstream, 429: ErrUpstream, 500: ErrUpstream, 502: ErrUpstream, 503: ErrUpstream, 599: ErrUpstream,
+		501: ErrUpstreamRefused, 505: ErrUpstreamRefused, 506: ErrUpstreamRefused, 508: ErrUpstreamRefused, 510: ErrUpstreamRefused, 511: ErrUpstreamRefused, 600: ErrUpstreamRefused,
+	} {
+		err := requestError("x", &httpclient.StatusError{Code: code})
+		for _, mark := range []error{ErrUpstream, ErrUpstreamRefused} {
+			if got := errors.Is(err, mark); got != (mark == want) {
+				t.Errorf("requestError(HTTP %d) carries %v = %v, want %v", code, mark, got, mark == want)
+			}
 		}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("not json")) }))

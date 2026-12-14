@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
@@ -13,21 +12,26 @@ import (
 )
 
 // ErrUpstream marks a failure a retry can clear: a registry or download host
-// that did not answer, answered a 5xx, 408 or 429, or sent an answer that does
-// not decode, or a proxy that could not be reached, timed out, closed the
-// connection, its TLS handshake included, or answered a 5xx. A cancellation, a 4xx about the
-// tool, an answer over the size cap, a TLS refusal, an address-check refusal
-// and any other proxy answer or setting are not. Add returns it when its
-// latest-version lookup fails that way, and EnsureInstalled when the
-// install's lookup does.
+// that did not answer, answered a status httpclient.IsRetryableStatus retries
+// (408, 429 and most 5xx), or sent an answer that does not decode, or a proxy that could not be
+// reached, timed out, closed the connection, its TLS handshake included, or
+// answered a 5xx. A cancellation, a 4xx about the tool, an answer over the
+// size cap, a TLS refusal, an address-check refusal and any other proxy answer
+// or setting are not. Add returns it when its latest-version lookup fails that
+// way, and EnsureInstalled when the install's lookup does.
 var ErrUpstream = errors.New("toolbelt: upstream failure")
 
-// upstreamError marks err as an ErrUpstream for errors.Is, keeping err for
-// errors.Is and errors.As and its text.
-type upstreamError struct{ err error }
+// ErrUpstreamRefused marks a registry or download host that answered a 5xx no
+// retry clears: 501, 505, 506, 508, 510, 511 or 600 and above. Add and
+// EnsureInstalled return it where they return ErrUpstream.
+var ErrUpstreamRefused = errors.New("toolbelt: upstream refused the request")
+
+// upstreamError marks err with mark (ErrUpstream or ErrUpstreamRefused) for
+// errors.Is, keeping err for errors.Is and errors.As and its text.
+type upstreamError struct{ mark, err error }
 
 func (e upstreamError) Error() string   { return e.err.Error() }
-func (e upstreamError) Unwrap() []error { return []error{ErrUpstream, e.err} }
+func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
 // requestError renders a failed outbound request as op with the token
 // provider's failure, the GitHub rate limit, a fixed text already in the
@@ -63,36 +67,52 @@ func requestError(op string, err error) error {
 	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
 		msg = fmt.Sprintf("%s failed: %s", op, c)
 	}
-	if !retryable(cause) {
-		return weburl.Fixed(msg, cause)
+	if mark := upstreamMark(cause); mark != nil {
+		return weburl.Fixed(msg, upstreamError{mark, cause})
 	}
-	return weburl.Fixed(msg, upstreamError{cause})
+	return weburl.Fixed(msg, cause)
 }
 
-// retryable reports whether a retry can clear err, the set ErrUpstream documents.
-func retryable(err error) bool {
+// upstreamMark returns ErrUpstream for a failure a retry can clear,
+// ErrUpstreamRefused for an upstream 5xx no retry clears, and nil for the
+// rest, the sets the two sentinels document.
+func upstreamMark(err error) error {
 	if errors.Is(err, context.Canceled) || httpclient.CauseOf(err) == httpclient.CauseTooLarge {
-		return false
+		return nil
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return false
+		return nil
 	}
 	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
-		return se.Code >= 500 || se.Code == http.StatusRequestTimeout || se.Code == http.StatusTooManyRequests
+		switch {
+		case httpclient.IsRetryableStatus(se.Code):
+			return ErrUpstream
+		case se.Code >= 500:
+			return ErrUpstreamRefused
+		default:
+			return nil
+		}
 	}
 	if re, ok := errors.AsType[*ssrf.Error](err); ok {
-		return re.Kind == ssrf.KindDNSFailed
+		return markIf(re.Kind == ssrf.KindDNSFailed)
 	}
 	if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
 		switch pe.Reason {
 		case ssrf.ProxyLookupFailed, ssrf.ProxyDialFailed, ssrf.ProxyTimeout, ssrf.ProxyClosed, ssrf.ProxyUnavailable:
-			return true
+			return ErrUpstream
 		case ssrf.ProxyTLSFailed:
 			// A refused handshake repeats; one the proxy cut off may not.
-			return httpclient.CauseOf(pe) != httpclient.CauseTLS
+			return markIf(httpclient.CauseOf(pe) != httpclient.CauseTLS)
 		default:
-			return false
+			return nil
 		}
 	}
-	return true
+	return ErrUpstream
+}
+
+func markIf(retry bool) error {
+	if retry {
+		return ErrUpstream
+	}
+	return nil
 }

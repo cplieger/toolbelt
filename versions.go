@@ -920,7 +920,7 @@ func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label
 		return requestError(op, err)
 	}
 	if err := json.Unmarshal(body, out); err != nil {
-		return weburl.Fixed(op+": response is not the expected JSON", upstreamError{err})
+		return weburl.Fixed(op+": response is not the expected JSON", upstreamError{ErrUpstream, err})
 	}
 	return nil
 }

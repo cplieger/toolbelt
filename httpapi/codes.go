@@ -26,9 +26,10 @@ var codeSpecs = map[errcode.Code]errcode.Spec{
 	"tool_disabled":                     {Status: http.StatusConflict, Remediation: "Enable the tool's entry, then install it.", NoEffect: true},
 	"tool_not_configured":               {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
 	toolbelt.ErrorCodeAptUnavailable:    {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
-	"tool_queue_full":                   {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
+	queueFullCode:                       {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
 	"tool_upstream_failed":              {Status: http.StatusBadGateway, Remediation: "The tool's registry or the outbound proxy failed or sent an answer that does not decode; retry later, and check the proxy if one is set.", NoEffect: true},
-	"tool_shutting_down":                {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
+	"tool_upstream_refused":             {Status: http.StatusBadGateway, Remediation: "The tool's registry refused the request in a way a retry will not fix; check the tool's source and version.", NoEffect: true},
+	shuttingDownCode:                    {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
 }
 
 const (
@@ -39,13 +40,19 @@ const (
 	shutdownRetry = 30 * time.Second
 )
 
+// queueFullCode and shuttingDownCode are named once for their several uses.
+const (
+	queueFullCode    = "tool_queue_full"
+	shuttingDownCode = "tool_shutting_down"
+)
+
 // codeFacts holds each code's [Code] facts besides its code and status.
 var codeFacts = map[errcode.Code]Code{
 	"tool_has_dependents":               {Detail: reflect.TypeFor[DependentsDetail]()},
 	"tool_essential":                    {Detail: reflect.TypeFor[EssentialDetail]()},
 	toolbelt.ErrorCodeGitHubRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
-	"tool_queue_full":                   {RetryAfter: queueRetry},
-	"tool_shutting_down":                {RetryAfter: shutdownRetry},
+	queueFullCode:                       {RetryAfter: queueRetry},
+	shuttingDownCode:                    {RetryAfter: shutdownRetry},
 }
 
 // CodeSpecs returns every code this package answers that httpserver's own
