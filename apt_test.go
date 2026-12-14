@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -923,6 +924,34 @@ func TestAptAutoInstalled(t *testing.T) {
 	// over-long list while an empty one reports a false fact.
 	if auto := aptAutoInstalled(filepath.Join(t.TempDir(), "absent")); len(auto) != 0 {
 		t.Errorf("aptAutoInstalled(absent) = %v, want an empty set", auto)
+	}
+}
+
+// An extended-states file past the bound, or a named pipe, yields the empty
+// set at once rather than being read whole or blocking.
+func TestAptAutoInstalledRefusesAnOversizeOrNonRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big")
+	stanza := "Package: dep\nArchitecture: amd64\nAuto-Installed: 1\n\n"
+	if err := os.WriteFile(big, []byte(strings.Repeat(stanza, maxExtendedStatesBytes/len(stanza)+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if auto := aptAutoInstalled(big); len(auto) != 0 {
+		t.Errorf("aptAutoInstalled(a file past %d bytes) = %d names, want an empty set", maxExtendedStatesBytes, len(auto))
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan map[string]bool, 1)
+	go func() { done <- aptAutoInstalled(fifo) }()
+	select {
+	case auto := <-done:
+		if len(auto) != 0 {
+			t.Errorf("aptAutoInstalled(a named pipe) = %v, want an empty set", auto)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("aptAutoInstalled(a named pipe) has not returned after 5s")
 	}
 }
 
