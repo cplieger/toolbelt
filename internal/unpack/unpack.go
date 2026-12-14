@@ -50,6 +50,55 @@ const (
 	formatZst    = "zst"
 )
 
+// extensions maps a name's extension onto aqua's format name, the tar forms
+// first so tar.gz is matched before gz. It lists only the formats Archive and
+// Single extract:
+// https://aquaproj.github.io/docs/reference/registry-config/format
+var extensions = []struct{ ext, format string }{
+	{formatTarGz, formatTarGz},
+	{"tgz", formatTarGz},
+	{formatTarBz2, formatTarBz2},
+	{"tbz2", formatTarBz2},
+	{"tbz", formatTarBz2},
+	{formatTarXz, formatTarXz},
+	{"txz", formatTarXz},
+	{formatTarZst, formatTarZst},
+	{formatTar, formatTar},
+	{formatZip, formatZip},
+	{formatGz, formatGz},
+	{formatBz2, formatBz2},
+	{formatXz, formatXz},
+	{formatZst, formatZst},
+}
+
+// FormatOf returns name without its archive or compression extension and the
+// format that extension names, the extension matched without regard to case.
+// A name with no such extension is raw, what an aqua definition with no
+// format field means.
+func FormatOf(name string) (stem, format string) {
+	// Matched on a tail of the extension's own byte length rather than on
+	// a lowered copy: lowering can change the length (U+0130 lowers to an
+	// ASCII i) and the stem is sliced from the original.
+	for _, e := range extensions {
+		ext := "." + e.ext
+		if len(name) >= len(ext) && strings.EqualFold(name[len(name)-len(ext):], ext) {
+			return name[:len(name)-len(ext)], e.format
+		}
+	}
+	return name, formatRaw
+}
+
+// Canonical returns the format an extension spelled exactly (tgz, tar.gz,
+// gz) names, and false for any other value.
+func Canonical(spelling string) (string, bool) {
+	for _, e := range extensions {
+		if e.ext == spelling {
+			return e.format, true
+		}
+	}
+	return "", false
+}
+
 // filterNames maps a format needing a system decompressor onto its binary.
 var filterNames = map[string]string{
 	formatTarXz: "xz", formatXz: "xz",

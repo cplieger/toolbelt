@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -83,7 +84,7 @@ func releaseSpec(rr releaseRef, name, version string, assets []string, hints *Re
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", name, version, err)
 	}
-	_, format := splitAssetFormat(choice.Asset)
+	_, format := unpack.FormatOf(choice.Asset)
 	spec := &InstallSpec{
 		URL:    releaseDownloadURL(rr, version, choice.Asset),
 		Format: format,
