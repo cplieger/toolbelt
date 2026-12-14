@@ -1482,6 +1482,18 @@ func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
 			t.Errorf("writeEngineError(ErrUpstream) = %d %s, want 502 tool_upstream_failed", rec.Code, rec.Body.String())
 		}
 	})
+	t.Run("an upstream refusal no retry clears", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		s := newRouteServer(nil, nil)
+		s.writeEngineError(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools", http.NoBody),
+			fmt.Errorf("r: resolve latest version: %w", toolbelt.ErrUpstreamRefused))
+		var env struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != http.StatusBadGateway || env.Code != "tool_upstream_refused" {
+			t.Errorf("writeEngineError(ErrUpstreamRefused) = %d %s, want 502 tool_upstream_refused", rec.Code, rec.Body.String())
+		}
+	})
 	for name, cfg := range map[string]func(*toolbelt.Config){
 		"the proxy function fails": func(c *toolbelt.Config) {
 			c.Proxy = func(*http.Request) (*url.URL, error) { return nil, errors.New("no proxy") }
