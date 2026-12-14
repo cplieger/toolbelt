@@ -4,12 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"os"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
@@ -29,6 +29,10 @@ import (
 // dpkg dump below plus a 26 KB read for this. The inventory is a polled read
 // path, so a half-second answer is not available to it.
 const aptExtendedStatesPath = "/var/lib/apt/extended_states"
+
+// maxExtendedStatesBytes bounds the extended-states read: a stanza is about
+// 60 bytes, so 32 MiB is far past any real package count.
+const maxExtendedStatesBytes = 32 << 20
 
 // aptDiscoverTimeout bounds discoveredApt's dpkg dump. It is a local database
 // read with no network, so this is a wedge guard rather than a work budget.
@@ -148,9 +152,10 @@ func parseDpkgPackages(dump []byte, auto map[string]bool) []AptPackage {
 
 // aptAutoInstalled reads apt's extended-states file into the set of package
 // names that arrived as dependencies. An unreadable file yields an empty set,
-// which shows more rather than fewer (see aptInstalledPackages).
+// which shows more rather than fewer (see aptInstalledPackages); so does one
+// past the bound, or one that is not a regular file.
 func aptAutoInstalled(path string) map[string]bool {
-	data, err := os.ReadFile(path)
+	data, err := filesafe.ReadBounded(context.Background(), path, maxExtendedStatesBytes)
 	if err != nil {
 		return nil
 	}
