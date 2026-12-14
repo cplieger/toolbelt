@@ -319,3 +319,14 @@ Steps:
 
 1. If your UI words REST refusals by code, word `tool_upstream_refused` as a registry refusal that a retry will not fix. If you build your error catalog from `httpapi.CodeSpecs()`, the row arrives with the bump.
 2. If you match `ErrUpstream` to offer a retry, match `ErrUpstreamRefused` too where you report the failure.
+
+### From the release after v3.16.0-dev.109: a tool name is one path segment
+
+A tool name, its key in `tools.json`, no longer admits the npm scoped form `@scope/name`. It is one path segment, so a REST route's `{name}` needs no encoded slash. A `tools.json` whose key holds a slash is refused as invalid: the error matches `ErrManifestInvalid` and names the key's grammar, and the engine installs and removes nothing from that file until it is fixed, while installed tools keep working. A catalog or overlay entry key and a `requires` name follow the same rule, so an overlay keyed by a scoped name is refused as well. The npm package keeps its scope in `source`. A tool with no declared `probe` is checked by its name, where a scoped name was checked by the part after the slash.
+
+Steps:
+
+1. Before upgrading, remove each tool whose name holds a slash (`Remove("@scope/name")`, or `DELETE {prefix}/@scope%2Fname`, since a raw slash does not match the route), then add it back under a one-segment name with the same `source`, for example `"biome": {"source": "npm:@biomejs/biome"}`. Removing first lets the engine clean up the old name's install.
+2. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
+3. If you ship a catalog overlay, rename any scoped key the same way.
+4. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.

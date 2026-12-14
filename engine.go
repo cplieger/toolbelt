@@ -2456,20 +2456,13 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 }
 
 // toolNameGrammar states validToolName's rule for refusal text.
-const toolNameGrammar = "at most 80 letters, digits or '.', '-', '_', '+', '@', with '/' only in @scope/name and no '.' or '..' component"
+const toolNameGrammar = "one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
 
-// validToolName gates manifest keys: the name is a display/manifest key,
-// so keep it boring. A slash is legal only in exactly the npm scoped
-// form `@scope/name` with non-empty halves (rejects `@/x`, `@x/`,
-// `x/y`, `@a/b/c`).
+// validToolName gates manifest keys. A name is one path segment because it is
+// joined onto the opt dir, whose join uninstall hands to os.RemoveAll, and is
+// the one-segment {name} of the REST routes.
 func validToolName(name string) bool {
-	if name == "" || len(name) > 80 {
-		return false
-	}
-	if !validSlashForm(name) {
-		return false
-	}
-	if !validNameComponents(name) {
+	if name == "" || len(name) > 80 || name == "." || name == ".." {
 		return false
 	}
 	for _, r := range name {
@@ -2480,38 +2473,12 @@ func validToolName(name string) bool {
 	return true
 }
 
-// validNameComponents requires every slash-separated part of the name to
-// be a usable path component: not empty, "." or "..". The name is joined
-// onto the opt dir and uninstall hands the join to os.RemoveAll, so a dot
-// component aims that removal outside the tool's directory. Only an exact
-// dot component is traversal ("tool.v2" and "..extras" stay valid), and
-// '/' is the only separator validToolNameRune admits.
-func validNameComponents(name string) bool {
-	for part := range strings.SplitSeq(name, "/") {
-		if part == "" || part == "." || part == ".." {
-			return false
-		}
-	}
-	return true
-}
-
-// validSlashForm allows a slash only in the exact npm scoped form
-// `@scope/name` with non-empty halves.
-func validSlashForm(name string) bool {
-	i := strings.IndexByte(name, '/')
-	if i < 0 {
-		return true
-	}
-	return strings.HasPrefix(name, "@") && i >= 2 && i != len(name)-1 &&
-		strings.Count(name, "/") == 1
-}
-
 // validToolNameRune reports whether r is an allowed tool-name character.
 func validToolNameRune(r rune) bool {
 	switch {
 	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
 		return true
-	case r == '.' || r == '-' || r == '_' || r == '+' || r == '@' || r == '/':
+	case r == '.' || r == '-' || r == '_' || r == '+' || r == '@':
 		return true
 	default:
 		return false

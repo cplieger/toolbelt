@@ -13,27 +13,27 @@ import (
 // TestRemove_AFailedNpmUninstallFailsTheJob: the job fails naming the tool
 // and npm's error, and the row is dropped with nothing left to retry.
 func TestRemove_AFailedNpmUninstallFailsTheJob(t *testing.T) {
-	const pkg = "@scope/pkg"
+	const name, pkg = "pkg", "@scope/pkg"
 	fake := t.TempDir()
 	if err := os.WriteFile(filepath.Join(fake, "npm"), []byte("#!/bin/sh\necho npm-broke >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourceNpm: ""}})
-	editManifest(t, e, func(m *Manifest) { m.Tools[pkg] = Tool{Source: "npm:" + pkg, Version: "1.0.0"} })
-	if err := e.store.setToolStatus(pkg, func(s *ToolStatus) { s.InstalledVersion = "1.0.0" }); err != nil {
+	editManifest(t, e, func(m *Manifest) { m.Tools[name] = Tool{Source: "npm:" + pkg, Version: "1.0.0"} })
+	if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.InstalledVersion = "1.0.0" }); err != nil {
 		t.Fatal(err)
 	}
 
-	jv, _, err := e.Remove(pkg)
+	jv, _, err := e.Remove(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	final := waitJob(t, e, jv.ID)
-	if final.State != JobFailed || !strings.Contains(final.Error, "npm uninstall of "+pkg) {
-		t.Errorf("removal job = %s %q, want failed naming npm uninstall of %s", final.State, final.Error, pkg)
+	if final.State != JobFailed || !strings.Contains(final.Error, "npm uninstall of "+name) {
+		t.Errorf("removal job = %s %q, want failed naming npm uninstall of %s", final.State, final.Error, name)
 	}
-	if st, ok := mustState(t, e.store).Tools[pkg]; ok {
+	if st, ok := mustState(t, e.store).Tools[name]; ok {
 		t.Errorf("state row after the failed removal = %+v, want it dropped", st)
 	}
 }

@@ -905,7 +905,7 @@ func TestProbeBin_PicksOneTarget(t *testing.T) {
 		{name: "gopls", tool: Tool{}, bins: []string{"gopls"}, want: "gopls"},
 		{name: "typescript", tool: Tool{}, bins: []string{"tsc", "tsserver"}, want: "tsc"},
 		{name: "x", tool: Tool{Probe: "custom"}, bins: []string{"a", "b"}, want: "custom"},
-		{name: "@scope/pkg", tool: Tool{}, bins: nil, want: "pkg"},
+		{name: "biome", tool: Tool{}, bins: nil, want: "biome"},
 		{name: "pyright", tool: Tool{}, bins: []string{"pyright", "pyright-langserver"}, want: "pyright"},
 	}
 	for _, tc := range cases {

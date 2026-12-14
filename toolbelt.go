@@ -273,8 +273,8 @@ func (cfg *Config) validate() error {
 		}
 	}
 	for i, b := range cfg.System {
-		if strings.Contains(b, "/") || !validToolName(b) {
-			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is at most 80 letters, digits or '.', '-', '_', '+', '@'", i)
+		if !validToolName(b) {
+			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is %s", i, toolNameGrammar)
 		}
 	}
 	for i, uid := range cfg.TrustedUIDs {

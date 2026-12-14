@@ -48,7 +48,7 @@ The check only reports. It changes no mode, owner or list, and creates or repair
 
 ## Manifest entry fields
 
-Every field except the name is optional, and the catalog fills in the rest.
+An entry's name, its key in `tools.json`, is one path segment of at most 80 letters, digits, `.`, `-`, `_`, `+` or `@`, and never `.` or `..`. It names the tool's directory under `opt/` and the tool in the REST routes, so it never holds a slash. An npm scoped package keeps its scope in `source`, as in `"biome": {"source": "npm:@biomejs/biome"}`. Every field except the name is optional, and the catalog fills in the rest.
 
 | Field | Purpose |
 | --- | --- |
@@ -60,7 +60,7 @@ Every field except the name is optional, and the catalog fills in the rest.
 | `python` | For a `pip:` entry, the Python version uv builds the tool on, such as `3.14`. Empty takes the newest. A change through `Patch` reinstalls an enabled tool, and a hand edit applies at its next install or reconcile |
 | `version_args` | The arguments that make the tool print its version, for example `["--version"]`. The install check then compares the printed version. When unset, an entry the catalog completes takes the catalog's, and otherwise the check runs `--version` and only requires an answer. An argument may not contain a NUL byte |
 | `install`, `uninstall` | The bash scripts for a `manual` source |
-| `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. One name, never a path. Empty means the tool name, or the name its package's conventional binary takes |
+| `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. One name, never a path. Empty means the tool name |
 
 A `_comment` array at the top of `tools.json` survives the engine's rewrites.
 
