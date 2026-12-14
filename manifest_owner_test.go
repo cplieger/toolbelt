@@ -540,6 +540,67 @@ func TestReplaceManifest_AFileItCannotReadRefusesACheckedSave(t *testing.T) {
 	}
 }
 
+// TestManifestStoreErrorsNameNoHostPath: a returned store error names
+// tools.json by base name, as the state store's do, since its text reaches
+// job records and the engine's log lines.
+func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
+	readOnly := func(path string) (*os.File, error) { return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) }
+	for name, setup := range map[string]func(t *testing.T, st *store){
+		"open error": func(_ *testing.T, st *store) {
+			st.open = func(path string) (*os.File, error) {
+				return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+			}
+		},
+		"stat error": func(_ *testing.T, st *store) {
+			st.open = func(path string) (*os.File, error) {
+				f, err := readOnly(path)
+				if err == nil {
+					_ = f.Close()
+				}
+				return f, err
+			}
+		},
+		"read error": func(_ *testing.T, st *store) {
+			st.open = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+		},
+		"directory": func(t *testing.T, st *store) {
+			if err := errors.Join(os.Remove(st.manifestPath), os.Mkdir(st.manifestPath, 0o755)); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		},
+		"socket": func(t *testing.T, st *store) {
+			if err := errors.Join(os.Remove(st.manifestPath), syscall.Mknod(st.manifestPath, syscall.S_IFSOCK|0o644, 0)); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		},
+		"invalid": func(t *testing.T, st *store) {
+			if err := os.WriteFile(st.manifestPath, []byte("{"), 0o600); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		},
+		"past the read bound": func(t *testing.T, st *store) {
+			if err := os.Truncate(st.manifestPath, maxStoreFileBytes+1); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, manifestFile), manifestDoc(""), 0o600); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			st := newStore(dir, nil, slog.Default())
+			setup(t, st)
+			if err := st.initFiles(); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
+				t.Errorf("initFiles() = %v, want an error naming %s and no host path", err, manifestFile)
+			}
+			if err := st.MutateManifest(func(*Manifest) error { return nil }); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
+				t.Errorf("MutateManifest() = %v, want an error naming %s and no host path", err, manifestFile)
+			}
+		})
+	}
+}
+
 func TestReplaceManifest_ACheckSeesNilForAnAbsentOrNonRegularFile(t *testing.T) {
 	for name, plant := range map[string]func(path string) error{
 		"absent":    os.Remove,

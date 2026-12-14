@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
+	"github.com/cplieger/go/systembin"
 )
 
 // A SECOND, deliberately different profile, driven end to end: a tar.gz archive
@@ -210,11 +211,17 @@ func TestWidgetProfileRunsTheDecompressorWithAPATHOnlyEnvironment(t *testing.T) 
 	if err := tw.Close(); err != nil {
 		t.Fatalf("tar close: %v", err)
 	}
-	// useDirs points the trusted set at dir for the rest of the subtest.
+	// useDirs resolves the decompressor from dir alone for the rest of the subtest.
 	useDirs := func(t *testing.T, dir string) {
-		saved := systembin.Dirs
-		systembin.Dirs = []string{dir}
-		t.Cleanup(func() { systembin.Dirs = saved })
+		saved := systemCommand
+		systemCommand = func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
+			path := filepath.Join(dir, name)
+			if _, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("%w: %q", systembin.ErrNotFound, name)
+			}
+			return exec.CommandContext(ctx, path, args...), nil
+		}
+		t.Cleanup(func() { systemCommand = saved })
 	}
 
 	for _, tc := range []struct{ helper, ext string }{{"xz", "tar.xz"}, {"zstd", "tar.zst"}} {
@@ -241,8 +248,8 @@ func TestWidgetProfileRunsTheDecompressorWithAPATHOnlyEnvironment(t *testing.T) 
 			}
 			// sh exports PWD itself; everything else came from the spawn.
 			lines := slices.DeleteFunc(strings.Fields(string(got)), func(l string) bool { return strings.HasPrefix(l, "PWD=") })
-			if !slices.Equal(lines, []string{"PATH=" + dir}) {
-				t.Errorf("decompressor environment = %q, want PATH=%s alone", lines, dir)
+			if want := "PATH=" + systembin.SearchPath(); !slices.Equal(lines, []string{want}) {
+				t.Errorf("decompressor environment = %q, want %s alone", lines, want)
 			}
 		})
 	}

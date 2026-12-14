@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/toolbelt/v3/internal/systembin"
 )
 
 // Discovery of apt packages this engine did not install. The manifest is
@@ -100,7 +99,7 @@ func (d *aptDiscovery) List(ctx context.Context) []AptPackage {
 
 // aptInstalledPackages enumerates the installed packages worth showing.
 func aptInstalledPackages(ctx context.Context) ([]AptPackage, error) {
-	cmd, err := systembin.Command(ctx, "dpkg-query", "-W",
+	cmd, err := systemCommand(ctx, "dpkg-query", "-W",
 		"-f=${binary:Package}\t${Version}\t${db:Status-Status}\t${Priority}\t${Essential}\n")
 	if err != nil {
 		return nil, err

@@ -650,6 +650,26 @@ func TestSyncDirFollowsALinkAndRefusesAFile(t *testing.T) {
 	}
 }
 
+// TestEnsureFailsOnANotDurableDirectorySync drives syncDir's not-Durable arm,
+// which filesafe never takes on Linux, through the manager's directory barrier:
+// the install fails with errNotDurable and the previous version keeps serving.
+func TestEnsureFailsOnANotDurableDirectorySync(t *testing.T) {
+	orig := flushDir
+	t.Cleanup(func() { flushDir = orig })
+	flushDir = func(dir string, _ ...filesafe.SyncDirOption) (filesafe.SyncDirResult, error) {
+		return filesafe.SyncDirResult{Path: dir}, nil
+	}
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	if err := m.Ensure(t.Context()); !errors.Is(err, errNotDurable) {
+		t.Fatalf("Ensure error = %v, want errNotDurable", err)
+	}
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want the previous %q", got, prevVersion)
+	}
+}
+
 // TestEnsureSyncsThroughASymlinkedRoot pins the supported layout end to end: Root,
 // LinkDir and the versions directory each reached through a symlink still install,
 // publish and link with every directory barrier succeeding.

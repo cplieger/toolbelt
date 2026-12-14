@@ -31,8 +31,9 @@ type Limits struct {
 
 // FilterFunc builds the system decompressor run for the xz and zstd formats.
 // The command must stop when ctx is done (exec.CommandContext). Archive and
-// Single own the returned command: they set its stdin, stdout, stderr and
-// WaitDelay, and reap it before they return.
+// Single own the returned command: they set its stdin, stdout, stderr,
+// WaitDelay and an environment whose PATH is systembin.SearchPath alone, and
+// reap it before they return.
 type FilterFunc func(ctx context.Context, name string, args ...string) (*exec.Cmd, error)
 
 // Format names, aqua's long spellings.

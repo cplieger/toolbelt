@@ -136,7 +136,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 	} else {
 		// Transactional degrade: the ORIGINAL baked catalog, never a
 		// partially patched one.
-		e.log.Error("toolbelt: catalog overlays not applied", "reason", osReason(err))
+		e.log.Error("toolbelt: catalog overlays not applied", "error", err)
 	}
 	source := CatalogSourceBaked
 	if len(baked.Entries) == 0 {
@@ -155,7 +155,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 					e.log.Info("toolbelt: catalog loaded from refresh cache",
 						"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
 				} else {
-					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "reason", osReason(perr))
+					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", perr)
 				}
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -245,23 +245,24 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) 
 		}
 		e.dropUnknownPatches(cp, ov, path)
 		if err := applyOverlayDoc(cp, ov, nil); err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", path, err)
+			return nil, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
 		}
 	}
 	cp.aliases = buildAliasIndex(cp.Entries)
 	return cp, nil
 }
 
-// readOverlayDoc loads one overlay file, naming the file in every error
-// so a malformed consumer overlay is attributable.
+// readOverlayDoc loads one overlay file, naming the file by base name in
+// every error, so a malformed consumer overlay is attributable and the
+// error, which reaches the boot log and CatalogInfo, names no server path.
 func readOverlayDoc(path string) (overlayDoc, error) {
 	data, err := readCatalogDoc(path)
 	if err != nil {
-		return overlayDoc{}, fmt.Errorf("overlay %s: %w", path, err)
+		return overlayDoc{}, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
 	}
 	ov, err := decodeOverlay(data)
 	if err != nil {
-		return overlayDoc{}, fmt.Errorf("overlay %s: %w", path, err)
+		return overlayDoc{}, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
 	}
 	return ov, nil
 }

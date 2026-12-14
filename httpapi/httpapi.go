@@ -801,7 +801,7 @@ const (
 const badBodyReason = "the request body is not a JSON object this route accepts; check the member names and types in the API reference"
 
 // writeEngineError maps engine sentinels onto wire responses. A store
-// failure is checked first: its text names host paths, whatever it wraps.
+// failure is checked first, whatever it wraps: it answers with fixed text.
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
 	var dep *toolbelt.DependentsError
 	var ess *toolbelt.EssentialError
@@ -861,7 +861,7 @@ var sentinelRefusals = []struct {
 
 // logDetail puts a server fault's operating-system reason on the host's
 // access log line, which carries the request id the refusal answers with. The
-// fault's text stays off it, since a store failure's text names host paths.
+// fault's text stays off it: only the reason provably names no path.
 func logDetail(r *http.Request, err error) {
 	httpserver.AddLogAttrs(r.Context(), slog.String("reason", osReason(err)))
 }

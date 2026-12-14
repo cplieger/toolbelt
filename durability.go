@@ -25,6 +25,10 @@ var (
 	fsyncDir  = syncDir
 )
 
+// flushDir is filesafe.SyncDir, a package var so a test can return the
+// not-Durable verdict filesafe never gives on Linux.
+var flushDir = filesafe.SyncDir
+
 // errNotDurable marks a write that landed but whose commit could not be
 // flushed to stable storage: the bytes are visible now and may be gone
 // after a power loss, so the engine treats it as a failed write rather
@@ -43,7 +47,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	res, err := filesafe.SyncDir(abs)
+	res, err := flushDir(abs)
 	if err != nil {
 		return err
 	}

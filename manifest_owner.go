@@ -53,9 +53,8 @@ func WriteManifest(configDir string, content []byte) error {
 	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
-	path := filepath.Join(configDir, manifestFile)
-	if _, err := atomicWrite(path, content); err != nil {
-		return fmt.Errorf("toolbelt: write %s: %w", path, err)
+	if _, err := atomicWrite(filepath.Join(configDir, manifestFile), content); err != nil {
+		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
 	}
 	return nil
 }

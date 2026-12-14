@@ -9,10 +9,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/systembin"
 )
 
 // fakeFilter stands in for xz: it runs script under sh with $1 naming a file
@@ -193,6 +196,19 @@ func TestArchive_FilterThatCannotStart(t *testing.T) {
 	_, err := filterArchive(t, missing, oneMiB)
 	if !called || err == nil || !strings.HasPrefix(err.Error(), "unpack: xz: ") {
 		t.Errorf("Archive = %v, want the start failure as unpack: xz: ...", err)
+	}
+}
+
+func TestArchive_FilterRunsWithTheTrustedPATHAlone(t *testing.T) {
+	t.Setenv("GH_TOKEN", "sentinel")
+	f := newFakeFilter(t, `cat "$1"`, tarOf(t, reg("tool", "x", 0o755)))
+	if _, err := filterArchive(t, f.run, oneMiB); err != nil {
+		t.Fatalf("Archive = %v, want nil", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if want := []string{"PATH=" + systembin.SearchPath()}; !slices.Equal(f.cmd.Env, want) {
+		t.Errorf("filter env = %q, want %q", f.cmd.Env, want)
 	}
 }
 

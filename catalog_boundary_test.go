@@ -143,31 +143,39 @@ func TestOverlayReplacementIsValidatedBeforeTheResolver(t *testing.T) {
 			}
 		})
 	}
-	t.Run("engine overlay file", func(t *testing.T) {
-		dir := t.TempDir()
-		ovPath := filepath.Join(dir, "overlay.json")
-		if err := os.WriteFile(ovPath, []byte(overlays["source"]), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		logs := &logCapture{}
-		e := newRefreshEngine(t, &Config{
-			ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
-			CatalogPath:     writeBaked(t, dir, bigCatalog("old-marker", "2026-01-01T00:00:00Z")),
-			CatalogOverlays: []string{ovPath},
-			Logger:          slog.New(logs),
-		})
-		if _, ok := e.cat().Lookup("good"); ok {
-			t.Error("the refused overlay was applied")
-		}
-		if !logs.has("ERROR", "catalog overlays not applied", "reason=") {
-			t.Errorf("no error naming the refusal: %v", logs.lines)
-		}
-		for _, line := range logs.lines {
-			if strings.Contains(line, boundaryMarker) || strings.Contains(line, dir) {
-				t.Errorf("log echoes the refused value or a server path: %q", line)
+	for name, doc := range map[string]string{"engine overlay file": overlays["source"], "malformed engine overlay file": "{broken"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			ovPath := filepath.Join(dir, "overlay.json")
+			if err := os.WriteFile(ovPath, []byte(doc), 0o600); err != nil {
+				t.Fatal(err)
 			}
-		}
-	})
+			if err := os.WriteFile(filepath.Join(dir, cachedCatalogName), catalogJSON(t, bigCatalog("new-marker", "2026-02-01T00:00:00Z")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			logs := &logCapture{}
+			e := newRefreshEngine(t, &Config{
+				ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
+				CatalogPath:     writeBaked(t, dir, bigCatalog("old-marker", "2026-01-01T00:00:00Z")),
+				CatalogOverlays: []string{ovPath},
+				Refresh:         &CatalogRefresh{URL: "https://example.invalid/catalog.json"},
+				Logger:          slog.New(logs),
+			})
+			if _, ok := e.cat().Lookup("good"); ok {
+				t.Error("the refused overlay was applied")
+			}
+			for _, line := range []string{"catalog overlays not applied", "refresh cache unusable"} {
+				if !logs.has(line, "error=overlay overlay.json: ") {
+					t.Errorf("no %q line naming the refusal: %v", line, logs.lines)
+				}
+			}
+			for _, line := range logs.lines {
+				if strings.Contains(line, boundaryMarker) || strings.Contains(line, dir) {
+					t.Errorf("log echoes the refused value or a server path: %q", line)
+				}
+			}
+		})
+	}
 }
 
 // TestUnavailableEntryMayNotCarryASource pins that a catalog whose

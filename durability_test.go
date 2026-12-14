@@ -101,6 +101,19 @@ func TestSyncDir_FollowsALinkAndRefusesAFile(t *testing.T) {
 	}
 }
 
+// TestSyncDir_RefusesANotDurableVerdict pins the arm filesafe never takes on
+// Linux: a directory sync with no error and no durability is errNotDurable.
+func TestSyncDir_RefusesANotDurableVerdict(t *testing.T) {
+	orig := flushDir
+	t.Cleanup(func() { flushDir = orig })
+	flushDir = func(dir string, _ ...filesafe.SyncDirOption) (filesafe.SyncDirResult, error) {
+		return filesafe.SyncDirResult{Path: dir}, nil
+	}
+	if err := syncDir(t.TempDir()); !errors.Is(err, errNotDurable) {
+		t.Errorf("syncDir under a not-Durable verdict = %v, want errNotDurable", err)
+	}
+}
+
 // TestSyncTree_OrdersBarriers pins the publish protocol's ordering: every
 // file's contents are flushed before any directory's entry list, and a
 // child directory before the parent that names it. A parent flushed first
@@ -551,23 +564,21 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 }
 
 // filesafe's errors name no path, so the engine's own store writes name the
-// file that failed: an operator reading the log has to know which one.
+// file that failed, by base name: an operator reading the log has to know
+// which one, and the text reaches job records and the engine's log lines.
 func TestStoreWriteErrors_NameTheFile(t *testing.T) {
 	failing := func(string, []byte) (bool, error) { return false, syscall.ENOSPC }
 	swapBarriers(t, nil, nil, failing)
 	dir := t.TempDir()
 	s := newStore(dir, nil, slog.New(slog.DiscardHandler))
-	checks := map[string]struct {
-		err  error
-		path string
-	}{
-		"manifest commit": {s.commitManifestLocked([]byte(`{"version":2,"tools":{}}`)), filepath.Join(dir, manifestFile)},
-		"WriteManifest":   {WriteManifest(dir, []byte(`{"version":2,"tools":{}}`)), filepath.Join(dir, manifestFile)},
+	checks := map[string]error{
+		"manifest commit": s.commitManifestLocked([]byte(`{"version":2,"tools":{}}`)),
+		"WriteManifest":   WriteManifest(dir, []byte(`{"version":2,"tools":{}}`)),
 	}
-	for name, c := range checks {
+	for name, err := range checks {
 		t.Run(name, func(t *testing.T) {
-			if !errors.Is(c.err, syscall.ENOSPC) || !strings.Contains(c.err.Error(), c.path) {
-				t.Errorf("error = %v, want ENOSPC naming %s", c.err, c.path)
+			if !errors.Is(err, syscall.ENOSPC) || !strings.Contains(err.Error(), manifestFile) || strings.Contains(err.Error(), dir) {
+				t.Errorf("error = %v, want ENOSPC naming %s and no host path", err, manifestFile)
 			}
 		})
 	}
