@@ -598,13 +598,12 @@ func probeBin(name string, t *Tool, bins []string) string {
 	return bins[0]
 }
 
-// derivedProbeName is the declared probe name, else the tool name's
-// conventional bin name (@scope/pkg -> pkg).
+// derivedProbeName is the declared probe name, else the tool name.
 func derivedProbeName(name string, t *Tool) string {
 	if t.Probe != "" {
 		return t.Probe
 	}
-	return pkgBinName(strings.TrimPrefix(name, "@"))
+	return name
 }
 
 // probeFingerprint identifies what is about to be probed, so a cached

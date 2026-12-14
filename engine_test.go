@@ -313,7 +313,7 @@ func TestInstall_UnrunnableBinaryFailsTheInstall(t *testing.T) {
 // package.json is the proof, so neither an install nor a reconcile reruns npm,
 // and the inventory reads it as installed.
 func TestInstall_LibraryOnlyNpmPackageIsAlreadyInstalled(t *testing.T) {
-	const pkg = "@size-limit/preset-app"
+	const name, pkg = "preset-app", "@size-limit/preset-app"
 	fake := t.TempDir()
 	marker := filepath.Join(fake, "npm-ran")
 	if err := os.WriteFile(filepath.Join(fake, "npm"),
@@ -323,17 +323,17 @@ func TestInstall_LibraryOnlyNpmPackageIsAlreadyInstalled(t *testing.T) {
 	t.Setenv("PATH", fake+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}, Backends: map[string]string{SourceNpm: ""}})
 	if err := e.store.MutateManifest(func(m *Manifest) error {
-		m.Tools[pkg] = Tool{Source: "npm:" + pkg, Version: "14.3.0"}
+		m.Tools[name] = Tool{Source: "npm:" + pkg, Version: "14.3.0"}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.store.setToolStatus(pkg, func(s *ToolStatus) { s.InstalledVersion = "14.3.0" }); err != nil {
+	if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.InstalledVersion = "14.3.0" }); err != nil {
 		t.Fatal(err)
 	}
 	writeNpmPackage(t, e, pkg, `{"name":"@size-limit/preset-app","version":"14.3.0"}`)
 
-	job, err := e.Install(pkg)
+	job, err := e.Install(name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestInstall_LibraryOnlyNpmPackageIsAlreadyInstalled(t *testing.T) {
 	if final.State != JobDone {
 		t.Errorf("install job = %s, want done (tail %v)", final.State, final.OutputTail)
 	}
-	if out := strings.Join(final.OutputTail, "\n"); !strings.Contains(out, pkg+" 14.3.0 already installed") {
+	if out := strings.Join(final.OutputTail, "\n"); !strings.Contains(out, name+" 14.3.0 already installed") {
 		t.Errorf("install output = %q, want it to report the package already installed", out)
 	}
 	if out := reconcileOutput(t, e); strings.Contains(out, "installing missing tools") {
@@ -350,7 +350,7 @@ func TestInstall_LibraryOnlyNpmPackageIsAlreadyInstalled(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("npm ran for a package that is already installed")
 	}
-	if row := inventoryByName(t, e)[pkg]; !row.Installed {
+	if row := inventoryByName(t, e)[name]; !row.Installed {
 		t.Errorf("inventory row = %+v, want installed", row)
 	}
 }
@@ -2226,33 +2226,24 @@ func TestInstallAqua_SymlinkEscapeRejected(t *testing.T) {
 	}
 }
 
-// TestValidToolName_ScopedEdgeCases pins the slash rule at both ends. The
-// accepted side carries the two boundaries the rejected side cannot express: a
-// single-character scope is the shortest legal `@scope/name`, and 80 characters
-// is the length limit itself, which is inclusive.
-func TestValidToolName_ScopedEdgeCases(t *testing.T) {
+// TestValidToolName_OneSegment pins that a name is one path segment: no slash
+// in any position or count, the npm scoped form included, and 80 characters is
+// the inclusive length limit.
+func TestValidToolName_OneSegment(t *testing.T) {
 	bad := map[string]string{
-		"@/x":        "an empty scope",
-		"@x/":        "an empty name",
-		"x/y":        "an unscoped slash",
-		"@a/b/c":     "two slashes",
-		"/x":         "a leading slash",
-		longName(81): "one character past the length limit",
+		"@scope/name": "the npm scoped form, whose package belongs in source",
+		"x/y":         "a slash mid-name",
+		"/x":          "a leading slash",
+		"x/":          "a trailing slash",
+		longName(81):  "one character past the length limit",
 	}
 	for n, why := range bad {
 		if validToolName(n) {
 			t.Errorf("validToolName(%q) = true, want false (%s)", n, why)
 		}
 	}
-	good := map[string]string{
-		"@scope/name": "the ordinary scoped shape",
-		"@a/b":        "a single-character scope is the shortest legal scope",
-		longName(80):  "80 characters is the limit, and the limit is allowed",
-	}
-	for n, why := range good {
-		if !validToolName(n) {
-			t.Errorf("validToolName(%q) = false, want true (%s)", n, why)
-		}
+	if n := longName(80); !validToolName(n) {
+		t.Errorf("validToolName(%q) = false, want true (80 characters is the limit, and the limit is allowed)", n)
 	}
 }
 
@@ -2272,19 +2263,18 @@ func TestValidToolName_AcceptsEveryAlphanumericRangeEnd(t *testing.T) {
 
 // TestValidToolName_PathComponents pins the half of the rule the charset
 // alone cannot express: the name becomes a path component under opt/, and
-// uninstall hands the whole join to os.RemoveAll, so a dot component would
-// aim that removal at the shared opt tree ("." / "@a/..") or at its parent
-// ("..") instead of at one tool's own directory.
+// uninstall hands the whole join to os.RemoveAll, so "." or ".." would aim
+// that removal at the shared opt tree or its parent instead of at one tool's
+// own directory.
 //
 // The accepted half is as load-bearing as the rejected one: dots and
 // leading dots are legal in a tool name, and only an EXACT "." or ".."
-// component is traversal.
+// is traversal.
 func TestValidToolName_PathComponents(t *testing.T) {
 	reject := map[string]string{
 		"..":       "the parent of the opt tree",
 		".":        "the opt tree itself",
 		"":         "empty",
-		"@a/..":    "a scoped name whose second component is the parent",
 		"a/../b":   "a traversal spelled mid-name",
 		"..\\evil": "a backslash is not an allowed name character, so it can never be a separator here",
 	}
@@ -2298,8 +2288,7 @@ func TestValidToolName_PathComponents(t *testing.T) {
 		"..extras":      "two leading dots are not a traversal component",
 		"...":           "three dots is a directory name",
 		"a..b":          "adjacent dots mid-name are ordinary",
-		"@scope/a.b":    "a scoped name with a dotted second component",
-		"@../x":         "`@..` is a directory name, not a traversal component: Join keeps it",
+		"@..":           "`@..` is a directory name, not a traversal component",
 		"golangci-lint": "the ordinary shape",
 	}
 	for name, why := range accept {

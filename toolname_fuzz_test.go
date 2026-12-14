@@ -2,14 +2,11 @@ package toolbelt
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
 // FuzzValidToolName verifies validToolName returns true only for
-// strings of [a-zA-Z0-9._\-+@]{1,80}, plus at most one '/' and only in
-// @scope/name form (npm scoped packages), and only when every
-// slash-separated part is a usable path component.
+// strings of [a-zA-Z0-9._\-+@]{1,80} that are a usable path component.
 //
 // Bug class: charset bypass via multi-byte UTF-8 runes that appear as
 // valid ASCII bytes, length confusion between bytes and runes, slash
@@ -49,28 +46,19 @@ func FuzzValidToolName(f *testing.F) {
 			if len(name) == 0 || len(name) > 80 {
 				t.Fatalf("validToolName(%q)=true but len=%d", name, len(name))
 			}
-			// Invariant 2: every rune is in the allowed set.
-			slashes := 0
+			// Invariant 2: every rune is in the allowed set, which holds no
+			// separator.
 			for _, r := range name {
 				switch {
 				case r >= 'a' && r <= 'z':
 				case r >= 'A' && r <= 'Z':
 				case r >= '0' && r <= '9':
 				case r == '.' || r == '-' || r == '_' || r == '+' || r == '@':
-				case r == '/':
-					slashes++
 				default:
 					t.Fatalf("validToolName(%q)=true but contains %q", name, r)
 				}
 			}
-			// Invariant 3: at most one slash, only in @-scoped names.
-			if slashes > 1 {
-				t.Fatalf("validToolName(%q)=true with %d slashes", name, slashes)
-			}
-			if slashes == 1 && !strings.HasPrefix(name, "@") {
-				t.Fatalf("validToolName(%q)=true with unscoped slash", name)
-			}
-			// Invariant 5: the name is used as a path component under
+			// Invariant 3: the name is used as a path component under
 			// the opt dir, and uninstall removes that join, so an
 			// accepted name must not be able to redirect it. Asserted on
 			// the JOIN rather than on the string: filepath.Clean is the
