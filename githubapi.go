@@ -150,7 +150,7 @@ func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitH
 		return nil
 	}
 	rl := &GitHubRateLimitError{Authenticated: authenticated, Secondary: secondary}
-	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Limit")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Limit")); err == nil && n > 0 && int64(n) <= maxSafeInteger {
 		rl.Limit = n
 	}
 	if primary {
@@ -165,21 +165,24 @@ func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitH
 	return rl
 }
 
-// quotaReset reads X-RateLimit-Reset, zero when absent or invalid.
+// quotaReset reads X-RateLimit-Reset, zero when absent, invalid or past what
+// UnixMillis holds.
 func quotaReset(h http.Header) time.Time {
-	if secs, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 {
+	if secs, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 && secs <= maxSafeInteger/1000 {
 		return time.Unix(secs, 0).UTC()
 	}
 	return time.Time{}
 }
 
 // retryAfter reads a Retry-After value, delay-seconds or an HTTP-date
-// (RFC 9110 section 10.2.3).
+// (RFC 9110 section 10.2.3). A delay that ends past what UnixMillis holds
+// reads as absent.
 func retryAfter(v string, now time.Time) (time.Time, bool) {
 	if v == "" {
 		return time.Time{}, false
 	}
-	if secs, err := strconv.ParseInt(v, 10, 64); err == nil && secs >= 0 && secs <= math.MaxInt64/int64(time.Second) {
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil && secs >= 0 && secs <= math.MaxInt64/int64(time.Second) &&
+		secs <= (maxSafeInteger-now.UnixMilli())/1000 {
 		return now.Add(time.Duration(secs) * time.Second).UTC(), true
 	}
 	if t, err := http.ParseTime(v); err == nil {
@@ -247,9 +250,8 @@ func (*GitHubRateLimitError) Is(target error) bool { return target == ErrGitHubR
 
 // Wire returns e in the form Job.RateLimit carries.
 func (e *GitHubRateLimitError) Wire() GitHubRateLimit {
-	w := GitHubRateLimit{Limit: e.Limit, Authenticated: e.Authenticated, Secondary: e.Secondary}
-	if !e.Reset.IsZero() {
-		w.ResetAt = e.Reset.UnixMilli()
+	return GitHubRateLimit{
+		ResetAt: unixMilli(e.Reset), Limit: Count(e.Limit),
+		Authenticated: e.Authenticated, Secondary: e.Secondary,
 	}
-	return w
 }

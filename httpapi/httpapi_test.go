@@ -904,7 +904,7 @@ func TestRoutes_SearchReportsTheCutAfterTheInstalledFilter(t *testing.T) {
 		installed     string
 		path          string
 		wantRows      int
-		wantMatched   int
+		wantMatched   toolbelt.Count
 		wantTruncated bool
 	}{
 		{
@@ -1085,7 +1085,7 @@ func TestSearchReply_ListsAptPackagesAsUnavailableOnlyWhenAsked(t *testing.T) {
 	cases := []struct {
 		name          string
 		wantNames     []string
-		wantMatched   int
+		wantMatched   toolbelt.Count
 		asked         bool
 		wantTruncated bool
 	}{

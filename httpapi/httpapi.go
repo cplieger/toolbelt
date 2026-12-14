@@ -107,8 +107,8 @@ type SearchResponse struct {
 	// Truncated: an unavailable block the caller did not ask for is not
 	// counted. Absent when the query matched nothing, and from an engine
 	// predating the field.
-	Matched      int  `json:"matched,omitempty"`
-	AptAvailable bool `json:"apt_available"`
+	Matched      toolbelt.Count `json:"matched,omitempty"`
+	AptAvailable bool           `json:"apt_available"`
 	// Truncated reports a CUT: some block in Results matched more rows than
 	// the reply carries, so a client showing "N results" is showing fewer than
 	// the query found. It is judged only over the blocks the reply holds, so
@@ -494,7 +494,7 @@ func searchReply(sc *toolbelt.SearchCounts, q string, withUnavailable bool) Sear
 		Results:      make([]SearchHit, 0, len(merged)+len(sc.Unavailable)+len(sc.AptUnavailable)),
 		AptState:     string(sc.AptState),
 		AptReason:    sc.AptReason,
-		Matched:      sc.InstallableMatched + sc.AptMatched,
+		Matched:      toolbelt.Count(sc.InstallableMatched + sc.AptMatched),
 		AptAvailable: sc.AptAvailable,
 		Truncated:    sc.InstallableMatched > len(sc.Installable) || sc.AptMatched > len(sc.Apt),
 	}
@@ -504,7 +504,7 @@ func searchReply(sc *toolbelt.SearchCounts, q string, withUnavailable bool) Sear
 			res.Results = append(res.Results, searchHit(&sc.Unavailable[i], true))
 		}
 		res.Results = append(res.Results, unavailableAptHits(sc.AptUnavailable, sc.AptReason)...)
-		res.Matched += sc.UnavailableMatched + sc.AptUnavailableMatched
+		res.Matched += toolbelt.Count(sc.UnavailableMatched + sc.AptUnavailableMatched)
 		res.Truncated = res.Truncated || sc.UnavailableMatched > len(sc.Unavailable) ||
 			sc.AptUnavailableMatched > len(sc.AptUnavailable)
 	}

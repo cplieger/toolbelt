@@ -524,7 +524,7 @@ func assertRateLimitedJob(t *testing.T, what string, jv *Job, reset time.Time) {
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		t.Fatal(err)
 	}
-	want := GitHubRateLimit{ResetAt: reset.UnixMilli(), Limit: 60}
+	want := GitHubRateLimit{ResetAt: UnixMillis(reset.UnixMilli()), Limit: 60}
 	if wire.ErrorCode != ErrorCodeGitHubRateLimited || wire.RateLimit == nil || *wire.RateLimit != want {
 		t.Errorf("%s job JSON = %s, want error_code %q and rate_limit %+v", what, raw, ErrorCodeGitHubRateLimited, want)
 	}

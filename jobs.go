@@ -120,7 +120,7 @@ func (j *job) view(withTail bool) *Job {
 		State:       j.state,
 		Error:       j.err,
 		CancelCause: j.cause,
-		CreatedAt:   j.created.UnixMilli(),
+		CreatedAt:   unixMilli(j.created),
 		failure:     j.failure,
 	}
 	if rl, ok := errors.AsType[*GitHubRateLimitError](j.failure); ok {
@@ -131,12 +131,8 @@ func (j *job) view(withTail bool) *Job {
 	} else if errors.Is(j.failure, ErrAptUnavailable) {
 		v.ErrorCode = ErrorCodeAptUnavailable
 	}
-	if !j.started.IsZero() {
-		v.StartedAt = j.started.UnixMilli()
-	}
-	if !j.ended.IsZero() {
-		v.EndedAt = j.ended.UnixMilli()
-	}
+	v.StartedAt = unixMilli(j.started)
+	v.EndedAt = unixMilli(j.ended)
 	if withTail {
 		v.OutputTail = j.tail()
 	}

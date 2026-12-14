@@ -233,11 +233,11 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 }
 
 // unixMilli is t in Unix milliseconds, 0 for the zero time.
-func unixMilli(t time.Time) int64 {
+func unixMilli(t time.Time) UnixMillis {
 	if t.IsZero() {
 		return 0
 	}
-	return t.UnixMilli()
+	return UnixMillis(t.UnixMilli())
 }
 
 // rowCommands is ToolInfo.Commands for an installed row.
