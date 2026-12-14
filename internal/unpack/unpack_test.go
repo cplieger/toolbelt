@@ -563,6 +563,17 @@ func TestArchive_EntryNamesAreSanitizedInErrors(t *testing.T) {
 	}
 }
 
+func TestArchive_ErrorsAreBounded(t *testing.T) {
+	t.Parallel()
+	_, err := extract(t, formatTar, tarOf(t, ent{typ: tar.TypeChar, name: strings.Repeat("n", 64<<10)}), generous)
+	if err == nil {
+		t.Fatal("Archive accepted a character device")
+	}
+	if msg := err.Error(); len(msg) > errorKeep+len("...") || !strings.HasSuffix(msg, "...") {
+		t.Errorf("Archive = %d bytes, want a refusal cut to %d bytes and marked", len(msg), errorKeep)
+	}
+}
+
 func TestSingle(t *testing.T) {
 	t.Parallel()
 	bz, err := os.ReadFile(filepath.Join("testdata", "hello.bz2"))

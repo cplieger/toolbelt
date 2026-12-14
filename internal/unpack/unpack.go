@@ -229,11 +229,17 @@ func own(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-// safeError renders its cause on one line with every unsafe rune replaced,
-// because entry names and a filter's stderr come from the archive.
+// safeError renders its cause on one line with every unsafe rune replaced and
+// at most errorKeep bytes kept, because entry names and a filter's stderr come
+// from the archive, and a PAX name can run to megabytes.
 type safeError struct{ err error }
 
-func (e *safeError) Error() string { return textsafe.SanitizeSingleLine(e.err.Error()) }
+// errorKeep holds a whole stderrKeep stderr with its context.
+const errorKeep = 2 * stderrKeep
+
+func (e *safeError) Error() string {
+	return textsafe.SanitizeSingleLineBounded(e.err.Error(), errorKeep)
+}
 func (e *safeError) Unwrap() error { return e.err }
 
 func safe(err error) error {
