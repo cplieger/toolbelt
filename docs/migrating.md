@@ -292,3 +292,21 @@ Steps:
 Steps:
 
 1. If your container's entrypoint creates these directories itself, delete a creation line only when nothing before the server starts still needs that directory to exist. `New` creates them inside the process, after the entrypoint has finished. An entrypoint step that refuses a missing path, or tightens its mode, before it starts the server still needs the directory, so keep both until you also remove that step. `New` with `VerifyRootIntegrity` judges each directory, but it changes no mode of one that already exists.
+
+### From the release after v3.16.0-dev.103: bounded reads and stricter documents
+
+The engine now reads each of its files with a size bound, and a file past the bound, or one that is not a regular file, is refused without being read.
+
+- A compiled catalog, the refresh cache or an overlay file larger than 16 MiB is refused as `file too large`, where it was read whole. A named pipe at one of those paths is refused at once, where the read waited for a writer. A refused baked catalog or cache leaves the engine on its other catalog, as any unreadable catalog does, and a refused overlay is logged as `catalog overlays not applied`.
+- A `tools.json` larger than 8 MiB, which was already refused once read, is now refused unread as `tools.json on disk is invalid: read: filesafe: file too large: N bytes (max 8388608)`, where it read `parse: document longer than 8388608 bytes`. It still matches `ErrManifestInvalid`. `ReplaceManifest` with a check over such a file returns that refusal, where it called the check with the file's bytes.
+- A `tools-state.json` larger than 8 MiB is refused as `ErrStateUnreadable`, where it was decoded whole.
+- pin's `<Name>-state.json` record is staged under a random `.atomicfile-<digits>.tmp` name, where it was `.<Name>-state.json.tmp`, and is published at exactly 0600. A temp of that shape left in `Root` for more than an hour, by a process killed mid-write, is removed at the next state-record write. A symlink or other non-regular entry at the record's name, a filesystem that stores a wider mode, or a directory flush that fails now leaves the record unwritten with the `failed to persist the state record` warning, where the write replaced the entry or went through. Readiness is unaffected, as before.
+- A compiled catalog, refresh cache or fetched catalog that repeats a member name in one object, holds more than 1,048,576 members and array elements in all, or nests deeper than 64 is refused, where the last repeat won and no count was checked. The refusal names the byte where the repeated name starts and quotes none of the document. At boot the engine stays on its other catalog, and a catalog refresh fails with `parse catalog: a member name is repeated in one object: ...` and keeps the current one. An unknown catalog member still decodes. The published catalog holds about 54,000 elements.
+- A `tools-state.json` that repeats a member name, holds more than 100,000 elements or nests deeper than 64 is refused as `ErrStateUnreadable`. An unknown member, refused before as `does not decode`, now reads `object member names no struct field: the member name ending at byte N`, and data after the document reads `trailing data after top-level value`, where it read `data after the document`.
+- pin's `New` matches the archive extension of the resolved URL on the name's own bytes, without regard to case, as the engine matches asset names. A last path segment that reads as an archive extension only once lowercased, such as `.zİp` with a dotted capital I, is now refused as naming no format, where it was unpacked as a zip.
+
+Steps:
+
+1. If you match the old `tools.json` size refusal text, match `ErrManifestInvalid` with `errors.Is` instead.
+2. If you ship a catalog or overlay larger than 16 MiB, split or trim it; the published catalog is about 1.2 MB.
+3. If you build a catalog by hand or with your own tool, check it repeats no member name in one object.

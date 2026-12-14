@@ -622,6 +622,20 @@ func TestCatalogRefreshJob(t *testing.T) {
 		}
 	})
 
+	t.Run("a repeated member rejects and keeps the current catalog", func(t *testing.T) {
+		body := bytes.Replace(catalogJSON(t, bigCatalog("new-marker", "gen-new")),
+			[]byte(`"entries":{`), []byte(`"entries":{"SECRET-dup":{},"SECRET-dup":{},`), 1)
+		srv := serve(t, body)
+		e, _ := setup(t, srv.URL, nil)
+		final := refreshAndWait(t, e)
+		if final.State != JobFailed || !strings.Contains(final.Error, "a member name is repeated in one object") || strings.Contains(final.Error, "SECRET") {
+			t.Errorf("job = %s (%s), want failed naming the repeat and not the key", final.State, final.Error)
+		}
+		if _, ok := e.cat().Lookup("old-marker"); !ok || e.CatalogInfo().Source != CatalogSourceBaked {
+			t.Errorf("source = %s, want the baked catalog kept", e.CatalogInfo().Source)
+		}
+	})
+
 	t.Run("oversized body rejects", func(t *testing.T) {
 		srv := serve(t, bytes.Repeat([]byte("x"), maxCatalogBytes+1))
 		e, _ := setup(t, srv.URL, nil)

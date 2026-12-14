@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
 // installBase stands in for the version directory the containment rule
@@ -291,53 +292,6 @@ func FuzzSafeJoin(f *testing.F) {
 	})
 }
 
-// TestSplitAssetFormat pins aqua's format inference for a definition that
-// declares none: the extension decides, a tar form wins over the compression
-// suffix it ends in, the short tar spellings map onto the long names the
-// extractor switches on, and a name with no archive extension is raw — a
-// version-bearing one included, since a dot alone is not an extension. The
-// stem is what {{.AssetWithoutExt}} renders.
-func TestSplitAssetFormat(t *testing.T) {
-	cases := map[string]struct{ stem, format string }{
-		"tool.tar.gz":  {"tool", "tar.gz"},
-		"tool.tgz":     {"tool", "tar.gz"},
-		"tool.tar.bz2": {"tool", "tar.bz2"},
-		"tool.tbz2":    {"tool", "tar.bz2"},
-		"tool.tbz":     {"tool", "tar.bz2"},
-		"tool.tar.xz":  {"tool", "tar.xz"},
-		"tool.txz":     {"tool", "tar.xz"},
-		"tool.tar.zst": {"tool", "tar.zst"},
-		"tool.tar":     {"tool", "tar"},
-		"tool.zip":     {"tool", "zip"},
-		"tool.gz":      {"tool", "gz"},
-		"tool.bz2":     {"tool", "bz2"},
-		"tool.xz":      {"tool", "xz"},
-		"tool.zst":     {"tool", "zst"},
-
-		"prometheus-3.14.0.linux-amd64.tar.gz": {"prometheus-3.14.0.linux-amd64", "tar.gz"},
-		"Tool-1.2.3.ZIP":                       {"Tool-1.2.3", "zip"},
-		// U+0130 lowers to an ASCII i, so a match on a lowered copy read
-		// this as .zip and sliced the stem one byte short.
-		"tool.z\u0130p": {"tool.z\u0130p", formatRaw},
-
-		"yt-dlp":     {"yt-dlp", formatRaw},
-		"tool.v2":    {"tool.v2", formatRaw},
-		"tool-1.2.3": {"tool-1.2.3", formatRaw},
-		"tool.exe":   {"tool.exe", formatRaw},
-	}
-	for asset, want := range cases {
-		t.Run(asset, func(t *testing.T) {
-			stem, format := splitAssetFormat(asset)
-			if stem != want.stem {
-				t.Errorf("splitAssetFormat(%q) stem = %q, want %q", asset, stem, want.stem)
-			}
-			if format != want.format {
-				t.Errorf("splitAssetFormat(%q) format = %q, want %q", asset, format, want.format)
-			}
-		})
-	}
-}
-
 // TestCanonicalFormat pins the one vocabulary the extractor switches on: a
 // declared short tar spelling lands on the long name, and everything else,
 // the empty format and the lz4, sz and br names included, passes through
@@ -349,6 +303,9 @@ func TestCanonicalFormat(t *testing.T) {
 		"tlz4": "tlz4", "tsz": "tsz", "tbr": "tbr", "tar.lz4": "tar.lz4", "br": "br",
 		"tar.gz": "tar.gz", "tar": "tar", "zip": "zip", "gz": "gz", formatRaw: formatRaw,
 		"": "", "cab": "cab",
+		// A declared format is spelled exactly; only an asset name's
+		// extension is matched without regard to case.
+		"TGZ": "TGZ", "Tar.gz": "Tar.gz",
 	}
 	for in, want := range cases {
 		if got := canonicalFormat(in); got != want {
@@ -365,8 +322,8 @@ func TestExtractable_RefusesTheRemovedFormats(t *testing.T) {
 		if extractable(canonicalFormat(f)) {
 			t.Errorf("extractable(canonicalFormat(%q)) = true, want false", f)
 		}
-		if _, inferred := splitAssetFormat("tool." + f); extractable(inferred) && inferred != formatRaw {
-			t.Errorf("splitAssetFormat(tool.%s) = %q, want no extractable archive format", f, inferred)
+		if _, inferred := unpack.FormatOf("tool." + f); extractable(inferred) && inferred != formatRaw {
+			t.Errorf("FormatOf(tool.%s) = %q, want no extractable archive format", f, inferred)
 		}
 	}
 }

@@ -463,12 +463,11 @@ func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
 	}
 }
 
-// TestStateWriteStaysUnderRoot pins the durable write inside Root. The state
-// record is written directly under Root through a temp name derivable from the
-// profile, and Root reaches the custody walk only as an
-// ancestor, so a sticky Root passes while letting another principal create entries
-// in it. An unconfined os.WriteFile follows a symlink planted at the temp name:
-// measured, it truncated a file outside Root and left the record a symlink to it.
+// TestStateWriteStaysUnderRoot pins the durable write inside Root. Root reaches
+// the custody walk only as an ancestor, so a sticky Root passes while letting
+// another principal create entries in it, the record's own name included. An
+// unconfined os.WriteFile follows a symlink planted there and truncates the file
+// outside Root it names.
 func TestStateWriteStaysUnderRoot(t *testing.T) {
 	env := newFakeEnv(t)
 	outside := filepath.Join(filepath.Dir(env.root), "outside")
@@ -483,8 +482,8 @@ func TestStateWriteStaysUnderRoot(t *testing.T) {
 	if err := os.WriteFile(victim, []byte(want), 0o600); err != nil {
 		t.Fatalf("seed the file outside Root: %v", err)
 	}
-	if err := os.Symlink(victim, filepath.Join(env.root, "."+toolName+stateSuffix+".tmp")); err != nil {
-		t.Fatalf("Symlink at the temp name: %v", err)
+	if err := os.Symlink(victim, env.statePath()); err != nil {
+		t.Fatalf("Symlink at the record name: %v", err)
 	}
 
 	if err := env.manager().Ensure(t.Context()); err != nil {

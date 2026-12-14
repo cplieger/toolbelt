@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // Durability barriers for the publish path. Both are package vars so
@@ -20,7 +22,7 @@ import (
 // new barrier is one call away from being covered.
 var (
 	fsyncFile = syncPath
-	fsyncDir  = syncPath
+	fsyncDir  = syncDir
 )
 
 // errNotDurable marks a write that landed but whose commit could not be
@@ -29,10 +31,30 @@ var (
 // than recording state it cannot stand behind.
 var errNotDurable = errors.New("commit not durable: fsync failed")
 
-// syncPath opens path and fsyncs it. It serves both barriers: on Linux
-// fsync of a directory flushes its entry list (the rename), and fsync of
-// a regular file flushes its contents. A read-only descriptor is
-// sufficient for both.
+// syncDir flushes dir's entry list, which commits a rename made in it.
+// The final symlink is resolved first because filesafe.SyncDir refuses
+// one and a symlinked bin/ is a supported layout.
+func syncDir(dir string) error {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return err
+	}
+	res, err := filesafe.SyncDir(abs)
+	if err != nil {
+		return err
+	}
+	if !res.Durable {
+		return fmt.Errorf("sync %s: %w", dir, errNotDurable)
+	}
+	return nil
+}
+
+// syncPath opens path and fsyncs it, which flushes a regular file's
+// contents. A read-only descriptor is sufficient.
 func syncPath(path string) error {
 	f, err := os.Open(path)
 	if err != nil {

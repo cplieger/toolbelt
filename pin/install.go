@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/systembin"
@@ -647,12 +648,9 @@ func (m *Manager) publish(stage *stageTree) error {
 }
 
 // writeFileDurably writes data to the single path component name directly under
-// [Config.Root] through a temp file in the same directory: write, sync, rename,
-// sync the parent. Every step goes through an [os.Root] on Root because a sticky
-// Root passes custody while letting another principal plant the temp name first,
-// and a plain write would follow that symlink out of the tree. The syncs stay on
-// absolute paths, which sticky makes safe for entries this process created.
-func (m *Manager) writeFileDurably(name string, data []byte, mode os.FileMode) error {
+// [Config.Root] at fileMode, through an [os.Root] on Root so neither the temp nor the
+// record can be redirected out of the tree, and refuses a write it cannot commit.
+func (m *Manager) writeFileDurably(name string, data []byte) error {
 	if err := os.MkdirAll(m.cfg.Root, dirMode); err != nil {
 		return fmt.Errorf("creating %s: %w", m.cfg.Root, err)
 	}
@@ -661,19 +659,21 @@ func (m *Manager) writeFileDurably(name string, data []byte, mode os.FileMode) e
 		return fmt.Errorf("opening %s to write %s: %w", m.cfg.Root, name, err)
 	}
 	defer root.Close()
-	tmp := "." + name + ".tmp"
-	if err := root.WriteFile(tmp, data, mode); err != nil {
+	// Each write stages under a fresh temp name, so a crash orphan accumulates
+	// unless a later write sweeps it.
+	swept, err := filesafe.CleanupStaleTempsInRoot(context.Background(), root, staleTempAge)
+	if err != nil || swept.Failed > 0 {
+		m.log.Warn("failed to sweep stale temps beside the state record",
+			"package", m.cfg.Name, "root", m.cfg.Root, "failed", swept.Failed, "error", err)
+	}
+	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
+	if err != nil {
 		return err
 	}
-	if err := m.fsync(filepath.Join(m.cfg.Root, tmp)); err != nil {
-		_ = root.Remove(tmp)
-		return err
+	if !res.Durable {
+		return fmt.Errorf("writing %s: %w", res.Path, errNotDurable)
 	}
-	if err := m.rename(root, tmp, name); err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	return m.fsync(m.cfg.Root)
+	return nil
 }
 
 // renameIn is the production rename: root-relative, so the kernel resolves both

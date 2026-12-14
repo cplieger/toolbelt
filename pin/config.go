@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
 // Config is one pinned release and its deployment: the profile of the package,
@@ -128,30 +129,18 @@ const (
 	formatTarZst = "tar.zst"
 )
 
-// archiveFormats maps a URL's extension to its format.
-var archiveFormats = []struct{ ext, format string }{
-	{".tar.gz", formatTarGz},
-	{".tgz", formatTarGz},
-	{".tar.bz2", formatTarBz2},
-	{".tbz2", formatTarBz2},
-	{".tbz", formatTarBz2},
-	{".tar.xz", formatTarXz},
-	{".txz", formatTarXz},
-	{".tar.zst", formatTarZst},
-	{".tar", formatTar},
-	{".zip", formatZip},
-}
-
-// formatOf returns the archive format of the URL's last path segment.
+// formatOf returns the archive format of the URL's last path segment. A
+// single-file format (gz, xz, ...) or a bare extension names no archive.
 func formatOf(rawURL string) (string, bool) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return "", false
 	}
-	last := strings.ToLower(u.Path[strings.LastIndex(u.Path, "/")+1:])
-	for _, f := range archiveFormats {
-		if strings.HasSuffix(last, f.ext) && len(last) > len(f.ext) {
-			return f.format, true
+	stem, format := unpack.FormatOf(u.Path[strings.LastIndex(u.Path, "/")+1:])
+	switch format {
+	case formatZip, formatTar, formatTarGz, formatTarBz2, formatTarXz, formatTarZst:
+		if stem != "" {
+			return format, true
 		}
 	}
 	return "", false

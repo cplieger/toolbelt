@@ -1,7 +1,6 @@
 package toolbelt
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,38 +8,25 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/cplieger/go/slogx/capture"
 )
 
-// rawHandler keeps every string a record hands it, unescaped, as a custom
-// handler would see it.
-type rawHandler struct {
-	mu   *sync.Mutex
-	seen *[]string
-}
-
-func (rawHandler) Enabled(context.Context, slog.Level) bool { return true }
-
-func (h rawHandler) Handle(_ context.Context, r slog.Record) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	*h.seen = append(*h.seen, r.Message)
-	r.Attrs(func(a slog.Attr) bool {
-		*h.seen = append(*h.seen, a.Key+"="+fmt.Sprint(a.Value.Resolve().Any()))
-		return true
-	})
-	return nil
-}
-
-func (h rawHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
-func (h rawHandler) WithGroup(string) slog.Handler      { return h }
-
-func (h rawHandler) strings() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return append([]string(nil), *h.seen...)
+// logged renders every captured record's message and attributes, inherited
+// ones included, one per line and unescaped, as a custom handler would see them.
+func logged(rec *capture.Recorder) string {
+	var lines []string
+	records := rec.Records()
+	for i := range records {
+		lines = append(lines, records[i].Message)
+		records[i].Attrs(func(a slog.Attr) bool {
+			lines = append(lines, a.String())
+			return true
+		})
+	}
+	return strings.Join(lines, "\n")
 }
 
 // TestChildFailureTailNeverReachesTheLogger pins that a failed install's
@@ -48,8 +34,8 @@ func (h rawHandler) strings() []string {
 // logger gets only the operation, the exit status and the failure class.
 func TestChildFailureTailNeverReachesTheLogger(t *testing.T) {
 	dir := t.TempDir()
-	logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs)})
+	logger, logs := capture.New()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +61,7 @@ func TestChildFailureTailNeverReachesTheLogger(t *testing.T) {
 	if !strings.Contains(strings.Join(final.OutputTail, "\n"), "TAILMARK") {
 		t.Errorf("job output = %q, want the transcript", final.OutputTail)
 	}
-	logged := strings.Join(logs.strings(), "\n")
+	logged := logged(logs)
 	if strings.Contains(logged, "TAILMARK") {
 		t.Errorf("logger received the child's output:\n%s", logged)
 	}
@@ -91,12 +77,12 @@ func TestAptIndexLogsNoCommandOutput(t *testing.T) {
 	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
 		t.Fatalf("sh exit = %v, want an *exec.ExitError", exitErr)
 	}
-	logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-	a := newAptIndex(slog.New(logs))
+	logger, logs := capture.New()
+	a := newAptIndex(logger)
 	cause := commandFailed("apt-get update", exitErr, "E: https://user:SECRETMARK@mirror.invalid/ failed")
 	a.finishRefresh(nil, fmt.Errorf("wrapped: %w", cause), true)
 
-	logged := strings.Join(logs.strings(), "\n")
+	logged := logged(logs)
 	if strings.Contains(logged, "SECRETMARK") || strings.Contains(logged, "mirror.invalid") {
 		t.Errorf("logger received apt's output:\n%s", logged)
 	}
@@ -115,8 +101,8 @@ func TestAptIndexLogsNoCommandOutput(t *testing.T) {
 // binary's own output keeps that text out of the process logger.
 func TestProbeOutputNeverReachesTheLogger(t *testing.T) {
 	dir := t.TempDir()
-	logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs)})
+	logger, logs := capture.New()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +119,7 @@ func TestProbeOutputNeverReachesTheLogger(t *testing.T) {
 				t.Fatalf("verdict = %+v, want a failure whose reason quotes the output", v)
 			}
 			e.logVerdict("tool", v)
-			if logged := strings.Join(logs.strings(), "\n"); strings.Contains(logged, "PROBEMARK") {
+			if logged := logged(logs); strings.Contains(logged, "PROBEMARK") {
 				t.Errorf("logger received the probe's output:\n%s", logged)
 			}
 		})
@@ -153,8 +139,8 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-			e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs)})
+			logger, logs := capture.New()
+			e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +159,7 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 			if got := mustState(t, e.store).Tools["leaky"].LastError; !strings.Contains(got, "VERIFYMARK") {
 				t.Errorf("stored last_error = %q, want the probe's output", got)
 			}
-			logged := strings.Join(logs.strings(), "\n")
+			logged := logged(logs)
 			if strings.Contains(logged, "VERIFYMARK") {
 				t.Errorf("logger received the probe's output:\n%s", logged)
 			}
@@ -188,8 +174,8 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 // start, and so quotes no output, logs its own error text.
 func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	dir := t.TempDir()
-	logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs)})
+	logger, logs := capture.New()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +190,7 @@ func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, "cannot execute") {
 		t.Fatalf("job = %s (%q), want failed on the start error", final.State, final.Error)
 	}
-	logged := strings.Join(logs.strings(), "\n")
+	logged := logged(logs)
 	if !strings.Contains(logged, "reason=cannot execute") || strings.Contains(logged, "class=did not complete") {
 		t.Errorf("logger got %q, want the start error's own text", logged)
 	}
@@ -241,9 +227,9 @@ func TestAptInstallCheckFailureLogsNoCommandOutput(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.mark) {
 				t.Fatalf("verifyInstalled = %v, want dpkg-query's answer in the error text", err)
 			}
-			logs := rawHandler{mu: &sync.Mutex{}, seen: &[]string{}}
-			slog.New(logs).Warn("toolbelt: job failed", "error", loggedError(err))
-			logged := strings.Join(logs.strings(), "\n")
+			logger, logs := capture.New()
+			logger.Warn("toolbelt: job failed", "error", loggedError(err))
+			logged := logged(logs)
 			if strings.Contains(logged, tc.mark) || !strings.Contains(logged, tc.logged) {
 				t.Errorf("logger got %q, want %q only", logged, tc.logged)
 			}

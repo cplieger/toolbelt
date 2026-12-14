@@ -563,6 +563,17 @@ func TestArchive_EntryNamesAreSanitizedInErrors(t *testing.T) {
 	}
 }
 
+func TestArchive_ErrorsAreBounded(t *testing.T) {
+	t.Parallel()
+	_, err := extract(t, formatTar, tarOf(t, ent{typ: tar.TypeChar, name: strings.Repeat("n", 64<<10)}), generous)
+	if err == nil {
+		t.Fatal("Archive accepted a character device")
+	}
+	if msg := err.Error(); len(msg) > errorKeep+len("...") || !strings.HasSuffix(msg, "...") {
+		t.Errorf("Archive = %d bytes, want a refusal cut to %d bytes and marked", len(msg), errorKeep)
+	}
+}
+
 func TestSingle(t *testing.T) {
 	t.Parallel()
 	bz, err := os.ReadFile(filepath.Join("testdata", "hello.bz2"))
@@ -933,5 +944,52 @@ func TestArchive_TrailingBytes(t *testing.T) {
 	}
 	if _, err := extract(t, formatTarBz2, append(bz, pad...), generous); err == nil || !strings.Contains(err.Error(), "bzip2") {
 		t.Errorf("Archive(tar.bz2 + 1024 zero bytes) = %v, want the bzip2 refusal", err)
+	}
+}
+
+// TestFormatOf pins aqua's format inference for a name that declares none:
+// the extension decides, without regard to case, a tar form wins over the
+// compression suffix it ends in, the short tar spellings map onto the long
+// names Archive switches on, and a name with no archive extension is raw, a
+// version-bearing one included, since a dot alone is not an extension. The
+// stem is what the engine renders as an aqua asset's AssetWithoutExt.
+func TestFormatOf(t *testing.T) {
+	cases := map[string]struct{ stem, format string }{
+		"tool.tar.gz":  {"tool", "tar.gz"},
+		"tool.tgz":     {"tool", "tar.gz"},
+		"tool.tar.bz2": {"tool", "tar.bz2"},
+		"tool.tbz2":    {"tool", "tar.bz2"},
+		"tool.tbz":     {"tool", "tar.bz2"},
+		"tool.tar.xz":  {"tool", "tar.xz"},
+		"tool.txz":     {"tool", "tar.xz"},
+		"tool.tar.zst": {"tool", "tar.zst"},
+		"tool.tar":     {"tool", "tar"},
+		"tool.zip":     {"tool", "zip"},
+		"tool.gz":      {"tool", "gz"},
+		"tool.bz2":     {"tool", "bz2"},
+		"tool.xz":      {"tool", "xz"},
+		"tool.zst":     {"tool", "zst"},
+
+		"prometheus-3.14.0.linux-amd64.tar.gz": {"prometheus-3.14.0.linux-amd64", "tar.gz"},
+		"Tool-1.2.3.ZIP":                       {"Tool-1.2.3", "zip"},
+		// U+0130 lowers to an ASCII i, so a match on a lowered copy read
+		// this as .zip and sliced the stem one byte short.
+		"tool.z\u0130p": {"tool.z\u0130p", formatRaw},
+
+		"yt-dlp":     {"yt-dlp", formatRaw},
+		"tool.v2":    {"tool.v2", formatRaw},
+		"tool-1.2.3": {"tool-1.2.3", formatRaw},
+		"tool.exe":   {"tool.exe", formatRaw},
+	}
+	for asset, want := range cases {
+		t.Run(asset, func(t *testing.T) {
+			stem, format := FormatOf(asset)
+			if stem != want.stem {
+				t.Errorf("FormatOf(%q) stem = %q, want %q", asset, stem, want.stem)
+			}
+			if format != want.format {
+				t.Errorf("FormatOf(%q) format = %q, want %q", asset, format, want.format)
+			}
+		})
 	}
 }

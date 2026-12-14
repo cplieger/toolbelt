@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/cplieger/go/filesafe"
@@ -35,59 +33,18 @@ const (
 	formatZst    = "zst"
 )
 
-// assetFormats maps an asset name's extension onto aqua's format name, the
-// tar forms first so tar.gz is matched before gz. extractable reads this
-// table, so it lists only the formats extractArtifact extracts:
-// https://aquaproj.github.io/docs/reference/registry-config/format
-var assetFormats = []struct{ ext, format string }{
-	{formatTarGz, formatTarGz},
-	{"tgz", formatTarGz},
-	{formatTarBz2, formatTarBz2},
-	{"tbz2", formatTarBz2},
-	{"tbz", formatTarBz2},
-	{formatTarXz, formatTarXz},
-	{"txz", formatTarXz},
-	{formatTarZst, formatTarZst},
-	{formatTar, formatTar},
-	{formatZip, formatZip},
-	{formatGz, formatGz},
-	{formatBz2, formatBz2},
-	{formatXz, formatXz},
-	{formatZst, formatZst},
-}
-
-// splitAssetFormat returns an asset name without its archive extension and
-// the aqua format that extension names. A name carrying no archive or
-// compression extension is formatRaw: that is what an aqua definition with
-// no format field means, and raw is the only format aqua requires spelled out.
-func splitAssetFormat(asset string) (stem, format string) {
-	// Matched on a tail of the extension's own byte length rather than on
-	// a lowered copy: lowering can change the length (U+0130 lowers to an
-	// ASCII i) and the stem is sliced from the original.
-	for _, f := range assetFormats {
-		ext := "." + f.ext
-		if len(asset) >= len(ext) && strings.EqualFold(asset[len(asset)-len(ext):], ext) {
-			return asset[:len(asset)-len(ext)], f.format
-		}
-	}
-	return asset, formatRaw
-}
-
 // extractable reports whether extractArtifact unpacks a canonical format.
 func extractable(format string) bool {
-	return format == formatRaw || slices.ContainsFunc(assetFormats, func(f struct{ ext, format string }) bool {
-		return f.format == format
-	})
+	canonical, ok := unpack.Canonical(format)
+	return format == formatRaw || ok && canonical == format
 }
 
 // canonicalFormat maps a short tar spelling a definition may declare (tgz,
 // tbz, ...) onto the long name extractArtifact switches on. Any other value,
 // the empty one included, is returned unchanged.
 func canonicalFormat(format string) string {
-	for _, f := range assetFormats {
-		if f.ext == format {
-			return f.format
-		}
+	if canonical, ok := unpack.Canonical(format); ok {
+		return canonical
 	}
 	return format
 }

@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -30,11 +32,17 @@ const (
 	// INSIDE the directory it describes, so it cannot drift from the artifact
 	// it vouches for, and it is written LAST.
 	sentinelName = ".complete"
+	// sentinelMaxBytes bounds the sentinel read: it holds one version, a
+	// path component of at most 255 bytes, and a newline.
+	sentinelMaxBytes = 256
 	// versionsSuffix names the version-addressed installation root, appended to
 	// the release name under Root.
 	versionsSuffix = "-versions"
 	// stateSuffix names the diagnostic state record under Root.
 	stateSuffix = "-state.json"
+	// staleTempAge is the age past which a state-record temp under Root is a
+	// crash orphan; one write holds its temp for milliseconds.
+	staleTempAge = time.Hour
 	// stagePrefix prefixes every in-progress staging tree under the
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
@@ -153,9 +161,10 @@ type Manager struct {
 	// rename is root-RELATIVE, so every rename this package performs is confined
 	// by the kernel rather than by the caller having built the two paths
 	// correctly. See [Manager.renameIn] for why that is the seam's shape.
-	rename func(root *os.Root, oldname, newname string) error
-	now    func() time.Time
-	sleep  func(ctx context.Context, d time.Duration) error
+	rename      func(root *os.Root, oldname, newname string) error
+	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
+	now         func() time.Time
+	sleep       func(ctx context.Context, d time.Duration) error
 
 	// installed records the versions this process published from a verified
 	// archive, so an untrusted tree can still become ready after a reinstall.
@@ -259,8 +268,9 @@ func New(cfg *Config) (*Manager, error) {
 		run:         execRunner,
 		fsync:       fsyncPath,
 		rename:      renameIn,
+		writeInRoot: filesafe.WriteFileInRoot,
 		now:         time.Now,
-		sleep:       sleepCtx,
+		sleep:       httpclient.SleepCtx,
 		installed:   map[string]bool{},
 		cfg:         c,
 		trust:       custody.Trust{UIDs: c.TrustedUIDs},
@@ -398,10 +408,11 @@ func (m *Manager) markActivated(version string) {
 	}
 }
 
-// EnsureWithRetry drives [Manager.Ensure] with bounded exponential backoff. A
-// single one-shot attempt would leave a failed first start withholding readiness
-// forever with no further effort. It never exits the process, and it returns the
-// last error after the attempts are exhausted.
+// EnsureWithRetry drives [Manager.Ensure] with bounded, jittered exponential
+// backoff: each wait falls between half and all of the doubling step. A single
+// one-shot attempt would leave a failed first start withholding readiness forever
+// with no further effort. It never exits the process, and it returns the last
+// error after the attempts are exhausted.
 func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	var lastErr error
 	for attempt := 1; attempt <= m.cfg.MaxAttempts; attempt++ {
@@ -415,7 +426,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 			break
 		}
 		m.setPhase(phaseRetrying)
-		wait := backoff(attempt)
+		wait := httpclient.JitteredBackoff(backoff(attempt))
 		m.log.Warn("retrying the install after a failure",
 			"package", m.cfg.Name, "attempt", attempt, "of", m.cfg.MaxAttempts,
 			"retry_in", wait.String(), "error", lastErr)
@@ -736,7 +747,7 @@ func (m *Manager) saveState(s *stateRecord) {
 		return
 	}
 
-	if err := m.writeFileDurably(m.stateName, append(blob, '\n'), fileMode); err != nil {
+	if err := m.writeFileDurably(m.stateName, append(blob, '\n')); err != nil {
 		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
 			"package", m.cfg.Name, "path", m.statePath, "error", err)
 	}
@@ -790,17 +801,4 @@ func validateVersion(version string) error {
 		return errors.New("must not start with a dot or contain \"..\"")
 	}
 	return nil
-}
-
-// sleepCtx waits d or until ctx is done, whichever comes first. time.Sleep would
-// block a shutdown.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }

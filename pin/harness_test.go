@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -233,6 +234,9 @@ type fakeEnv struct {
 	onAssert func(bin string, args []string) error
 	onSync   func(path string) error
 	onRename func(oldpath, newpath string) error
+	// onWrite replaces the result of a whole-file write under Root; nil
+	// performs the real filesafe write.
+	onWrite func(path string) (filesafe.Result, error)
 
 	mu      sync.Mutex
 	calls   []string
@@ -399,6 +403,7 @@ func (e *fakeEnv) wire(m *Manager) {
 	m.run = e.run
 	m.fsync = e.fsync
 	m.rename = e.rename
+	m.writeInRoot = e.writeInRoot
 	m.now = func() time.Time { return time.Unix(1700000000, 0).UTC() }
 	m.sleep = e.sleep
 }
@@ -486,6 +491,15 @@ func (e *fakeEnv) rename(root *os.Root, oldname, newname string) error {
 		}
 	}
 	return root.Rename(oldname, newname)
+}
+
+func (e *fakeEnv) writeInRoot(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+	path := filepath.Join(root.Name(), name)
+	e.record("write %s", path)
+	if e.onWrite != nil {
+		return e.onWrite(path)
+	}
+	return filesafe.WriteFileInRoot(ctx, root, name, data, opts...)
 }
 
 func (e *fakeEnv) sleep(_ context.Context, d time.Duration) error {

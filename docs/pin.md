@@ -6,7 +6,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 ## What a start does
 
-`Manager.Ensure` runs these steps in order, and `EnsureWithRetry` repeats it with a backoff from 30 seconds, doubling up to 10 minutes, for `MaxAttempts` attempts, 4 by default.
+`Manager.Ensure` runs these steps in order, and `EnsureWithRetry` repeats it for `MaxAttempts` attempts, 4 by default. The step between attempts starts at 30 seconds and doubles up to 10 minutes, and each wait is a random duration between half the step and the whole step.
 
 1. It checks who can write the versions directory, `<Root>/<Name>-versions`, and every directory above it. Nothing on the volume is deleted or written before this check, and a tree it refuses is never changed.
 2. It removes version directories an interrupted install left.

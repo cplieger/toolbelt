@@ -64,10 +64,10 @@ func WriteManifest(configDir string, content []byte) error {
 // then enqueues a ReconcileMissing pass. It writes nothing and returns
 // ErrShuttingDown once Shutdown has begun, and returns the refusal when check
 // (nil accepts) refuses the bytes on disk (nil for an absent or non-regular
-// file), when check is set and a file there cannot be read, when ParseManifest
-// refuses content or content holds a member Manifest does not define, or when
-// content drops a row of the current manifest the live catalog marks essential
-// (an *EssentialError naming the tool).
+// file), when check is set and a file there cannot be read or is past the read
+// bound (ErrManifestInvalid), when ParseManifest refuses content or it holds a
+// member Manifest does not define, or when content drops a row of the current
+// manifest the live catalog marks essential (an *EssentialError naming it).
 func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) error) error {
 	done, err := e.admit()
 	if err != nil {
@@ -115,6 +115,8 @@ type manifestRead struct {
 	err  error     // why it is not valid, when unreadable
 	data []byte    // the bytes of a regular file; nil for any other read
 	kind SeenKind
+	// oversize marks a regular file refused unread past maxStoreFileBytes.
+	oversize bool
 }
 
 // readFailed reports a read that found a regular file it could not read.
@@ -122,9 +124,17 @@ func (r *manifestRead) readFailed() bool {
 	return r.kind == SeenUnreadable && r.data == nil && !errors.Is(r.err, filesafe.ErrNotRegular)
 }
 
+// same reports whether two reads saw one file. A file past the read bound has
+// no bytes to compare, so it matches any read of more than the bound: a caller
+// that read the whole file must still get SyncManifest's refusal.
 func (r *manifestRead) same(o *manifestRead) bool {
+	if r.pastBound() || o.pastBound() {
+		return r.kind == o.kind && r.pastBound() && o.pastBound()
+	}
 	return r.kind == o.kind && (r.data == nil) == (o.data == nil) && bytes.Equal(r.data, o.data)
 }
+
+func (r *manifestRead) pastBound() bool { return r.oversize || len(r.data) > maxStoreFileBytes }
 
 // base answers what a read (merge false) or a merge write builds on, given r:
 // the disk's manifest when valid; otherwise, while r is held (the applied
@@ -162,6 +172,19 @@ func (s *store) refusal(r *manifestRead) error {
 	return s.applied.err
 }
 
+// checkWith runs ReplaceManifest's check (nil accepts) on the bytes r read.
+func (r *manifestRead) checkWith(check func([]byte) error) error {
+	switch {
+	case check == nil:
+		return nil
+	case r.oversize:
+		return baseError(r.err)
+	case r.readFailed():
+		return storefault.Wrap(r.err)
+	}
+	return check(r.data)
+}
+
 func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) error {
 	next, err := parseManifest(content, true)
 	if err != nil {
@@ -170,13 +193,8 @@ func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.readManifestLocked()
-	if check != nil {
-		if r.readFailed() {
-			return storefault.Wrap(r.err)
-		}
-		if err := check(r.data); err != nil {
-			return err
-		}
+	if err := r.checkWith(check); err != nil {
+		return err
 	}
 	if cur, err := s.base(&r, false); err == nil {
 		for _, name := range slices.Sorted(maps.Keys(cur.Tools)) {

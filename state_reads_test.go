@@ -31,6 +31,9 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 		"traversing bin":    func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{"a":{"bins":["../x"]}}}`)) },
 		"traversing pm bin": func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{"a":{"pm_bins":["../x"]}}}`)) },
 		"trailing data":     func(t *testing.T, e *Engine) { writeStateFile(t, e, []byte(`{"tools":{}} {}`)) },
+		"oversize": func(t *testing.T, e *Engine) {
+			writeStateFile(t, e, append([]byte(`{"tools":{}}`), bytes.Repeat([]byte(" "), maxStoreFileBytes)...))
+		},
 		"fifo": func(t *testing.T, e *Engine) {
 			removeStateFile(t, e)
 			if err := syscall.Mkfifo(e.store.statePath, 0o644); err != nil {

@@ -38,6 +38,12 @@ func TestVersionDirCompleteRejectsEveryIncompleteShape(t *testing.T) {
 				writeSet(t, dir, pinnedVersion, toolName)
 			},
 		},
+		"sentinel past its read bound": {
+			setup: func(t *testing.T, dir string) {
+				writeSet(t, dir, pinnedVersion, toolName)
+				writeSentinelFile(t, dir, pinnedVersion+strings.Repeat(" ", sentinelMaxBytes))
+			},
+		},
 		"sentinel names another version": {
 			setup: func(t *testing.T, dir string) {
 				writeSet(t, dir, pinnedVersion, toolName)

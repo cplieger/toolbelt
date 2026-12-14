@@ -17,6 +17,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // TestNewValidatesItsPins pins the architecture-dependent half of construction
@@ -191,7 +193,12 @@ func TestStateSaveFailureDoesNotAffectReadiness(t *testing.T) {
 	logs := captureLogs(t)
 	env := newFakeEnv(t)
 	env.placeVersion(pinnedVersion)
-	env.onRename = failRenameTo(env.statePath())
+	env.onWrite = func(path string) (filesafe.Result, error) {
+		if path == env.statePath() {
+			return filesafe.Result{Path: path}, nil
+		}
+		return filesafe.Result{Path: path, Durable: true}, nil
+	}
 	m := env.manager()
 
 	if err := m.Ensure(t.Context()); err != nil {
@@ -204,13 +211,6 @@ func TestStateSaveFailureDoesNotAffectReadiness(t *testing.T) {
 	// record silently stops being written leaves an operator reading a stale file.
 	if got := logs.at(slog.LevelWarn, "path"); len(got) != 1 || got[0].attrs["path"] != env.statePath() {
 		t.Errorf("Warn records naming a path = %v, want one naming %s", got, env.statePath())
-	}
-	// A failed durable write leaves no debris behind either: the staged temp name is
-	// removed on every failure path, so a Root this package shares with another owner
-	// does not collect one per failed start.
-	tmp := filepath.Join(env.root, "."+toolName+stateSuffix+".tmp")
-	if exists(tmp) {
-		t.Errorf("Root holds %s, want the staged temp removed after the rename failed", tmp)
 	}
 }
 
@@ -243,9 +243,9 @@ func TestEnsureWithRetryIsBoundedAndReportsTerminalFailure(t *testing.T) {
 	if got := env.fetchCount(); got != 3 {
 		t.Errorf("fetches = %d, want 3 (one per bounded attempt)", got)
 	}
-	want := []time.Duration{retryBackoff, 2 * retryBackoff}
-	if got := env.sleeps(); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
-		t.Errorf("backoffs = %v, want %v (doubling, one fewer than the attempts)", got, want)
+	steps := []time.Duration{retryBackoff, 2 * retryBackoff}
+	if got := env.sleeps(); !jitteredWithin(got, steps) {
+		t.Errorf("backoffs = %v, want each in [step/2, step] of %v, not every one the whole step (doubling, one fewer than the attempts)", got, steps)
 	}
 	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
 		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
@@ -432,10 +432,29 @@ func TestEnsureWithRetryUsesTheLibraryPolicyWhenTheRetryKnobsAreUnset(t *testing
 	if got := env.fetchCount(); got != defaultMaxAttempts {
 		t.Errorf("fetches = %d, want %d: one per attempt of the default bound", got, defaultMaxAttempts)
 	}
-	want := []time.Duration{retryBackoff, 2 * retryBackoff, 4 * retryBackoff}
-	if got := env.sleeps(); !slices.Equal(got, want) {
-		t.Errorf("backoffs = %v, want %v: the default backoff, doubling", got, want)
+	steps := []time.Duration{retryBackoff, 2 * retryBackoff, 4 * retryBackoff}
+	if got := env.sleeps(); !jitteredWithin(got, steps) {
+		t.Errorf("backoffs = %v, want each in [step/2, step] of %v, not every one the whole step: the default backoff, doubling", got, steps)
 	}
+}
+
+// jitteredWithin reports whether got holds one wait per step, each in
+// [step/2, step], and not every one the whole step. A draw lands on the whole
+// step once in 15 billion, so an unjittered schedule is what fails it.
+func jitteredWithin(got, steps []time.Duration) bool {
+	if len(got) != len(steps) {
+		return false
+	}
+	whole := 0
+	for i, step := range steps {
+		if got[i] < step/2 || got[i] > step {
+			return false
+		}
+		if got[i] == step {
+			whole++
+		}
+	}
+	return whole < len(steps)
 }
 
 // TestReadinessReportsInstallingWhileAFreshAttemptIsInFlight pins the lifecycle
@@ -548,19 +567,6 @@ func TestBackoffDoublesAndCaps(t *testing.T) {
 		if got := backoff(attempt); got != want {
 			t.Errorf("backoff(%d) = %v, want %v", attempt, got, want)
 		}
-	}
-}
-
-// TestSleepCtxHonoursCancellation pins that the backoff wait is cancellable, so a
-// shutdown during a retry window does not block on a timer.
-func TestSleepCtxHonoursCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if err := sleepCtx(ctx, time.Hour); !errors.Is(err, context.Canceled) {
-		t.Errorf("sleepCtx error = %v, want context.Canceled", err)
-	}
-	if err := sleepCtx(t.Context(), time.Millisecond); err != nil {
-		t.Errorf("sleepCtx error = %v, want nil", err)
 	}
 }
 
