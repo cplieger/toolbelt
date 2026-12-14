@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -269,7 +270,7 @@ func New(cfg *Config) (*Manager, error) {
 		rename:      renameIn,
 		writeInRoot: filesafe.WriteFileInRoot,
 		now:         time.Now,
-		sleep:       sleepCtx,
+		sleep:       httpclient.SleepCtx,
 		installed:   map[string]bool{},
 		cfg:         c,
 		trust:       custody.Trust{UIDs: c.TrustedUIDs},
@@ -407,10 +408,11 @@ func (m *Manager) markActivated(version string) {
 	}
 }
 
-// EnsureWithRetry drives [Manager.Ensure] with bounded exponential backoff. A
-// single one-shot attempt would leave a failed first start withholding readiness
-// forever with no further effort. It never exits the process, and it returns the
-// last error after the attempts are exhausted.
+// EnsureWithRetry drives [Manager.Ensure] with bounded, jittered exponential
+// backoff: each wait falls between half and all of the doubling step. A single
+// one-shot attempt would leave a failed first start withholding readiness forever
+// with no further effort. It never exits the process, and it returns the last
+// error after the attempts are exhausted.
 func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	var lastErr error
 	for attempt := 1; attempt <= m.cfg.MaxAttempts; attempt++ {
@@ -424,7 +426,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 			break
 		}
 		m.setPhase(phaseRetrying)
-		wait := backoff(attempt)
+		wait := httpclient.JitteredBackoff(backoff(attempt))
 		m.log.Warn("retrying the install after a failure",
 			"package", m.cfg.Name, "attempt", attempt, "of", m.cfg.MaxAttempts,
 			"retry_in", wait.String(), "error", lastErr)
@@ -799,17 +801,4 @@ func validateVersion(version string) error {
 		return errors.New("must not start with a dot or contain \"..\"")
 	}
 	return nil
-}
-
-// sleepCtx waits d or until ctx is done, whichever comes first. time.Sleep would
-// block a shutdown.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
 }
