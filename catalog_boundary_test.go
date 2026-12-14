@@ -159,12 +159,12 @@ func TestOverlayReplacementIsValidatedBeforeTheResolver(t *testing.T) {
 		if _, ok := e.cat().Lookup("good"); ok {
 			t.Error("the refused overlay was applied")
 		}
-		if !logs.has("ERROR", "catalog overlays not applied", "entries.widget.source") {
-			t.Errorf("no error naming the field: %v", logs.lines)
+		if !logs.has("ERROR", "catalog overlays not applied", "reason=") {
+			t.Errorf("no error naming the refusal: %v", logs.lines)
 		}
 		for _, line := range logs.lines {
-			if strings.Contains(line, boundaryMarker) {
-				t.Errorf("log echoes the refused value: %q", line)
+			if strings.Contains(line, boundaryMarker) || strings.Contains(line, dir) {
+				t.Errorf("log echoes the refused value or a server path: %q", line)
 			}
 		}
 	})

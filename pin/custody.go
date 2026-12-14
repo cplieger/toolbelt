@@ -16,7 +16,7 @@ func (m *Manager) checkCustody() {
 	if err != nil {
 		err = fmt.Errorf("the installation root is %w", err)
 		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; only versions installed by this process will be activated",
-			"package", m.cfg.Name, "root", m.versionsDir, "error", err)
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", osReason(err))
 	}
 	m.setCustody(err)
 }

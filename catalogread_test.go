@@ -2,8 +2,10 @@ package toolbelt
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -76,5 +78,22 @@ func TestCatalogReaders_RefuseOversizeAndFIFO(t *testing.T) {
 				t.Errorf("read of a relative path = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// TestLoadCatalog_LogsNoServerPath pins that an unreadable catalog is logged
+// by its base name with an error that names no directory, since filesafe's
+// read errors render no path.
+func TestLoadCatalog_LogsNoServerPath(t *testing.T) {
+	dir := t.TempDir()
+	logs := &logCapture{}
+	loadCatalog(filepath.Join(dir, "missing-catalog.json"), slog.New(logs))
+	if !logs.has("WARN", "catalog unavailable", "path=missing-catalog.json", "no such file or directory") {
+		t.Errorf("logs = %q, want the base name and the OS reason", logs.lines)
+	}
+	for _, line := range logs.lines {
+		if strings.Contains(line, dir) {
+			t.Errorf("log line carries a server path: %q", line)
+		}
 	}
 }

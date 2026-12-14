@@ -253,7 +253,7 @@ func loadCatalog(path string, log *slog.Logger) *Catalog {
 	}
 	c, err := loadCatalogFile(path)
 	if err != nil {
-		log.Warn("toolbelt: catalog unavailable", "path", path, "error", err)
+		log.Warn("toolbelt: catalog unavailable", "path", filepath.Base(path), "error", err)
 		return empty
 	}
 	log.Info("toolbelt: catalog loaded", "entries", len(c.Entries))

@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -445,19 +447,34 @@ func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
 	env := newFakeEnv(t)
 	dir := env.placeVersion(pinnedVersion)
 	m := env.manager()
-	if entry, reason := m.wideArtifact(dir); entry != "" {
+	if entry, reason, _ := m.wideArtifact(dir); entry != "" {
 		t.Fatalf("wideArtifact = (%q, %q) on a clean directory, want no offender", entry, reason)
 	}
 
 	if err := os.Symlink(filepath.Join(dir, toolName), filepath.Join(dir, "planted")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	entry, reason := m.wideArtifact(dir)
+	entry, reason, _ := m.wideArtifact(dir)
 	if entry != "planted" {
 		t.Errorf("wideArtifact = %q, want the planted link: it sits on PATH like every other entry there", entry)
 	}
 	if !strings.Contains(reason, "symlink") {
 		t.Errorf("wideArtifact reason = %q, want one naming the symlink", reason)
+	}
+}
+
+// TestWideArtifactKeepsThePathOutOfItsReason pins the split a log line relies on:
+// a check that failed on the operating system answers a reason naming no path and
+// the failure as its cause, which is what carries the path.
+func TestWideArtifactKeepsThePathOutOfItsReason(t *testing.T) {
+	env := newFakeEnv(t)
+	missing := filepath.Join(env.root, "absent")
+	entry, reason, cause := env.manager().wideArtifact(missing)
+	if entry != "." || strings.Contains(reason, env.root) || !errors.Is(cause, fs.ErrNotExist) {
+		t.Fatalf("wideArtifact = (%q, %q, %v), want the directory refused with a path-free reason and the lstat failure as cause", entry, reason, cause)
+	}
+	if got, want := withOSReason(reason, cause), "could not be examined: "+syscall.ENOENT.Error(); got != want {
+		t.Errorf("log reason = %q, want %q", got, want)
 	}
 }
 
@@ -550,8 +567,12 @@ func TestSelectActiveNamesTheWideVersionDirectoryItExcludes(t *testing.T) {
 	if _, ok := m.selectActive(t.Context()); ok {
 		t.Fatal("selectActive accepted a version directory another principal can write")
 	}
-	if got := logs.at(slog.LevelError, "dir"); len(got) != 1 || got[0].attrs["dir"] != dir {
-		t.Errorf("Error records naming a directory = %v, want one naming %s", got, dir)
+	want, err := filepath.Rel(env.root, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := logs.at(slog.LevelError, "dir"); len(got) != 1 || got[0].attrs["dir"] != want {
+		t.Errorf("Error records naming a directory = %v, want one naming %s", got, want)
 	}
 	if got := logs.at(slog.LevelError, "entry"); len(got) != 0 {
 		t.Errorf("Error records naming an entry = %v, want none: the directory itself is what was refused", got)
@@ -607,7 +628,7 @@ func TestPruneSyncFailureWarns(t *testing.T) {
 	}
 	env.onSync = func(path string) error {
 		if path == env.versionsRoot() {
-			return errors.New("injected sync failure")
+			return &fs.PathError{Op: "fsync", Path: path, Err: syscall.EIO}
 		}
 		return nil
 	}
@@ -619,9 +640,12 @@ func TestPruneSyncFailureWarns(t *testing.T) {
 	if exists(env.versionDir(oldVersion)) {
 		t.Fatal("the superseded version survived, so this fixture never reached the sync")
 	}
-	if got := logs.at(slog.LevelWarn, "error"); len(got) != 1 {
-		t.Errorf("Warn records carrying an error = %d, want 1 for the unsynced installation root; got %v",
-			len(got), logs.messages(slog.LevelWarn))
+	if got := logs.at(slog.LevelWarn, "reason"); len(got) != 1 || got[0].attrs["reason"] != syscall.EIO.Error() {
+		t.Errorf("Warn records carrying a reason = %v, want 1 for the unsynced installation root with %q",
+			got, syscall.EIO.Error())
+	}
+	if got := logs.mentioning(env.root); len(got) != 0 {
+		t.Errorf("records naming the server path %s = %v, want none", env.root, got)
 	}
 }
 

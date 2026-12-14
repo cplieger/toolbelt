@@ -316,7 +316,7 @@ func New(cfg *Config) (*Engine, error) {
 	}
 	// ensureManagedDirs, not MkdirAll: where the tree is born is the only place
 	// its stored mode can still be certified.
-	if err := ensureManagedDirs(managedDirs(cfg.ToolsDir)...); err != nil {
+	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
 	// Again: the first check skipped every absent root New has now created.

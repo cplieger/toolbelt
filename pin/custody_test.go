@@ -372,8 +372,12 @@ func TestAnUncontrolledTreeIsWarnedAbout(t *testing.T) {
 	if shared.custodyVerdict() == nil {
 		t.Fatal("custodyVerdict is nil on a tree everyone can write")
 	}
-	if got := logs.at(slog.LevelWarn, "root"); len(got) != 1 || got[0].attrs["root"] != env.versionsRoot() {
-		t.Fatalf("Warn records naming the installation root = %v, want one naming %s", got, env.versionsRoot())
+	want := filepath.Base(env.versionsRoot())
+	if got := logs.at(slog.LevelWarn, "root"); len(got) != 1 || got[0].attrs["root"] != want {
+		t.Fatalf("Warn records naming the installation root = %v, want one naming %s relative to Root", got, want)
+	}
+	if got := logs.mentioning(env.root); len(got) != 0 {
+		t.Errorf("records naming the server path %s = %v, want none: the verdict's text names the tree", env.root, got)
 	}
 
 	clean := newFakeEnv(t)

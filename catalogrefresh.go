@@ -136,7 +136,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 	} else {
 		// Transactional degrade: the ORIGINAL baked catalog, never a
 		// partially patched one.
-		e.log.Error("toolbelt: catalog overlays not applied", "error", err)
+		e.log.Error("toolbelt: catalog overlays not applied", "reason", osReason(err))
 	}
 	source := CatalogSourceBaked
 	if len(baked.Entries) == 0 {
@@ -155,7 +155,7 @@ func (e *Engine) initCatalog(cfg *Config) {
 					e.log.Info("toolbelt: catalog loaded from refresh cache",
 						"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
 				} else {
-					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", perr)
+					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "reason", osReason(perr))
 				}
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -280,14 +280,14 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 		}
 		if !validToolName(name) {
 			e.log.Warn("toolbelt: overlay patches an entry whose key is not a valid tool name, skipping",
-				"overlay", path)
+				"overlay", filepath.Base(path))
 			delete(ov.Entries, name)
 			continue
 		}
 		_, installable := cp.Entries[name]
 		_, unavailable := cp.Unavailable[name]
 		if !installable && !unavailable {
-			e.log.Warn("toolbelt: overlay patches unknown tool, skipping", "overlay", path, "tool", name)
+			e.log.Warn("toolbelt: overlay patches unknown tool, skipping", "overlay", filepath.Base(path), "tool", name)
 			delete(ov.Entries, name)
 		}
 	}
@@ -389,7 +389,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		// restart persistence, and the next refresh repairs it (the
 		// content short-circuit above misses on a divergent cache).
 		// Swap anyway, but surface it.
-		e.log.Warn("toolbelt: refresh cache not persisted", "path", e.cachedCatalogPath(), "error", err)
+		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
 		output("warning: refresh cache not persisted: " + err.Error())
 	}
 	e.catalog.Store(prepared)

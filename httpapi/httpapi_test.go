@@ -1402,7 +1402,8 @@ func TestWriteEngineError_AptUnavailable(t *testing.T) {
 }
 
 // A tools.json the engine refuses is the person's to fix, so a change over it
-// is 400 naming the file; a store fault is 500 with its detail only in the log.
+// is 400 naming the file; a store fault is 500, logged by request id and
+// reason with no server path.
 func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
@@ -1458,9 +1459,48 @@ func TestManifestFailures_InvalidIs400AFaultIs500(t *testing.T) {
 				t.Errorf("message %q does not name the file and the parse error", body.Message)
 			}
 			if tc.status == http.StatusInternalServerError {
-				if line := logs.String(); !strings.Contains(line, "tools.json") || !strings.Contains(line, "request_id="+body.RequestID) {
-					t.Errorf("access line %q lacks the detail or request id %q", line, body.RequestID)
+				if line := logs.String(); !strings.Contains(line, "reason=") || !strings.Contains(line, "request_id="+body.RequestID) || strings.Contains(line, dir) {
+					t.Errorf("access line %q lacks the reason or request id %q, or names the config dir", line, body.RequestID)
 				}
+			}
+		})
+	}
+}
+
+// A store fault is logged by its operating-system reason, never its text, on
+// both routes that log one: a merge over tools.json, whose error names
+// ConfigDir/tools.json, and the inventory, here failing on the state file.
+func TestStoreFaultLogsTheReasonNotThePath(t *testing.T) {
+	add := `{"name":"t","source":"manual","install":"true","version":"1"}`
+	cases := []struct {
+		name, file, method, body string
+		code                     errcode.Code
+	}{
+		{name: "add over tools.json", file: "tools.json", method: http.MethodPost, body: add, code: "internal_error"},
+		{name: "inventory over the state file", file: "tools-state.json", method: http.MethodGet, code: errcode.Code(codeInventoryFailed.Code)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { shutdownForTest(t, e) })
+			file := filepath.Join(dir, tc.file)
+			if err := errors.Join(os.RemoveAll(file), os.Symlink(tc.file, file)); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
+			rec, _ := serve(t, h, tc.method, "/api/tools", tc.body)
+			var body httpserver.ErrorResponse
+			if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusInternalServerError || body.Code != tc.code {
+				t.Fatalf("%s /api/tools = %d %s, want 500 %s", tc.method, rec.Code, rec.Body.String(), tc.code)
+			}
+			line := logs.String()
+			if !strings.Contains(line, `reason="too many levels of symbolic links"`) || strings.Contains(line, dir) {
+				t.Errorf("access line %q lacks the reason or names the config dir %q", line, dir)
 			}
 		})
 	}

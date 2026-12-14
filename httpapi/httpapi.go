@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cplieger/go/errcode"
@@ -858,8 +859,19 @@ var sentinelRefusals = []struct {
 	{toolbelt.ErrManifestInvalid, "tool_manifest_invalid"},
 }
 
-// logDetail puts a server fault's text on the host's access log line, which
-// carries the request id the refusal answers with.
+// logDetail puts a server fault's operating-system reason on the host's
+// access log line, which carries the request id the refusal answers with. The
+// fault's text stays off it, since a store failure's text names host paths.
 func logDetail(r *http.Request, err error) {
-	httpserver.AddLogAttrs(r.Context(), slog.String("error", err.Error()))
+	httpserver.AddLogAttrs(r.Context(), slog.String("reason", osReason(err)))
+}
+
+// osReason returns the operating system's own reason for err, "" when err
+// holds none. A syscall.Errno's text is a fixed table entry, so it names no
+// path, unlike the error text around it.
+func osReason(err error) string {
+	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+		return errno.Error()
+	}
+	return ""
 }

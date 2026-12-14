@@ -155,9 +155,10 @@ type selection struct {
 //nolint:govet // fieldalignment: the field order IS this struct's lock-ownership documentation (seams, then the resolved facts, then each lock immediately above what it guards). Packing it for the ~48 bytes fieldalignment can reclaim separates both mutexes from the fields they protect, which is the wrong trade for a struct allocated exactly once per manager.
 type Manager struct {
 	// Seams the tests replace; a consumer configures behaviour through Config.
-	fetch func(ctx context.Context, u weburl.URL, dst io.Writer) error
-	run   runCommand
-	fsync func(path string) error
+	fetch    func(ctx context.Context, u weburl.URL, dst io.Writer) error
+	run      runCommand
+	syncFile func(path string) error
+	syncDir  func(path string) error
 	// rename is root-RELATIVE, so every rename this package performs is confined
 	// by the kernel rather than by the caller having built the two paths
 	// correctly. See [Manager.renameIn] for why that is the seam's shape.
@@ -188,10 +189,8 @@ type Manager struct {
 	primary     string
 	versionsDir string
 	// stateName is the state record's single path component under Root, which is
-	// what [Manager.writeFileDurably] takes; statePath is the same fact spelled
-	// absolutely, for the diagnostics that name it to an operator.
+	// what [Manager.writeFileDurably] takes.
 	stateName string
-	statePath string
 
 	// opSem serialises Ensure and Rescan and is held across I/O, so readers never
 	// take it. A buffered channel rather than a mutex because the wait must be
@@ -266,7 +265,8 @@ func New(cfg *Config) (*Manager, error) {
 			return httpFetch(ctx, u, dst, c.Proxy, c.Logger)
 		},
 		run:         execRunner,
-		fsync:       fsyncPath,
+		syncFile:    syncFile,
+		syncDir:     syncDir,
 		rename:      renameIn,
 		writeInRoot: filesafe.WriteFileInRoot,
 		now:         time.Now,
@@ -281,7 +281,6 @@ func New(cfg *Config) (*Manager, error) {
 		primary:     c.Name,
 		versionsDir: filepath.Join(c.Root, c.Name+versionsSuffix),
 		stateName:   c.Name + stateSuffix,
-		statePath:   filepath.Join(c.Root, c.Name+stateSuffix),
 		phase:       phaseIdle,
 		state:       stateRecord{Pinned: c.Version},
 	}, nil
@@ -332,7 +331,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		m.prunePartials()
 	} else {
 		m.log.Warn("skipping the partial sweep: it deletes, and this process does not exclusively control the installation tree",
-			"package", m.cfg.Name, "root", m.versionsDir, "reason", m.custodyVerdict())
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", osReason(m.custodyVerdict()))
 	}
 
 	sel, ok := m.selectActive(ctx)
@@ -343,7 +342,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 			sel, ok = m.selectActive(ctx)
 		} else {
 			m.log.Warn("install failed; keeping any previously complete version",
-				"package", m.cfg.Name, "pinned", m.cfg.Version, "error", installErr)
+				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", osReason(installErr))
 		}
 	}
 	if !ok {
@@ -379,7 +378,7 @@ func (m *Manager) finish(ctx context.Context, sel selection, installErr error) e
 		}
 	} else {
 		m.log.Warn("skipping the convenience links and the retention prune: both write inside a tree this process does not exclusively control",
-			"package", m.cfg.Name, "root", m.versionsDir, "reason", m.custodyVerdict())
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", osReason(m.custodyVerdict()))
 	}
 	switch {
 	case assertErr != nil:
@@ -397,14 +396,14 @@ func (m *Manager) markActivated(version string) {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root to record the activation",
-			"package", m.cfg.Name, "error", err)
+			"package", m.cfg.Name, "reason", osReason(err))
 		return
 	}
 	defer root.Close()
 	now := m.now()
 	if err := root.Chtimes(version, now, now); err != nil {
 		m.log.Warn("failed to record the activation time; retention may keep an older predecessor",
-			"package", m.cfg.Name, "version", version, "error", err)
+			"package", m.cfg.Name, "version", version, "reason", osReason(err))
 	}
 }
 
@@ -429,7 +428,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 		wait := httpclient.JitteredBackoff(backoff(attempt))
 		m.log.Warn("retrying the install after a failure",
 			"package", m.cfg.Name, "attempt", attempt, "of", m.cfg.MaxAttempts,
-			"retry_in", wait.String(), "error", lastErr)
+			"retry_in", wait.String(), "reason", osReason(lastErr))
 		if err := m.sleep(ctx, wait); err != nil {
 			lastErr = err
 			break
@@ -439,7 +438,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	if ready, _ := m.Ready(); !ready && lastErr != nil {
 		m.log.Error("no usable version is installed and the bounded install retries are exhausted; the installation can still be repaired in place and picked up by a rescan",
 			"package", m.cfg.Name, "pinned", m.cfg.Version,
-			"attempts", m.cfg.MaxAttempts, "root", m.versionsDir, "error", lastErr)
+			"attempts", m.cfg.MaxAttempts, "root", m.rootRel(m.versionsDir), "reason", osReason(lastErr))
 	}
 	return lastErr
 }
@@ -555,6 +554,13 @@ func (m *Manager) versionDir(version string) string {
 	return filepath.Join(m.versionsDir, version)
 }
 
+// rootRel names path, which is under [Config.Root], relative to Root, so a log
+// line carries no server path.
+func (m *Manager) rootRel(path string) string {
+	rel, _ := filepath.Rel(m.cfg.Root, path)
+	return rel
+}
+
 // pathEnv is the one PATH rule this package owns: entry leads, and the inherited
 // PATH follows only when there is one. An empty element names the working
 // directory, so a trailing separator would make the child search wherever the
@@ -604,10 +610,10 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 			continue
 		case !a.Required:
 			m.log.Warn("a best-effort assertion failed; a dependent feature may misbehave",
-				"package", m.cfg.Name, "assertion", a.Name, "error", err)
+				"package", m.cfg.Name, "assertion", a.Name, "reason", osReason(err))
 		default:
 			m.log.Error("failed to assert a required assertion; withholding readiness because a guarantee the install depends on does not hold",
-				"package", m.cfg.Name, "assertion", a.Name, "path", bin, "error", err)
+				"package", m.cfg.Name, "assertion", a.Name, "path", m.rootRel(bin), "reason", osReason(err))
 			if required == nil {
 				required = fmt.Errorf("required assertion %s: %w", a.Name, err)
 			}
@@ -656,9 +662,9 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 
 	if installErr != nil {
 		m.log.Warn("serving a previously installed version; the pinned version could not be installed",
-			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", sel.bin)
+			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", m.rootRel(sel.bin))
 	} else {
-		m.log.Info("version active", "package", m.cfg.Name, "version", sel.version, "path", sel.bin)
+		m.log.Info("version active", "package", m.cfg.Name, "version", sel.version, "path", m.rootRel(sel.bin))
 	}
 	m.saveState(&snapshot)
 }
@@ -691,7 +697,7 @@ func (m *Manager) recordUnavailable(installErr error) error {
 	m.mu.Unlock()
 
 	m.log.Error("no usable version is installed; readiness stays withheld until one is",
-		"package", m.cfg.Name, "pinned", m.cfg.Version, "error", err)
+		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", osReason(err))
 	m.saveState(&snapshot)
 	return err
 }
@@ -749,7 +755,7 @@ func (m *Manager) saveState(s *stateRecord) {
 
 	if err := m.writeFileDurably(m.stateName, append(blob, '\n')); err != nil {
 		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
-			"package", m.cfg.Name, "path", m.statePath, "error", err)
+			"package", m.cfg.Name, "path", m.stateName, "reason", osReason(err))
 	}
 }
 

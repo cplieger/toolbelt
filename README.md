@@ -115,7 +115,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 | `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
 | `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
 
-`500` means the engine's own files could not be read or written; its text is fixed and the detail goes to your access log. [The REST handler](docs/http-api.md#replies-and-refusals) describes each code's extra fields and its `Retry-After`.
+`500` means the engine's own files could not be read or written; its text is fixed and the operating-system reason goes to your access log. [The REST handler](docs/http-api.md#replies-and-refusals) describes each code's extra fields and its `Retry-After`.
 
 ## What it guarantees
 

@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"log"
 	"log/slog"
 	"maps"
 	"os"
@@ -23,6 +22,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx/capture"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -107,6 +107,23 @@ func (h *logRecorder) at(level slog.Level, key string) []logRecord {
 	return out
 }
 
+// mentioning returns the captured records with an attribute value containing s,
+// which with s a server path is a log line that leaks it.
+func (h *logRecorder) mentioning(s string) []logRecord {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []logRecord
+	for _, r := range h.seen {
+		for _, v := range r.attrs {
+			if strings.Contains(v, s) {
+				out = append(out, r)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // messages returns the messages of the captured records at level.
 func (h *logRecorder) messages(level slog.Level) []string {
 	h.mu.Lock()
@@ -123,71 +140,12 @@ func (h *logRecorder) messages(level slog.Level) []string {
 // captureLogs sends this package's log output to a recorder for the rest of the
 // test, which is how a warn-only path is asserted on: the log line is the
 // observable half of a deliberately non-fatal failure. slog's default is
-// process-global, so a test holding this must not run in parallel. slog.SetDefault
-// also redirects the standard log package and skips that when handed slog's own
-// default handler, so restoring the previous logger does not undo it: the log
-// writer and flags are saved and restored explicitly, after slog, since
-// reinstalling a non-default handler re-runs the redirect.
+// process-global, so a test holding this must not run in parallel.
 func captureLogs(t *testing.T) *logRecorder {
 	t.Helper()
 	rec := &logRecorder{}
-	prev, prevWriter, prevFlags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(rec))
-	t.Cleanup(func() {
-		slog.SetDefault(prev)
-		log.SetOutput(prevWriter)
-		log.SetFlags(prevFlags)
-	})
+	capture.SwapDefault(t, slog.New(rec))
 	return rec
-}
-
-// TestCaptureLogsRestoresLogGlobals pins the restore in captureLogs: the swap
-// redirects the standard log package's writer and zeroes its flags, and the
-// cleanup must put both back. Without it, one test silences slog for the rest of
-// the package, because slog's own default handler writes through log.Output.
-func TestCaptureLogsRestoresLogGlobals(t *testing.T) {
-	// TestMain's discard logger already zeroed log's flags for the whole binary,
-	// so hand the restore a non-zero value to put back; without one the flags
-	// half of this test cannot fail.
-	original := log.Flags()
-	t.Cleanup(func() { log.SetFlags(original) })
-	log.SetFlags(log.LstdFlags)
-
-	wantWriter, wantFlags := log.Writer(), log.Flags()
-
-	t.Run("swap", func(t *testing.T) {
-		captureLogs(t)
-		if log.Writer() == wantWriter {
-			t.Fatal("captureLogs did not redirect log.Writer(); the restore under test would guard nothing")
-		}
-	})
-
-	if got := log.Writer(); got != wantWriter {
-		t.Errorf("log.Writer() after captureLogs cleanup = %T(%p), want the original %T(%p)", got, got, wantWriter, wantWriter)
-	}
-	if got := log.Flags(); got != wantFlags {
-		t.Errorf("log.Flags() after captureLogs cleanup = %d, want %d", got, wantFlags)
-	}
-}
-
-// TestCaptureLogsRestoresThePreviousHandler pins the other half of the restore:
-// the cleanup puts back the handler that was installed, so a nested capture
-// hands the outer one its recorder back instead of a fresh discard handler.
-func TestCaptureLogsRestoresThePreviousHandler(t *testing.T) {
-	outer := captureLogs(t)
-
-	t.Run("nested", func(t *testing.T) {
-		inner := captureLogs(t)
-		slog.Info("inner line")
-		if got := inner.messages(slog.LevelInfo); len(got) != 1 {
-			t.Fatalf("inner recorder captured %v, want exactly one line", got)
-		}
-	})
-
-	slog.Info("outer line")
-	if got := outer.messages(slog.LevelInfo); len(got) != 1 || got[0] != "outer line" {
-		t.Errorf("outer recorder captured %v after the nested capture returned, want [outer line]", got)
-	}
 }
 
 // toolRelease is the release half of the primary test profile.
@@ -401,7 +359,8 @@ func (e *fakeEnv) config(mutate ...func(*Config)) *Config {
 func (e *fakeEnv) wire(m *Manager) {
 	m.fetch = e.fetch
 	m.run = e.run
-	m.fsync = e.fsync
+	m.syncFile = e.sync(syncFile)
+	m.syncDir = e.sync(syncDir)
 	m.rename = e.rename
 	m.writeInRoot = e.writeInRoot
 	m.now = func() time.Time { return time.Unix(1700000000, 0).UTC() }
@@ -467,14 +426,18 @@ func (e *fakeEnv) run(_ context.Context, c *command) ([]byte, error) {
 	}
 }
 
-func (e *fakeEnv) fsync(path string) error {
-	e.record("fsync %s", path)
-	if e.onSync != nil {
-		if err := e.onSync(path); err != nil {
-			return err
+// sync wraps a production barrier: it records the call as "fsync <path>", the
+// one form for a file and a directory, and runs onSync before the barrier.
+func (e *fakeEnv) sync(barrier func(path string) error) func(path string) error {
+	return func(path string) error {
+		e.record("fsync %s", path)
+		if e.onSync != nil {
+			if err := e.onSync(path); err != nil {
+				return err
+			}
 		}
+		return barrier(path)
 	}
-	return fsyncPath(path)
 }
 
 // rename stands in for the manager's rename seam. The seam is root-RELATIVE (see

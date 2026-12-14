@@ -613,14 +613,68 @@ func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) 
 	}
 }
 
-// TestFsyncPathReportsAMissingPathAsSuch pins the classification of the one failure
-// the sync helper can be handed: a name that is not there. The seam's error is what a
-// caller reports to an operator, and "no such file" is what distinguishes a tree that
+// TestSyncBarriersReportAMissingPathAsSuch pins the classification of the one failure
+// either sync barrier can be handed: a name that is not there. The seam's error is what
+// a caller reports to an operator, and "no such file" is what distinguishes a tree that
 // was never created from a volume that will not commit.
-func TestFsyncPathReportsAMissingPathAsSuch(t *testing.T) {
-	err := fsyncPath(filepath.Join(t.TempDir(), "absent"))
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("fsyncPath on a missing path = %v, want an error wrapping fs.ErrNotExist", err)
+func TestSyncBarriersReportAMissingPathAsSuch(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	for name, barrier := range map[string]func(string) error{"syncFile": syncFile, "syncDir": syncDir} {
+		if err := barrier(absent); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s on a missing path = %v, want an error wrapping fs.ErrNotExist", name, err)
+		}
+	}
+}
+
+// TestSyncDirFollowsALinkAndRefusesAFile pins the directory barrier's input: a final
+// symlink to a directory is flushed, because filesafe.SyncDir alone refuses one and a
+// symlinked link or versions directory is a supported layout, while a regular file is
+// not a directory to commit.
+func TestSyncDirFollowsALinkAndRefusesAFile(t *testing.T) {
+	base := t.TempDir()
+	target := filepath.Join(base, "real")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "bin")
+	symlinkAt(t, target, link)
+	file := filepath.Join(base, "f")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncDir(link); err != nil {
+		t.Errorf("syncDir(a symlink to a directory) = %v, want nil", err)
+	}
+	if err := syncDir(file); !errors.Is(err, filesafe.ErrNotDirectory) {
+		t.Errorf("syncDir(a regular file) = %v, want filesafe.ErrNotDirectory", err)
+	}
+}
+
+// TestEnsureSyncsThroughASymlinkedRoot pins the supported layout end to end: Root,
+// LinkDir and the versions directory each reached through a symlink still install,
+// publish and link with every directory barrier succeeding.
+func TestEnsureSyncsThroughASymlinkedRoot(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	base := t.TempDir()
+	symlinkAt(t, env.root, filepath.Join(base, "root"))
+	env.root = filepath.Join(base, "root")
+	for _, dir := range []string{"real-bin", "real-versions"} {
+		if err := os.Mkdir(filepath.Join(env.root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlinkAt(t, "real-bin", filepath.Join(env.root, testLinkDir))
+	symlinkAt(t, "real-versions", env.versionsRoot())
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure under a symlinked root: %v", err)
+	}
+	if syncs := env.countCalls("fsync " + env.versionsRoot()); syncs == 0 {
+		t.Errorf("no sync of the symlinked versions directory in %v", env.called())
+	}
+	if got := logs.messages(slog.LevelWarn); len(got) != 0 {
+		t.Errorf("warnings = %q, want none: every directory barrier must succeed", got)
 	}
 }
 

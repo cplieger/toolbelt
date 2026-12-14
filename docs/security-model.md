@@ -61,7 +61,7 @@ The engine never repairs dpkg. When apt refuses an install because an earlier dp
 
 ## Job output
 
-A job's output carries what the installer prints, the operator's own `manual` scripts included, so a script that prints a secret puts it in the job output and, when the install fails, in the recorded error. The engine's logger never receives that output: a failed command is logged by its operation, its exit status and a fixed failure class. Toolbelt hides only what toolbelt itself writes: its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation, and they pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes.
+A job's output carries what the installer prints, the operator's own `manual` scripts included, so a script that prints a secret puts it in the job output and, when the install fails, in the recorded error. The engine's logger never receives that output: a failed command is logged by its operation, its exit status and a fixed failure class. Toolbelt hides only what toolbelt itself writes: its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation, and they pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes. Its log lines never carry a server path: they name a file by its path under `ToolsDir`, `ConfigDir` or the pin root, or by its base name, and an operating-system failure by its reason, such as `permission denied`.
 
 ## Binaries the engine runs
 

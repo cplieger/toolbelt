@@ -388,11 +388,13 @@ func TestNew_VerifyRootIntegrityLogsRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted a world-writable tools dir")
 	}
-	if !logs.has("ERROR", "REFUSING to start", "config_dir="+configDir, "tools_dir="+toolsDir) {
-		t.Errorf("no structured refusal at Error; lines=%v", logs.lines)
+	if !logs.has("ERROR", "REFUSING to start", "finding_count=1", "findings=ToolsDir is not under this process's exclusive control") {
+		t.Errorf("refusal does not name the offending root and reason in a field; lines=%v", logs.lines)
 	}
-	if !logs.has("finding_count=1", "findings="+toolsDir+" is not under this process's exclusive control: "+toolsDir+", mode 0777, can be modified by ") {
-		t.Errorf("refusal does not name the offending path and reason in a field; lines=%v", logs.lines)
+	for _, line := range logs.lines {
+		if strings.Contains(line, root) {
+			t.Errorf("log line carries a server path: %q", line)
+		}
 	}
 }
 

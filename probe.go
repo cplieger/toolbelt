@@ -55,6 +55,11 @@ const exitCouldNotExecute = 127
 // verdict is not cached: a loaded host can slow a healthy tool past it.
 var errProbeTimeout = errors.New("probe did not answer")
 
+// errCannotExecute marks a probe run that failed without an exit status of
+// its own: the operating system refused to start it, a signal killed it, or
+// the run's cleanup or output drain failed.
+var errCannotExecute = errors.New("cannot execute")
+
 // defaultVersionArgs is what the probe runs when a definition declares
 // no version-reporting shape. It is deliberately NOT an empty argument
 // list: language servers (gopls, tsserver, pyright-langserver) start a
@@ -93,7 +98,8 @@ type probeVerdict struct {
 	// Reason explains a failure or a downgrade, for the stored status.
 	Reason string
 	// LogReason replaces Reason in the log line when Reason quotes the
-	// probed binary's own output, which the process logger never receives.
+	// probed binary's own output or a path, which the process logger never
+	// receives.
 	LogReason string
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
@@ -494,22 +500,33 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
-		return probeVerdict{OK: false, Mode: probeModePresence, Reason: "cannot resolve " + target}
+		return probeVerdict{
+			OK: false, Mode: probeModePresence, Reason: "cannot resolve " + target,
+			LogReason: withOSReason("cannot resolve the probe target", err),
+		}
 	}
 	fi, err := os.Stat(resolved)
 	if err != nil {
-		return probeVerdict{OK: false, Mode: probeModePresence, Reason: "cannot stat " + resolved}
+		return probeVerdict{
+			OK: false, Mode: probeModePresence, Reason: "cannot stat " + resolved,
+			LogReason: withOSReason("cannot stat the probe target", err),
+		}
 	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 		// Genuinely unprobeable: nothing to execute. Presence stands in,
 		// and the caller logs that the install is unverified.
-		return probeVerdict{OK: true, Mode: probeModePresence, Reason: resolved + " is not an executable file"}
+		return probeVerdict{
+			OK: true, Mode: probeModePresence, Reason: resolved + " is not an executable file",
+			LogReason: "the probe target is not an executable file",
+		}
 	}
 	out, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
 		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), timedOut: errors.Is(runErr, errProbeTimeout)}
 		if failure, ok := errors.AsType[*outputError](runErr); ok {
 			v.failure, v.LogReason = failure, "the probe did not run"
+		} else if errors.Is(runErr, errCannotExecute) {
+			v.LogReason = withOSReason(errCannotExecute.Error(), runErr)
 		}
 		return v
 	}
@@ -556,7 +573,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	// A signal death (ExitCode -1) is no answer: main may never have run.
 	if err != nil && (!isExit || exit.ExitCode() < 0) {
-		return out.String(), fmt.Errorf("cannot execute: %w", err)
+		return out.String(), fmt.Errorf("%w: %w", errCannotExecute, err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.

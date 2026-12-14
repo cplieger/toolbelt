@@ -396,7 +396,7 @@ func (s *store) commitManifestLocked(data []byte) error {
 		// per operation), so a non-durable manifest commit is reported
 		// rather than failed — unlike the state file below, which gates
 		// pruning and must never claim more than it can stand behind.
-		s.log.Warn("toolbelt: manifest write not durable", "path", s.manifestPath, "error", errNotDurable)
+		s.log.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
 	}
 	return nil
 }
@@ -447,7 +447,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) error {
 	}
 	if res.Writable() {
 		log.Warn("toolbelt: config dir accepted a probe write but its teardown failed",
-			"dir", res.Dir, "stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "err", res.Err)
+			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", osReason(res.Err))
 		return nil
 	}
 	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
