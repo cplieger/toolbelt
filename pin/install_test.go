@@ -565,8 +565,10 @@ func TestCopyWithStallGuardAbortsAStalledTransfer(t *testing.T) {
 // the window overall must run to completion: aborting it would turn the guard back into
 // the bandwidth floor an absolute deadline already is.
 func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
-	const window = 100 * time.Millisecond
-	const chunks = 8
+	// Each read leaves nine tenths of the window spare, so a loaded runner
+	// waking the reading goroutine late cannot fake a stall.
+	const window = 400 * time.Millisecond
+	const chunks = 20
 	reads := 0
 	src := readerFunc(func(p []byte) (int, error) {
 		if reads == chunks {
@@ -574,8 +576,8 @@ func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 		}
 		reads++
 		// A slow upstream: each chunk arrives well inside the window, while the
-		// transfer as a whole takes considerably longer than one.
-		time.Sleep(window / 4)
+		// transfer as a whole takes two windows.
+		time.Sleep(window / 10)
 		p[0] = 'x'
 		return 1, nil
 	})
@@ -594,8 +596,10 @@ func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 // happened", so counting it would let an upstream hold a transfer open indefinitely
 // without ever sending a byte — the exact hang the watchdog exists to bound.
 func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) {
-	const window = 100 * time.Millisecond
-	const emptyReads = 8
+	// The empty reads outlast the window twice over, so a watchdog woken late
+	// still aborts before the copy ends.
+	const window = 400 * time.Millisecond
+	const emptyReads = 20
 	reads := 0
 	src := readerFunc(func(p []byte) (int, error) {
 		if reads == emptyReads {
@@ -603,7 +607,7 @@ func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) 
 			return 1, io.EOF
 		}
 		reads++
-		time.Sleep(window / 4)
+		time.Sleep(window / 10)
 		return 0, nil
 	})
 
