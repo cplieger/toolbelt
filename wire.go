@@ -4,7 +4,11 @@ package toolbelt
 // and, unchanged, the JSON wire shapes of the httpapi projection —
 // consumers that generate client types (wiregen) alias them.
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/cplieger/go/jsonx"
+)
 
 // Job states.
 const (
@@ -75,17 +79,14 @@ type UnixMillis int64
 
 // Range is the values a JavaScript number holds exactly, which a generated
 // client relies on.
-func (UnixMillis) Range() (lo, hi int64) { return 0, maxSafeInteger }
+func (UnixMillis) Range() (lo, hi int64) { return 0, jsonx.MaxSafeInteger }
 
 // Count is a count on the wire.
 type Count int
 
 // Range is the values a JavaScript number holds exactly, which a generated
 // client relies on.
-func (Count) Range() (lo, hi int64) { return 0, maxSafeInteger }
-
-// maxSafeInteger is 2^53-1, JavaScript's Number.MAX_SAFE_INTEGER.
-const maxSafeInteger = 1<<53 - 1
+func (Count) Range() (lo, hi int64) { return 0, jsonx.MaxSafeInteger }
 
 // GitHubRateLimit is the wire form of a [GitHubRateLimitError].
 type GitHubRateLimit struct {
