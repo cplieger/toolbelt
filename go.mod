@@ -24,7 +24,7 @@ require (
 )
 
 require (
-	github.com/cplieger/go/health/v2 v2.1.0-dev.7 // indirect
+	github.com/cplieger/go/health/v2 v2.1.0-dev.10 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.2 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
