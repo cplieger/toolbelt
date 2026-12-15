@@ -12,13 +12,13 @@ import (
 )
 
 // ErrUpstream marks a failure a retry can clear: a registry or download host
-// that did not answer, answered a status httpclient.IsRetryableStatus retries
-// (408, 429 and most 5xx), or sent an answer that does not decode, or a proxy that could not be
-// reached, timed out, closed the connection, its TLS handshake included, or
-// answered a 5xx. A cancellation, a 4xx about the tool, an answer over the
-// size cap, a TLS refusal, an address-check refusal and any other proxy answer
-// or setting are not. Add returns it when its latest-version lookup fails that
-// way, and EnsureInstalled when the install's lookup does.
+// that did not answer, answered a status httpclient.IsRetryableStatus retries,
+// or sent an answer that does not decode, or a proxy that could not be reached,
+// timed out, closed the connection, its TLS handshake included, or failed on
+// its side (ssrf.ProxyUnavailable). A cancellation, a 4xx about the tool, an
+// answer over the size cap, a TLS refusal, an address-check refusal and any
+// other proxy answer or setting are not. Add returns it when its latest-version
+// lookup fails that way, and EnsureInstalled when the install's lookup does.
 var ErrUpstream = errors.New("toolbelt: upstream failure")
 
 // ErrUpstreamRefused marks a registry or download host that answered a 5xx no

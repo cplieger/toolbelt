@@ -44,7 +44,7 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 		"a failed proxy function":              {&ssrf.ProxyError{Reason: ssrf.ProxyFuncFailed}, false},
 		"a proxy that closes in its handshake": {&ssrf.ProxyError{Reason: ssrf.ProxyTLSFailed}, true},
 		"a proxy that times out":               {&ssrf.ProxyError{Reason: ssrf.ProxyTimeout}, true},
-		"a proxy that answers a 5xx":           {&ssrf.ProxyError{Reason: ssrf.ProxyUnavailable}, true},
+		"a proxy that fails on its side":       {&ssrf.ProxyError{Reason: ssrf.ProxyUnavailable}, true},
 		"a proxy that is not a proxy":          {&ssrf.ProxyError{Reason: ssrf.ProxyBadResponse}, false},
 		"an untrusted certificate":             {&tls.CertificateVerificationError{Err: errors.New("x509")}, false},
 		"an answer over the cap":               {&http.MaxBytesError{Limit: 1}, false},
@@ -122,7 +122,7 @@ func TestErrUpstream_HTTPSProxyHandshake(t *testing.T) {
 // TestErrUpstream_ProxyAnswers pins how an http proxy's answer classifies,
 // through the engine's own client to an IP literal so no DNS is involved: a
 // proxy that is down or answers 503 is a failure a retry can clear, and one
-// that answers 403 is a refusal.
+// that answers 403, or a 5xx no retry changes, is a refusal.
 func TestErrUpstream_ProxyAnswers(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -137,6 +137,8 @@ func TestErrUpstream_ProxyAnswers(t *testing.T) {
 		"down":        {dead, true},
 		"answers 503": {connectAnswering(t, "503 Service Unavailable"), true},
 		"answers 403": {connectAnswering(t, "403 Forbidden"), false},
+		"answers 501": {connectAnswering(t, "501 Not Implemented"), false},
+		"answers 511": {connectAnswering(t, "511 Network Authentication Required"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client := newEngineClient(nil, func(*http.Request) (*url.URL, error) { return tc.proxy, nil }, nil)
@@ -150,6 +152,9 @@ func TestErrUpstream_ProxyAnswers(t *testing.T) {
 			}
 			if got := errors.Is(requestError("x", err), ErrUpstream); got != tc.want {
 				t.Errorf("requestError(%v) carries ErrUpstream = %v, want %v", err, got, tc.want)
+			}
+			if errors.Is(requestError("x", err), ErrUpstreamRefused) {
+				t.Errorf("requestError(%v) carries ErrUpstreamRefused, want no such mark for a proxy", err)
 			}
 		})
 	}

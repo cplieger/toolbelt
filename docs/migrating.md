@@ -339,3 +339,11 @@ Steps:
 
 1. Convert where you assign or compare one of these fields: `time.UnixMilli(int64(j.CreatedAt))`, `int(info.Entries)`, or `toolbelt.UnixMillis(t.UnixMilli())` when you build one.
 2. If you generate a client with wiregen, regenerate it: the fields now carry their range.
+
+### From the release after v3.16.0-dev.116: a proxy's 5xx no retry clears is `400 bad_request`
+
+ssrf `v2.0.0-dev.12` reports an outbound proxy that answers the tunnel request with 501, 505, 506, 508, 510 or 511 as a refusal, not as a failure on the proxy's side. A version lookup that meets one now answers `400 bad_request`, as a proxy's 403 does, where it answered `502 tool_upstream_failed`. The same failure on `EnsureInstalled`'s lookup, a catalog refresh or a download no longer matches `ErrUpstream` either. Any other proxy 5xx, and every SOCKS5 reply, answers as before.
+
+Steps:
+
+1. Nothing changes in your code. An operator whose proxy answers one of these statuses fixes the proxy or `Config.Proxy`'s setting, since a retry cannot clear it.
