@@ -22,6 +22,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -331,7 +332,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		m.prunePartials()
 	} else {
 		m.log.Warn("skipping the partial sweep: it deletes, and this process does not exclusively control the installation tree",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", osReason(m.custodyVerdict()))
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", slogx.Reason(m.custodyVerdict()))
 	}
 
 	sel, ok := m.selectActive(ctx)
@@ -342,7 +343,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 			sel, ok = m.selectActive(ctx)
 		} else {
 			m.log.Warn("install failed; keeping any previously complete version",
-				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", osReason(installErr))
+				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", slogx.Reason(installErr))
 		}
 	}
 	if !ok {
@@ -378,7 +379,7 @@ func (m *Manager) finish(ctx context.Context, sel selection, installErr error) e
 		}
 	} else {
 		m.log.Warn("skipping the convenience links and the retention prune: both write inside a tree this process does not exclusively control",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", osReason(m.custodyVerdict()))
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", slogx.Reason(m.custodyVerdict()))
 	}
 	switch {
 	case assertErr != nil:
@@ -396,14 +397,14 @@ func (m *Manager) markActivated(version string) {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root to record the activation",
-			"package", m.cfg.Name, "reason", osReason(err))
+			"package", m.cfg.Name, "reason", slogx.Reason(err))
 		return
 	}
 	defer root.Close()
 	now := m.now()
 	if err := root.Chtimes(version, now, now); err != nil {
 		m.log.Warn("failed to record the activation time; retention may keep an older predecessor",
-			"package", m.cfg.Name, "version", version, "reason", osReason(err))
+			"package", m.cfg.Name, "version", version, "reason", slogx.Reason(err))
 	}
 }
 
@@ -428,7 +429,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 		wait := httpclient.JitteredBackoff(backoff(attempt))
 		m.log.Warn("retrying the install after a failure",
 			"package", m.cfg.Name, "attempt", attempt, "of", m.cfg.MaxAttempts,
-			"retry_in", wait.String(), "reason", osReason(lastErr))
+			"retry_in", wait.String(), "reason", slogx.Reason(lastErr))
 		if err := m.sleep(ctx, wait); err != nil {
 			lastErr = err
 			break
@@ -438,7 +439,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	if ready, _ := m.Ready(); !ready && lastErr != nil {
 		m.log.Error("no usable version is installed and the bounded install retries are exhausted; the installation can still be repaired in place and picked up by a rescan",
 			"package", m.cfg.Name, "pinned", m.cfg.Version,
-			"attempts", m.cfg.MaxAttempts, "root", m.rootRel(m.versionsDir), "reason", osReason(lastErr))
+			"attempts", m.cfg.MaxAttempts, "root", m.rootRel(m.versionsDir), "reason", slogx.Reason(lastErr))
 	}
 	return lastErr
 }
@@ -610,10 +611,10 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 			continue
 		case !a.Required:
 			m.log.Warn("a best-effort assertion failed; a dependent feature may misbehave",
-				"package", m.cfg.Name, "assertion", a.Name, "reason", osReason(err))
+				"package", m.cfg.Name, "assertion", a.Name, "reason", slogx.Reason(err))
 		default:
 			m.log.Error("failed to assert a required assertion; withholding readiness because a guarantee the install depends on does not hold",
-				"package", m.cfg.Name, "assertion", a.Name, "path", m.rootRel(bin), "reason", osReason(err))
+				"package", m.cfg.Name, "assertion", a.Name, "path", m.rootRel(bin), "reason", slogx.Reason(err))
 			if required == nil {
 				required = fmt.Errorf("required assertion %s: %w", a.Name, err)
 			}
@@ -697,7 +698,7 @@ func (m *Manager) recordUnavailable(installErr error) error {
 	m.mu.Unlock()
 
 	m.log.Error("no usable version is installed; readiness stays withheld until one is",
-		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", osReason(err))
+		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", slogx.Reason(err))
 	m.saveState(&snapshot)
 	return err
 }
@@ -755,7 +756,7 @@ func (m *Manager) saveState(s *stateRecord) {
 
 	if err := m.writeFileDurably(m.stateName, append(blob, '\n')); err != nil {
 		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
-			"package", m.cfg.Name, "path", m.stateName, "reason", osReason(err))
+			"package", m.cfg.Name, "path", m.stateName, "reason", slogx.Reason(err))
 	}
 }
 

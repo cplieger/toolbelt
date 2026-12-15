@@ -16,12 +16,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/jsonx"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
@@ -863,15 +863,5 @@ var sentinelRefusals = []struct {
 // access log line, which carries the request id the refusal answers with. The
 // fault's text stays off it: only the reason provably names no path.
 func logDetail(r *http.Request, err error) {
-	httpserver.AddLogAttrs(r.Context(), slog.String("reason", osReason(err)))
-}
-
-// osReason returns the operating system's own reason for err, "" when err
-// holds none. A syscall.Errno's text is a fixed table entry, so it names no
-// path, unlike the error text around it.
-func osReason(err error) string {
-	if errno, ok := errors.AsType[syscall.Errno](err); ok {
-		return errno.Error()
-	}
-	return ""
+	httpserver.AddLogAttrs(r.Context(), slog.String("reason", slogx.Reason(err)))
 }

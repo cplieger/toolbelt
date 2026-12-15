@@ -24,12 +24,12 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -348,7 +348,7 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 // returns the error that fails the install.
 func (in *installer) refuseUnverified(name, version string, cause error) error {
 	in.logger().Error("toolbelt: REFUSING install: declared checksum not verified",
-		"tool", name, "version", version, "reason", osReason(cause))
+		"tool", name, "version", version, "reason", slogx.Reason(cause))
 	in.logf("REFUSING to install %s %s: declared checksum not verified: %v", name, version, cause)
 	return fmt.Errorf("refusing to install %s %s unverified: %w", name, version, cause)
 }
@@ -458,7 +458,7 @@ func (in *installer) publishStaged(name, version, staging, versDir string) error
 	now := time.Now()
 	if err := os.Chtimes(versDir, now, now); err != nil {
 		in.logger().Warn("toolbelt: could not record the install time of a version directory",
-			"tool", name, "version", version, "reason", osReason(err))
+			"tool", name, "version", version, "reason", slogx.Reason(err))
 	}
 	_ = os.RemoveAll(backup)
 	return nil
@@ -1254,23 +1254,13 @@ func loggedReason(err error) any {
 	if oe, ok := errors.AsType[*outputError](err); ok {
 		return oe
 	}
-	return osReason(err)
-}
-
-// osReason returns the operating system's own reason for err, "" when err
-// holds none. A syscall.Errno's text is a fixed table entry, so it names no
-// path, unlike the error text around it.
-func osReason(err error) string {
-	if errno, ok := errors.AsType[syscall.Errno](err); ok {
-		return errno.Error()
-	}
-	return ""
+	return slogx.Reason(err)
 }
 
 // withOSReason is class followed by err's operating-system reason, when it
 // has one.
 func withOSReason(class string, err error) string {
-	if r := osReason(err); r != "" {
+	if r := slogx.Reason(err); r != "" {
 		return class + ": " + r
 	}
 	return class

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
@@ -104,7 +105,7 @@ func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err err
 
 func (e *Engine) queueReconcile() {
 	if _, _, err := e.Reconcile(ReconcileMissing); err != nil {
-		e.log.Warn("toolbelt: reconcile after a manifest change not enqueued", "reason", osReason(err))
+		e.log.Warn("toolbelt: reconcile after a manifest change not enqueued", "reason", slogx.Reason(err))
 	}
 }
 
