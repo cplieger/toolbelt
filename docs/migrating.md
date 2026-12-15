@@ -1,102 +1,191 @@
 # Migrating
 
-This page lists each change that needs something from your code or your operators, with the steps to take. Each entry names the first pre-release that carries it.
+This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
-## Upgrading to v3.16.0
+## A proxy's 5xx no retry clears is `400 bad_request`
 
-### From v3.16.0-dev.8: refusal bodies are the v2 error envelope
-
-The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal a route of the REST handler writes now carries `code`, `message`, `remediation` and `request_id`. The refusal text moved from `error` to `message`. A failed job still carries its own reason in the job's `error` field, which did not change. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields, and their `Code` is an `httpserver.ErrorCode` instead of a `string`.
-
-`request_id` is the request ID that httpserver v2's `WithRequestID` stored in the request's context, or a fresh one when the context has none ([`NewErrorResponse`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L127)). The handler sets `X-Request-ID` to it only when the response has no `X-Request-ID` yet ([`WriteErrorBody`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L151)). A middleware that sets the header but stores its ID where v2 cannot read it, such as httpserver v1's `Logging`, therefore gets a body whose `request_id` differs from the header.
+ssrf `v2.0.0-dev.12` reports an outbound proxy that answers the tunnel request with 501, 505, 506, 508, 510 or 511 as a refusal, not as a failure on the proxy's side. A version lookup that meets one now answers `400 bad_request`, as a proxy's 403 does, where it answered `502 tool_upstream_failed`. The same failure on `EnsureInstalled`'s lookup, a catalog refresh or a download no longer matches `ErrUpstream` either. Any other proxy 5xx, and every SOCKS5 reply, answers as before.
 
 Steps:
 
-1. Show a refusal from `message` instead of `error`. Keep reading a failed job's reason from the job's `error`.
-2. Branch on `code`, whose values are unchanged.
-3. Code that reads `DependentsResponse` or `RateLimitResponse` in Go reads `Message` and `Code` through the embedded `httpserver.ErrorResponse`, and converts the code where it needs a string: `string(resp.Code)`. A composite literal cannot name a promoted field, so it names the embedded envelope:
+1. Nothing changes in your code. An operator whose proxy answers one of these statuses fixes the proxy or `Config.Proxy`'s setting, since a retry cannot clear it.
 
-   ```go
-   httpapi.DependentsResponse{
-       ErrorResponse: httpserver.ErrorResponse{Code: "has_dependents", Message: msg},
-       Dependents:    names,
-   }
-   ```
+## Bounded wire integers
 
-4. Give the handler one request ID in both places: serve it behind httpserver v2's `Logging`, which stores the ID in the context and sets the header, or store the ID your own middleware puts in `X-Request-ID` with v2's `httpserver.WithRequestID` before the handler runs.
-
-### From v3.16.0-dev.13: `Handler` and `Routes` take options
-
-`httpapi.Handler(e, prefix)` became `Handler(e, prefix, opts ...Option)` and `httpapi.Routes()` became `Routes(opts ...Option)`. A call compiles unchanged. A variable, field or parameter typed `func(*toolbelt.Engine, string) http.Handler` or `func() []httpapi.Route` no longer accepts them.
+The wire's integers now have types that state their range, 0 to 2^53-1, which a client generated for JavaScript needs because a larger number is not exact there. `UnixMillis` (an `int64`) is the type of `Job.CreatedAt`, `StartedAt` and `EndedAt`, `ToolInfo.InstalledAt` and `UpdatedAt`, `CatalogInfo.FetchedAt` and `GitHubRateLimit.ResetAt`. `Count` (an `int`) is the type of `CatalogInfo.Entries` and `Unavailable`, `GitHubRateLimit.Limit` and `httpapi.SearchResponse.Matched`. Each has a `Range() (lo, hi int64)` method. The JSON is unchanged.
 
 Steps:
 
-1. Change such a type to `func(*toolbelt.Engine, string, ...httpapi.Option) http.Handler` or `func(...httpapi.Option) []httpapi.Route`, or wrap the call in a function literal of the old type.
-2. An app with its own error catalog may pass `httpapi.WithErrors(catalog.Responder())` so the plain refusals go through it, and add `httpapi.CodeSpecs()` to the catalog. Without it, the package's own writer answers, now with each code's remediation filled.
+1. Convert where you assign or compare one of these fields: `time.UnixMilli(int64(j.CreatedAt))`, `int(info.Entries)`, or `toolbelt.UnixMillis(t.UnixMilli())` when you build one.
+2. If you generate a client with wiregen, regenerate it: the fields now carry their range.
 
-### From v3.16.0-dev.28: the engine owns every process it starts
+## A tool name is one path segment
 
-No API changes, but behaviour does:
-
-- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init. The `xz` and `zstd` processes that decompress a download are the exception: they stay in your server's process group.
-- A cancelled `apt-get install` gets SIGINT, to `apt-get` alone, then SIGTERM to its whole group once apt-get has exited, and SIGKILL to the whole group 2 minutes after the cancel. apt-get runs with `-o Dpkg::Use-Pty=0`, so dpkg stays in that group. On SIGINT apt-get lets the dpkg run in progress finish and starts no further unpack or removal. The SIGKILL can still interrupt an unpack, and the next apt install then fails with `ErrDpkgInterrupted`.
-- A process in the group that switched to another user ID cannot be signalled. Its command then fails, once the grace runs out, with an error naming it.
-- A stopped install command gets 2 minutes between its stop signal and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
-- An output line longer than 4 KiB, whether a command printed it or the engine wrote it, is cut to 4 KiB ending with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. Output a descendant outside the group still writes 2 seconds after the group is gone is cut: the job's log marks it with the note `[output cut: the pipe was still open 2s after the process group ended]`, and a query whose output was cut fails. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them, within the 256 KiB.
-- An apt job that apt refused because an earlier dpkg run was interrupted fails with `ErrDpkgInterrupted` and carries `error_code: dpkg_interrupted`. The engine never repairs dpkg itself.
+A tool name, its key in `tools.json`, no longer admits the npm scoped form `@scope/name`. It is one path segment, so a REST route's `{name}` needs no encoded slash. A `tools.json` whose key holds a slash is refused as invalid: the error matches `ErrManifestInvalid` and names the key's grammar, and the engine installs and removes nothing from that file until it is fixed, while installed tools keep working. A catalog or overlay entry key and a `requires` name follow the same rule, so an overlay keyed by a scoped name is refused as well. The npm package keeps its scope in `source`. A tool with no declared `probe` is checked by its name, where a scoped name was checked by the part after the slash.
 
 Steps:
 
-1. When a job reports `dpkg_interrupted`, run `dpkg --configure -a` as root in the container, then install again.
-2. Move anything a `manual` script started in the background and expected to keep running out of the script.
+1. Before upgrading, remove each tool whose name holds a slash (`Remove("@scope/name")`, or `DELETE {prefix}/@scope%2Fname`, since a raw slash does not match the route), then add it back under a one-segment name with the same `source`, for example `"biome": {"source": "npm:@biomejs/biome"}`. Removing first lets the engine clean up the old name's install.
+2. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
+3. If you ship a catalog overlay, rename any scoped key the same way.
+4. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.
 
-### From v3.16.0-dev.30: no `TOOLBELT_JOB` marker and no apt lock retry
+## A 5xx no retry clears is `502 tool_upstream_refused`
 
-- The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
-- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to make up to 3 attempts, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
-- When the engine cannot read `/proc`, or the `/proc/<pid>/stat` of a process that has not exited, it no longer counts the command's group as ended. It waits out the grace, sends the group SIGKILL, and the command fails with the read error. When it cannot watch the command's first process (a `waitid` error other than `ECHILD`), it ends the group the same way instead of leaving it running.
-
-Steps:
-
-1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
-2. If an `apt:` install fails because `/var/cache/apt/archives/lock` is held, install again once the other apt run has finished.
-
-### From the release after v3.16.0-dev.31: verify checks every version of an aqua definition
-
-No API changes, but `VerifyCatalog`, `toolcatalog verify` and a runtime refresh's check of `Refresh.Require` are stricter for a required `aqua:` entry. Each resolves the root and every version override of the entry's definition on Linux amd64 and arm64, under glibc and musl where an override names a `libc` variant, and fails the entry when any of them names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement. The error names the override, such as `(version_overrides[2] on linux/arm64)`. An install of that version or platform would fail. The `tar.lz4`, `tar.sz` and `tar.br` formats and their short names are no longer recognised, because the engine cannot unpack them. The compiler lists a definition that fails this check as unavailable with the reason, and an overlay naming one fails the compile. The check reads override fields an earlier `toolcatalog` did not keep, such as an override's `type` and `error_message`, so a catalog compiled by an earlier `toolcatalog` fails entries that install, such as fd, eza and hyperfine.
-
-An `aqua:` definition that declares no files now installs its binary under the last segment of the package's aqua name, as aqua does, such as `kubectl` rather than `kubernetes` and `cfssljson` rather than `cfssl`. The catalog carries that name only when compiled by this release's `toolcatalog`. A tool already installed keeps its recorded binary at its current version. An install of another version publishes the new name and removes the old link.
+`ErrUpstream` now follows httpclient's `IsRetryableStatus`. A registry or download host that answers 501, 505, 506, 508, 510, 511 or 600 and above, which no retry clears, now matches the new `ErrUpstreamRefused` instead of `ErrUpstream`. The REST handler answers it `502 tool_upstream_refused`, whose remediation promises no retry, where it answered `502 tool_upstream_failed`. `CodeSpecs()` gains the row. Every other upstream failure answers as before.
 
 Steps:
 
-1. Compile the catalog you ship with this release's `toolcatalog`, or take a published catalog compiled by it.
-2. Run `toolcatalog verify` with your required list against that catalog, and fix or drop each overlay entry it names.
-3. A required tool the compiler now lists as unavailable fails `verify` with its reason. Install it from another source, or drop it from the list. Until then, a runtime refresh whose fetched catalog fails the check keeps the last good catalog.
-4. Remove an `aqua:` tool installed under its repository's name, such as kubectl, and add it again, so it is published under its command name.
+1. If your UI words REST refusals by code, word `tool_upstream_refused` as a registry refusal that a retry will not fix. If you build your error catalog from `httpapi.CodeSpecs()`, the row arrives with the bump.
+2. If you match `ErrUpstream` to offer a retry, match `ErrUpstreamRefused` too where you report the failure.
 
-### From the release after v3.16.0-dev.32: `Engine.Close` is replaced by `Shutdown(ctx)`
+## Bounded reads and stricter documents
 
-`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It waits for a manifest write already begun. It returns nil once everything has stopped. When `ctx` ends while that cleanup is incomplete, it sends SIGKILL to the process group of each command the engine started that still runs, then returns `ctx.Err()`. The version lookup of an `Add` call, an `EnsureInstalled` call's included, is not stopped: it ends with that call's own `ctx`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops is not kept. Once it has begun, `Inventory`, `Add`, `Patch`, `Remove`, `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` return an error matching `ErrShuttingDown`, and the REST handler answers `GET {prefix}` with `503 shutting_down`.
+The engine now reads each of its files with a size bound, and a file past the bound, or one that is not a regular file, is refused without being read.
 
-Steps:
-
-1. Replace `engine.Close()` with `engine.Shutdown(ctx)`, under a `ctx` that ends before your host's stop timeout, and check the error: `context.DeadlineExceeded` means `ctx` ended while the engine's cleanup was incomplete, and the engine sent SIGKILL to the commands it started that still ran.
-2. Leave the stop room for apt where you can: a stopped `apt-get install` gets 2 minutes before SIGKILL. A host that stops sooner may leave dpkg interrupted, and the next apt install then fails with `ErrDpkgInterrupted` until an operator runs `dpkg --configure -a` as root.
-
-### From the release after v3.16.0-dev.33: fewer helpers, and apt checks only root
-
-- `toolbelt.ParseCatalogRefresh`, `toolbelt.RefreshEnv` and `toolbelt.RefreshEnvName` are removed. Reading an environment variable is your app's job. `New` now keeps a positive `Refresh.Interval` between `MinCatalogRefresh` (1h) and `MaxCatalogRefresh` (30d), as `ParseCatalogRefresh` did, so an interval below 1h passed directly now runs hourly. Zero or a negative interval still turns the schedule off while an on-demand refresh stays available.
-- `pin.Config.Purge` and the `pin.Purge` type are removed, with the one-shot sweep of a previous installer's files and its marker file. Link publishing and `FormerLinkDirs` are unchanged.
-- `Engine.Search`, `Engine.SearchUnavailable` and `Engine.SearchApt` are removed. `Engine.SearchWithCounts` returns the same three lists, as `Installable`, `Unavailable` and `Apt`, with their counts.
-- The engine no longer probes whether the root filesystem is writable before an `apt:` install. On a read-only root, `AptUnavailableReason` is empty for a root server, and an `apt:` job fails at once with apt's own message instead of the reason `apt packages need a writable root filesystem`.
+- A compiled catalog, the refresh cache or an overlay file larger than 16 MiB is refused as `file too large`, where it was read whole. A named pipe at one of those paths is refused at once, where the read waited for a writer. A refused baked catalog or cache leaves the engine on its other catalog, as any unreadable catalog does, and a refused overlay is logged as `catalog overlays not applied`.
+- A `tools.json` larger than 8 MiB, which was already refused once read, is now refused unread as `tools.json on disk is invalid: read: filesafe: file too large: N bytes (max 8388608)`, where it read `parse: document longer than 8388608 bytes`. It still matches `ErrManifestInvalid`. `ReplaceManifest` with a check over such a file returns that refusal, where it called the check with the file's bytes.
+- A `tools-state.json` larger than 8 MiB is refused as `ErrStateUnreadable`, where it was decoded whole.
+- pin's `<Name>-state.json` record is staged under a random `.atomicfile-<digits>.tmp` name, where it was `.<Name>-state.json.tmp`, and is published at exactly 0600. A temp of that shape left in `Root` for more than an hour, by a process killed mid-write, is removed at the next state-record write. A symlink or other non-regular entry at the record's name, a filesystem that stores a wider mode, or a directory flush that fails now leaves the record unwritten with the `failed to persist the state record` warning, where the write replaced the entry or went through. Readiness is unaffected, as before.
+- A compiled catalog, refresh cache or fetched catalog that repeats a member name in one object, holds more than 1,048,576 members and array elements in all, or nests deeper than 64 is refused, where the last repeat won and no count was checked. The refusal names the byte where the repeated name starts and quotes none of the document. At boot the engine stays on its other catalog, and a catalog refresh fails with `parse catalog: a member name is repeated in one object: ...` and keeps the current one. An unknown catalog member still decodes. The published catalog holds about 54,000 elements.
+- A `tools-state.json` that repeats a member name, holds more than 100,000 elements or nests deeper than 64 is refused as `ErrStateUnreadable`. An unknown member, refused before as `does not decode`, now reads `object member names no struct field: the member name ending at byte N`, and data after the document reads `trailing data after top-level value`, where it read `data after the document`.
+- pin's `New` matches the archive extension of the resolved URL on the name's own bytes, without regard to case, as the engine matches asset names. A last path segment that reads as an archive extension only once lowercased, such as `.zİp` with a dotted capital I, is now refused as naming no format, where it was unpacked as a zip.
 
 Steps:
 
-1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass `DefaultCatalogRefresh` when the variable is unset, and 0 for a value meaning off.
-2. Delete the `Purge` field from your `pin.Config`. If a volume may still hold the files the sweep removed, remove them in your entrypoint.
-3. Replace `Search`, `SearchUnavailable` and `SearchApt` with `SearchWithCounts` and read `Installable`, `Unavailable` or `Apt` from its result.
+1. If you match the old `tools.json` size refusal text, match `ErrManifestInvalid` with `errors.Is` instead.
+2. If you ship a catalog or overlay larger than 16 MiB, split or trim it; the published catalog is about 1.2 MB.
+3. If you build a catalog by hand or with your own tool, check it repeats no member name in one object.
 
-### From the release after v3.16.0-dev.34: the REST contract, update jobs and registry commits
+## `New` creates the whole managed tree
+
+`New` now creates every managed directory under `ToolsDir` at start: `bin/`, `opt/`, `npm/` with `npm/bin`, `npm/lib` and `npm/lib/node_modules`, and `python/` with `python/bin`, `python/tools` and `python/interpreters`. It creates each one owner-writable only and verifies the mode the filesystem stored, as it did for `bin/` alone. Before, all but `bin/` were created by the first install that needed them. A regular file or other non-directory at one of those paths now fails `New`, where it failed that install. With `VerifyRootIntegrity` set, the check now judges all of them from the first start.
+
+Steps:
+
+1. If your container's entrypoint creates these directories itself, delete a creation line only when nothing before the server starts still needs that directory to exist. `New` creates them inside the process, after the entrypoint has finished. An entrypoint step that refuses a missing path, or tightens its mode, before it starts the server still needs the directory, so keep both until you also remove that step. `New` with `VerifyRootIntegrity` judges each directory, but it changes no mode of one that already exists.
+
+## `WithErrors` takes `httpserver.ErrorResponder`
+
+`httpapi.WithErrors` now takes `httpserver.ErrorResponder` from `github.com/cplieger/go/httpserver/v3`, where it took an unnamed function type with the same signature. A function, a function literal, `httpserver.WriteError` and an `httpserver.ErrorResponder` value, such as httpwire's `Catalog.Responder()`, all still pass as they are.
+
+Steps:
+
+1. If you pass a value of your own named responder type, convert it: `httpapi.WithErrors(httpserver.ErrorResponder(mine))`.
+
+## Request bodies accept noncharacters
+
+A REST request body may now hold a Unicode noncharacter, such as U+FFFF or U+FDD0, raw or escaped, and it is stored as sent. Before, such a body answered `400 bad_request`. A noncharacter is valid Unicode text, and `tools.json` and overlays already accepted one, so a description the engine lists can now be sent back unchanged. Invalid UTF-8 and lone surrogates are still refused, and that refusal now reads `a string in the request body is not valid Unicode text; remove that character and resend`, without "or holds a noncharacter".
+
+Steps:
+
+1. If your UI strips noncharacters before sending a body, you can stop. Keep stripping lone surrogates, which are still refused.
+2. If you match the old refusal text, match the new text, or show the refusal's `message` as sent. Don't match the `bad_request` code alone, which every body refusal shares.
+
+## A repeated member is named by position
+
+A `tools.json` that names one member twice is now refused as `parse: a member name is repeated in one object: the repeated name starts at byte N`, and an overlay as the same text without the `parse:` prefix, where they read `parse: a member name is repeated in one object` and `a member name is repeated in one object`. N is the byte offset of the second name's opening quote, counted after any leading byte-order mark, as the other positions are. The name is still not shown. A REST body that names a member twice still answers `400 bad_request` with the fixed body text.
+
+Steps:
+
+1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead; an overlay refusal matches `jsonx.ErrDuplicateKey`.
+
+## An unknown `tools.json` member is named by position
+
+`ReplaceManifest` and `WriteManifest` now refuse a member `Manifest` does not define as `parse: object member names no struct field: the member name ending at byte N`, where they answered `parse: a member is not a tools.json field`. The member's name is still not shown. When a document has several faults, an unknown member is now the one reported, ahead of a type error or a later syntax fault; the document is refused either way. A REST body follows the same order, and its unknown member still answers `400 bad_request` with the fixed body text.
+
+Steps:
+
+1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead.
+
+## pin's address check and `502 tool_upstream_failed`
+
+pin's archive download now goes through the same address check as the engine's fetches. An archive host on a private address or on a port other than 443 is refused, on every redirect too, and through `pin.Config.Proxy` the proxy is asked for a tunnel to the checked IP address, not the name. A refusal names the host in `URLTemplate` and the reason. A failed proxy now reads `fetching the archive failed: ssrf proxy <host>:<port>: <reason>`, where it read `fetching the archive failed at the proxy: <class>`. pin's ssrf log lines go to `Config.Logger`.
+
+The engine exports `ErrUpstream`, which marks a failed request to a registry, a download host or the outbound proxy that a retry can clear. That is a registry's 5xx, 408 or 429, an answer that does not decode, or a proxy that cannot be reached, times out, closes the connection or answers a 5xx. A 4xx about the tool, an answer over the size cap, a refused TLS handshake, an address-check refusal and any other proxy answer do not carry it. The REST handler answers a `POST {prefix}` with no version whose latest-version lookup failed that way with `502 tool_upstream_failed`, where it answered `400 bad_request`. `CodeSpecs()` gains the row.
+
+Steps:
+
+1. If your app pins an archive on a private address or another port, such as a mirror on your network, it is refused now; move the archive to a public https host on 443.
+2. If your UI words REST refusals by code, word `tool_upstream_failed` as a temporary failure to retry, as you word `github_rate_limited`.
+
+## `tools.json`, overlays and request bodies refuse a repeated key and text that is not Unicode
+
+`ParseManifest`, the engine's reads of `tools.json` and every catalog overlay now refuse more documents. A tool name or overlay entry that appears twice is refused, as is a field such as `version` spelled twice, even when the second spelling differs only in case, such as `Version`. Two tool names that differ only in case, such as `jq` and `JQ`, are still two tools.
+
+A string that is not valid UTF-8 or holds an unpaired surrogate escape is refused, as is anything after the document. So is a document over 8 MiB, over 100,000 members and elements, or nested deeper than 64 levels. Before, the last of two repeated rows won silently, and invalid text was replaced with U+FFFD. A syntax error now reads `parse: malformed JSON: last complete token ends at byte N`, where it read `parse: not valid JSON at offset N`.
+
+Steps:
+
+1. If your app writes `tools.json` for a person, merge a repeated tool into one row before saving, since `ReplaceManifest` and `WriteManifest` now refuse the document.
+2. If you match a `tools.json` refusal's text, match `ErrManifestInvalid` with `errors.Is` instead. `ReplaceManifest` and `WriteManifest` now refuse an unknown member as `parse: a member is not a tools.json field`, without its name.
+3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`; show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`: at start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`, a catalog refresh fails and keeps the catalog it has, and `ApplyOverlay` returns the reason.
+4. A REST request body is held to the same rules, and also refuses a Unicode noncharacter, with `400 bad_request`. A body with text that is not Unicode answers `a string in the request body is not valid Unicode text or holds a noncharacter`, and one that names a member twice answers `the request body names one member twice`. A browser's `JSON.stringify` can send a lone surrogate or a noncharacter from pasted text, so show that message to the user.
+
+## An explicit outbound proxy
+
+`Config.Proxy` and `pin.Config.Proxy` take the proxy an app chose. The engine's own fetches and pin's archive download have always dialled direct, whatever `HTTP_PROXY` or `HTTPS_PROXY` held, and they still do unless you set the field. Installer children inherit the process environment as before.
+
+Steps:
+
+1. Behind a proxy, build the function once at start, `proxy, err := envx.Proxy(httpclient.ProxyFunc)`, refuse to start on `err`, and pass `proxy` as `Config.Proxy` and `pin.Config.Proxy`. Nothing changes for an app that sets neither field.
+
+## httpserver v3 and errcode on the REST surface
+
+The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com/cplieger/go/errcode` in place of `httpserver/v2`. The HTTP wire format, every code string and every status are unchanged. In Go, httpapi's surface takes errcode's types: `WithErrors` takes a function with the signature `func(http.ResponseWriter, *http.Request, int, errcode.Code, string)`, so an httpserver v3 `ErrorResponder` and `httpserver.WriteError` pass as they are. `CodeSpecs` returns `map[errcode.Code]errcode.Spec`. The `Code` and embedded `ErrorResponse` of `DependentsResponse`, `EssentialResponse` and `RateLimitResponse` are `errcode.Code` and httpserver v3's `ErrorResponse`.
+
+Steps:
+
+1. If your error catalog comes from httpwire, move to httpwire in the same change, to the release whose catalog takes `errcode` codes and httpserver v3, so `CodeSpecs()` goes into your catalog and its responder into `WithErrors`. Follow httpwire's `docs/migrating.md` for its calls. That release is httpwire v1.0.0-dev.29.
+2. Move your own `httpserver/v2` imports to `httpserver/v3`, following httpserver's `docs/migrating.md`.
+3. Rewrite `httpserver.ErrorCode` as `errcode.Code` and `httpserver.CodeSpec` as `errcode.Spec` where you read those values.
+
+## `Handler` answers an unrouted request in the envelope
+
+`httpapi.Handler` used to answer a path no route matches with status 404 and the plain-text body `404 page not found`, and a method the path does not serve with status 405 and the plain-text body `Method Not Allowed`. Both are now the standard error envelope (`code`, `message`, `remediation`, `request_id`), written through the `WithErrors` writer: `404 not_found`, and `405 method_not_allowed` with the same `Allow` header as before. A host that binds `Routes` itself is unaffected.
+
+Steps:
+
+1. Where a client matched the plain-text body of these two replies, read `code` from the JSON body instead.
+2. With `WithErrors` set, add `method_not_allowed` to your error catalog if it lacks it. It is one of httpserver's own codes, so `httpserver.CodeSpecs()` already lists it.
+
+## Request log lines name the origin and the operation
+
+The engine now depends on `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`. Toolbelt's API is unchanged; its request log lines and the error types under its request failures change:
+
+- The retry, exhaustion and slow-response lines of a catalog refresh, a checksum download and a version lookup (`http request failed, will retry`, `http retries exhausted` and `slow upstream response`) carry the request's scheme and host alone in `url`, with no path or query, and drop a default port. An `operation` attribute names the call: `catalog refresh`, `checksum download`, `github api`, `gitlab api`, `registry lookup` or `version feed`.
+- An artifact download logs `httpclient: request failed, retrying`, `httpclient: request succeeded after retry` and `httpclient: retries exhausted` with `operation` set to `artifact download`, where it logged `download failed, retrying`, `download succeeded after retry` and `download retries exhausted`.
+- These request lines go to `Config.Logger`, where they went to `slog.Default()` whatever `Config.Logger` held. With `Config.Logger` nil nothing moves.
+- A failed request's error text is unchanged. The error unwraps to httpclient v2's `*StatusError` and ssrf v2's `*Error`, so `errors.As` and `errors.Is` against the v1 types and sentinels no longer match.
+
+Steps:
+
+1. Update a log query that matched a request's path or the old download messages, and filter on `operation` instead. With `Config.Logger` set, read the request lines from that logger.
+2. Where your code matches the engine's errors against httpclient or ssrf types or sentinels, import `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`.
+
+## Downloaded catalogs carry no commands, and the engine keeps to its own files
+
+- A catalog the engine downloads or reloads from its cache is refused when any entry, installable or unavailable, has the `manual` source or an `install`, `uninstall`, `probe` or `version_args` field. The last good catalog stays, and a refused cache at start falls back to the baked catalog. `toolcatalog verify` refuses such a `-catalog` file too. `toolbelt.VerifyPublished` is the check, and its error names the entry and the field. Your own overlays and manifest still carry these fields. The tool-catalog releases from v2026.07.22 to v2026.08.27 carried `manual` install scripts and probes for clangd, glab, java, jdtls, kotlin-language-server, rust and tea. A row added from one of those catalogs has its script copied into your `tools.json`, where it keeps running as your own.
+- An absent `tools-state.json` still means nothing is installed. A state file the engine cannot read, a FIFO, a directory or a document of the wrong shape now fails each call that needs it with an error matching `ErrStateUnreadable`, and nothing is written over it. The engine used to treat it as empty and overwrite it, forgetting every install.
+- A `probe` must be one command name. A manifest row or request whose `probe` is a path, such as `/usr/bin/x` or `../x`, is refused, and the error names `tools.<name>.probe`.
+- Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree. A link counts whether its target is absolute or relative. A file, a directory or a link elsewhere fails the install with an error naming it, and is left as it is. A removal checks each recorded name the same way first, and refuses the whole removal before touching anything. A removal leaves a recorded link that another tool has since pointed into its own install. Adding such a tool whose name a hand-installed binary already holds in `bin/` therefore fails, for example over one your users built with `go install` where `GOBIN` is that `bin/`. The check covers only the links the engine makes: go, cargo and `manual` installers write their binaries where their own tool puts them, and a removal of such a tool removes a regular file at a name it recorded.
+- If a tool's uninstall fails, the job fails with the error. Remove the leftover files by hand or reinstall and remove again. This covers npm's, uv's and a `manual` script's uninstall, which used to be logged and ignored. The tool's recorded links and `opt/<name>` are still removed and its install record is dropped, so nothing retries it. A backend such as node is uninstalled after the npm tools removed or disabled with it. A failed uninstall during `Reconcile` fails its job without stopping the rest of the pass or the installs.
+- A reinstall of the same version leaves the tool absent between two renames. When putting the previous directory back fails, the install's error includes that failure, and the next install of that version restores the kept copy first.
+- `pin`: `URLTemplate` must be an https URL, and the download follows only https redirects. `New` refuses an http template. A redirect carries no `Referer`, so another origin never sees the pinned URL, and a request that has no response within 60 seconds fails, whatever `ctx` you pass.
+- A GitHub `429` reply counts as a rate limit and fails with `ErrGitHubRateLimited` even when it names neither limit. Its reset is one minute after the refusal.
+- An install check whose tool was killed by a signal fails as a tool that cannot run, and one that timed out is checked again next time instead of being remembered.
+- While the baked catalog serves, a fetched catalog with an older or no valid `generated` timestamp leaves it in place.
+
+Steps:
+
+1. Handle `ErrStateUnreadable`: show it to your operator, who repairs `tools-state.json` or deletes it. Deleting it makes the engine forget every install. The next `Reconcile` reinstalls each entry whose install check fails, and a tool whose binary still answers in `bin/` counts as installed without a record, so the engine no longer removes or retires its files: remove those by hand, then `Reconcile`.
+2. Replace a `probe` that is a path with the command's name in `bin/`.
+3. Move any hand-installed binary out of the engine's `bin/` before you add an artifact, npm or pip tool of that name, or pick another directory for it.
+4. Change an http `pin.Config.URLTemplate` to https.
+5. Check `tools.json` rows for clangd, glab, java, jdtls, kotlin-language-server, rust and tea: an `install` script there may have come from a catalog in that range, or from your own overlay. Keep it if you want it, or remove the tool and add it again from today's catalog.
+6. Fix or drop a catalog you publish that `toolcatalog verify` now refuses, moving its scripts into your own overlay.
+
+## The REST contract, update jobs and registry commits
 
 The REST handler's codes, statuses and bodies change, a reconcile route is added, an update job fails when a version check fails, and a catalog records each registry's commit beside its tag.
 
@@ -165,185 +254,94 @@ Steps:
 6. Expect an update job to fail when a version check fails, and read the failed tools from its `error`.
 7. Mount the handler behind your stack's authentication, origin check and CSRF guard; it applies none of them.
 
-### From the release after v3.16.0-dev.35: downloaded catalogs carry no commands, and the engine keeps to its own files
+## Fewer helpers, and apt checks only root
 
-- A catalog the engine downloads or reloads from its cache is refused when any entry, installable or unavailable, has the `manual` source or an `install`, `uninstall`, `probe` or `version_args` field. The last good catalog stays, and a refused cache at start falls back to the baked catalog. `toolcatalog verify` refuses such a `-catalog` file too. `toolbelt.VerifyPublished` is the check, and its error names the entry and the field. Your own overlays and manifest still carry these fields. The tool-catalog releases from v2026.07.22 to v2026.08.27 carried `manual` install scripts and probes for clangd, glab, java, jdtls, kotlin-language-server, rust and tea. A row added from one of those catalogs has its script copied into your `tools.json`, where it keeps running as your own.
-- An absent `tools-state.json` still means nothing is installed. A state file the engine cannot read, a FIFO, a directory or a document of the wrong shape now fails each call that needs it with an error matching `ErrStateUnreadable`, and nothing is written over it. The engine used to treat it as empty and overwrite it, forgetting every install.
-- A `probe` must be one command name. A manifest row or request whose `probe` is a path, such as `/usr/bin/x` or `../x`, is refused, and the error names `tools.<name>.probe`.
-- Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree. A link counts whether its target is absolute or relative. A file, a directory or a link elsewhere fails the install with an error naming it, and is left as it is. A removal checks each recorded name the same way first, and refuses the whole removal before touching anything. A removal leaves a recorded link that another tool has since pointed into its own install. Adding such a tool whose name a hand-installed binary already holds in `bin/` therefore fails, for example over one your users built with `go install` where `GOBIN` is that `bin/`. The check covers only the links the engine makes: go, cargo and `manual` installers write their binaries where their own tool puts them, and a removal of such a tool removes a regular file at a name it recorded.
-- If a tool's uninstall fails, the job fails with the error. Remove the leftover files by hand or reinstall and remove again. This covers npm's, uv's and a `manual` script's uninstall, which used to be logged and ignored. The tool's recorded links and `opt/<name>` are still removed and its install record is dropped, so nothing retries it. A backend such as node is uninstalled after the npm tools removed or disabled with it. A failed uninstall during `Reconcile` fails its job without stopping the rest of the pass or the installs.
-- A reinstall of the same version leaves the tool absent between two renames. When putting the previous directory back fails, the install's error includes that failure, and the next install of that version restores the kept copy first.
-- `pin`: `URLTemplate` must be an https URL, and the download follows only https redirects. `New` refuses an http template. A redirect carries no `Referer`, so another origin never sees the pinned URL, and a request that has no response within 60 seconds fails, whatever `ctx` you pass.
-- A GitHub `429` reply counts as a rate limit and fails with `ErrGitHubRateLimited` even when it names neither limit. Its reset is one minute after the refusal.
-- An install check whose tool was killed by a signal fails as a tool that cannot run, and one that timed out is checked again next time instead of being remembered.
-- While the baked catalog serves, a fetched catalog with an older or no valid `generated` timestamp leaves it in place.
+- `toolbelt.ParseCatalogRefresh`, `toolbelt.RefreshEnv` and `toolbelt.RefreshEnvName` are removed. Reading an environment variable is your app's job. `New` now keeps a positive `Refresh.Interval` between `MinCatalogRefresh` (1h) and `MaxCatalogRefresh` (30d), as `ParseCatalogRefresh` did, so an interval below 1h passed directly now runs hourly. Zero or a negative interval still turns the schedule off while an on-demand refresh stays available.
+- `pin.Config.Purge` and the `pin.Purge` type are removed, with the one-shot sweep of a previous installer's files and its marker file. Link publishing and `FormerLinkDirs` are unchanged.
+- `Engine.Search`, `Engine.SearchUnavailable` and `Engine.SearchApt` are removed. `Engine.SearchWithCounts` returns the same three lists, as `Installable`, `Unavailable` and `Apt`, with their counts.
+- The engine no longer probes whether the root filesystem is writable before an `apt:` install. On a read-only root, `AptUnavailableReason` is empty for a root server, and an `apt:` job fails at once with apt's own message instead of the reason `apt packages need a writable root filesystem`.
 
 Steps:
 
-1. Handle `ErrStateUnreadable`: show it to your operator, who repairs `tools-state.json` or deletes it. Deleting it makes the engine forget every install. The next `Reconcile` reinstalls each entry whose install check fails, and a tool whose binary still answers in `bin/` counts as installed without a record, so the engine no longer removes or retires its files: remove those by hand, then `Reconcile`.
-2. Replace a `probe` that is a path with the command's name in `bin/`.
-3. Move any hand-installed binary out of the engine's `bin/` before you add an artifact, npm or pip tool of that name, or pick another directory for it.
-4. Change an http `pin.Config.URLTemplate` to https.
-5. Check `tools.json` rows for clangd, glab, java, jdtls, kotlin-language-server, rust and tea: an `install` script there may have come from a catalog in that range, or from your own overlay. Keep it if you want it, or remove the tool and add it again from today's catalog.
-6. Fix or drop a catalog you publish that `toolcatalog verify` now refuses, moving its scripts into your own overlay.
+1. Replace a `ParseCatalogRefresh` call with your own parse of the variable, for example with `time.ParseDuration`, and pass the result as `Refresh.Interval`. Pass `DefaultCatalogRefresh` when the variable is unset, and 0 for a value meaning off.
+2. Delete the `Purge` field from your `pin.Config`. If a volume may still hold the files the sweep removed, remove them in your entrypoint.
+3. Replace `Search`, `SearchUnavailable` and `SearchApt` with `SearchWithCounts` and read `Installable`, `Unavailable` or `Apt` from its result.
 
-### From the release after v3.16.0-dev.37: request log lines name the origin and the operation
+## `Engine.Close` is replaced by `Shutdown(ctx)`
 
-The engine now depends on `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`. Toolbelt's API is unchanged; its request log lines and the error types under its request failures change:
-
-- The retry, exhaustion and slow-response lines of a catalog refresh, a checksum download and a version lookup (`http request failed, will retry`, `http retries exhausted` and `slow upstream response`) carry the request's scheme and host alone in `url`, with no path or query, and drop a default port. An `operation` attribute names the call: `catalog refresh`, `checksum download`, `github api`, `gitlab api`, `registry lookup` or `version feed`.
-- An artifact download logs `httpclient: request failed, retrying`, `httpclient: request succeeded after retry` and `httpclient: retries exhausted` with `operation` set to `artifact download`, where it logged `download failed, retrying`, `download succeeded after retry` and `download retries exhausted`.
-- These request lines go to `Config.Logger`, where they went to `slog.Default()` whatever `Config.Logger` held. With `Config.Logger` nil nothing moves.
-- A failed request's error text is unchanged. The error unwraps to httpclient v2's `*StatusError` and ssrf v2's `*Error`, so `errors.As` and `errors.Is` against the v1 types and sentinels no longer match.
+`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight, including the install checks of an `Inventory` call already running. It waits for a manifest write already begun. It returns nil once everything has stopped. When `ctx` ends while that cleanup is incomplete, it sends SIGKILL to the process group of each command the engine started that still runs, then returns `ctx.Err()`. The version lookup of an `Add` call, an `EnsureInstalled` call's included, is not stopped: it ends with that call's own `ctx`. A later call waits for the same cleanup. A job it cancels still reports `CancelShutdown`. An install check it stops is not kept. Once it has begun, `Inventory`, `Add`, `Patch`, `Remove`, `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` return an error matching `ErrShuttingDown`, and the REST handler answers `GET {prefix}` with `503 shutting_down`.
 
 Steps:
 
-1. Update a log query that matched a request's path or the old download messages, and filter on `operation` instead. With `Config.Logger` set, read the request lines from that logger.
-2. Where your code matches the engine's errors against httpclient or ssrf types or sentinels, import `github.com/cplieger/go/httpclient/v2` and `github.com/cplieger/go/ssrf/v2`.
+1. Replace `engine.Close()` with `engine.Shutdown(ctx)`, under a `ctx` that ends before your host's stop timeout, and check the error: `context.DeadlineExceeded` means `ctx` ended while the engine's cleanup was incomplete, and the engine sent SIGKILL to the commands it started that still ran.
+2. Leave the stop room for apt where you can: a stopped `apt-get install` gets 2 minutes before SIGKILL. A host that stops sooner may leave dpkg interrupted, and the next apt install then fails with `ErrDpkgInterrupted` until an operator runs `dpkg --configure -a` as root.
 
-### From the release after v3.16.0-dev.38: `Handler` answers an unrouted request in the envelope
+## Verify checks every version of an aqua definition
 
-`httpapi.Handler` used to answer a path no route matches with status 404 and the plain-text body `404 page not found`, and a method the path does not serve with status 405 and the plain-text body `Method Not Allowed`. Both are now the standard error envelope (`code`, `message`, `remediation`, `request_id`), written through the `WithErrors` writer: `404 not_found`, and `405 method_not_allowed` with the same `Allow` header as before. A host that binds `Routes` itself is unaffected.
+No API changes, but `VerifyCatalog`, `toolcatalog verify` and a runtime refresh's check of `Refresh.Require` are stricter for a required `aqua:` entry. Each resolves the root and every version override of the entry's definition on Linux amd64 and arm64, under glibc and musl where an override names a `libc` variant, and fails the entry when any of them names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement. The error names the override, such as `(version_overrides[2] on linux/arm64)`. An install of that version or platform would fail. The `tar.lz4`, `tar.sz` and `tar.br` formats and their short names are no longer recognised, because the engine cannot unpack them. The compiler lists a definition that fails this check as unavailable with the reason, and an overlay naming one fails the compile. The check reads override fields an earlier `toolcatalog` did not keep, such as an override's `type` and `error_message`, so a catalog compiled by an earlier `toolcatalog` fails entries that install, such as fd, eza and hyperfine.
 
-Steps:
-
-1. Where a client matched the plain-text body of these two replies, read `code` from the JSON body instead.
-2. With `WithErrors` set, add `method_not_allowed` to your error catalog if it lacks it. It is one of httpserver's own codes, so `httpserver.CodeSpecs()` already lists it.
-
-### From the release after v3.16.0-dev.45: httpserver v3 and errcode on the REST surface
-
-The engine now depends on `github.com/cplieger/go/httpserver/v3` and `github.com/cplieger/go/errcode` in place of `httpserver/v2`. The HTTP wire format, every code string and every status are unchanged. In Go, httpapi's surface takes errcode's types: `WithErrors` takes a function with the signature `func(http.ResponseWriter, *http.Request, int, errcode.Code, string)`, so an httpserver v3 `ErrorResponder` and `httpserver.WriteError` pass as they are. `CodeSpecs` returns `map[errcode.Code]errcode.Spec`. The `Code` and embedded `ErrorResponse` of `DependentsResponse`, `EssentialResponse` and `RateLimitResponse` are `errcode.Code` and httpserver v3's `ErrorResponse`.
+An `aqua:` definition that declares no files now installs its binary under the last segment of the package's aqua name, as aqua does, such as `kubectl` rather than `kubernetes` and `cfssljson` rather than `cfssl`. The catalog carries that name only when compiled by this release's `toolcatalog`. A tool already installed keeps its recorded binary at its current version. An install of another version publishes the new name and removes the old link.
 
 Steps:
 
-1. If your error catalog comes from httpwire, move to httpwire in the same change, to the release whose catalog takes `errcode` codes and httpserver v3, so `CodeSpecs()` goes into your catalog and its responder into `WithErrors`. Follow httpwire's `docs/migrating.md` for its calls. That release is httpwire v1.0.0-dev.29.
-2. Move your own `httpserver/v2` imports to `httpserver/v3`, following httpserver's `docs/migrating.md`.
-3. Rewrite `httpserver.ErrorCode` as `errcode.Code` and `httpserver.CodeSpec` as `errcode.Spec` where you read those values.
+1. Compile the catalog you ship with this release's `toolcatalog`, or take a published catalog compiled by it.
+2. Run `toolcatalog verify` with your required list against that catalog, and fix or drop each overlay entry it names.
+3. A required tool the compiler now lists as unavailable fails `verify` with its reason. Install it from another source, or drop it from the list. Until then, a runtime refresh whose fetched catalog fails the check keeps the last good catalog.
+4. Remove an `aqua:` tool installed under its repository's name, such as kubectl, and add it again, so it is published under its command name.
 
-### From the release after v3.16.0-dev.58: an explicit outbound proxy
+## No `TOOLBELT_JOB` marker and no apt lock retry
 
-`Config.Proxy` and `pin.Config.Proxy` take the proxy an app chose. The engine's own fetches and pin's archive download have always dialled direct, whatever `HTTP_PROXY` or `HTTPS_PROXY` held, and they still do unless you set the field. Installer children inherit the process environment as before.
-
-Steps:
-
-1. Behind a proxy, build the function once at start, `proxy, err := envx.Proxy(httpclient.ProxyFunc)`, refuse to start on `err`, and pass `proxy` as `Config.Proxy` and `pin.Config.Proxy`. Nothing changes for an app that sets neither field.
-
-### From the release after v3.16.0-dev.60: `tools.json`, overlays and request bodies refuse a repeated key and text that is not Unicode
-
-`ParseManifest`, the engine's reads of `tools.json` and every catalog overlay now refuse more documents. A tool name or overlay entry that appears twice is refused, as is a field such as `version` spelled twice, even when the second spelling differs only in case, such as `Version`. Two tool names that differ only in case, such as `jq` and `JQ`, are still two tools.
-
-A string that is not valid UTF-8 or holds an unpaired surrogate escape is refused, as is anything after the document. So is a document over 8 MiB, over 100,000 members and elements, or nested deeper than 64 levels. Before, the last of two repeated rows won silently, and invalid text was replaced with U+FFFD. A syntax error now reads `parse: malformed JSON: last complete token ends at byte N`, where it read `parse: not valid JSON at offset N`.
+- The `toolbelt.MarkerEnv` constant is removed, and the commands the engine runs no longer carry `TOOLBELT_JOB`. A `TOOLBELT_JOB` value in your server's environment now reaches them unchanged, like any other variable.
+- `apt-get install` runs once. When another apt run holds `/var/cache/apt/archives/lock`, the job fails at once with apt's own message, where the engine used to make up to 3 attempts, 3 seconds apart. A held frontend lock is still waited on for up to 60 seconds.
+- When the engine cannot read `/proc`, or the `/proc/<pid>/stat` of a process that has not exited, it no longer counts the command's group as ended. It waits out the grace, sends the group SIGKILL, and the command fails with the read error. When it cannot watch the command's first process (a `waitid` error other than `ECHILD`), it ends the group the same way instead of leaving it running.
 
 Steps:
 
-1. If your app writes `tools.json` for a person, merge a repeated tool into one row before saving, since `ReplaceManifest` and `WriteManifest` now refuse the document.
-2. If you match a `tools.json` refusal's text, match `ErrManifestInvalid` with `errors.Is` instead. `ReplaceManifest` and `WriteManifest` now refuse an unknown member as `parse: a member is not a tools.json field`, without its name.
-3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`; show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`: at start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`, a catalog refresh fails and keeps the catalog it has, and `ApplyOverlay` returns the reason.
-4. A REST request body is held to the same rules, and also refuses a Unicode noncharacter, with `400 bad_request`. A body with text that is not Unicode answers `a string in the request body is not valid Unicode text or holds a noncharacter`, and one that names a member twice answers `the request body names one member twice`. A browser's `JSON.stringify` can send a lone surrogate or a noncharacter from pasted text, so show that message to the user.
+1. Remove any use of `toolbelt.MarkerEnv` and any check that reads `TOOLBELT_JOB` to tell the engine's processes apart.
+2. If an `apt:` install fails because `/var/cache/apt/archives/lock` is held, install again once the other apt run has finished.
 
-### From the release after v3.16.0-dev.67: pin's address check and `502 tool_upstream_failed`
+## The engine owns every process it starts
 
-pin's archive download now goes through the same address check as the engine's fetches. An archive host on a private address or on a port other than 443 is refused, on every redirect too, and through `pin.Config.Proxy` the proxy is asked for a tunnel to the checked IP address, not the name. A refusal names the host in `URLTemplate` and the reason. A failed proxy now reads `fetching the archive failed: ssrf proxy <host>:<port>: <reason>`, where it read `fetching the archive failed at the proxy: <class>`. pin's ssrf log lines go to `Config.Logger`.
+No API changes, but behaviour does:
 
-The engine exports `ErrUpstream`, which marks a failed request to a registry, a download host or the outbound proxy that a retry can clear. That is a registry's 5xx, 408 or 429, an answer that does not decode, or a proxy that cannot be reached, times out, closes the connection or answers a 5xx. A 4xx about the tool, an answer over the size cap, a refused TLS handshake, an address-check refusal and any other proxy answer do not carry it. The REST handler answers a `POST {prefix}` with no version whose latest-version lookup failed that way with `502 tool_upstream_failed`, where it answered `400 bad_request`. `CodeSpecs()` gains the row.
-
-Steps:
-
-1. If your app pins an archive on a private address or another port, such as a mirror on your network, it is refused now; move the archive to a public https host on 443.
-2. If your UI words REST refusals by code, word `tool_upstream_failed` as a temporary failure to retry, as you word `github_rate_limited`.
-
-### From the release after v3.16.0-dev.70: an unknown `tools.json` member is named by position
-
-`ReplaceManifest` and `WriteManifest` now refuse a member `Manifest` does not define as `parse: object member names no struct field: the member name ending at byte N`, where they answered `parse: a member is not a tools.json field`. The member's name is still not shown. When a document has several faults, an unknown member is now the one reported, ahead of a type error or a later syntax fault; the document is refused either way. A REST body follows the same order, and its unknown member still answers `400 bad_request` with the fixed body text.
+- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL. A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init. The `xz` and `zstd` processes that decompress a download are the exception: they stay in your server's process group.
+- A cancelled `apt-get install` gets SIGINT, to `apt-get` alone, then SIGTERM to its whole group once apt-get has exited, and SIGKILL to the whole group 2 minutes after the cancel. apt-get runs with `-o Dpkg::Use-Pty=0`, so dpkg stays in that group. On SIGINT apt-get lets the dpkg run in progress finish and starts no further unpack or removal. The SIGKILL can still interrupt an unpack, and the next apt install then fails with `ErrDpkgInterrupted`.
+- A process in the group that switched to another user ID cannot be signalled. Its command then fails, once the grace runs out, with an error naming it.
+- A stopped install command gets 2 minutes between its stop signal and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
+- An output line longer than 4 KiB, whether a command printed it or the engine wrote it, is cut to 4 KiB ending with the note `[line cut at 4096 bytes]`, and the rest of that line is dropped. Output a descendant outside the group still writes 2 seconds after the group is gone is cut: the job's log marks it with the note `[output cut: the pipe was still open 2s after the process group ended]`, and a query whose output was cut fails. A job keeps its last 500 output lines within 256 KiB. One `Config.OnJobOutput` batch carries at most 256 KiB, and a batch that dropped lines ends with a line counting them, within the 256 KiB.
+- An apt job that apt refused because an earlier dpkg run was interrupted fails with `ErrDpkgInterrupted` and carries `error_code: dpkg_interrupted`. The engine never repairs dpkg itself.
 
 Steps:
 
-1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead.
+1. When a job reports `dpkg_interrupted`, run `dpkg --configure -a` as root in the container, then install again.
+2. Move anything a `manual` script started in the background and expected to keep running out of the script.
 
-### From the release after v3.16.0-dev.81: a repeated member is named by position
+## `Handler` and `Routes` take options
 
-A `tools.json` that names one member twice is now refused as `parse: a member name is repeated in one object: the repeated name starts at byte N`, and an overlay as the same text without the `parse:` prefix, where they read `parse: a member name is repeated in one object` and `a member name is repeated in one object`. N is the byte offset of the second name's opening quote, counted after any leading byte-order mark, as the other positions are. The name is still not shown. A REST body that names a member twice still answers `400 bad_request` with the fixed body text.
-
-Steps:
-
-1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead; an overlay refusal matches `jsonx.ErrDuplicateKey`.
-
-### From the release after v3.16.0-dev.84: request bodies accept noncharacters
-
-A REST request body may now hold a Unicode noncharacter, such as U+FFFF or U+FDD0, raw or escaped, and it is stored as sent. Before, such a body answered `400 bad_request`. A noncharacter is valid Unicode text, and `tools.json` and overlays already accepted one, so a description the engine lists can now be sent back unchanged. Invalid UTF-8 and lone surrogates are still refused, and that refusal now reads `a string in the request body is not valid Unicode text; remove that character and resend`, without "or holds a noncharacter".
+`httpapi.Handler(e, prefix)` became `Handler(e, prefix, opts ...Option)` and `httpapi.Routes()` became `Routes(opts ...Option)`. A call compiles unchanged. A variable, field or parameter typed `func(*toolbelt.Engine, string) http.Handler` or `func() []httpapi.Route` no longer accepts them.
 
 Steps:
 
-1. If your UI strips noncharacters before sending a body, you can stop. Keep stripping lone surrogates, which are still refused.
-2. If you match the old refusal text, match the new text, or show the refusal's `message` as sent. Don't match the `bad_request` code alone, which every body refusal shares.
+1. Change such a type to `func(*toolbelt.Engine, string, ...httpapi.Option) http.Handler` or `func(...httpapi.Option) []httpapi.Route`, or wrap the call in a function literal of the old type.
+2. An app with its own error catalog may pass `httpapi.WithErrors(catalog.Responder())` so the plain refusals go through it, and add `httpapi.CodeSpecs()` to the catalog. Without it, the package's own writer answers, now with each code's remediation filled.
 
-### From the release after v3.16.0-dev.96: `WithErrors` takes `httpserver.ErrorResponder`
+## Refusal bodies are the v2 error envelope
 
-`httpapi.WithErrors` now takes `httpserver.ErrorResponder` from `github.com/cplieger/go/httpserver/v3`, where it took an unnamed function type with the same signature. A function, a function literal, `httpserver.WriteError` and an `httpserver.ErrorResponder` value, such as httpwire's `Catalog.Responder()`, all still pass as they are.
+The module moved to `github.com/cplieger/go/httpserver/v2` and `github.com/cplieger/go/scheduler/v2`. Every refusal a route of the REST handler writes now carries `code`, `message`, `remediation` and `request_id`. The refusal text moved from `error` to `message`. A failed job still carries its own reason in the job's `error` field, which did not change. The `has_dependents` and `github_rate_limited` bodies embed the same envelope and add their own `dependents` and `rate_limit` fields. In Go, `httpapi.DependentsResponse` and `httpapi.RateLimitResponse` embed `httpserver.ErrorResponse` in place of their own `Error` and `Code` fields, and their `Code` is an `httpserver.ErrorCode` instead of a `string`.
 
-Steps:
-
-1. If you pass a value of your own named responder type, convert it: `httpapi.WithErrors(httpserver.ErrorResponder(mine))`.
-
-### From the release after v3.16.0-dev.102: `New` creates the whole managed tree
-
-`New` now creates every managed directory under `ToolsDir` at start: `bin/`, `opt/`, `npm/` with `npm/bin`, `npm/lib` and `npm/lib/node_modules`, and `python/` with `python/bin`, `python/tools` and `python/interpreters`. It creates each one owner-writable only and verifies the mode the filesystem stored, as it did for `bin/` alone. Before, all but `bin/` were created by the first install that needed them. A regular file or other non-directory at one of those paths now fails `New`, where it failed that install. With `VerifyRootIntegrity` set, the check now judges all of them from the first start.
+`request_id` is the request ID that httpserver v2's `WithRequestID` stored in the request's context, or a fresh one when the context has none ([`NewErrorResponse`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L127)). The handler sets `X-Request-ID` to it only when the response has no `X-Request-ID` yet ([`WriteErrorBody`](https://github.com/cplieger/go/blob/httpserver/v2.0.0-dev.7/httpserver/json.go#L151)). A middleware that sets the header but stores its ID where v2 cannot read it, such as httpserver v1's `Logging`, therefore gets a body whose `request_id` differs from the header.
 
 Steps:
 
-1. If your container's entrypoint creates these directories itself, delete a creation line only when nothing before the server starts still needs that directory to exist. `New` creates them inside the process, after the entrypoint has finished. An entrypoint step that refuses a missing path, or tightens its mode, before it starts the server still needs the directory, so keep both until you also remove that step. `New` with `VerifyRootIntegrity` judges each directory, but it changes no mode of one that already exists.
+1. Show a refusal from `message` instead of `error`. Keep reading a failed job's reason from the job's `error`.
+2. Branch on `code`, whose values are unchanged.
+3. Code that reads `DependentsResponse` or `RateLimitResponse` in Go reads `Message` and `Code` through the embedded `httpserver.ErrorResponse`, and converts the code where it needs a string: `string(resp.Code)`. A composite literal cannot name a promoted field, so it names the embedded envelope:
 
-### From the release after v3.16.0-dev.103: bounded reads and stricter documents
+   ```go
+   httpapi.DependentsResponse{
+       ErrorResponse: httpserver.ErrorResponse{Code: "has_dependents", Message: msg},
+       Dependents:    names,
+   }
+   ```
 
-The engine now reads each of its files with a size bound, and a file past the bound, or one that is not a regular file, is refused without being read.
-
-- A compiled catalog, the refresh cache or an overlay file larger than 16 MiB is refused as `file too large`, where it was read whole. A named pipe at one of those paths is refused at once, where the read waited for a writer. A refused baked catalog or cache leaves the engine on its other catalog, as any unreadable catalog does, and a refused overlay is logged as `catalog overlays not applied`.
-- A `tools.json` larger than 8 MiB, which was already refused once read, is now refused unread as `tools.json on disk is invalid: read: filesafe: file too large: N bytes (max 8388608)`, where it read `parse: document longer than 8388608 bytes`. It still matches `ErrManifestInvalid`. `ReplaceManifest` with a check over such a file returns that refusal, where it called the check with the file's bytes.
-- A `tools-state.json` larger than 8 MiB is refused as `ErrStateUnreadable`, where it was decoded whole.
-- pin's `<Name>-state.json` record is staged under a random `.atomicfile-<digits>.tmp` name, where it was `.<Name>-state.json.tmp`, and is published at exactly 0600. A temp of that shape left in `Root` for more than an hour, by a process killed mid-write, is removed at the next state-record write. A symlink or other non-regular entry at the record's name, a filesystem that stores a wider mode, or a directory flush that fails now leaves the record unwritten with the `failed to persist the state record` warning, where the write replaced the entry or went through. Readiness is unaffected, as before.
-- A compiled catalog, refresh cache or fetched catalog that repeats a member name in one object, holds more than 1,048,576 members and array elements in all, or nests deeper than 64 is refused, where the last repeat won and no count was checked. The refusal names the byte where the repeated name starts and quotes none of the document. At boot the engine stays on its other catalog, and a catalog refresh fails with `parse catalog: a member name is repeated in one object: ...` and keeps the current one. An unknown catalog member still decodes. The published catalog holds about 54,000 elements.
-- A `tools-state.json` that repeats a member name, holds more than 100,000 elements or nests deeper than 64 is refused as `ErrStateUnreadable`. An unknown member, refused before as `does not decode`, now reads `object member names no struct field: the member name ending at byte N`, and data after the document reads `trailing data after top-level value`, where it read `data after the document`.
-- pin's `New` matches the archive extension of the resolved URL on the name's own bytes, without regard to case, as the engine matches asset names. A last path segment that reads as an archive extension only once lowercased, such as `.zİp` with a dotted capital I, is now refused as naming no format, where it was unpacked as a zip.
-
-Steps:
-
-1. If you match the old `tools.json` size refusal text, match `ErrManifestInvalid` with `errors.Is` instead.
-2. If you ship a catalog or overlay larger than 16 MiB, split or trim it; the published catalog is about 1.2 MB.
-3. If you build a catalog by hand or with your own tool, check it repeats no member name in one object.
-
-### From the release after v3.16.0-dev.106: a 5xx no retry clears is `502 tool_upstream_refused`
-
-`ErrUpstream` now follows httpclient's `IsRetryableStatus`. A registry or download host that answers 501, 505, 506, 508, 510, 511 or 600 and above, which no retry clears, now matches the new `ErrUpstreamRefused` instead of `ErrUpstream`. The REST handler answers it `502 tool_upstream_refused`, whose remediation promises no retry, where it answered `502 tool_upstream_failed`. `CodeSpecs()` gains the row. Every other upstream failure answers as before.
-
-Steps:
-
-1. If your UI words REST refusals by code, word `tool_upstream_refused` as a registry refusal that a retry will not fix. If you build your error catalog from `httpapi.CodeSpecs()`, the row arrives with the bump.
-2. If you match `ErrUpstream` to offer a retry, match `ErrUpstreamRefused` too where you report the failure.
-
-### From the release after v3.16.0-dev.109: a tool name is one path segment
-
-A tool name, its key in `tools.json`, no longer admits the npm scoped form `@scope/name`. It is one path segment, so a REST route's `{name}` needs no encoded slash. A `tools.json` whose key holds a slash is refused as invalid: the error matches `ErrManifestInvalid` and names the key's grammar, and the engine installs and removes nothing from that file until it is fixed, while installed tools keep working. A catalog or overlay entry key and a `requires` name follow the same rule, so an overlay keyed by a scoped name is refused as well. The npm package keeps its scope in `source`. A tool with no declared `probe` is checked by its name, where a scoped name was checked by the part after the slash.
-
-Steps:
-
-1. Before upgrading, remove each tool whose name holds a slash (`Remove("@scope/name")`, or `DELETE {prefix}/@scope%2Fname`, since a raw slash does not match the route), then add it back under a one-segment name with the same `source`, for example `"biome": {"source": "npm:@biomejs/biome"}`. Removing first lets the engine clean up the old name's install.
-2. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
-3. If you ship a catalog overlay, rename any scoped key the same way.
-4. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.
-
-### From the release after v3.16.0-dev.110: bounded wire integers
-
-The wire's integers now have types that state their range, 0 to 2^53-1, which a client generated for JavaScript needs because a larger number is not exact there. `UnixMillis` (an `int64`) is the type of `Job.CreatedAt`, `StartedAt` and `EndedAt`, `ToolInfo.InstalledAt` and `UpdatedAt`, `CatalogInfo.FetchedAt` and `GitHubRateLimit.ResetAt`. `Count` (an `int`) is the type of `CatalogInfo.Entries` and `Unavailable`, `GitHubRateLimit.Limit` and `httpapi.SearchResponse.Matched`. Each has a `Range() (lo, hi int64)` method. The JSON is unchanged.
-
-Steps:
-
-1. Convert where you assign or compare one of these fields: `time.UnixMilli(int64(j.CreatedAt))`, `int(info.Entries)`, or `toolbelt.UnixMillis(t.UnixMilli())` when you build one.
-2. If you generate a client with wiregen, regenerate it: the fields now carry their range.
-
-### From the release after v3.16.0-dev.116: a proxy's 5xx no retry clears is `400 bad_request`
-
-ssrf `v2.0.0-dev.12` reports an outbound proxy that answers the tunnel request with 501, 505, 506, 508, 510 or 511 as a refusal, not as a failure on the proxy's side. A version lookup that meets one now answers `400 bad_request`, as a proxy's 403 does, where it answered `502 tool_upstream_failed`. The same failure on `EnsureInstalled`'s lookup, a catalog refresh or a download no longer matches `ErrUpstream` either. Any other proxy 5xx, and every SOCKS5 reply, answers as before.
-
-Steps:
-
-1. Nothing changes in your code. An operator whose proxy answers one of these statuses fixes the proxy or `Config.Proxy`'s setting, since a retry cannot clear it.
+4. Give the handler one request ID in both places: serve it behind httpserver v2's `Logging`, which stores the ID in the context and sets the header, or store the ID your own middleware puts in `X-Request-ID` with v2's `httpserver.WithRequestID` before the handler runs.
