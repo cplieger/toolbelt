@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/cplieger/go/jsonx"
 )
 
 // githubAPIHost is the only origin the GitHub credential is ever sent to.
@@ -150,7 +152,7 @@ func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitH
 		return nil
 	}
 	rl := &GitHubRateLimitError{Authenticated: authenticated, Secondary: secondary}
-	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Limit")); err == nil && n > 0 && int64(n) <= maxSafeInteger {
+	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Limit")); err == nil && n > 0 && int64(n) <= jsonx.MaxSafeInteger {
 		rl.Limit = n
 	}
 	if primary {
@@ -168,7 +170,7 @@ func rateLimitFrom(resp *http.Response, authenticated bool, now time.Time) *GitH
 // quotaReset reads X-RateLimit-Reset, zero when absent, invalid or past what
 // UnixMillis holds.
 func quotaReset(h http.Header) time.Time {
-	if secs, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 && secs <= maxSafeInteger/1000 {
+	if secs, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 && secs <= jsonx.MaxSafeInteger/1000 {
 		return time.Unix(secs, 0).UTC()
 	}
 	return time.Time{}
@@ -182,7 +184,7 @@ func retryAfter(v string, now time.Time) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	if secs, err := strconv.ParseInt(v, 10, 64); err == nil && secs >= 0 && secs <= math.MaxInt64/int64(time.Second) &&
-		secs <= (maxSafeInteger-now.UnixMilli())/1000 {
+		secs <= (jsonx.MaxSafeInteger-now.UnixMilli())/1000 {
 		return now.Add(time.Duration(secs) * time.Second).UTC(), true
 	}
 	if t, err := http.ParseTime(v); err == nil {

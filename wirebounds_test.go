@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/jsonx"
 )
 
 // TestWireIntegerRanges pins the range a generated JavaScript client reads
@@ -39,9 +41,9 @@ func TestWireIntegersEncodeAsNumbers(t *testing.T) {
 // is, so the refusal's wire form stays inside each field's Range.
 func TestRateLimitFrom_HeadersPastTheWireRangeReadAsAbsent(t *testing.T) {
 	now := time.Unix(1_765_700_000, 0)
-	tooFar := strconv.FormatInt(maxSafeInteger/1000+1, 10)
+	tooFar := strconv.FormatInt(jsonx.MaxSafeInteger/1000+1, 10)
 	resp := &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{
-		"X-Ratelimit-Limit":     {strconv.FormatInt(maxSafeInteger+1, 10)},
+		"X-Ratelimit-Limit":     {strconv.FormatInt(jsonx.MaxSafeInteger+1, 10)},
 		"X-Ratelimit-Remaining": {"0"},
 		"X-Ratelimit-Reset":     {tooFar},
 		"Retry-After":           {tooFar},
