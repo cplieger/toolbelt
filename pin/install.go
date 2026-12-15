@@ -20,6 +20,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
@@ -667,7 +668,7 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 	swept, err := filesafe.CleanupStaleTempsInRoot(context.Background(), root, staleTempAge)
 	if err != nil || swept.Failed > 0 {
 		m.log.Warn("failed to sweep stale temps beside the state record",
-			"package", m.cfg.Name, "failed", swept.Failed, "reason", osReason(err))
+			"package", m.cfg.Name, "failed", swept.Failed, "reason", slogx.Reason(err))
 	}
 	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
 	if err != nil {

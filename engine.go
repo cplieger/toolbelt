@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -372,7 +373,7 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
-		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "reason", osReason(err))
+		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "reason", slogx.Reason(err))
 		return hits
 	}
 	out := hits[:0]

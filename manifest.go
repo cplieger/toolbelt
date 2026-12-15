@@ -19,6 +19,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/jsonx"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
@@ -448,7 +449,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) error {
 	}
 	if res.Writable() {
 		log.Warn("toolbelt: config dir accepted a probe write but its teardown failed",
-			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", osReason(res.Err))
+			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", slogx.Reason(res.Err))
 		return nil
 	}
 	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
