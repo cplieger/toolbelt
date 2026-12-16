@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/cplieger/go/ssrf/v2"
 )
 
 // TestConfigProxy_ReachesTheEngineClient pins that Config.Proxy is what the
@@ -71,18 +74,110 @@ func TestEngineClient_RedirectRefusalLogsToTheEngineLogger(t *testing.T) {
 	}
 }
 
-// TestEngineClient_RedirectDropsTheReferer pins that a followed hop carries
-// no Referer: net/http sets it to the previous URL, whose path and query can
-// hold a credential.
-func TestEngineClient_RedirectDropsTheReferer(t *testing.T) {
-	client := newEngineClient(nil, nil, slog.New(slog.DiscardHandler))
-	first, _ := http.NewRequest(http.MethodGet, "https://1.1.1.1/MARKER/catalog.json?token=MARKER", http.NoBody)
-	hop, _ := http.NewRequest(http.MethodGet, "https://1.0.0.1/catalog.json", http.NoBody)
-	hop.Header.Set("Referer", first.URL.String())
-	if err := client.CheckRedirect(hop, []*http.Request{first}); err != nil {
-		t.Fatalf("CheckRedirect = %v, want the https hop admitted", err)
+// recordingTransport stands in for the engine client's SafeTransport, which
+// TestEngineClientPolicyComposition covers: it records the URL and headers of
+// each request it is handed and answers the first with a redirect to location,
+// the rest with 200.
+type recordingTransport struct {
+	location string
+	mu       sync.Mutex
+	sent     []sentRequest
+}
+
+type sentRequest struct {
+	url    string
+	header http.Header
+}
+
+func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.mu.Lock()
+	r.sent = append(r.sent, sentRequest{url: req.URL.String(), header: req.Header.Clone()})
+	first := len(r.sent) == 1
+	r.mu.Unlock()
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Request: req}
+	if first {
+		resp.StatusCode = http.StatusFound
+		resp.Header.Set("Location", r.location)
 	}
-	if got := hop.Header.Values("Referer"); len(got) != 0 {
-		t.Errorf("hop Referer = %q, want none", got)
+	return resp, nil
+}
+
+// TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost drives a GitHub API asset
+// download through the production client's GitHub transport and redirect
+// policy: the token reaches api.github.com only, the asset host's hop carries
+// neither the token nor a Referer, and a hop the policy refuses is never sent.
+func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
+	const (
+		token = "ghp_test_MARKER"
+		asset = "https://api.github.com/repos/o/r/releases/assets/1"
+	)
+	cases := []struct {
+		name     string
+		location string
+		kind     ssrf.ErrorKind // the hop's refusal; zero when it is followed
+	}{
+		{"asset host", "https://objects.githubusercontent.com/github-production-release-asset/1", 0},
+		{"plaintext hop", "http://objects.githubusercontent.com/github-production-release-asset/1", ssrf.KindBadScheme},
+		{"loopback hop", "https://127.0.0.1/asset", ssrf.KindNonPublicIP},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingTransport{location: tc.location}
+			client := engineClientOver(rec, ssrf.NewURLPolicy(), func(context.Context) (string, error) { return token, nil })
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, asset, http.NoBody)
+			resp, err := client.Do(req)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if len(rec.sent) == 0 || rec.sent[0].url != asset || rec.sent[0].header.Get("Authorization") != "Bearer "+token {
+				t.Fatalf("the first request was not the API request with the token: %d requests", len(rec.sent))
+			}
+			if tc.kind != 0 {
+				if se, ok := errors.AsType[*ssrf.Error](err); !ok || se.Kind != tc.kind {
+					t.Errorf("Do = %v, want an *ssrf.Error of kind %s", err, tc.kind)
+				}
+				if len(rec.sent) != 1 {
+					t.Errorf("%d requests sent, want 1: the refused hop must not be sent", len(rec.sent))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Do = %v, want the asset hop followed", err)
+			}
+			if len(rec.sent) != 2 || rec.sent[1].url != tc.location {
+				t.Fatalf("requests sent = %d, want the API request and then %s", len(rec.sent), tc.location)
+			}
+			for name, values := range rec.sent[1].header {
+				if strings.EqualFold(name, "Referer") {
+					t.Errorf("asset hop header %s = %q, want no Referer header", name, values)
+				}
+				for _, v := range values {
+					if strings.Contains(v, token) {
+						t.Errorf("asset hop header %s carries the token", name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestRequestError_OtherSchemeIsARefusal pins how a fetch to a scheme other
+// than http or https reads: the URL policy's refusal, which no retry clears,
+// never an upstream failure.
+func TestRequestError_OtherSchemeIsARefusal(t *testing.T) {
+	client := newEngineClient(nil, nil, slog.New(slog.DiscardHandler))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://example.com/tool.tar.gz", http.NoBody)
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	got := requestError("download", err)
+	if want := "download refused: " + ssrf.KindBadScheme.String(); got.Error() != want {
+		t.Errorf("requestError = %q, want %q", got, want)
+	}
+	if errors.Is(got, ErrUpstream) || errors.Is(got, ErrUpstreamRefused) {
+		t.Errorf("requestError = %v, want no upstream mark", got)
 	}
 }
