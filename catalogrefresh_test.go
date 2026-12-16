@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/ssrf/v2"
 )
 
 // bigCatalog builds a catalog document above the structural entry floor,
@@ -996,65 +999,93 @@ func TestCatalogSwapIsRaceSafe(t *testing.T) {
 
 // TestEngineClientPolicyComposition covers the production client's
 // composed policy surface offline (the dial-time IP enforcement stays
-// covered by the ssrf library's own suite): the URL-policy transport
-// must admit the published-catalog URL shapes and refuse plaintext,
-// non-443, and private targets before any dial, and the redirect
-// policy must accept the GitHub release-download hop chain.
+// covered by the ssrf library's own suite): the transport must admit the
+// published-catalog URL shapes and refuse plaintext, other schemes and
+// private targets before a proxy is asked, and the redirect policy must
+// accept the GitHub release-download hop chain. An admitted request stops
+// at the stub proxy, so nothing leaves the test.
 func TestEngineClientPolicyComposition(t *testing.T) {
-	client := newEngineClient(nil, nil, nil)
+	var asked atomic.Int32
+	proxy := func(*http.Request) (*url.URL, error) {
+		asked.Add(1)
+		return nil, errors.New("the request stops at the proxy")
+	}
+	client := newEngineClient(nil, proxy, slog.New(slog.DiscardHandler))
 	// A per-attempt timeout of zero is no timeout at all: a stalled
 	// release download would hold the single-flight job worker (and any
 	// boot gate waiting on it) forever.
 	if client.Timeout <= 0 {
 		t.Errorf("client.Timeout = %s, want a positive per-attempt bound", client.Timeout)
 	}
-	gh, ok := client.Transport.(githubAPITransport)
-	if !ok {
-		t.Fatalf("transport is %T, want githubAPITransport outermost", client.Transport)
-	}
-	tr, ok := gh.next.(urlPolicyTransport)
-	if !ok {
-		t.Fatalf("GitHub transport wraps %T, want urlPolicyTransport", gh.next)
-	}
 	cases := []struct {
+		name string
 		url  string
-		want bool // admitted by the URL policy
+		kind ssrf.ErrorKind // the refusal before the proxy; zero when admitted
 	}{
-		{"https://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", true},
-		{"https://release-assets.githubusercontent.com/github-production-release-asset/x", true},
-		{"https://objects.githubusercontent.com/github-production-release-asset/x", true},
-		{"http://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", false},
+		{"published catalog", "https://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", 0},
+		{"release assets host", "https://release-assets.githubusercontent.com/github-production-release-asset/x", 0},
+		{"objects host", "https://objects.githubusercontent.com/github-production-release-asset/x", 0},
+		{"plaintext", "http://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", ssrf.KindBadScheme},
+		{"another scheme", "ftp://github.com/tool-catalog.json", ssrf.KindBadScheme},
 		// Note: a non-443 port is enforced at DIAL time by
 		// ssrf.SafeTransport(WithAllowedPorts(443)), not by the URL
 		// policy; that layer is covered by the ssrf library's suite.
-		{"https://127.0.0.1/tool-catalog.json", false},
-		{"https://192.168.1.10/tool-catalog.json", false},
+		{"loopback", "https://127.0.0.1/tool-catalog.json", ssrf.KindNonPublicIP},
+		{"private address", "https://192.168.1.10/tool-catalog.json", ssrf.KindNonPublicIP},
 	}
 	for _, tc := range cases {
-		t.Run(tc.url, func(t *testing.T) {
-			err := tr.policy.Validate(tc.url)
-			if got := err == nil; got != tc.want {
-				t.Errorf("Validate(%s) err=%v, want admitted=%v", tc.url, err, tc.want)
+		t.Run(tc.name, func(t *testing.T) {
+			before := asked.Load()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tc.url, http.NoBody)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			resp, err := client.Do(req)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if tc.kind == 0 {
+				pe, ok := errors.AsType[*ssrf.ProxyError](err)
+				if asked.Load() == before || !ok || pe.Reason != ssrf.ProxyFuncFailed {
+					t.Errorf("Do(%s) = %v, want it admitted as far as the proxy and the proxy's failure returned", tc.url, err)
+				}
+				return
+			}
+			if se, ok := errors.AsType[*ssrf.Error](err); !ok || se.Kind != tc.kind {
+				t.Errorf("Do(%s) = %v, want an *ssrf.Error of kind %s", tc.url, err, tc.kind)
+			}
+			if asked.Load() != before {
+				t.Errorf("Do(%s) asked the proxy, want the URL refused first", tc.url)
 			}
 		})
 	}
 
-	t.Run("redirect hop chain is validated and admitted", func(t *testing.T) {
-		if client.CheckRedirect == nil {
-			t.Fatal("no CheckRedirect installed")
-		}
-		first, _ := http.NewRequest(http.MethodGet,
-			"https://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", http.NoBody)
-		hop, _ := http.NewRequest(http.MethodGet,
-			"https://release-assets.githubusercontent.com/github-production-release-asset/abc", http.NoBody)
-		if err := client.CheckRedirect(hop, []*http.Request{first}); err != nil {
-			t.Errorf("public release-asset hop refused: %v", err)
-		}
-		bad, _ := http.NewRequest(http.MethodGet, "http://169.254.169.254/latest/meta-data", http.NoBody)
-		if err := client.CheckRedirect(bad, []*http.Request{first}); err == nil {
-			t.Error("metadata-endpoint hop admitted")
-		}
-	})
+	first, _ := http.NewRequest(http.MethodGet,
+		"https://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", http.NoBody)
+	hops := []struct {
+		name string
+		url  string
+		kind ssrf.ErrorKind // zero when the hop is followed
+	}{
+		{"public release-asset hop", "https://release-assets.githubusercontent.com/github-production-release-asset/abc", 0},
+		{"public plaintext hop", "http://objects.githubusercontent.com/github-production-release-asset/abc", ssrf.KindBadScheme},
+		{"metadata-endpoint hop", "https://169.254.169.254/latest/meta-data", ssrf.KindNonPublicIP},
+	}
+	for _, h := range hops {
+		t.Run(h.name, func(t *testing.T) {
+			hop, _ := http.NewRequest(http.MethodGet, h.url, http.NoBody)
+			err := client.CheckRedirect(hop, []*http.Request{first})
+			if h.kind == 0 {
+				if err != nil {
+					t.Errorf("CheckRedirect(%s) = %v, want it followed", h.url, err)
+				}
+				return
+			}
+			if se, ok := errors.AsType[*ssrf.Error](err); !ok || se.Kind != h.kind {
+				t.Errorf("CheckRedirect(%s) = %v, want an *ssrf.Error of kind %s", h.url, err, h.kind)
+			}
+		})
+	}
 }
 
 func TestParseRequireList(t *testing.T) {
