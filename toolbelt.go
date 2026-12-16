@@ -207,49 +207,39 @@ func (e *Engine) backends() map[string]string {
 	return c.Backends
 }
 
-// urlPolicyTransport validates every request URL (including redirect
-// hops re-entering RoundTrip) against the SSRF URL policy before the
-// underlying transport dials.
-type urlPolicyTransport struct {
-	next   http.RoundTripper
-	policy ssrf.URLPolicy
-}
+// schemeGuard refuses a request whose scheme is neither http nor https with
+// the URL policy's own refusal: WithURLPolicy judges only those two, and
+// net/http's error for any other scheme is not one requestError classifies.
+type schemeGuard struct{ next http.RoundTripper }
 
-func (t urlPolicyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := t.policy.Validate(req.URL.String()); err != nil {
-		return nil, err
+func (g schemeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if s := req.URL.Scheme; s != "http" && s != "https" {
+		closeRequestBody(req)
+		return nil, ssrf.NewError(ssrf.KindBadScheme, "request blocked (SSRF): scheme not allowed", nil)
 	}
-	return t.next.RoundTrip(req)
+	return g.next.RoundTrip(req)
 }
 
 // newEngineClient builds the engine's outbound HTTP client. Downloads
-// and version checks go to registry-defined public URLs: validate every
-// initial target and redirect before SafeTransport enforces public
-// resolved and connected IPs at the dial boundary. Its refusal lines go to
-// log; nil is slog.Default.
+// and version checks go to registry-defined URLs, so each request's URL
+// is judged before a proxy is asked or a connection opens, and
+// SafeTransport checks the resolved and connected IPs at the dial.
+// CheckRedirect refuses an unsafe hop before the GitHub transport looks
+// up a token for it. Its refusal lines go to log; nil is slog.Default.
 func newEngineClient(token func(context.Context) (string, error), proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
 	policy := ssrf.NewURLPolicy().WithLogger(log)
 	return &http.Client{
 		Transport: githubAPITransport{
-			next: urlPolicyTransport{
-				next:   ssrf.SafeTransport(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy), ssrf.WithLogger(log)),
-				policy: policy,
-			},
+			next: schemeGuard{next: ssrf.SafeTransport(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy),
+				ssrf.WithLogger(log), ssrf.WithURLPolicy(policy))},
 			token:  token,
 			limits: &rateLimitGate{},
 		},
-		CheckRedirect: policy.RedirectPolicy(dropReferer),
+		CheckRedirect: policy.RedirectPolicy(nil),
 		// Per-attempt bound: retry loops (httpclient.GetBytes / httpclient.Do) sit
 		// OUTSIDE client.Do, so this caps one attempt, not the sequence.
 		Timeout: 15 * time.Minute,
 	}
-}
-
-// dropReferer drops the Referer net/http has already set on a followed hop to
-// the previous URL, whose path and query can carry a credential.
-func dropReferer(req *http.Request, _ []*http.Request) error {
-	req.Header.Del("Referer")
-	return nil
 }
 
 // refreshURL is the configured refresh source, empty without one.
