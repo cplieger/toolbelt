@@ -29,7 +29,7 @@ import (
 func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 	const marker = "ghp_MARKER123"
 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	closedHost := strings.TrimPrefix(closed.URL, "http://")
+	closedAddr := netip.MustParseAddrPort(strings.TrimPrefix(closed.URL, "http://"))
 	closed.Close()
 	tests := map[string]struct {
 		handler http.HandlerFunc
@@ -41,11 +41,12 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", "https://x.example:"+marker+"/a.zip")
 				w.WriteHeader(http.StatusFound)
 			},
-			want: "failed at a redirect",
+			want: "fetching the archive failed at a redirect",
 		},
 		"redirect to an unreachable host": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", "https://"+marker+"@"+closedHost+"/"+marker+"?sig="+marker)
+				// A name, so the redirect check passes it and the dial fails.
+				w.Header().Set("Location", fmt.Sprintf("https://%s@gone.example.test:%d/%s?sig=%s", marker, closedAddr.Port(), marker, marker))
 				w.WriteHeader(http.StatusFound)
 			},
 			want:  "fetching the archive failed: refused",
@@ -62,7 +63,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				_, _ = buf.WriteString("HTTP/1.1 403 " + marker + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 				_ = buf.Flush()
 			},
-			want: "unexpected status 403",
+			want: "fetching the archive: unexpected status 403",
 		},
 	}
 	for name, tc := range tests {
@@ -70,12 +71,13 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 			srv := httptest.NewServer(tc.handler)
 			defer srv.Close()
 			admitLoopback(t, srv.URL, closed.URL)
+			fetchTestOptions = append(fetchTestOptions, ssrf.WithResolver(nameResolver{"gone.example.test": closedAddr.Addr()}))
 			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil, nil)
 			if err == nil {
 				t.Fatal("httpFetch succeeded")
 			}
-			if strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("error = %q, want one naming %q and no part of the server's answer", err, tc.want)
+			if err.Error() != tc.want {
+				t.Errorf("error = %q, want %q, which names no part of the server's answer", err, tc.want)
 			}
 			if tc.cause != nil && !errors.Is(err, tc.cause) {
 				t.Errorf("errors.Is(%v, %v) = false, want the cause kept behind the text", err, tc.cause)
@@ -157,19 +159,56 @@ func trustTLS(t *testing.T, srv *httptest.Server) {
 	t.Cleanup(func() { fetchTLSConfig = nil })
 }
 
+// asName is the base URL of the TLS test server srv under name, which
+// serveAs makes httpFetch resolve to srv.
+func asName(name string, srv *httptest.Server) string {
+	return fmt.Sprintf("https://%s:%d", name, netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "https://")).Port())
+}
+
+// serveAs makes httpFetch reach each TLS test server under its name, as it
+// would a public host: the name resolves to the server's loopback address,
+// whose address and port it admits, and the server's certificate is
+// trusted for every name.
+func serveAs(t *testing.T, servers map[string]*httptest.Server) {
+	t.Helper()
+	names := nameResolver{}
+	ports := []uint16{443}
+	var last *httptest.Server
+	for name, srv := range servers {
+		ap := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "https://"))
+		names[name] = ap.Addr()
+		ports = append(ports, ap.Port())
+		last = srv
+	}
+	trustTLS(t, last)
+	// Every httptest TLS server shares one certificate, which names
+	// example.com, not the test's host names.
+	fetchTLSConfig = fetchTLSConfig.Clone()
+	fetchTLSConfig.ServerName = "example.com"
+	fetchTestOptions = []ssrf.TransportOption{
+		ssrf.WithResolver(names),
+		ssrf.WithAddressPolicy(func(a netip.Addr) bool { return a.IsLoopback() }),
+		ssrf.WithAllowedPorts(ports...),
+	}
+	t.Cleanup(func() { fetchTestOptions = nil })
+}
+
 // TestHTTPFetchRedirectMustBeHTTPS refuses a redirect that leaves https.
 func TestHTTPFetchRedirectMustBeHTTPS(t *testing.T) {
 	const marker = "ghp_MARKER123"
 	fetched := false
 	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { fetched = true }))
 	defer plain.Close()
+	plainAddr := netip.MustParseAddrPort(strings.TrimPrefix(plain.URL, "http://"))
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", plain.URL+"/"+marker)
+		// A name, so only the scheme can refuse the hop.
+		w.Header().Set("Location", fmt.Sprintf("http://plain.example.test:%d/%s", plainAddr.Port(), marker))
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer srv.Close()
 	trustTLS(t, srv)
 	admitLoopback(t, srv.URL, plain.URL)
+	fetchTestOptions = append(fetchTestOptions, ssrf.WithResolver(nameResolver{"plain.example.test": plainAddr.Addr()}))
 	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed at a redirect") || strings.Contains(err.Error(), marker) {
 		t.Errorf("error = %v, want a refused redirect naming no part of it", err)
@@ -179,8 +218,9 @@ func TestHTTPFetchRedirectMustBeHTTPS(t *testing.T) {
 	}
 }
 
-// TestHTTPFetchCrossOriginRedirectSendsNoReferer follows an https redirect to
-// another origin, which must not learn the pinned URL's path or query.
+// TestHTTPFetchCrossOriginRedirectSendsNoReferer follows GitHub's own
+// release redirect, github.com to objects.githubusercontent.com, and the
+// second host must not learn the pinned URL's path or query.
 func TestHTTPFetchCrossOriginRedirectSendsNoReferer(t *testing.T) {
 	const marker = "ghp_MARKER123"
 	var referer []string
@@ -189,15 +229,15 @@ func TestHTTPFetchCrossOriginRedirectSendsNoReferer(t *testing.T) {
 		_, _ = io.WriteString(w, "archive")
 	}))
 	defer mirror.Close()
+	location := asName("objects.githubusercontent.com", mirror) + "/a.zip"
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Location", mirror.URL+"/a.zip")
+		w.Header().Set("Location", location)
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer origin.Close()
-	trustTLS(t, origin)
-	admitLoopback(t, origin.URL, mirror.URL)
+	serveAs(t, map[string]*httptest.Server{"github.com": origin, "objects.githubusercontent.com": mirror})
 	var got strings.Builder
-	if err := httpFetch(t.Context(), weburl.New(origin.URL+"/"+marker+"/a.zip?sig="+marker), &got, nil, nil); err != nil {
+	if err := httpFetch(t.Context(), weburl.New(asName("github.com", origin)+"/"+marker+"/a.zip?sig="+marker), &got, nil, nil); err != nil {
 		t.Fatalf("httpFetch = %v, want the redirect followed", err)
 	}
 	if got.String() != "archive" {
@@ -208,6 +248,42 @@ func TestHTTPFetchCrossOriginRedirectSendsNoReferer(t *testing.T) {
 	}
 }
 
+// TestHTTPFetchRefusesARedirectToALocalHost refuses, at the redirect, a
+// Location that names a loopback or private address or localhost as written,
+// before any request goes there, and the error names no part of the
+// Location. The dial admits the loopback server under its address and as
+// localhost, so only the redirect check can refuse those two; the dial
+// would refuse 10.1.2.3 too, with an error that names the reason.
+func TestHTTPFetchRefusesARedirectToALocalHost(t *testing.T) {
+	const marker = "ghp_MARKER123"
+	var reached bool
+	inner := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer inner.Close()
+	port := netip.MustParseAddrPort(strings.TrimPrefix(inner.URL, "https://")).Port()
+	for name, location := range map[string]string{
+		"127.0.0.1": fmt.Sprintf("https://127.0.0.1:%d/%s/a.zip", port, marker),
+		"localhost": fmt.Sprintf("https://localhost:%d/%s/a.zip", port, marker),
+		"10.1.2.3":  "https://10.1.2.3/" + marker + "/a.zip",
+	} {
+		t.Run(name, func(t *testing.T) {
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", location)
+				w.WriteHeader(http.StatusFound)
+			}))
+			defer origin.Close()
+			serveAs(t, map[string]*httptest.Server{"github.com": origin, "localhost": inner})
+			const want = "fetching the archive failed at a redirect"
+			err := httpFetch(t.Context(), weburl.New(asName("github.com", origin)+"/a.zip"), io.Discard, nil, nil)
+			if err == nil || err.Error() != want {
+				t.Errorf("httpFetch = %v, want %q", err, want)
+			}
+		})
+	}
+	if reached {
+		t.Error("a refused redirect reached its target")
+	}
+}
+
 // TestHTTPFetchStalledRedirectBodyTimesOut: net/http drains a redirect's
 // body before following or refusing it, so a stalled one must still end the
 // fetch within requestWindow.
@@ -215,11 +291,12 @@ func TestHTTPFetchStalledRedirectBodyTimesOut(t *testing.T) {
 	restore := requestWindow
 	requestWindow = 200 * time.Millisecond
 	t.Cleanup(func() { requestWindow = restore })
-	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer target.Close()
 	plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer plain.Close()
-	for name, location := range map[string]string{"accepted": target.URL, "refused": plain.URL} {
+	// net/http asks the redirect check first and drains the body after
+	// either verdict, so the stall ends the fetch before an accepted hop is
+	// dialed. The accepted Location is a name the redirect check passes.
+	for name, location := range map[string]string{"accepted": "https://archive.example.test", "refused": plain.URL} {
 		t.Run(name, func(t *testing.T) {
 			release := make(chan struct{})
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -232,7 +309,7 @@ func TestHTTPFetchStalledRedirectBodyTimesOut(t *testing.T) {
 			defer srv.Close()
 			defer close(release)
 			trustTLS(t, srv)
-			admitLoopback(t, srv.URL, target.URL, plain.URL)
+			admitLoopback(t, srv.URL, plain.URL)
 			start := time.Now()
 			err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil, nil)
 			if err == nil || !strings.Contains(err.Error(), "no response within") {
@@ -447,11 +524,14 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 	}
 }
 
-// nameResolver answers each name it holds with its address, and refuses the
-// rest.
+// nameResolver answers each name it holds with its address and a literal
+// address with itself, as the system resolver does, and refuses the rest.
 type nameResolver map[string]netip.Addr
 
 func (r nameResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Addr, error) {
+	if a, err := netip.ParseAddr(host); err == nil {
+		return []netip.Addr{a}, nil
+	}
 	if a, ok := r[host]; ok {
 		return []netip.Addr{a}, nil
 	}
