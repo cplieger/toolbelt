@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A failed proxy is named by its reason only
+
+An error from a failed outbound proxy no longer names the proxy's host and port. A job's error and pin's `LastError` read, for example, `fetch catalog failed at the outbound proxy: dial_failed` and `fetching the archive failed at the outbound proxy: dial_failed`, where they read `fetch catalog failed: ssrf proxy 192.0.2.1:3128: dial_failed` and `fetching the archive failed: ssrf proxy 192.0.2.1:3128: dial_failed`. The address is the operator's own configuration, and a caller of the REST handler or of an app that shows `LastError` must not learn it. The reason and the codes are unchanged.
+
+Steps:
+
+1. If you match a proxy failure by its text, match the new text.
+2. If your operators read the proxy's address from that error, they find it in your app's own proxy setting, such as `HTTPS_PROXY`.
+
 ## A Go module lookup holds the proxy to its protocol
 
 A `go:` lookup now reads the Go module proxy by one set of rules: the [proxy protocol](https://go.dev/ref/mod#goproxy-protocol), the module version rules, and what `go install <package>@<version>` needs of the picked version. Against the previous release:

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -16,8 +18,8 @@ import (
 
 // TestConfigProxy_ReachesTheEngineClient pins that Config.Proxy is what the
 // engine's own fetches ask: a catalog refresh consults it for the refresh
-// host before any dial, its refusal fails the fetch with ssrf's proxy text,
-// and ssrf's own line goes to Config.Logger.
+// host before any dial, its refusal fails the fetch with the proxy's fixed
+// reason, and ssrf's own line goes to Config.Logger.
 func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
@@ -42,9 +44,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
-	// ssrf's ProxyError renders a failing func as "ssrf proxy: func_failed",
-	// never the func's own text.
-	const want = "fetch catalog failed: ssrf proxy: func_failed"
+	const want = "fetch catalog failed at the outbound proxy: func_failed"
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
@@ -157,6 +157,39 @@ func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRequestError_AFailedProxyIsNamedByItsReason pins that a proxy failure
+// reads as its fixed reason and never the proxy's address.
+func TestRequestError_AFailedProxyIsNamedByItsReason(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := &url.URL{Scheme: "http", Host: ln.Addr().String()}
+	_ = ln.Close()
+	leaf := ssrf.SafeTransport(ssrf.WithAllowedPorts(443), ssrf.WithResolver(publicResolver{}),
+		ssrf.WithProxy(func(*http.Request) (*url.URL, error) { return dead, nil }))
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://catalog.example.test/tool-catalog.json", http.NoBody)
+	resp, err := (&http.Client{Transport: leaf}).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	got := requestError("fetch catalog", err).Error()
+	if want := "fetch catalog failed at the outbound proxy: " + ssrf.ProxyDialFailed.String(); got != want {
+		t.Errorf("requestError = %q, want %q", got, want)
+	}
+	if strings.Contains(got, dead.Hostname()) {
+		t.Errorf("requestError = %q names the proxy's address", got)
+	}
+}
+
+// publicResolver answers every name with one public address, so a test
+// reaches a proxy for a name that has no DNS answer.
+type publicResolver struct{}
+
+func (publicResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
 }
 
 // TestRequestError_OtherSchemeIsARefusal pins how a fetch to a scheme other

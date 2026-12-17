@@ -422,9 +422,10 @@ func TestConfigProxy_ReachesTheArchiveFetch(t *testing.T) {
 // connection to it is made, since every test proxy refuses the CONNECT.
 var publicAddr = netip.MustParseAddr("1.1.1.1")
 
-// TestConfigProxy_ADeadProxyIsNamed pins that a proxy which refuses the
-// connection reads as the proxy failing, by its address, not the archive host.
-func TestConfigProxy_ADeadProxyIsNamed(t *testing.T) {
+// TestConfigProxy_ADeadProxyReadsAsItsReason pins that a proxy which refuses
+// the connection reads as the proxy failing, by its fixed reason, and names
+// neither its address nor the archive host.
+func TestConfigProxy_ADeadProxyReadsAsItsReason(t *testing.T) {
 	resolveTo(t, publicAddr)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -439,7 +440,7 @@ func TestConfigProxy_ADeadProxyIsNamed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "fetching the archive failed: ssrf proxy " + dead.Host + ": dial_failed"
+	const want = "fetching the archive failed at the outbound proxy: dial_failed"
 	if err := m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard); err == nil || err.Error() != want {
 		t.Errorf("fetch through a dead proxy = %v, want %q", err, want)
 	}
