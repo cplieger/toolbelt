@@ -380,7 +380,7 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 		return fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=%d&page=%d", owner, repo, listPageSize, page)
 	})
 	if err != nil {
-		return "", fmt.Errorf("tags of %s/%s: %w", owner, repo, err)
+		return "", fmt.Errorf("tags of the package's repository: %w", err)
 	}
 	var candidates []string
 	for _, t := range tags {
@@ -389,12 +389,12 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 		}
 	}
 	if len(candidates) == 0 {
-		return "", fmt.Errorf("no tag of %s/%s passes the version filter", owner, repo)
+		return "", errors.New("no tag of the package's repository passes the version filter")
 	}
 	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
 		return pick, nil
 	}
-	return "", fmt.Errorf("tags of %s/%s: %w", owner, repo, errOnlyPrereleases)
+	return "", fmt.Errorf("tags of the package's repository: %w", errOnlyPrereleases)
 }
 
 // tagPasses reports whether a tag satisfies the package's version prefix

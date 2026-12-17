@@ -73,8 +73,12 @@ func TestLatestGitHubTag_NoMatchErrors(t *testing.T) {
 	}))
 	v := newTestVersionResolver(srv.Client())
 	aq := &AquaPackage{VersionFilter: `Version startsWith "go"`}
-	if _, err := v.latestGitHubTag(t.Context(), "o", "r", aq, false); err == nil {
+	_, err := v.latestGitHubTag(t.Context(), "OWNER-MARK", "REPO-MARK", aq, false)
+	if err == nil {
 		t.Fatal("want error when nothing matches")
+	}
+	if got := err.Error(); got != "no tag of the package's repository passes the version filter" || strings.Contains(got, "MARK") {
+		t.Errorf("error = %q, want the fixed text that names no repository", got)
 	}
 }
 

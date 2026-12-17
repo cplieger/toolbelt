@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A catalog's aqua repository names are checked
+
+A compiled catalog, the refresh cache, a fetched catalog or an overlay is now refused when an aqua definition in it sets a `repo_owner` or `repo_name`, at its root or in a version override, that is not one GitHub name: letters, digits, `.`, `-` or `_`, not `.` or `..`, and not starting with `-`. The engine put such a value into its api.github.com and github.com URLs as it was. The refusal names the entry and the field, such as `entries.<name>.aqua: version_overrides[2].repo_name is not a GitHub name of letters, digits, '.', '-' or '_'`, and quotes no value. At boot the engine stays on its other catalog, a catalog refresh fails and keeps the current one, and a refused overlay is logged as `catalog overlays not applied`. The published catalog passes: none of its 689 aqua definitions or 3,223 version overrides holds such a name.
+
+A version lookup that reads an aqua package's tags no longer names the repository in its error. It reads `tags of the package's repository: ...` and `no tag of the package's repository passes the version filter`, where it read `tags of <owner>/<repo>: ...` and `no tag of <owner>/<repo> passes the version filter`.
+
+Steps:
+
+1. If you build a catalog or overlay by hand or with your own tool, check its aqua `repo_owner` and `repo_name` values.
+2. If you match a lookup error by the repository in its text, match the new text.
+
 ## A TLS refusal is `400 bad_request`, a broken Go module proxy answer `502 tool_upstream_failed`
 
 A version lookup now sorts more failures by whether a retry can clear them.

@@ -219,6 +219,46 @@ func TestParseCatalog(t *testing.T) {
 	}
 }
 
+// TestParseCatalog_AquaRepoNames pins that a repo_owner or repo_name that is
+// not one GitHub name refuses the catalog, at the root and in a version
+// override, with a refusal that names the field and quotes no value.
+func TestParseCatalog_AquaRepoNames(t *testing.T) {
+	doc := func(aqua string) []byte {
+		return []byte(`{"refs":{"aqua":"v1"},"commits":{"aqua":"c0ffee"},"entries":{"t":{"name":"t","source":"aqua:o/r","aqua":` + aqua + `}}}`)
+	}
+	for name, tc := range map[string]struct{ aqua, want string }{
+		"an owner with a query":  {`{"repo_owner":"o?MARK","repo_name":"r"}`, "entries.t.aqua: repo_owner is not a GitHub name"},
+		"a name with a slash":    {`{"repo_owner":"o","repo_name":"MARK/x"}`, "entries.t.aqua: repo_name is not a GitHub name"},
+		"a name that climbs":     {`{"repo_owner":"o","repo_name":".."}`, "entries.t.aqua: repo_name is not a GitHub name"},
+		"an owner led by a dash": {`{"repo_owner":"-MARK","repo_name":"r"}`, "entries.t.aqua: repo_owner is not a GitHub name"},
+		"a name with a space":    {`{"repo_owner":"o","repo_name":"MARK x"}`, "entries.t.aqua: repo_name is not a GitHub name"},
+		"a name outside ASCII":   {`{"repo_owner":"o","repo_name":"MARKé"}`, "entries.t.aqua: repo_name is not a GitHub name"},
+		"an override's name":     {`{"repo_owner":"o","repo_name":"r","version_overrides":[{"version_constraint":"true"},{"version_constraint":"false","repo_name":"MARK#x"}]}`, "entries.t.aqua: version_overrides[1].repo_name is not a GitHub name"},
+		"an override's owner":    {`{"repo_owner":"o","repo_name":"r","version_overrides":[{"version_constraint":"true","repo_owner":"MARK%2F"}]}`, "entries.t.aqua: version_overrides[0].repo_owner is not a GitHub name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := parseCatalog(doc(tc.aqua))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseCatalog(%s) = %v, want a refusal containing %q", tc.aqua, err, tc.want)
+			}
+			if strings.Contains(err.Error(), "MARK") {
+				t.Errorf("refusal %q quotes the value", err)
+			}
+		})
+	}
+	for name, aqua := range map[string]string{
+		"names GitHub accepts":   `{"repo_owner":"Some-Org_1","repo_name":"tool.go","version_overrides":[{"version_constraint":"true","repo_name":"tool-v2"}]}`,
+		"no repository fields":   `{"type":"http","url":"https://example.com/t"}`,
+		"an override that keeps": `{"repo_owner":"o","repo_name":"r","version_overrides":[{"version_constraint":"true"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseCatalog(doc(aqua)); err != nil {
+				t.Errorf("parseCatalog(%s) = %v, want it accepted", aqua, err)
+			}
+		})
+	}
+}
+
 func TestInitCatalogBootOrder(t *testing.T) {
 	t.Run("no refresh config loads baked only", func(t *testing.T) {
 		dir := t.TempDir()
