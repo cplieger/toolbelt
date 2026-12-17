@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // TestLatestGitHubTag_PaginatesAndVersionCompares reproduces the
@@ -1436,7 +1439,7 @@ func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
 		"/example.com/m/@v/v1.0.0.mod": "module example.com/m\nretract SECRET-mod (\n",
 	})
 	_, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
-	if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "a go.mod from the module proxy does not parse") {
+	if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "a go.mod it reads for retractions does not parse") {
 		t.Errorf("Latest(go:example.com/m) = %v, want ErrUpstream naming the unparsable go.mod and quoting none of it", err)
 	}
 }
@@ -1487,9 +1490,7 @@ func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 
 func TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty(t *testing.T) {
 	for name, list := range map[string]string{
-		"a bare +incompatible":                    "+incompatible\n",
 		"a major the path does not carry":         "v2.0.0\n",
-		"text that is not a version":              "latest\n",
 		"+incompatible on a v1":                   "v1.2.3+incompatible\n",
 		"a pseudo-version":                        "v0.0.0-20261011093844-7a2c2c0b7aa6\n",
 		"a version with build metadata":           "v1.2.3+meta\n",
@@ -1592,6 +1593,341 @@ func TestLatestGoModule_AGoModThatOnlyDecidesNeedsNoModuleLine(t *testing.T) {
 			if err != nil || got != "v1.0.0" {
 				t.Errorf("Latest(go:example.com/m) = %q, %v; want v1.0.0", got, err)
 			}
+		})
+	}
+}
+
+// The lookup reads the list, @latest only when the list holds no tag, and
+// the go.mod files its rules need, each once: the retraction source's, the
+// one deciding +incompatible, and the pick's
+// (https://go.dev/ref/mod#goproxy-protocol, #go-mod-file-retract,
+// #incompatible-versions).
+func TestLatestGoModule_ReadsWhatItsRulesNeed(t *testing.T) {
+	const pseudo = "v0.0.0-20261011093844-7a2c2c0b7aa6"
+	const legacyMod = "module example.com/m\n"
+	const base = "/example.com/m/@"
+	cases := []struct {
+		name, pkg, recorded, want string
+		routes                    map[string]string
+		asked                     []string
+		wantErr                   error
+	}{
+		{
+			name:   "a list of releases reads the highest one's go.mod",
+			routes: map[string]string{base + "v/list": "v1.0.0\nv1.1.0\n", base + "v/v1.1.0.mod": legacyMod},
+			asked:  []string{base + "v/list", base + "v/v1.1.0.mod"},
+			want:   "v1.1.0",
+		},
+		{
+			name:     "a list with no tag reads @latest",
+			recorded: pseudo,
+			routes: map[string]string{
+				base + "v/list":               pseudo + "\n",
+				base + "latest":               `{"Version":"` + pseudo + `","Time":"2026-10-11T09:38:44Z"}`,
+				base + "v/" + pseudo + ".mod": legacyMod,
+			},
+			asked: []string{base + "v/list", base + "latest", base + "v/" + pseudo + ".mod"},
+			want:  pseudo,
+		},
+		{
+			name: "the go.mod deciding +incompatible is read once",
+			routes: map[string]string{
+				base + "v/list":       "v1.4.0\nv2.0.0+incompatible\n",
+				base + "v/v1.4.0.mod": "module example.com/m\n\ngo 1.21\n",
+			},
+			asked: []string{base + "v/list", base + "v/v1.4.0.mod"},
+			want:  "v1.4.0",
+		},
+		{
+			name: "a retracted compatible version decides nothing after its retraction",
+			routes: map[string]string{
+				base + "v/list":                    "v1.0.0\nv1.1.0\nv2.0.0+incompatible\n",
+				base + "v/v1.1.0.mod":              "module example.com/m\n\ngo 1.21\n\nretract v1.1.0\n",
+				base + "v/v1.0.0.mod":              legacyMod,
+				base + "v/v2.0.0+incompatible.mod": legacyMod,
+			},
+			asked: []string{base + "v/list", base + "v/v1.1.0.mod", base + "v/v1.0.0.mod", base + "v/v2.0.0+incompatible.mod"},
+			want:  "v2.0.0+incompatible",
+		},
+		{
+			name: "a compatible survivor with a go.mod of its own still excludes them",
+			routes: map[string]string{
+				base + "v/list":       "v1.0.0\nv1.1.0\nv2.0.0+incompatible\n",
+				base + "v/v1.1.0.mod": "module example.com/m\n\ngo 1.21\n\nretract v1.1.0\n",
+				base + "v/v1.0.0.mod": "module example.com/m\n\ngo 1.21\n",
+			},
+			asked: []string{base + "v/list", base + "v/v1.1.0.mod", base + "v/v1.0.0.mod"},
+			want:  "v1.0.0",
+		},
+		{
+			name:    "a stable row over prereleases reads no go.mod",
+			routes:  map[string]string{base + "v/list": "v1.0.0-rc.1\nv1.0.0-rc.2\n"},
+			asked:   []string{base + "v/list"},
+			wantErr: errOnlyPrereleases,
+		},
+		{
+			name:    "every version retracted asks no @latest",
+			routes:  map[string]string{base + "v/list": "v1.0.0\nv1.1.0\n", base + "v/v1.1.0.mod": "module example.com/m\nretract [v1.0.0, v1.1.0]\n"},
+			asked:   []string{base + "v/list", base + "v/v1.1.0.mod"},
+			wantErr: errAllRetracted,
+		},
+		{
+			name: "a prefix with no tag and no @latest walks on to its parent",
+			pkg:  "example.com/m/cmd",
+			routes: map[string]string{
+				"/example.com/m/cmd/@v/list": "",
+				base + "v/list":              "v1.0.0\n",
+				base + "v/v1.0.0.mod":        legacyMod,
+			},
+			asked: []string{"/example.com/m/cmd/@v/list", "/example.com/m/cmd/@latest", base + "v/list", base + "v/v1.0.0.mod"},
+			want:  "v1.0.0",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := "example.com/m"
+			if tc.pkg != "" {
+				pkg = tc.pkg
+			}
+			v, asked := goProxy(t, tc.routes)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:" + pkg, Version: tc.recorded}, nil)
+			if !slices.Equal(*asked, tc.asked) {
+				t.Errorf("asked %q, want %q", *asked, tc.asked)
+			}
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Errorf("Latest(go:%s) = %q, %v; want %v", pkg, got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Errorf("Latest(go:%s) = %q, %v; want %q", pkg, got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The go command reads a list line's first field only and skips blank lines
+// (cmd/go/internal/modfetch, proxyRepo.Versions).
+func TestLatestGoModule_AListLineIsItsFirstField(t *testing.T) {
+	for name, list := range map[string]string{
+		"a second field":           "v1.0.0 v1.9.9\n",
+		"blank lines":              "\n\nv1.0.0\n\n",
+		"a line ending in CR LF":   "v1.0.0\r\n",
+		"a tab before a timestamp": "v1.0.0\t2026-10-11T09:38:44Z\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, _ := goProxy(t, map[string]string{
+				"/example.com/m/@v/list":       list,
+				"/example.com/m/@v/v1.0.0.mod": "module example.com/m\n",
+			})
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if err != nil || got != "v1.0.0" {
+				t.Errorf("Latest(list %q) = %q, %v; want v1.0.0", list, got, err)
+			}
+		})
+	}
+}
+
+// errorChain is err and every error it wraps, depth first.
+func errorChain(err error) []error {
+	if err == nil {
+		return nil
+	}
+	out := []error{err}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		out = append(out, errorChain(u.Unwrap())...)
+	case interface{ Unwrap() []error }:
+		for _, e := range u.Unwrap() {
+			out = append(out, errorChain(e)...)
+		}
+	}
+	return out
+}
+
+// assertNoAnswerInChain fails when any error in err's chain names marker or
+// is a decoder's or a parser's error, whose text can quote the answer.
+func assertNoAnswerInChain(t *testing.T, err error, marker string) {
+	t.Helper()
+	for _, e := range errorChain(err) {
+		if strings.Contains(e.Error(), marker) {
+			t.Errorf("error %q in the chain names the answer's %s", e, marker)
+		}
+		switch e.(type) {
+		case *json.SyntaxError, *json.UnmarshalTypeError, *time.ParseError, *modfile.Error, modfile.ErrorList, *module.InvalidVersionError:
+			t.Errorf("error %T %q in the chain is a decoder's or a parser's", e, e)
+		}
+	}
+}
+
+// An answer the proxy protocol or the version rules rule out is the proxy's
+// failure, and the error keeps none of it.
+func TestLatestGoModule_AnAnswerTheRulesRuleOutIsAnUpstreamFailure(t *testing.T) {
+	const marker = "MARKER"
+	const mod = "/example.com/m/@v/v1.0.0.mod"
+	// retracting serves stmt in the go.mod of v1.1.0, the retraction source,
+	// beside a retraction a lax read keeps, so only a strict read of stmt
+	// refuses the lookup: the pick, v1.0.0, has a clean go.mod.
+	retracting := func(stmt string) map[string]string {
+		return map[string]string{
+			"/example.com/m/@v/list":       "v1.0.0\nv1.1.0\n",
+			mod:                            "module example.com/m\n",
+			"/example.com/m/@v/v1.1.0.mod": "module example.com/m\nretract v1.1.0\n" + stmt,
+		}
+	}
+	cases := map[string]map[string]string{
+		"a list line that is not a version":         {"/example.com/m/@v/list": "v1.0.0\n" + marker + "\n", mod: "module example.com/m\n"},
+		"a list line that is +incompatible":         {"/example.com/m/@v/list": "+incompatible\n"},
+		"an @latest that is not JSON":               {"/example.com/m/@v/list": "", "/example.com/m/@latest": marker},
+		"an @latest Time that is not RFC 3339":      {"/example.com/m/@v/list": "", "/example.com/m/@latest": `{"Version":"v1.0.0","Time":"` + marker + `"}`, mod: "module example.com/m\n"},
+		"an @latest Version that is not one":        {"/example.com/m/@v/list": "", "/example.com/m/@latest": `{"Version":"` + marker + `"}`},
+		"a retract interval lax parsing drops":      retracting("retract [v0.9.0, " + marker + "\n"),
+		"a retract bound that is not a version":     retracting("retract [" + marker + ", v0.9.0]\n"),
+		"a retract bound not in canonical form":     retracting("retract v0.9\n"),
+		"an empty retract bound":                    retracting("retract \"\"\n"),
+		"a retract interval low above high":         retracting("retract [v0.9.0, v0.8.0]\n"),
+		"a retract with a token after it":           retracting("retract v0.9.0 " + marker + "\n"),
+		"a retract block with a bad interval":       retracting("retract (\n\tv0.8.0\n\t[v0.9.0 " + marker + "]\n)\n"),
+		"a picked go.mod only lax parsing reads":    {"/example.com/m/@v/list": "v1.0.0\n", mod: "module example.com/m\n" + marker + " directive\n"},
+		"a picked go.mod declaring an invalid path": {"/example.com/m/@v/list": "v1.0.0\n", mod: "module \"example.com/" + marker + " path\"\n"},
+	}
+	for name, routes := range cases {
+		t.Run(name, func(t *testing.T) {
+			v, _ := goProxy(t, routes)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if !errors.Is(err, ErrUpstream) {
+				t.Fatalf("Latest(go:example.com/m) = %q, %v; want ErrUpstream", got, err)
+			}
+			assertNoAnswerInChain(t, err, marker)
+		})
+	}
+}
+
+// The proxy protocol answers 200 for every read it serves, and the go
+// command's proxy reader requires it, so another 2xx is the proxy's failure.
+func TestLatestGoModule_A2xxOtherThan200IsAnUpstreamFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path   string
+		status int
+	}{
+		"a 204 list":    {"/example.com/m/@v/list", http.StatusNoContent},
+		"a 206 list":    {"/example.com/m/@v/list", http.StatusPartialContent},
+		"a 203 @latest": {"/example.com/m/@latest", http.StatusNonAuthoritativeInfo},
+		"a 202 go.mod":  {"/example.com/m/@v/v1.0.0.mod", http.StatusAccepted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := map[string]string{
+				"/example.com/m/@v/list":       "v1.0.0\n",
+				"/example.com/m/@v/v1.0.0.mod": "module example.com/m\n",
+			}
+			if tc.path == "/example.com/m/@latest" {
+				routes["/example.com/m/@v/list"] = ""
+				routes[tc.path] = `{"Version":"v1.0.0"}`
+			}
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, ok := routes[r.URL.Path]
+				switch {
+				case !ok:
+					http.NotFound(w, r)
+				case r.URL.Path == tc.path:
+					w.WriteHeader(tc.status)
+					if tc.status != http.StatusNoContent {
+						fmt.Fprint(w, body)
+					}
+				default:
+					fmt.Fprint(w, body)
+				}
+			}))
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(tc.status)) {
+				t.Errorf("Latest = %q, %v; want ErrUpstream naming HTTP %d", got, err, tc.status)
+			}
+		})
+	}
+}
+
+// go install path@version refuses a module whose go.mod declares another
+// path or has a replace or exclude directive (cmd/go/internal/load,
+// PackagesAndErrorsOutsideModule). The module itself is unusable at that
+// version, so no retry clears it.
+func TestLatestGoModule_APickGoInstallRefusesIsABadRequest(t *testing.T) {
+	const other = "example.com/other"
+	for name, tc := range map[string]struct {
+		mod  string
+		want error
+	}{
+		"another module path":  {"module " + other + "\n", errModuleRenamed},
+		"a replace directive":  {"module example.com/m\nreplace " + other + " => ./local\n", errModuleDirectives},
+		"an exclude directive": {"module example.com/m\nexclude " + other + " v1.0.0\n", errModuleDirectives},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, _ := goProxy(t, map[string]string{
+				"/example.com/m/@v/list":       "v1.0.0\n",
+				"/example.com/m/@v/v1.0.0.mod": tc.mod,
+			})
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if !errors.Is(err, tc.want) || errors.Is(err, ErrUpstream) {
+				t.Fatalf("Latest = %q, %v; want %v and no ErrUpstream", got, err, tc.want)
+			}
+			assertNoAnswerInChain(t, err, other)
+		})
+	}
+}
+
+// The checks go install makes hold for the pick only: a retraction source or
+// a version that decides +incompatible may be renamed or carry directives.
+func TestLatestGoModule_OnlyThePickIsHeldToGoInstallsChecks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		list string
+		mods map[string]string
+	}{
+		"a renamed retraction source still retracts": {
+			list: "v1.0.0\nv1.1.0\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "module example.com/old\nretract v1.1.0\n"},
+		},
+		"a retraction source with a replace directive": {
+			list: "v1.0.0\nv1.1.0\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "module example.com/m\nreplace example.com/x => ./x\nretract v1.1.0\n"},
+		},
+		"a retraction source only lax parsing reads": {
+			list: "v1.0.0\nv1.1.0\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "module example.com/m\nfuture directive\nretract v1.1.0\n"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := map[string]string{"/example.com/m/@v/list": tc.list}
+			for ver, mod := range tc.mods {
+				routes["/example.com/m/@v/"+ver+".mod"] = mod
+			}
+			v, _ := goProxy(t, routes)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if err != nil || got != "v1.0.0" {
+				t.Errorf("Latest = %q, %v; want v1.0.0", got, err)
+			}
+		})
+	}
+}
+
+// fetchJSON keeps no decoder error: its text can quote the answer.
+func TestFetchJSON_KeepsNoDecoderError(t *testing.T) {
+	const marker = "MARKER"
+	for name, body := range map[string]string{
+		"not JSON":       marker,
+		"a wrong type":   `{"version":["` + marker + `"]}`,
+		"trailing bytes": `{"version":"v1"}` + marker,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
+			defer srv.Close()
+			var out struct {
+				Version string `json:"version"`
+			}
+			err := fetchJSON(t.Context(), srv.Client(), nil, "t", weburl.New(srv.URL), 1<<10, &out)
+			if !errors.Is(err, ErrUpstream) {
+				t.Fatalf("fetchJSON = %v, want ErrUpstream", err)
+			}
+			assertNoAnswerInChain(t, err, marker)
 		})
 	}
 }

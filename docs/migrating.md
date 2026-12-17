@@ -2,6 +2,24 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A Go module lookup holds the proxy to its protocol
+
+A `go:` lookup now reads the Go module proxy by one set of rules: the [proxy protocol](https://go.dev/ref/mod#goproxy-protocol), the module version rules, and what `go install <package>@<version>` needs of the picked version. Against the previous release:
+
+- A version list line is read by its first field only, as the go command reads it. A second field that is a version is no longer a candidate.
+- A version list with a line that does not start with a version, such as a bare `+incompatible`, is `502 tool_upstream_failed`, where the line was skipped.
+- An `@latest` answer whose `Time` is present but is not an RFC 3339 time is `502 tool_upstream_failed`. An absent `Time` is fine, as before.
+- A `retract` directive the lookup cannot read in the go.mod it reads for retractions is `502 tool_upstream_failed`. That is an interval that does not parse, a bound that is not a version in canonical form, a low bound above the high one, or a token after the version. Before, the lookup skipped such a directive.
+- A picked version whose go.mod declares another module path, or has a `replace` or `exclude` directive, is `400 bad_request` at the lookup. Before, the lookup answered the version and the install failed on it with the go command's message.
+- A picked version's go.mod that only a lax read accepts, such as one with a directive the go command does not know, or one that declares a path that is not a module path, is `502 tool_upstream_failed`.
+- A 2xx other than 200 from the proxy is `502 tool_upstream_failed`. Before, a 204 version list read as an empty list.
+- A lookup error no longer wraps the JSON decoder's error for any registry, since its text can quote the answer. It still matches `ErrUpstream`.
+
+Steps:
+
+1. If your client retries REST failures by code, nothing changes in your code.
+2. If a `go:` tool's lookup now answers `400 bad_request` because its module declares another module path, change the tool's source to the path the module declares. For a `replace` or `exclude` directive, record a version whose go.mod has neither, since `go install` cannot build that version either.
+
 ## toolbelt decodes with jsonx/v2, and a request body's trailing data has its own text
 
 toolbelt now decodes JSON with `github.com/cplieger/go/jsonx/v2` and requires `github.com/cplieger/go/httpserver/v3` at `v3.0.0-dev.59`, which names every refusal of a request body with a `*httpserver.DecodeRefusalError`.
