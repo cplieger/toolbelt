@@ -15,9 +15,8 @@ import (
 // errors.Is and errors.As. A value in an operator's file can be a secret,
 // and a map key, such as a tool name, has not been validated when the decode
 // fails, so the text is jsonx.Fault's: the class, the byte offset and the
-// field path through root's type, a map key as [*] (security.md, ballot
-// V-48). Pass the type the document was decoded into, since Fault places a
-// path only under it.
+// field path through root's type, a map key as [*]. Pass the type the
+// document was decoded into, since Fault places a path only under it.
 func jsonDecodeError(root reflect.Type, err error) error {
 	return weburl.Fixed(decodeFailureText(root, err), err)
 }
