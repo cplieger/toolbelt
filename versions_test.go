@@ -1318,3 +1318,18 @@ func TestGoModParseErrorIsFixedText(t *testing.T) {
 		t.Errorf("error = %q, want the fixed parse text without the go.mod content", err)
 	}
 }
+
+// TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure pins that a module
+// proxy's go.mod that does not parse fails the lookup as the registry's fault,
+// ErrUpstream, never as a refusal of the caller's request, and quotes none of
+// the file.
+func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
+	v, _ := goProxy(t, map[string]string{
+		"/example.com/m/@v/list":       "v1.0.0\n",
+		"/example.com/m/@v/v1.0.0.mod": "module example.com/m\nretract SECRET-mod (\n",
+	})
+	_, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+	if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "a go.mod from the module proxy does not parse") {
+		t.Errorf("Latest(go:example.com/m) = %v, want ErrUpstream naming the unparsable go.mod and quoting none of it", err)
+	}
+}

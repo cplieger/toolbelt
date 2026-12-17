@@ -18,7 +18,8 @@ import (
 
 // TestErrUpstream_MarksWhatTheUpstreamCaused pins which failures carry
 // ErrUpstream: those a retry can clear do; a cancellation, an answer over the
-// cap, an untrusted certificate, a 4xx other than 408 and 429, an address
+// cap, a TLS refusal from the registry (an untrusted certificate, a fatal
+// alert, a plain-HTTP answer), a 4xx other than 408 and 429, an address
 // refusal and any other proxy answer or setting do not.
 func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 	if err := requestError("x", errors.New("dial failed")); !errors.Is(err, ErrUpstream) {
@@ -47,6 +48,9 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 		"a proxy that fails on its side":       {&ssrf.ProxyError{Reason: ssrf.ProxyUnavailable}, true},
 		"a proxy that is not a proxy":          {&ssrf.ProxyError{Reason: ssrf.ProxyBadResponse}, false},
 		"an untrusted certificate":             {&tls.CertificateVerificationError{Err: errors.New("x509")}, false},
+		"a registry's fatal alert":             {&url.Error{Op: "Get", URL: "https://registry.example/", Err: &net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")}}, false},
+		"a registry's plain-HTTP answer":       {&url.Error{Op: "Get", URL: "https://registry.example/", Err: http.ErrSchemeMismatch}, false},
+		"a registry's cut handshake":           {&url.Error{Op: "Get", URL: "https://registry.example/", Err: io.ErrUnexpectedEOF}, true},
 		"an answer over the cap":               {&http.MaxBytesError{Limit: 1}, false},
 	} {
 		if got := errors.Is(requestError("x", tc.err), ErrUpstream); got != tc.want {

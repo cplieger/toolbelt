@@ -837,7 +837,7 @@ func (mp *moduleProxy) retractions(ctx context.Context, version string) ([]modfi
 	}
 	f, err := modfile.ParseLax("go.mod", body, nil)
 	if err != nil {
-		return nil, weburl.Fixed("a go.mod from the module proxy does not parse", err)
+		return nil, weburl.Fixed("a go.mod from the module proxy does not parse", upstreamError{ErrUpstream, err})
 	}
 	out := make([]modfile.VersionInterval, 0, len(f.Retract))
 	for _, r := range f.Retract {
