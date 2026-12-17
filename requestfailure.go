@@ -2,9 +2,9 @@ package toolbelt
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/url"
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
@@ -13,12 +13,13 @@ import (
 
 // ErrUpstream marks a failure a retry can clear: a registry or download host
 // that did not answer, answered a status httpclient.IsRetryableStatus retries,
-// or sent an answer that does not decode, or a proxy that could not be reached,
-// timed out, closed the connection, its TLS handshake included, or failed on
-// its side (ssrf.ProxyUnavailable). A cancellation, a 4xx about the tool, an
-// answer over the size cap, a TLS refusal, an address-check refusal and any
-// other proxy answer or setting are not. Add returns it when its latest-version
-// lookup fails that way, and EnsureInstalled when the install's lookup does.
+// or sent an answer that does not decode or, from the Go module proxy, one its
+// protocol rules out; or a proxy that could not be reached, timed out, closed
+// the connection (its TLS handshake included) or failed on its side. Not: a
+// cancellation, a 4xx about the tool, an over-cap answer, a TLS refusal, an
+// address-check refusal, a URL that does not parse, or any other proxy answer
+// or setting. A failure none of these names counts as one a retry can clear.
+// Add and EnsureInstalled return it from a lookup.
 var ErrUpstream = errors.New("toolbelt: upstream failure")
 
 // ErrUpstreamRefused marks a registry or download host that answered a 5xx no
@@ -33,17 +34,18 @@ type upstreamError struct{ mark, err error }
 func (e upstreamError) Error() string   { return e.err.Error() }
 func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
-// requestError renders a failed outbound request as op with the token
-// provider's failure, the GitHub rate limit, a fixed text already in the
-// chain, the status code, the SSRF refusal's kind, the cancellation, the
-// proxy failure's host, port and reason or the failure's class, in that
-// precedence. Every other part of the error can quote the URL or a
-// server's free text, so none of it is shown.
-// The cause is reduced first, so a *url.Error neither drops this text from
-// httpclient's retry line nor hands the raw URL to a caller that unwraps.
-// A provider failure keeps the provider's own error as the cause.
+// requestError renders a failed outbound request as op and the failure's
+// most specific safe detail: any other part of the error can quote the URL or
+// a server's free text. The cause is reduced first, so a *url.Error neither
+// drops this text from httpclient's retry line nor hands the raw URL to a
+// caller that unwraps.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)
+	// Read from err, since the reduction drops the *url.Error: a request
+	// whose URL does not parse was never sent, and no retry changes it.
+	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
+		return weburl.Fixed(op+": the URL does not parse", cause)
+	}
 	if pe, ok := errors.AsType[*providerError](cause); ok {
 		return weburl.Fixed(op+": "+pe.Error(), pe.err)
 	}
@@ -73,14 +75,8 @@ func requestError(op string, err error) error {
 	return weburl.Fixed(msg, cause)
 }
 
-// upstreamMark returns ErrUpstream for a failure a retry can clear,
-// ErrUpstreamRefused for an upstream 5xx no retry clears, and nil for the
-// rest, the sets the two sentinels document.
 func upstreamMark(err error) error {
 	if errors.Is(err, context.Canceled) || httpclient.CauseOf(err) == httpclient.CauseTooLarge {
-		return nil
-	}
-	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return nil
 	}
 	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
@@ -107,7 +103,10 @@ func upstreamMark(err error) error {
 			return nil
 		}
 	}
-	return ErrUpstream
+	// Past the proxy cases on purpose: a proxy's reason decides its own leg
+	// even with a TLS alert in the chain. A registry's TLS refusal repeats on
+	// every attempt, as httpclient's retry rule holds too.
+	return markIf(httpclient.CauseOf(err) != httpclient.CauseTLS)
 }
 
 func markIf(retry bool) error {

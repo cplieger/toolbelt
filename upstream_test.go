@@ -16,13 +16,13 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// TestErrUpstream_MarksWhatTheUpstreamCaused pins which failures carry
-// ErrUpstream: those a retry can clear do; a cancellation, an answer over the
-// cap, an untrusted certificate, a 4xx other than 408 and 429, an address
-// refusal and any other proxy answer or setting do not.
 func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 	if err := requestError("x", errors.New("dial failed")); !errors.Is(err, ErrUpstream) {
 		t.Errorf("requestError(dial failure) = %v, want ErrUpstream", err)
+	}
+	_, unparsable := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://registry.example/SECRET\x7f", http.NoBody)
+	if got := requestError("download", unparsable).Error(); got != "download: the URL does not parse" {
+		t.Errorf("requestError(a URL that does not parse) = %q, want %q", got, "download: the URL does not parse")
 	}
 	if got := requestError("x", &ssrf.Error{Kind: ssrf.KindDNSFailed}).Error(); got != "x failed: dns_failed" {
 		t.Errorf("requestError(failed lookup) = %q, want %q", got, "x failed: dns_failed")
@@ -47,7 +47,13 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 		"a proxy that fails on its side":       {&ssrf.ProxyError{Reason: ssrf.ProxyUnavailable}, true},
 		"a proxy that is not a proxy":          {&ssrf.ProxyError{Reason: ssrf.ProxyBadResponse}, false},
 		"an untrusted certificate":             {&tls.CertificateVerificationError{Err: errors.New("x509")}, false},
+		"a registry's fatal alert":             {&url.Error{Op: "Get", URL: "https://registry.example/", Err: &net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")}}, false},
+		"a registry's plain-HTTP answer":       {&url.Error{Op: "Get", URL: "https://registry.example/", Err: http.ErrSchemeMismatch}, false},
+		"a registry's cut handshake":           {&url.Error{Op: "Get", URL: "https://registry.example/", Err: io.ErrUnexpectedEOF}, true},
+		"a proxy that closes after an alert":   {errors.Join(&ssrf.ProxyError{Reason: ssrf.ProxyClosed}, &net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}), true},
 		"an answer over the cap":               {&http.MaxBytesError{Limit: 1}, false},
+		"a URL that does not parse":            {unparsable, false},
+		"a Permanent URL that does not parse":  {httpclient.Permanent(unparsable), false},
 	} {
 		if got := errors.Is(requestError("x", tc.err), ErrUpstream); got != tc.want {
 			t.Errorf("requestError(%s) carries ErrUpstream = %v, want %v", name, got, tc.want)

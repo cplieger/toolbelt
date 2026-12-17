@@ -2,6 +2,22 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A TLS refusal is `400 bad_request`, a broken Go module proxy answer `502 tool_upstream_failed`
+
+A version lookup now sorts more failures by whether a retry can clear them.
+
+- A registry or download host that refuses the TLS handshake, with a fatal TLS alert or a plain-HTTP answer on the HTTPS port, no longer matches `ErrUpstream`, as a certificate that fails verification already did not. `POST {prefix}` with no version answers it `400 bad_request`, where it answered `502 tool_upstream_failed`. The same failure on `EnsureInstalled`'s lookup, a catalog refresh or a download no longer matches `ErrUpstream` either. A handshake the host cuts off still matches it. A failure the outbound proxy reports is sorted by the proxy's reason, as before, even with a TLS alert in the chain.
+- An answer from the Go module proxy that its protocol rules out now matches `ErrUpstream` and answers `502 tool_upstream_failed`. That is an `@latest` whose `Version` is not a version of the module, a go.mod the lookup reads that the proxy does not serve, a go.mod it reads for retractions that does not parse, or the picked version's go.mod when it does not parse or names no module. The lookup now reads the picked version's go.mod too. Before, a go.mod read for retractions that did not parse answered `400 bad_request`, and a missing one was skipped. A missing go.mod that decided the `+incompatible` versions answered `400 bad_request`. An empty `@latest` `Version` answered `400 bad_request`, and other `Version` text could be taken as the version.
+- The lookup now also skips a line of the Go module proxy's version list that is a pseudo-version, a bare `+incompatible`, a major the module path does not carry, or `+incompatible` on a v0 or v1 version or on a path with a major suffix. Such a line could be answered as the latest version before.
+- For a tool that follows prereleases, a Go module with no tagged version whose `@latest` pseudo-version retracts itself now answers as a module whose every version is retracted, `400 bad_request`, where the pseudo-version was answered.
+- An artifact download whose URL does not parse no longer matches `ErrUpstream`, since it was never sent.
+
+Steps:
+
+1. If your client retries REST failures by code, nothing changes in your code: `tool_upstream_failed` keeps its retry advice and `bad_request` its own.
+2. If you match `ErrUpstream` to offer a retry, a TLS refusal and a URL that does not parse no longer match it: report them as a fault to fix.
+3. An operator who sees a TLS refusal that persists fixes the path to the registry, such as a proxy that intercepts TLS, the `Config.Proxy` setting, or a host that serves plain HTTP, since a retry cannot clear it.
+
 ## A proxy's 5xx no retry clears is `400 bad_request`
 
 ssrf `v2.0.0-dev.12` reports an outbound proxy that answers the tunnel request with 501, 505, 506, 508, 510 or 511 as a refusal, not as a failure on the proxy's side. A version lookup that meets one now answers `400 bad_request`, as a proxy's 403 does, where it answered `502 tool_upstream_failed`. The same failure on `EnsureInstalled`'s lookup, a catalog refresh or a download no longer matches `ErrUpstream` either. Any other proxy 5xx, and every SOCKS5 reply, answers as before.
