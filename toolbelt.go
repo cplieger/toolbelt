@@ -208,8 +208,8 @@ func (e *Engine) backends() map[string]string {
 }
 
 // newEngineClient builds the engine's outbound HTTP client. Downloads and
-// version checks go to registry-defined URLs, so the transport and
-// CheckRedirect judge every request and every hop by one URL policy.
+// version checks go to registry-defined URLs, so one URL policy judges each
+// redirect hop and each request the GitHub transport passes on.
 // Refusal lines go to log; nil is slog.Default.
 func newEngineClient(token func(context.Context) (string, error), proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
 	policy := ssrf.NewURLPolicy().WithLogger(log)

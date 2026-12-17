@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1058,11 +1059,12 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		})
 	}
 
-	t.Run("a refusal closes the body and logs its reason", func(t *testing.T) {
+	t.Run("a refusal closes the body and logs its reason, not the request", func(t *testing.T) {
 		var logs lockedBuffer
-		client := newEngineClient(nil, proxy, slog.New(slog.NewTextHandler(&logs, nil)))
+		token := func(context.Context) (string, error) { return "SECRET-TOKEN", nil }
+		client := newEngineClient(token, proxy, slog.New(slog.NewTextHandler(&logs, nil)))
 		body := &closeCounter{}
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://github.com/tool-catalog.json", body)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://SECRET-USER:SECRET-PASS@api.github.com/repos/o/r?sig=SECRET-QUERY", body)
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
 		}
@@ -1073,8 +1075,8 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		if n := body.closes.Load(); n != 1 {
 			t.Errorf("the request body was closed %d times, want once", n)
 		}
-		if got := logs.String(); strings.Count(got, "ssrf request blocked") != 1 || !strings.Contains(got, "reason=scheme") {
-			t.Errorf("engine logger got %q, want one ssrf request line with reason=scheme", got)
+		if got := logs.String(); strings.Count(got, "ssrf request blocked") != 1 || !strings.Contains(got, "reason=scheme") || strings.Contains(got, "SECRET") {
+			t.Errorf("engine logger got %q, want one ssrf request line with reason=scheme and nothing of the request's credentials", got)
 		}
 	})
 
@@ -1106,7 +1108,6 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 	}
 }
 
-// closeCounter is a request body that counts its Close calls.
 type closeCounter struct{ closes atomic.Int32 }
 
 func (*closeCounter) Read([]byte) (int, error) { return 0, io.EOF }
