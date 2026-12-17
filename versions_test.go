@@ -136,7 +136,7 @@ func TestLatestAqua_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
 		Name: "widget", Source: "aqua:o/r",
 		Aqua: &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "MARK?x", Asset: "w.tar.gz"},
 	}}}
-	_, err := newTestEngine(t, cat).Add(t.Context(), &AddRequest{Name: "widget"})
+	_, err := newTestEngineClient(t, cat, srv.Client(), nil).Add(t.Context(), &AddRequest{Name: "widget"})
 	if !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
 		t.Errorf("Add = %v, want errAquaRepo naming no value", err)
 	}

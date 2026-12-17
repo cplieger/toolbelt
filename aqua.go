@@ -709,7 +709,6 @@ func (d *flatDef) githubRepo() (string, error) {
 	return d.repoOwner + "/" + d.repoName, nil
 }
 
-// artifactURL renders the variant's download URL.
 func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error) {
 	switch d.typ {
 	case aquaTypeHTTP:
@@ -724,7 +723,6 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 	}
 }
 
-// githubArtifactURL is artifactURL for the GitHub types.
 func (d *flatDef) githubArtifactURL(p *AquaPackage, vars *templateVars) (string, error) {
 	repo, err := d.githubRepo()
 	if err != nil {

@@ -262,9 +262,9 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
 	// The feeds read no repository field, so only the GitHub reads check one.
-	owner, repo, ok := aquaRepo(ref, aq)
-	if !ok {
-		return "", errAquaRepo
+	owner, repo, err := aquaRepo(ref, aq)
+	if err != nil {
+		return "", err
 	}
 	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
@@ -286,15 +286,23 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	return rel.TagName, nil
 }
 
+// errAquaRef is an aqua ref whose first two parts are not GitHub names.
+var errAquaRef = errors.New("aqua ref must be owner/repo")
+
 // aquaRepo is the repository latestAqua reads for the package ref: the
 // definition's when both repo_owner and repo_name are set, otherwise the
-// ref's. ok is false unless each part is one GitHub name (errAquaRepo).
-func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
-	owner, repo = refRepo(ref)
+// ref's.
+func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, err error) {
 	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
-		owner, repo = aq.RepoOwner, aq.RepoName
+		owner, repo, err = aq.RepoOwner, aq.RepoName, errAquaRepo
+	} else {
+		owner, repo = refRepo(ref)
+		err = errAquaRef
 	}
-	return owner, repo, validRepoPart(owner) && validRepoPart(repo)
+	if validRepoPart(owner) && validRepoPart(repo) {
+		err = nil
+	}
+	return owner, repo, err
 }
 
 // refRepo is the repository an aqua ref names: its first two parts, since a

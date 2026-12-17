@@ -195,16 +195,13 @@ func TestResolveSpec_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
 	}
 }
 
-// TestResolveSpec_ChecksTheSelectedVariantsRepository: the repository checked
-// is the one the version's variant builds its URLs from, so a bad override
-// refuses only its range and a good one installs under a bad root.
 func TestResolveSpec_ChecksTheSelectedVariantsRepository(t *testing.T) {
 	for name, tc := range map[string]struct {
 		root, override  [2]string
 		refused, served string
 	}{
-		"a bad override under a good root": {root: [2]string{"o", "r"}, override: [2]string{"o", "MARK?x"}, refused: "1.0.0", served: "2.0.0"},
-		"a good override under a bad root": {root: [2]string{"MARK?x", "r"}, override: [2]string{"o", "r"}, refused: "2.0.0", served: "1.0.0"},
+		"a bad override under a good root": {root: [2]string{"o", "r"}, override: [2]string{"", "MARK?x"}, refused: "1.0.0", served: "2.0.0"},
+		"a good override under a bad root": {root: [2]string{"MARK?x", "r"}, override: [2]string{"o", ""}, refused: "2.0.0", served: "1.0.0"},
 	} {
 		p := &AquaPackage{
 			Type: aquaTypeGitHubRelease, RepoOwner: tc.root[0], RepoName: tc.root[1], Asset: "t.tar.gz",
@@ -221,8 +218,6 @@ func TestResolveSpec_ChecksTheSelectedVariantsRepository(t *testing.T) {
 	}
 }
 
-// TestResolveSpec_FenceRefusalsNameNoRepository: a refusal upstream declares
-// names the version, never the definition's repository.
 func TestResolveSpec_FenceRefusalsNameNoRepository(t *testing.T) {
 	for name, tc := range map[string]struct {
 		want string
