@@ -16,7 +16,7 @@ require (
 	github.com/cplieger/go/slogx v1.2.0-dev.6
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.13
 	github.com/cplieger/go/systembin v1.0.0-dev.2
-	github.com/cplieger/go/textsafe v1.2.0-dev.2
+	github.com/cplieger/go/textsafe v1.2.0-dev.3
 	github.com/expr-lang/expr v1.18.2
 	github.com/hashicorp/go-version v1.9.0
 	go.yaml.in/yaml/v4 v4.0.0
