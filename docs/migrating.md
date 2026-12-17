@@ -8,17 +8,18 @@ A `go:` lookup now reads the Go module proxy by one set of rules: the [proxy pro
 
 - A version list line is read by its first field only, as the go command reads it. A second field that is a version is no longer a candidate.
 - A version list with a line that does not start with a version, such as a bare `+incompatible`, is `502 tool_upstream_failed`, where the line was skipped.
-- An `@latest` answer that does not decode as the go command decodes it, such as a `Time` that is not an RFC 3339 time, is `502 tool_upstream_failed`. An absent `Time` is fine, as before.
-- A `retract` directive the lookup cannot read in the go.mod it reads for retractions is `502 tool_upstream_failed`. That is an interval that does not parse, a bound that is not a version in canonical form, a low bound above the high one, or a token after the version. Before, the lookup skipped such a directive or applied it as written.
+- An `@latest` answer whose `Version` or `Time` does not decode as the go command decodes them, such as a `Time` that Go's `time.Time` does not read from JSON, is `502 tool_upstream_failed`. The lookup reads no other field, and an absent or `null` `Time` is fine, as before.
+- A `retract` directive the lookup cannot read in the go.mod it reads for retractions is `502 tool_upstream_failed`. That is an interval that does not parse, a bound that is not a version in canonical form, a low bound above the high one, or a token after the version. Before, the lookup read it as the go command's lax read does: it skipped such a directive, or applied the interval it could read and dropped the tokens after it.
 - A picked version whose go.mod declares another module path, or has a `replace` or `exclude` directive, is `400 bad_request` at the lookup. Before, the lookup answered the version and the install failed on it with the go command's message.
 - A picked version's go.mod that only a lax read accepts, such as one with a directive the go command does not know, or one that declares a path that is not a module path, is `502 tool_upstream_failed`.
 - A 2xx other than 200 from the proxy is `502 tool_upstream_failed`. Before, a 204 version list read as an empty list.
+- A lookup that finds only prereleases for a tool not recorded at one, from any registry, now says `no release to pick, only prereleases`, where it said `only prereleases are published`, since a Go module's retractions can remove its only release. It is still `400 bad_request`.
 - A lookup error no longer wraps the JSON decoder's error for any registry, since its text can quote the answer. It still matches `ErrUpstream`.
 
 Steps:
 
 1. If your client retries REST failures by code, nothing changes in your code.
-2. If a `go:` tool's lookup now answers `400 bad_request` because its module declares another module path, change the tool's source to the path the module declares, which the `module` line of the picked version's go.mod on the proxy names. For a `replace` or `exclude` directive, record a version whose go.mod has neither, since `go install` cannot build that version either.
+2. If a `go:` tool's lookup now answers `400 bad_request` because its module declares another module path, find the command under the path the module declares, which the `module` line of the picked version's go.mod on the proxy names, and record its full package path. For example, `go:example.com/old/cmd/tool` becomes `go:example.com/new/cmd/tool`, not `go:example.com/new`. For a `replace` or `exclude` directive, record a version whose go.mod has neither, since `go install` cannot build that version either.
 
 ## toolbelt decodes with jsonx/v2, and a request body's trailing data has its own text
 

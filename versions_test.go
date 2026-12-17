@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1189,10 +1190,11 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 		},
 		{
 			name: "a retract block with quoted bounds and an +incompatible version",
-			list: "v0.9.1\nv1.0.0\nv1.1.0\nv2.0.0+incompatible\n",
+			list: "v1.0.0\nv1.0.5\nv1.1.0\nv2.0.0+incompatible\n",
 			mods: map[string]string{
 				"v1.0.0": "module example.com/m\n",
-				"v1.1.0": "module example.com/m\n\nretract (\n\t\"v1.1.0\" // broken\n\t[\"v0.9.0\", \"v0.9.5\"]\n\tv2.0.0+incompatible\n)\n",
+				"v1.0.5": "module example.com/m\n",
+				"v1.1.0": "module example.com/m\n\nretract (\n\t\"v1.1.0\" // broken\n\t[\"v1.0.1\", \"v1.0.9\"]\n\tv2.0.0+incompatible\n)\n",
 			},
 			want: "v1.0.0",
 		},
@@ -1829,12 +1831,13 @@ func TestLatestGoModule_A2xxOtherThan200IsAnUpstreamFailure(t *testing.T) {
 	for name, tc := range map[string]struct {
 		path   string
 		status int
+		body   string // replaces the path's usual body when set
 	}{
-		"a 204 list":                     {"/example.com/m/@v/list", http.StatusNoContent},
-		"a 206 list":                     {"/example.com/m/@v/list", http.StatusPartialContent},
-		"a 203 @latest":                  {"/example.com/m/@latest", http.StatusNonAuthoritativeInfo},
-		"a 202 go.mod":                   {"/example.com/m/@v/v1.0.0.mod", http.StatusAccepted},
-		"a 206 go.mod past the size cap": {"/example.com/m/@v/v1.0.0.mod", http.StatusPartialContent},
+		"a 204 list":                     {"/example.com/m/@v/list", http.StatusNoContent, ""},
+		"a 206 list":                     {"/example.com/m/@v/list", http.StatusPartialContent, ""},
+		"a 203 @latest":                  {"/example.com/m/@latest", http.StatusNonAuthoritativeInfo, ""},
+		"a 202 go.mod":                   {"/example.com/m/@v/v1.0.0.mod", http.StatusAccepted, ""},
+		"a 206 go.mod past the size cap": {"/example.com/m/@v/v1.0.0.mod", http.StatusPartialContent, strings.Repeat("x", versionResponseCap+1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			routes := map[string]string{
@@ -1845,8 +1848,8 @@ func TestLatestGoModule_A2xxOtherThan200IsAnUpstreamFailure(t *testing.T) {
 				routes["/example.com/m/@v/list"] = ""
 				routes[tc.path] = `{"Version":"v1.0.0"}`
 			}
-			if strings.HasSuffix(name, "past the size cap") {
-				routes[tc.path] = strings.Repeat("x", versionResponseCap+1)
+			if tc.body != "" {
+				routes[tc.path] = tc.body
 			}
 			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, ok := routes[r.URL.Path]
@@ -1967,17 +1970,23 @@ func TestLatestGoModule_A410IsA404(t *testing.T) {
 	const version = "v1.2.3456"
 	for name, tc := range map[string]struct {
 		gone, list string
+		wantAsked  []string
 		wantErr    bool
 	}{
-		"a gone nested module walks on": {gone: "/example.com/m/cmd/@v/list", list: "v1.0.0\n"},
-		"a gone go.mod the list names":  {gone: "/example.com/m/@v/" + version + ".mod", list: version + "\n", wantErr: true},
+		"a gone nested module walks on": {
+			gone: "/example.com/m/cmd/@v/list", list: "v1.0.0\n",
+			wantAsked: []string{"/example.com/m/cmd/@v/list", "/example.com/m/@v/list", "/example.com/m/@v/v1.0.0.mod"},
+		},
+		"a gone go.mod the list names": {gone: "/example.com/m/@v/" + version + ".mod", list: version + "\n", wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			routes := map[string]string{
 				"/example.com/m/@v/list":       tc.list,
 				"/example.com/m/@v/v1.0.0.mod": "module example.com/m\n",
 			}
+			var asked []string
 			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.Path)
 				body, ok := routes[r.URL.Path]
 				switch {
 				case r.URL.Path == tc.gone:
@@ -1993,9 +2002,13 @@ func TestLatestGoModule_A410IsA404(t *testing.T) {
 				if err != nil || got != "v1.0.0" {
 					t.Errorf("Latest = %q, %v; want v1.0.0", got, err)
 				}
+				if !slices.Equal(asked, tc.wantAsked) {
+					t.Errorf("asked %q, want %q", asked, tc.wantAsked)
+				}
 				return
 			}
-			if !errors.Is(err, ErrUpstream) || !isNotFound(err) {
+			se, ok := errors.AsType[*httpclient.StatusError](err)
+			if !errors.Is(err, ErrUpstream) || !ok || se.Code != http.StatusGone {
 				t.Fatalf("Latest = %q, %v; want ErrUpstream keeping the 410", got, err)
 			}
 			assertNoAnswerInChain(t, err, strings.TrimPrefix(version, "v"))
@@ -2006,12 +2019,13 @@ func TestLatestGoModule_A410IsA404(t *testing.T) {
 // A lookup that cannot reach the proxy names no part of the request's URL.
 func TestLatestGoModule_ATransportFailureNamesNoURL(t *testing.T) {
 	const marker = "markerpkg"
-	srv := httptest.NewTestServer(t, http.NotFoundHandler())
-	client := srv.Client()
-	srv.Close()
+	errRefused := errors.New("the test refuses every dial")
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errRefused },
+	}}
 	_, err := newTestVersionResolver(client).Latest(t.Context(), &Tool{Source: "go:example.com/" + marker}, nil)
-	if err == nil {
-		t.Fatal("Latest succeeded against a closed server")
+	if !errors.Is(err, errRefused) {
+		t.Fatalf("Latest = %v; want the dial refusal", err)
 	}
 	assertNoAnswerInChain(t, err, marker)
 }

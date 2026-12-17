@@ -50,9 +50,10 @@ const maxGoPackagePathLen = 4096
 // versionResponseCap bounds one version-lookup response body.
 const versionResponseCap = 4 << 20
 
-// errOnlyPrereleases is the answer of a version list holding nothing but
-// prereleases for a tool not recorded at one.
-var errOnlyPrereleases = errors.New("only prereleases are published; record a prerelease version to follow them")
+// errOnlyPrereleases is the answer of a lookup that finds nothing but
+// prereleases, a Go module's retracted versions left out, for a tool not
+// recorded at one.
+var errOnlyPrereleases = errors.New("no release to pick, only prereleases; record a prerelease version to follow them")
 
 // errIncompleteWalk is the answer of a paginated list still full at
 // listPageCap: a later page may hold the highest version.
@@ -546,9 +547,9 @@ func (v *versionResolver) latestPyPI(ctx context.Context, pkg string) (string, e
 	return version, nil
 }
 
-// pypiVersionOnce is one attempt. Its errors are raw for latestPyPI to
-// render; a status keeps its Retry-After for httpclient.Do, and a failure a
-// retry cannot change is Permanent, as GetBytes leaves a body read unretried.
+// pypiVersionOnce is one attempt, whose error latestPyPI renders. A status
+// keeps its Retry-After for httpclient.Do, and a failure a retry cannot
+// change is Permanent, as GetBytes leaves a body read unretried.
 func (v *versionResolver) pypiVersionOnce(ctx context.Context, u weburl.URL) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
@@ -800,8 +801,9 @@ func (l *moduleLookup) latestQuery(ctx context.Context) (version string, found b
 	if err != nil {
 		return "", false, err
 	}
-	// The proxy's RevInfo. Time may be absent; a present one must be RFC 3339,
-	// which time.Time requires.
+	// The proxy's RevInfo, of which the lookup reads Version and Time. Time
+	// is decoded with time.Time's JSON rules, as the go command decodes it, so
+	// a Time the go command refuses is the proxy's failure.
 	var info struct {
 		Time    time.Time `json:"Time"`
 		Version string    `json:"Version"`
@@ -835,7 +837,8 @@ func (l *moduleLookup) retractionSource(ctx context.Context, candidates []string
 // interval silently and takes any string as a bound. So the retract
 // statements are parsed again strictly on their own, and each bound must be a
 // canonical version: a lookup that cannot read every retraction picks
-// nothing, where the go command would ignore them.
+// nothing, where the go command's lax read may skip the directive or apply
+// the interval it can read and drop the tokens after it.
 func (l *moduleLookup) retractions(ctx context.Context, source string) ([]modfile.VersionInterval, error) {
 	body, err := l.goMod(ctx, source)
 	if err != nil {
@@ -860,9 +863,9 @@ func (l *moduleLookup) retractions(ctx context.Context, source string) ([]modfil
 	return out, nil
 }
 
-// retractText cuts the retract statements out of body, each from its start
-// to the end of its last line. The bytes are cut, not printed from f, because
-// parsing rewrites a statement's tokens: a quoted "(" comes back bare.
+// retractText returns body's retract statements as written. It copies the
+// bytes rather than printing f, because parsing rewrites a statement's
+// tokens: a quoted "(" comes back bare.
 func retractText(body []byte, f *modfile.FileSyntax) []byte {
 	var out []byte
 	for _, stmt := range f.Stmt {
@@ -889,8 +892,6 @@ func retractText(body []byte, f *modfile.FileSyntax) []byte {
 	return out
 }
 
-// isCanonicalVersion reports whether ver is a semver version in canonical
-// form, +incompatible kept (module.CanonicalVersion).
 func isCanonicalVersion(ver string) bool {
 	return semver.IsValid(ver) && module.CanonicalVersion(ver) == ver
 }
@@ -974,13 +975,14 @@ func (l *moduleLookup) goMod(ctx context.Context, version string) ([]byte, error
 }
 
 // get reads base+suffix. The proxy answers 200 for every read it serves, as
-// the go command requires, so another 2xx, such as a 204 that would read as
-// an empty list, is the proxy's failure.
+// the go command requires, but GetBytes takes any 2xx. So the status of the
+// attempt GetBytes returned decides, ahead of a body failure: another 2xx,
+// such as a 204 that would read as an empty list or a 206 past the size cap,
+// is the proxy's failure.
 func (l *moduleLookup) get(ctx context.Context, suffix string) ([]byte, error) {
 	u := weburl.New(l.base + suffix)
 	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
 	defer cancel()
-	// GetBytes takes any 2xx, so the status of its last attempt decides.
 	var status int
 	body, err := httpclient.GetBytes(ctx, l.v.client, u.Raw(),
 		httpclient.WithMaxAttempts(3),
@@ -989,8 +991,6 @@ func (l *moduleLookup) get(ctx context.Context, suffix string) ([]byte, error) {
 		httpclient.WithLogger(l.v.log),
 		httpclient.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { status = a.Status }}),
 	)
-	// A 2xx other than 200 is the proxy's failure even when its body also
-	// failed, such as one past the size cap.
 	if status != http.StatusOK && (err == nil || status/100 == 2) {
 		return nil, weburl.Fixed(fmt.Sprintf("%s: HTTP %d", hostRequest(u), status), ErrUpstream)
 	}
