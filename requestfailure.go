@@ -75,9 +75,6 @@ func requestError(op string, err error) error {
 	return weburl.Fixed(msg, cause)
 }
 
-// upstreamMark returns ErrUpstream for a failure a retry can clear,
-// ErrUpstreamRefused for an upstream 5xx no retry clears, and nil for the
-// rest, the sets the two sentinels document.
 func upstreamMark(err error) error {
 	if errors.Is(err, context.Canceled) || httpclient.CauseOf(err) == httpclient.CauseTooLarge {
 		return nil
@@ -106,9 +103,9 @@ func upstreamMark(err error) error {
 			return nil
 		}
 	}
-	// A TLS refusal from the registry repeats on every attempt, as
-	// httpclient's retry rule holds too: a certificate the verifier refused,
-	// a fatal alert or a plain-HTTP answer (httpclient.CauseTLS).
+	// Past the proxy cases on purpose: a proxy's reason decides its own leg
+	// even with a TLS alert in the chain. A registry's TLS refusal repeats on
+	// every attempt, as httpclient's retry rule holds too.
 	return markIf(httpclient.CauseOf(err) != httpclient.CauseTLS)
 }
 

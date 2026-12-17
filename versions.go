@@ -688,7 +688,11 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 	}
 	listed := moduleCandidates(modPath, strings.Fields(string(body)))
 	if len(listed) == 0 {
-		return v.moduleLatestQuery(ctx, mp.base, modPath, allowPre)
+		latest, found, err := v.moduleLatestQuery(ctx, mp.base, modPath)
+		if err != nil || !found {
+			return "", false, err
+		}
+		listed = []string{latest}
 	}
 	kept, err := mp.unretracted(ctx, listed)
 	if err != nil {
@@ -704,6 +708,9 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 	pick := highestModuleVersion(eligible, allowPre)
 	if pick == "" {
 		return "", false, fmt.Errorf("go module %q: %w", modPath, errOnlyPrereleases)
+	}
+	if _, err := mp.goMod(ctx, pick); err != nil {
+		return "", false, err
 	}
 	return pick, true, nil
 }
@@ -783,7 +790,7 @@ func retractionSource(eligible []string) string {
 
 // moduleLatestQuery reads @latest, which for a module with no tagged version
 // is a pseudo-version of its newest commit, so it counts as a prerelease.
-func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath string, allowPre bool) (version string, found bool, err error) {
+func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath string) (version string, found bool, err error) {
 	var doc struct {
 		Version string `json:"Version"`
 	}
@@ -794,19 +801,16 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	if err != nil {
 		return "", false, err
 	}
-	if len(moduleCandidates(modPath, []string{doc.Version})) == 0 {
+	if !isModuleVersion(modPath, doc.Version) {
 		return "", false, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's latest answer is not a version of it", modPath)}
-	}
-	if !allowPre && semver.Prerelease(doc.Version) != "" {
-		return "", false, fmt.Errorf("go module %q: %w", modPath, errOnlyPrereleases)
 	}
 	return doc.Version, true, nil
 }
 
-// goMod reads and parses the module's go.mod at version, a version the proxy
-// listed. The proxy serves a go.mod for every version it lists
-// (https://go.dev/ref/mod#goproxy-protocol), so a missing or unusable one is
-// the proxy's failure, ErrUpstream.
+// goMod reads and parses the module's go.mod at version, one the proxy named
+// in its list or its @latest. The proxy serves a go.mod for every version it
+// names (https://go.dev/ref/mod#goproxy-protocol), so a missing or unusable
+// one is the proxy's failure, ErrUpstream.
 func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, error) {
 	if m, ok := mp.mods[version]; ok {
 		return m, nil
@@ -817,7 +821,7 @@ func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, err
 	}
 	body, err := mp.v.getBytes(ctx, weburl.New(mp.base+"v/"+escVer+".mod"))
 	if isNotFound(err) {
-		return proxyMod{}, weburl.Fixed(fmt.Sprintf("go module %q: the module proxy lists %s but serves no go.mod for it", mp.path, version), upstreamError{ErrUpstream, err})
+		return proxyMod{}, weburl.Fixed(fmt.Sprintf("go module %q: the module proxy serves no go.mod for a version it names", mp.path), upstreamError{ErrUpstream, err})
 	}
 	if err != nil {
 		return proxyMod{}, err
@@ -827,7 +831,7 @@ func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, err
 		return proxyMod{}, weburl.Fixed("a go.mod from the module proxy does not parse", upstreamError{ErrUpstream, err})
 	}
 	if f.Module == nil || f.Module.Mod.Path == "" {
-		return proxyMod{}, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's go.mod at %s names no module", mp.path, version)}
+		return proxyMod{}, upstreamError{ErrUpstream, fmt.Errorf("go module %q: a go.mod from the module proxy names no module", mp.path)}
 	}
 	m := proxyMod{body: body, file: f}
 	mp.mods[version] = m
@@ -862,13 +866,28 @@ func highestModuleVersion(candidates []string, allowPre bool) string {
 	return slices.MaxFunc(candidates, semver.Compare)
 }
 
-// moduleCandidates keeps the versions the go command can select for modPath:
-// canonical semver, with or without +incompatible, at a major the path allows.
+// moduleCandidates keeps the listed versions isModuleVersion accepts.
 func moduleCandidates(modPath string, listed []string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(ver string) bool {
-		canon := semver.Canonical(ver)
-		return canon == "" || ver != canon && ver != canon+"+incompatible" || module.Check(modPath, ver) != nil
+		return !isModuleVersion(modPath, ver)
 	})
+}
+
+// isModuleVersion reports whether the go command accepts ver as a version of
+// modPath: canonical semver at the path's major, or +incompatible on a major
+// of v2 or above for a path with no major suffix (cmd/go/internal/modfetch,
+// codeRepo.convert). module.Check alone also admits v1.2.3+incompatible, and
+// v3.0.0+incompatible on a /v3 path.
+func isModuleVersion(modPath, ver string) bool {
+	base, incompatible := strings.CutSuffix(ver, "+incompatible")
+	if base == "" || semver.Canonical(base) != base {
+		return false
+	}
+	_, pathMajor, _ := module.SplitPathVersion(modPath)
+	if incompatible {
+		return pathMajor == "" && !module.MatchPathMajor(base, "")
+	}
+	return module.MatchPathMajor(base, pathMajor)
 }
 
 // isNotFound reports whether err is the proxy saying it has no such module

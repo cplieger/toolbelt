@@ -568,8 +568,9 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 		{
 			name: "go module pseudo-version", source: "go:mvdan.cc/unparam", pre: pseudo, want: pseudo,
 			routes: map[string]string{
-				"proxy.golang.org/mvdan.cc/unparam/@v/list": "",
-				"proxy.golang.org/mvdan.cc/unparam/@latest": `{"Version":"` + pseudo + `"}`,
+				"proxy.golang.org/mvdan.cc/unparam/@v/list":               "",
+				"proxy.golang.org/mvdan.cc/unparam/@latest":               `{"Version":"` + pseudo + `"}`,
+				"proxy.golang.org/mvdan.cc/unparam/@v/" + pseudo + ".mod": "module mvdan.cc/unparam\n",
 			},
 		},
 	}
@@ -921,8 +922,9 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 			list:     "v1.13.1\nv28.5.2+incompatible\nv28.6.0-rc.1+incompatible\n",
 			recorded: "v28.6.0-rc.0+incompatible",
 			routes: map[string]string{
-				"v1.13.1.mod":              legacyMod,
-				"v28.5.2+incompatible.mod": legacyMod,
+				"v1.13.1.mod":                   legacyMod,
+				"v28.5.2+incompatible.mod":      legacyMod,
+				"v28.6.0-rc.1+incompatible.mod": legacyMod,
 			},
 			want: "v28.6.0-rc.1+incompatible",
 		},
@@ -939,8 +941,9 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 			name: "a retracted compatible version does not decide",
 			list: "v1.0.0\nv1.1.0\nv2.0.0+incompatible\n",
 			routes: map[string]string{
-				"v1.0.0.mod": legacyMod,
-				"v1.1.0.mod": realMod + "retract v1.1.0\n",
+				"v1.0.0.mod":              legacyMod,
+				"v1.1.0.mod":              realMod + "retract v1.1.0\n",
+				"v2.0.0+incompatible.mod": legacyMod,
 			},
 			want: "v2.0.0+incompatible",
 		},
@@ -1016,8 +1019,9 @@ func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			v, _ := goProxy(t, map[string]string{
-				"/example.com/m/@v/list":       "v1.2.0\nv1.3.0-rc.1\n",
-				"/example.com/m/@v/v1.2.0.mod": "module example.com/m\n",
+				"/example.com/m/@v/list":            "v1.2.0\nv1.3.0-rc.1\n",
+				"/example.com/m/@v/v1.2.0.mod":      "module example.com/m\n",
+				"/example.com/m/@v/v1.3.0-rc.1.mod": "module example.com/m\n",
 			})
 			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: tc.recorded}, nil)
 			if err != nil {
@@ -1035,22 +1039,37 @@ func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
 // retracted: the highest release, else the highest prerelease
 // (https://go.dev/ref/mod#go-mod-file-retract).
 func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
+	const pseudo = "v0.0.0-20261011093844-7a2c2c0b7aa6"
 	cases := []struct {
-		name, list, recorded, want string
-		mods                       map[string]string
-		wantErr                    error
+		name, list, latest, recorded, want string
+		mods                               map[string]string
+		wantErr                            error
 	}{
 		{
 			name: "single version retracted",
 			list: "v1.0.0\nv1.1.0\n",
-			mods: map[string]string{"v1.1.0": "module example.com/m\nretract v1.1.0\n"},
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "module example.com/m\nretract v1.1.0\n"},
 			want: "v1.0.0",
 		},
 		{
 			name: "range retracted",
 			list: "v1.0.0\nv1.1.0\n",
-			mods: map[string]string{"v1.1.0": "module example.com/m\nretract [v1.0.5, v1.1.0]\n"},
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "module example.com/m\nretract [v1.0.5, v1.1.0]\n"},
 			want: "v1.0.0",
+		},
+		{
+			name:     "an @latest pseudo-version that retracts itself",
+			latest:   pseudo,
+			recorded: pseudo,
+			mods:     map[string]string{pseudo: "module example.com/m\nretract " + pseudo + "\n"},
+			wantErr:  errAllRetracted,
+		},
+		{
+			name:     "an @latest pseudo-version that retracts nothing",
+			latest:   pseudo,
+			recorded: pseudo,
+			mods:     map[string]string{pseudo: "module example.com/m\n"},
+			want:     pseudo,
 		},
 		{
 			name:    "every version retracted",
@@ -1085,6 +1104,9 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			routes := map[string]string{"/example.com/m/@v/list": tc.list}
+			if tc.latest != "" {
+				routes["/example.com/m/@latest"] = `{"Version":"` + tc.latest + `"}`
+			}
 			for ver, mod := range tc.mods {
 				routes["/example.com/m/@v/"+ver+".mod"] = mod
 			}
@@ -1323,10 +1345,6 @@ func TestGoModParseErrorIsFixedText(t *testing.T) {
 	}
 }
 
-// TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure pins that a module
-// proxy's go.mod that does not parse fails the lookup as the registry's fault,
-// ErrUpstream, never as a refusal of the caller's request, and quotes none of
-// the file.
 func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
 	v, _ := goProxy(t, map[string]string{
 		"/example.com/m/@v/list":       "v1.0.0\n",
@@ -1338,12 +1356,18 @@ func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
 	}
 }
 
-// TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure pins that a
-// module proxy answer its protocol rules out is the proxy's failure.
 func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 	for name, routes := range map[string]map[string]string{
 		"a listed version with no go.mod": {
 			"/example.com/m/@v/list": "v1.0.0\n",
+		},
+		"a selected version below a retracted one with no go.mod": {
+			"/example.com/m/@v/list":       "v1.0.0\nv1.1.0\n",
+			"/example.com/m/@v/v1.1.0.mod": "module example.com/m\nretract v1.1.0\n",
+		},
+		"an @latest version with no go.mod": {
+			"/example.com/m/@v/list": "",
+			"/example.com/m/@latest": `{"Version":"v1.2.3"}`,
 		},
 		"a go.mod that names no module": {
 			"/example.com/m/@v/list":       "v1.0.0\n",
@@ -1380,24 +1404,51 @@ func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 	}
 }
 
-// TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty pins that list lines
-// the go command cannot select are dropped, so the lookup falls back to
-// @latest as for an empty list.
 func TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty(t *testing.T) {
 	for name, list := range map[string]string{
-		"a bare +incompatible":            "+incompatible\n",
-		"a major the path does not carry": "v2.0.0\n",
-		"text that is not a version":      "latest\n",
+		"a bare +incompatible":                    "+incompatible\n",
+		"a major the path does not carry":         "v2.0.0\n",
+		"text that is not a version":              "latest\n",
+		"+incompatible on a v1":                   "v1.2.3+incompatible\n",
+		"a version with build metadata":           "v1.2.3+meta\n",
+		"a version that is not in canonical form": "v1.2\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			v, _ := goProxy(t, map[string]string{
-				"/example.com/m/@v/list": list,
-				"/example.com/m/@latest": `{"Version":"v1.2.3"}`,
+				"/example.com/m/@v/list":       list,
+				"/example.com/m/@latest":       `{"Version":"v1.2.3"}`,
+				"/example.com/m/@v/v1.2.3.mod": "module example.com/m\n",
 			})
 			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
 			if err != nil || got != "v1.2.3" {
 				t.Errorf("Latest(go:example.com/m) = %q, %v; want v1.2.3 from @latest", got, err)
 			}
 		})
+	}
+}
+
+// The expected answers are the go command's (cmd/go/internal/modfetch,
+// codeRepo.convert).
+func TestModuleCandidates_KeepsWhatTheGoCommandAccepts(t *testing.T) {
+	for _, tc := range []struct {
+		path, ver string
+		want      bool
+	}{
+		{"example.com/m", "v1.2.3", true},
+		{"example.com/m", "v0.0.0-20261011093844-7a2c2c0b7aa6", true},
+		{"example.com/m", "v2.0.0+incompatible", true},
+		{"example.com/m", "v1.2.3+incompatible", false},
+		{"example.com/m", "v2.0.0", false},
+		{"example.com/m/v3", "v3.1.0", true},
+		{"example.com/m/v3", "v3.0.0+incompatible", false},
+		{"example.com/m/v3", "v2.0.0", false},
+		{"gopkg.in/yaml.v2", "v2.4.0", true},
+		{"gopkg.in/yaml.v2", "v2.4.0+incompatible", false},
+		{"gopkg.in/yaml.v2", "v3.0.0", false},
+		{"gopkg.in/check.v1", "v0.0.0-20161208181325-20d25e280405", true},
+	} {
+		if got := len(moduleCandidates(tc.path, []string{tc.ver})) == 1; got != tc.want {
+			t.Errorf("moduleCandidates(%s, %s) keeps it = %v, want %v", tc.path, tc.ver, got, tc.want)
+		}
 	}
 }

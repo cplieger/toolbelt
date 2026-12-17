@@ -16,8 +16,6 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// TestErrUpstream_MarksWhatTheUpstreamCaused pins that ErrUpstream marks
-// exactly the failures its godoc names.
 func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 	if err := requestError("x", errors.New("dial failed")); !errors.Is(err, ErrUpstream) {
 		t.Errorf("requestError(dial failure) = %v, want ErrUpstream", err)
