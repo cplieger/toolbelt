@@ -170,17 +170,21 @@ func TestWriteManifestRefusesAnUnknownMemberByName(t *testing.T) {
 func TestPublicDecodeBoundariesNameNoKey(t *testing.T) {
 	const marker = "SECRETKEY4242"
 	repeated := fmt.Sprintf(`{"version":%d,"tools":{"%s":{},"%s":{}}}`, ManifestVersion, marker, marker)
-	wrongType := fmt.Sprintf(`{"version":%d,"tools":{"%s":{"disabled":1}}}`, ManifestVersion, marker)
-	for name, doc := range map[string]string{"repeated tool": repeated, "wrong type": wrongType} {
+	// The member is spelled Disabled: the path names the declared field.
+	wrongType := fmt.Sprintf(`{"version":%d,"tools":{"%s":{"Disabled":1}}}`, ManifestVersion, marker)
+	for name, tc := range map[string]struct{ doc, want string }{
+		"repeated tool": {repeated, "parse: duplicate object key at byte 41"},
+		"wrong type":    {wrongType, "parse: value does not fit its Go type at byte 51 in tools[*].disabled: want boolean, got number"},
+	} {
 		t.Run("WriteManifest "+name, func(t *testing.T) {
-			if err := WriteManifest(t.TempDir(), []byte(doc)); !errors.Is(err, ErrManifestInvalid) || strings.Contains(err.Error(), marker) {
-				t.Errorf("WriteManifest = %v, want ErrManifestInvalid naming no key", err)
+			if err := WriteManifest(t.TempDir(), []byte(tc.doc)); !errors.Is(err, ErrManifestInvalid) || err.Error() != tc.want {
+				t.Errorf("WriteManifest = %v, want ErrManifestInvalid with %q", err, tc.want)
 			}
 		})
 		t.Run("ReplaceManifest "+name, func(t *testing.T) {
 			e := newTestEngine(t, nil)
-			if err := e.ReplaceManifest([]byte(doc), nil); !errors.Is(err, ErrManifestInvalid) || strings.Contains(err.Error(), marker) {
-				t.Errorf("ReplaceManifest = %v, want ErrManifestInvalid naming no key", err)
+			if err := e.ReplaceManifest([]byte(tc.doc), nil); !errors.Is(err, ErrManifestInvalid) || err.Error() != tc.want {
+				t.Errorf("ReplaceManifest = %v, want ErrManifestInvalid with %q", err, tc.want)
 			}
 		})
 	}
