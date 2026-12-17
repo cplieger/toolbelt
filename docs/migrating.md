@@ -10,6 +10,7 @@ Steps:
 
 1. If you match a proxy failure by its text, match the new text.
 2. If your operators read the proxy's address from that error, they find it in your app's own proxy setting, such as `HTTPS_PROXY`.
+3. A tool whose install failed at the proxy before the upgrade keeps that error, with the address, in its recorded state and its inventory `last_error` until the engine records the tool's next install result. To clear it at once, run a reconcile or install that tool again.
 
 ## A Go module lookup holds the proxy to its protocol
 

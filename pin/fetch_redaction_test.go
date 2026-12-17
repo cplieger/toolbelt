@@ -422,9 +422,6 @@ func TestConfigProxy_ReachesTheArchiveFetch(t *testing.T) {
 // connection to it is made, since every test proxy refuses the CONNECT.
 var publicAddr = netip.MustParseAddr("1.1.1.1")
 
-// TestConfigProxy_ADeadProxyReadsAsItsReason pins that a proxy which refuses
-// the connection reads as the proxy failing, by its fixed reason, and names
-// neither its address nor the archive host.
 func TestConfigProxy_ADeadProxyReadsAsItsReason(t *testing.T) {
 	resolveTo(t, publicAddr)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
