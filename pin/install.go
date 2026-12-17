@@ -96,8 +96,8 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 	return cmd.Output()
 }
 
-// httpFetch is the production archive fetcher: https redirects only, a
-// bounded body and a stall watchdog instead of an absolute deadline. A non-200
+// httpFetch is the production archive fetcher: https redirects to hosts the
+// ssrf URL policy accepts as written, a bounded body and a stall watchdog instead of an absolute deadline. A non-200
 // body is closed unread, so a stalled error body cannot hold the caller. Its
 // errors carry no part of the
 // URL or of the server's answer beyond the status code: net/http quotes the
@@ -119,7 +119,12 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 	base.ResponseHeaderTimeout = connectTimeout
 	base.TLSClientConfig = fetchTLSConfig
 	transport := &lastTripTransport{next: base}
-	client := &http.Client{Transport: transport, CheckRedirect: httpsRedirect}
+	// A redirect must be https to a host that is not a private address or
+	// localhost as written, within ten hops; the dial still checks the
+	// address it reaches. The policy also deletes the Referer net/http has
+	// already set to the previous URL, whose path and query can carry a
+	// credential.
+	client := &http.Client{Transport: transport, CheckRedirect: ssrf.NewURLPolicy().WithLogger(log).RedirectPolicy(nil)}
 	defer client.CloseIdleConnections()
 	timer := time.AfterFunc(requestWindow, cancel)
 	resp, err := client.Do(req)
@@ -150,23 +155,6 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 		return fmt.Errorf("fetching the archive: unexpected status %d", resp.StatusCode)
 	}
 	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes), stallWindow)
-}
-
-// maxRedirects is net/http's own default, which a CheckRedirect replaces.
-const maxRedirects = 10
-
-// httpsRedirect refuses a redirect to anything but https. It drops the
-// Referer net/http has already set to the previous URL, whose path and query
-// can carry a credential.
-func httpsRedirect(req *http.Request, via []*http.Request) error {
-	req.Header.Del("Referer")
-	if req.URL.Scheme != "https" {
-		return errors.New("redirect is not https")
-	}
-	if len(via) >= maxRedirects {
-		return errors.New("too many redirects")
-	}
-	return nil
 }
 
 // lastTripTransport records the last round trip's error, so a failed request
