@@ -79,12 +79,6 @@ func upstreamMark(err error) error {
 	if errors.Is(err, context.Canceled) || httpclient.CauseOf(err) == httpclient.CauseTooLarge {
 		return nil
 	}
-	// A TLS refusal repeats on every attempt, from the registry or from an
-	// https proxy alike: a certificate the verifier refused, a fatal alert,
-	// or a plain-HTTP answer (httpclient.CauseTLS).
-	if httpclient.CauseOf(err) == httpclient.CauseTLS {
-		return nil
-	}
 	if se, ok := errors.AsType[*httpclient.StatusError](err); ok {
 		switch {
 		case httpclient.IsRetryableStatus(se.Code):
@@ -100,14 +94,19 @@ func upstreamMark(err error) error {
 	}
 	if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
 		switch pe.Reason {
-		case ssrf.ProxyLookupFailed, ssrf.ProxyDialFailed, ssrf.ProxyTimeout, ssrf.ProxyClosed, ssrf.ProxyUnavailable,
-			ssrf.ProxyTLSFailed: // a handshake the proxy cut off; a refused one returned above
+		case ssrf.ProxyLookupFailed, ssrf.ProxyDialFailed, ssrf.ProxyTimeout, ssrf.ProxyClosed, ssrf.ProxyUnavailable:
 			return ErrUpstream
+		case ssrf.ProxyTLSFailed:
+			// A refused handshake repeats; one the proxy cut off may not.
+			return markIf(httpclient.CauseOf(pe) != httpclient.CauseTLS)
 		default:
 			return nil
 		}
 	}
-	return ErrUpstream
+	// A TLS refusal from the registry repeats on every attempt, as
+	// httpclient's retry rule holds too: a certificate the verifier refused,
+	// a fatal alert or a plain-HTTP answer (httpclient.CauseTLS).
+	return markIf(httpclient.CauseOf(err) != httpclient.CauseTLS)
 }
 
 func markIf(retry bool) error {
