@@ -678,7 +678,7 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 	if err != nil {
 		return "", false, fmt.Errorf("invalid module path %q: %w", modPath, err)
 	}
-	mp := &moduleProxy{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string]proxyFile{}}
+	mp := &moduleProxy{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string]proxyMod{}}
 	body, err := v.getBytes(ctx, weburl.New(mp.base+"v/list"))
 	if isNotFound(err) {
 		return "", false, nil
@@ -712,14 +712,15 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 // lookup, each at most once.
 type moduleProxy struct {
 	v    *versionResolver
-	mods map[string]proxyFile
+	mods map[string]proxyMod
 	path string
 	base string
 }
 
-type proxyFile struct {
-	body  []byte
-	found bool
+// proxyMod is one listed version's go.mod, as served and as parsed.
+type proxyMod struct {
+	body []byte
+	file *modfile.File
 }
 
 // unretracted drops the versions retracted by the go.mod of the version the
@@ -751,14 +752,11 @@ func (mp *moduleProxy) withoutShadowedIncompatible(ctx context.Context, versions
 		return versions, nil
 	}
 	last := slices.MaxFunc(compatible, semver.Compare)
-	mod, found, err := mp.goMod(ctx, last)
+	mod, err := mp.goMod(ctx, last)
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		return nil, fmt.Errorf("go module %q: go.mod at %s is not on the proxy", mp.path, last)
-	}
-	if bytes.Equal(mod, legacyGoMod(mp.path)) {
+	if bytes.Equal(mod.body, legacyGoMod(mp.path)) {
 		return versions, nil
 	}
 	return compatible, nil
@@ -797,8 +795,8 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	if err != nil {
 		return "", false, err
 	}
-	if doc.Version == "" {
-		return "", false, fmt.Errorf("go module %q has no latest version", modPath)
+	if len(moduleCandidates([]string{doc.Version})) == 0 || module.Check(modPath, doc.Version) != nil {
+		return "", false, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's latest answer is not a version of it", modPath)}
 	}
 	if !allowPre && semver.Prerelease(doc.Version) != "" {
 		return "", false, fmt.Errorf("go module %q: %w", modPath, errOnlyPrereleases)
@@ -806,41 +804,45 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	return doc.Version, true, nil
 }
 
-// goMod reads the module's go.mod at version; found is false when the proxy
-// has none.
-func (mp *moduleProxy) goMod(ctx context.Context, version string) (body []byte, found bool, err error) {
-	if f, ok := mp.mods[version]; ok {
-		return f.body, f.found, nil
+// goMod reads and parses the module's go.mod at version, a version the proxy
+// listed. The proxy serves a go.mod for every version it lists, so a missing
+// or unusable one is the proxy's failure, ErrUpstream.
+func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, error) {
+	if m, ok := mp.mods[version]; ok {
+		return m, nil
 	}
 	escVer, err := module.EscapeVersion(version)
 	if err != nil {
-		return nil, false, fmt.Errorf("invalid module version %q: %w", version, err)
+		return proxyMod{}, fmt.Errorf("invalid module version %q: %w", version, err)
 	}
-	body, err = mp.v.getBytes(ctx, weburl.New(mp.base+"v/"+escVer+".mod"))
+	body, err := mp.v.getBytes(ctx, weburl.New(mp.base+"v/"+escVer+".mod"))
 	if isNotFound(err) {
-		mp.mods[version] = proxyFile{}
-		return nil, false, nil
+		return proxyMod{}, weburl.Fixed(fmt.Sprintf("go module %q: the module proxy lists %s but serves no go.mod for it", mp.path, version), upstreamError{ErrUpstream, err})
 	}
 	if err != nil {
-		return nil, false, err
+		return proxyMod{}, err
 	}
-	mp.mods[version] = proxyFile{body: body, found: true}
-	return body, true, nil
+	f, err := modfile.ParseLax("go.mod", body, nil)
+	if err != nil {
+		return proxyMod{}, weburl.Fixed("a go.mod from the module proxy does not parse", upstreamError{ErrUpstream, err})
+	}
+	if f.Module == nil {
+		return proxyMod{}, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's go.mod at %s has no module directive", mp.path, version)}
+	}
+	m := proxyMod{body: body, file: f}
+	mp.mods[version] = m
+	return m, nil
 }
 
 // retractions reads the retract directives of the module's go.mod at
 // version, which the go command applies to every listed version.
 func (mp *moduleProxy) retractions(ctx context.Context, version string) ([]modfile.VersionInterval, error) {
-	body, found, err := mp.goMod(ctx, version)
-	if err != nil || !found {
+	mod, err := mp.goMod(ctx, version)
+	if err != nil {
 		return nil, err
 	}
-	f, err := modfile.ParseLax("go.mod", body, nil)
-	if err != nil {
-		return nil, weburl.Fixed("a go.mod from the module proxy does not parse", upstreamError{ErrUpstream, err})
-	}
-	out := make([]modfile.VersionInterval, 0, len(f.Retract))
-	for _, r := range f.Retract {
+	out := make([]modfile.VersionInterval, 0, len(mod.file.Retract))
+	for _, r := range mod.file.Retract {
 		out = append(out, r.VersionInterval)
 	}
 	return out, nil

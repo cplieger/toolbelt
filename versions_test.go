@@ -560,7 +560,10 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 		},
 		{
 			name: "go module list", source: "go:example.com/m", stable: "v1.2.0", pre: "v1.3.0-beta.1", want: "v1.3.0-rc.1",
-			routes: map[string]string{"proxy.golang.org/example.com/m/@v/list": "v1.3.0-rc.1\n"},
+			routes: map[string]string{
+				"proxy.golang.org/example.com/m/@v/list":            "v1.3.0-rc.1\n",
+				"proxy.golang.org/example.com/m/@v/v1.3.0-rc.1.mod": "module example.com/m\n",
+			},
 		},
 		{
 			name: "go module pseudo-version", source: "go:mvdan.cc/unparam", pre: pseudo, want: pseudo,
@@ -873,7 +876,7 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 		{
 			name:   "a synthesized go.mod on the highest compatible version admits them",
 			list:   "v1.4.0\nv2.0.0+incompatible\n",
-			routes: map[string]string{"v1.4.0.mod": legacyMod},
+			routes: map[string]string{"v1.4.0.mod": legacyMod, "v2.0.0+incompatible.mod": legacyMod},
 			want:   "v2.0.0+incompatible",
 		},
 		{
@@ -942,7 +945,7 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 			want: "v2.0.0+incompatible",
 		},
 		{
-			name:    "the deciding go.mod missing from the proxy is an error",
+			name:    "the deciding go.mod missing from the proxy is the proxy's failure",
 			list:    "v1.4.0\nv2.0.0+incompatible\n",
 			routes:  map[string]string{},
 			wantErr: true,
@@ -971,8 +974,8 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 				}
 			}
 			if tc.wantErr {
-				if err == nil {
-					t.Errorf("Latest(go:%s) = %q, want an error", pkg, got)
+				if !errors.Is(err, ErrUpstream) {
+					t.Errorf("Latest(go:%s) = %q, %v; want ErrUpstream", pkg, got, err)
 				}
 				return
 			}
@@ -1013,7 +1016,8 @@ func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			v, _ := goProxy(t, map[string]string{
-				"/example.com/m/@v/list": "v1.2.0\nv1.3.0-rc.1\n",
+				"/example.com/m/@v/list":       "v1.2.0\nv1.3.0-rc.1\n",
+				"/example.com/m/@v/v1.2.0.mod": "module example.com/m\n",
 			})
 			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: tc.recorded}, nil)
 			if err != nil {
@@ -1331,5 +1335,45 @@ func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
 	_, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
 	if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") || !strings.Contains(err.Error(), "a go.mod from the module proxy does not parse") {
 		t.Errorf("Latest(go:example.com/m) = %v, want ErrUpstream naming the unparsable go.mod and quoting none of it", err)
+	}
+}
+
+// TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure pins that a
+// module proxy answer the protocol rules out fails the lookup as the proxy's
+// fault, ErrUpstream: a listed version with no go.mod or with one that names
+// no module, and an @latest that is not a version of the module.
+func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
+	for name, routes := range map[string]map[string]string{
+		"a listed version with no go.mod": {
+			"/example.com/m/@v/list": "v1.0.0\n",
+		},
+		"a go.mod that names no module": {
+			"/example.com/m/@v/list":       "v1.0.0\n",
+			"/example.com/m/@v/v1.0.0.mod": "go 1.22\n",
+		},
+		"an empty go.mod": {
+			"/example.com/m/@v/list":       "v1.0.0\n",
+			"/example.com/m/@v/v1.0.0.mod": "",
+		},
+		"an @latest with no version": {
+			"/example.com/m/@v/list": "",
+			"/example.com/m/@latest": `{"Version":""}`,
+		},
+		"an @latest that is not semver": {
+			"/example.com/m/@v/list": "",
+			"/example.com/m/@latest": `{"Version":"SECRET"}`,
+		},
+		"an @latest at a major the path does not carry": {
+			"/example.com/m/@v/list": "",
+			"/example.com/m/@latest": `{"Version":"v2.0.0"}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, _ := goProxy(t, routes)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("Latest(go:example.com/m) = %q, %v; want ErrUpstream quoting none of the answer", got, err)
+			}
+		})
 	}
 }
