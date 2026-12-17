@@ -207,29 +207,16 @@ func (e *Engine) backends() map[string]string {
 	return c.Backends
 }
 
-// schemeGuard refuses a request whose scheme is neither http nor https with
-// the URL policy's own refusal: WithURLPolicy judges only those two, and
-// net/http's error for any other scheme is not one requestError classifies.
-type schemeGuard struct{ next http.RoundTripper }
-
-func (g schemeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
-	if s := req.URL.Scheme; s != "http" && s != "https" {
-		closeRequestBody(req)
-		return nil, ssrf.NewError(ssrf.KindBadScheme, "request blocked (SSRF): scheme not allowed", nil)
-	}
-	return g.next.RoundTrip(req)
-}
-
 // newEngineClient builds the engine's outbound HTTP client. Downloads
-// and version checks go to registry-defined URLs, so each request's URL
-// is judged before a proxy is asked or a connection opens, and
-// SafeTransport checks the destination port, the DNS answers and the IP
-// selected for the dial. CheckRedirect judges each hop's scheme and host as
-// written before the hop reaches the GitHub transport. Refusal lines go to
-// log; nil is slog.Default.
+// and version checks go to registry-defined URLs, so each request's URL,
+// its scheme included, is judged before a proxy is asked or a connection
+// opens, and the transport checks the destination port, the DNS answers and
+// the IP selected for the dial. CheckRedirect judges each hop's scheme and
+// host as written before the hop reaches the GitHub transport. Refusal lines
+// go to log; nil is slog.Default.
 func newEngineClient(token func(context.Context) (string, error), proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
 	policy := ssrf.NewURLPolicy().WithLogger(log)
-	leaf := ssrf.SafeTransport(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy),
+	leaf := ssrf.SafeRoundTripper(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy),
 		ssrf.WithLogger(log), ssrf.WithURLPolicy(policy))
 	return engineClientOver(leaf, policy, token)
 }
@@ -239,7 +226,7 @@ func newEngineClient(token func(context.Context) (string, error), proxy func(*ht
 func engineClientOver(leaf http.RoundTripper, policy ssrf.URLPolicy, token func(context.Context) (string, error)) *http.Client {
 	return &http.Client{
 		Transport: githubAPITransport{
-			next:   schemeGuard{next: leaf},
+			next:   leaf,
 			token:  token,
 			limits: &rateLimitGate{},
 		},

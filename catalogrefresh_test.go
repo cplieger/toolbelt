@@ -1028,7 +1028,7 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		{"plaintext", "http://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", ssrf.KindBadScheme},
 		{"another scheme", "ftp://github.com/tool-catalog.json", ssrf.KindBadScheme},
 		// Note: a non-443 port is enforced at DIAL time by
-		// ssrf.SafeTransport(WithAllowedPorts(443)), not by the URL
+		// ssrf.SafeRoundTripper(WithAllowedPorts(443)), not by the URL
 		// policy; that layer is covered by the ssrf library's suite.
 		{"loopback", "https://127.0.0.1/tool-catalog.json", ssrf.KindNonPublicIP},
 		{"private address", "https://192.168.1.10/tool-catalog.json", ssrf.KindNonPublicIP},
