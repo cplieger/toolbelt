@@ -21,7 +21,9 @@ A host that binds every route itself, with its own types and access rule per rou
 - `converging`: a repeat changes nothing once the first applied (add, patch, remove, cancel).
 - `duplicating`: a repeat queues more work (install, update, reconcile, catalog refresh).
 
-The handler has no authentication, no origin or CSRF check and no media-type check. Mount it behind your own stack's origin and CSRF guard, or a gate that accepts only loopback connections. It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value. It refuses an empty or `null` body, an unknown member, a member named twice, even in another case, text that is not Unicode, and malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body. A body over 64 KiB, counted on the bytes read, is `413 tool_body_too_large`. A route that takes no body ignores one.
+The handler has no authentication, no origin or CSRF check and no media-type check. Put your own authentication in front of every route, reads included. For browser clients, also check the request's origin and guard against CSRF on every route that changes state, the ones without a body included. A gate that accepts only loopback connections is not enough on its own: a browser on the same machine can send a page's cross-site request to a loopback port, and the handler takes a JSON body whatever its media type. A mount that serves only programs can leave out the browser checks when each request must carry a credential the program sends itself, never a cookie, or when it listens where no browser can connect, such as a Unix socket only those programs can open.
+
+It speaks JSON in both directions. A route that takes a body decodes exactly one JSON value. It refuses an empty or `null` body, an unknown member, a member named twice, even in another case, text that is not Unicode, and malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body. A body over 64 KiB, counted on the bytes read, is `413 tool_body_too_large`. A route that takes no body ignores one.
 
 ## Routes
 
