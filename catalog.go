@@ -191,8 +191,7 @@ func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable
 }
 
 // validateCatalogEntry checks one catalog or overlay entry's names, source
-// shape, the repository names of its aqua definition and its dependency
-// names. An unavailable entry may carry no source.
+// shape and dependency names. An unavailable entry may carry no source.
 func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if e.Name != "" && !validToolName(e.Name) {
 		return &rowError{field: "name", err: errors.New("want " + toolNameGrammar)}
@@ -203,9 +202,6 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if err := validateSourceShape(e.Source); err != nil {
 		return &rowError{field: fieldSource, err: err}
 	}
-	if err := validateAquaRepos(e.Aqua); err != nil {
-		return &rowError{field: "aqua", err: err}
-	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
 			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name", i)}
@@ -213,36 +209,6 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	if err := validateRequires(e.Requires); err != nil {
 		return &rowError{field: "requires", err: err}
-	}
-	return nil
-}
-
-// validateAquaRepos checks each repo_owner and repo_name the definition
-// sets, at its root and in each version override, as one GitHub name, since
-// the engine builds api.github.com and github.com URLs from them as they are.
-// The refusal names the field, never its value.
-func validateAquaRepos(aq *AquaPackage) error {
-	if aq == nil {
-		return nil
-	}
-	if err := checkAquaRepo("", aq.RepoOwner, aq.RepoName); err != nil {
-		return err
-	}
-	for i := range aq.VersionOverrides {
-		vo := &aq.VersionOverrides[i]
-		if err := checkAquaRepo(fmt.Sprintf("version_overrides[%d].", i), vo.RepoOwner, vo.RepoName); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkAquaRepo(scope, owner, name string) error {
-	if owner != "" && !validRepoPart(owner) {
-		return fmt.Errorf("%srepo_owner is not a GitHub name of letters, digits, '.', '-' or '_'", scope)
-	}
-	if name != "" && !validRepoPart(name) {
-		return fmt.Errorf("%srepo_name is not a GitHub name of letters, digits, '.', '-' or '_'", scope)
 	}
 	return nil
 }

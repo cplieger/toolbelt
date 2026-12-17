@@ -260,7 +260,7 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	owner, repo, ok := aquaRepo(ref, aq)
 	if !ok {
-		return "", errors.New("aqua ref must be owner/repo")
+		return "", errAquaRepo
 	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
@@ -288,14 +288,22 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 // aquaRepo is the repository latestAqua reads for the package ref: the
 // definition's when both repo_owner and repo_name are set, since ref is the
 // package name and can name a package inside the repository
-// (concourse/concourse/fly); otherwise ref split at its first "/". ok
-// reports whether ref contains a "/".
+// (concourse/concourse/fly); otherwise the ref's. ok is false unless each
+// part is one GitHub name, since the API URLs are built from them.
 func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
-	owner, repo, ok = strings.Cut(ref, "/")
+	owner, repo = refRepo(ref)
 	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
 		owner, repo = aq.RepoOwner, aq.RepoName
 	}
-	return owner, repo, ok
+	return owner, repo, validRepoPart(owner) && validRepoPart(repo)
+}
+
+// refRepo is the repository an aqua ref names: its first two parts, since a
+// longer ref names a package inside owner/repo, as aqua's names do.
+func refRepo(ref string) (owner, repo string) {
+	owner, rest, _ := strings.Cut(ref, "/")
+	repo, _, _ = strings.Cut(rest, "/")
+	return owner, repo
 }
 
 // runtimeVersionFeeds maps an aqua ref to the project's first-party release

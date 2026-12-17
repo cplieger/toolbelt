@@ -82,6 +82,49 @@ func TestLatestGitHubTag_NoMatchErrors(t *testing.T) {
 	}
 }
 
+func TestLatestGitHubTag_ErrorsNameNoRepository(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+		want   error
+	}{
+		"only prereleases":       {body: `[{"name":"v1.1.0-rc.1"}]`, status: http.StatusOK, want: errOnlyPrereleases},
+		"the tag list not found": {body: `{"message":"Not Found"}`, status: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			v := newTestVersionResolver(srv.Client())
+			_, err := v.latestGitHubTag(t.Context(), "OWNER-MARK", "REPO-MARK", &AquaPackage{VersionPrefix: "v"}, false)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
+				t.Fatalf("latestGitHubTag = %v, want an error matching %v", err, tc.want)
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), "MARK") {
+					t.Errorf("error %q names the repository", e)
+				}
+			}
+		})
+	}
+}
+
+func TestLatestAqua_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("asked %s", r.URL)
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+	for _, repo := range []string{"MARK?x", "MARK/x", ".", "..", "-MARK", "MARK x", "MARK\u00e9"} {
+		aq := &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: repo}
+		_, err := v.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, aq)
+		if !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+			t.Errorf("Latest with repo_name %q = %v, want errAquaRepo naming no value", repo, err)
+		}
+	}
+}
+
 // TestLatestGitHubTag_WalksEveryPageOfTheCap pins the documented walk
 // depth. golang/go already needs ~6 pages before a usable tag appears, so
 // a walk that stops one page short of the cap silently reports "no tag
@@ -189,8 +232,9 @@ func TestLatestAqua_ReadsTheDefinitionsRepository(t *testing.T) {
 	v := newTestVersionResolver(srv.Client())
 	tool := &Tool{Source: "aqua:concourse/concourse/fly"}
 	for name, aq := range map[string]*AquaPackage{
-		"the catalog's definition":         {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
-		"a definition outside the catalog": newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+		"the catalog's definition":          {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
+		"a definition outside the catalog":  newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+		"a definition naming no repository": {Type: aquaTypeGitHubRelease},
 	} {
 		got, err := v.Latest(t.Context(), tool, aq)
 		if err != nil || got != "v8.3.4" {

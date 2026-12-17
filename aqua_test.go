@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -160,6 +161,37 @@ func TestResolveSpec_GitHubArchive(t *testing.T) {
 	}
 	if len(spec.Files) != 1 || spec.Files[0].Src != "bats-core-1.11.1/bin/bats" {
 		t.Errorf("Files = %+v, want bats at bats-core-1.11.1/bin/bats", spec.Files)
+	}
+}
+
+func TestResolveSpec_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
+	sum := &AquaChecksum{Type: aquaTypeGitHubRelease, Asset: "sums.txt", Algorithm: "sha256"}
+	files := []AquaFile{{Name: "t"}}
+	defs := map[string]AquaPackage{
+		"a release asset":      {Type: aquaTypeGitHubRelease, Asset: "t.tar.gz", Files: files},
+		"a repository file":    {Type: aquaTypeGitHubContent, Path: "bin/t", Files: files},
+		"a repository archive": {Type: aquaTypeGitHubArchive, Files: files},
+		"a release checksum":   {Type: aquaTypeHTTP, URL: "https://example.com/t.tar.gz", Checksum: sum, Files: files},
+	}
+	for name, def := range defs {
+		for _, bad := range []string{"", "MARK?x", "MARK/x", ".", "..", "-MARK", "MARK x", "MARK\u00e9"} {
+			for _, field := range []string{"repo_owner", "repo_name"} {
+				p := def
+				p.RepoOwner, p.RepoName = "o", "r"
+				if field == "repo_owner" {
+					p.RepoOwner = bad
+				} else {
+					p.RepoName = bad
+				}
+				_, err := p.resolveSpecFor("v1.0.0", "amd64")
+				if !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+					t.Errorf("%s with %s %q: ResolveSpec = %v, want errAquaRepo naming no value", name, field, bad, err)
+				}
+				if err := p.Verify(); !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+					t.Errorf("%s with %s %q: Verify = %v, want errAquaRepo naming no value", name, field, bad, err)
+				}
+			}
+		}
 	}
 }
 
