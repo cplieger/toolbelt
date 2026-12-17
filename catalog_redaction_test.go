@@ -96,14 +96,14 @@ func TestAquaTemplateErrorsOmitTheTemplate(t *testing.T) {
 	}
 }
 
-// TestCatalogTextIsSanitizedInErrors: owner, repo, version, types, formats,
-// file names and reasons are published catalog text, kept but passed through
-// textsafe so they cannot put a terminal escape into a log or stderr.
+// TestCatalogTextIsSanitizedInErrors: versions, types, formats, file names
+// and reasons are published catalog text, kept but passed through textsafe
+// so they cannot put a terminal escape into a log or stderr.
 func TestCatalogTextIsSanitizedInErrors(t *testing.T) {
 	const esc = "x\x1b[31mMARKER\nline"
 	errs := map[string]error{}
-	_, errs["no asset"] = (&AquaPackage{RepoOwner: esc, RepoName: "r", NoAsset: true}).resolveSpecFor(esc, goarchAMD64)
-	_, errs["unsupported env"] = (&AquaPackage{RepoOwner: "o", RepoName: esc, SupportedEnvs: []string{"darwin"}}).resolveSpecFor("1", goarchAMD64)
+	_, errs["no asset"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", NoAsset: true}).resolveSpecFor(esc, goarchAMD64)
+	_, errs["unsupported env"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", SupportedEnvs: []string{"darwin"}}).resolveSpecFor(esc, goarchAMD64)
 	_, errs["package type"] = (&AquaPackage{Type: esc}).resolveSpecFor("1", goarchAMD64)
 	_, errs["checksum type"] = (&AquaPackage{Type: aquaTypeHTTP, URL: "https://h/a.zip", Checksum: &AquaChecksum{Type: esc, Algorithm: "sha256"}}).resolveSpecFor("1", goarchAMD64)
 	_, errs["no override"] = (&AquaPackage{VersionConstr: `Version startsWith "9."`}).flatten(esc)

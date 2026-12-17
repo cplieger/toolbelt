@@ -310,23 +310,19 @@ type flatDef struct {
 	noAsset        bool
 }
 
-// displayRef renders owner/repo and version, catalog text, for an error.
-func (d *flatDef) displayRef(version string) string {
-	return textsafe.SanitizeSingleLine(d.repoOwner + "/" + d.repoName + " " + version)
-}
-
 // fenced reports the refusal upstream declares for this variant on
 // linux/goarch: no asset, an error message, or an arch outside
 // supported_envs.
 func (d *flatDef) fenced(version, goarch string) error {
+	v := textsafe.SanitizeSingleLine(version)
 	switch {
 	case d.noAsset:
-		return fmt.Errorf("aqua: %s ships no asset", d.displayRef(version))
+		return fmt.Errorf("aqua: version %s ships no asset", v)
 	case d.errorMessage != "":
-		return fmt.Errorf("aqua: %s is refused upstream: %s", d.displayRef(version),
+		return fmt.Errorf("aqua: version %s is refused upstream: %s", v,
 			strings.TrimSpace(textsafe.SanitizeSingleLine(d.errorMessage)))
 	case !envSupported(d.supportedEnvs, goarch):
-		return fmt.Errorf("aqua: %s not available for linux/%s", d.displayRef(version), goarch)
+		return fmt.Errorf("aqua: version %s is not available for linux/%s", v, goarch)
 	}
 	return nil
 }
@@ -699,11 +695,20 @@ func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
 // errPackageType is a package type the aqua source does not install.
 var errPackageType = errors.New("aqua: unsupported package type")
 
-// artifactURL renders the download URL for the definition: http types
-// carry a full url template; github_release composes the release
-// download URL from the asset template; github_content downloads a raw
-// file from the repo at the version tag; github_archive downloads the
-// repository's source archive at that tag.
+// errAquaRepo is a repo_owner or repo_name that is not one GitHub name:
+// each is one path segment of a GitHub URL, so another value could name
+// another resource.
+var errAquaRepo = errors.New("aqua: repo_owner and repo_name must each be one GitHub name: ASCII letters, digits, '.', '-' or '_', not '.' or '..', and not led by '-'")
+
+// githubRepo is the owner/repo path every GitHub URL of d is built from,
+// so none takes an unchecked name.
+func (d *flatDef) githubRepo() (string, error) {
+	if !validRepoPart(d.repoOwner) || !validRepoPart(d.repoName) {
+		return "", errAquaRepo
+	}
+	return d.repoOwner + "/" + d.repoName, nil
+}
+
 func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error) {
 	switch d.typ {
 	case aquaTypeHTTP:
@@ -711,6 +716,19 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 			return "", errors.New("aqua: http package without url")
 		}
 		return renderTemplate(d.urlScope+"url", d.url, vars)
+	case aquaTypeGitHubRelease, aquaTypeGitHubContent, aquaTypeGitHubArchive:
+		return d.githubArtifactURL(p, vars)
+	default:
+		return "", fmt.Errorf("%w %q", errPackageType, textsafe.SanitizeSingleLine(d.typ))
+	}
+}
+
+func (d *flatDef) githubArtifactURL(p *AquaPackage, vars *templateVars) (string, error) {
+	repo, err := d.githubRepo()
+	if err != nil {
+		return "", err
+	}
+	switch d.typ {
 	case aquaTypeGitHubRelease:
 		if d.asset == "" {
 			return "", errors.New("aqua: github_release package without asset")
@@ -719,8 +737,8 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			d.repoOwner, d.repoName, vars.Version, asset), nil
+		return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s",
+			repo, vars.Version, asset), nil
 	case aquaTypeGitHubContent:
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
@@ -729,13 +747,11 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/%s",
-			d.repoOwner, d.repoName, vars.Version, path), nil
-	case aquaTypeGitHubArchive:
-		return fmt.Sprintf("https://github.com/%s/%s/archive/refs/tags/%s.tar.gz",
-			d.repoOwner, d.repoName, vars.Version), nil
+		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s",
+			repo, vars.Version, path), nil
 	default:
-		return "", fmt.Errorf("%w %q", errPackageType, textsafe.SanitizeSingleLine(d.typ))
+		return fmt.Sprintf("https://github.com/%s/archive/refs/tags/%s.tar.gz",
+			repo, vars.Version), nil
 	}
 }
 
@@ -747,6 +763,10 @@ func (d *flatDef) checksumURL(c *AquaChecksum, vars *templateVars) (string, erro
 	scope := d.checksumScope
 	switch c.Type {
 	case aquaTypeGitHubRelease:
+		repo, err := d.githubRepo()
+		if err != nil {
+			return "", err
+		}
 		asset, err := renderTemplate(scope+"checksum.asset", c.Asset, vars)
 		if err != nil {
 			return "", err
@@ -754,8 +774,8 @@ func (d *flatDef) checksumURL(c *AquaChecksum, vars *templateVars) (string, erro
 		if asset == "" {
 			return "", fmt.Errorf("aqua: %schecksum.asset template rendered empty", scope)
 		}
-		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			d.repoOwner, d.repoName, vars.Version, asset), nil
+		return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s",
+			repo, vars.Version, asset), nil
 	case aquaTypeHTTP:
 		u, err := renderTemplate(scope+"checksum.url", c.URL, vars)
 		if err != nil {

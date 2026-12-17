@@ -258,12 +258,13 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 // http, github_content and github_archive types, whose artifact needs a
 // tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
-	owner, repo, ok := aquaRepo(ref, aq)
-	if !ok {
-		return "", errors.New("aqua ref must be owner/repo")
-	}
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
+	}
+	// The feeds read no repository field, so only the GitHub reads check one.
+	owner, repo, err := aquaRepo(ref, aq)
+	if err != nil {
+		return "", err
 	}
 	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
@@ -285,17 +286,31 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	return rel.TagName, nil
 }
 
+// errAquaRef is an aqua ref whose first two parts are not GitHub names.
+var errAquaRef = errors.New("aqua ref must be owner/repo")
+
 // aquaRepo is the repository latestAqua reads for the package ref: the
-// definition's when both repo_owner and repo_name are set, since ref is the
-// package name and can name a package inside the repository
-// (concourse/concourse/fly); otherwise ref split at its first "/". ok
-// reports whether ref contains a "/".
-func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
-	owner, repo, ok = strings.Cut(ref, "/")
+// definition's when both repo_owner and repo_name are set, otherwise the
+// ref's.
+func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, err error) {
 	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
-		owner, repo = aq.RepoOwner, aq.RepoName
+		owner, repo, err = aq.RepoOwner, aq.RepoName, errAquaRepo
+	} else {
+		owner, repo = refRepo(ref)
+		err = errAquaRef
 	}
-	return owner, repo, ok
+	if validRepoPart(owner) && validRepoPart(repo) {
+		err = nil
+	}
+	return owner, repo, err
+}
+
+// refRepo is the repository an aqua ref names: its first two parts, since a
+// longer ref names a package inside owner/repo, as aqua's names do.
+func refRepo(ref string) (owner, repo string) {
+	owner, rest, _ := strings.Cut(ref, "/")
+	repo, _, _ = strings.Cut(rest, "/")
+	return owner, repo
 }
 
 // runtimeVersionFeeds maps an aqua ref to the project's first-party release
@@ -380,7 +395,7 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 		return fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=%d&page=%d", owner, repo, listPageSize, page)
 	})
 	if err != nil {
-		return "", fmt.Errorf("tags of %s/%s: %w", owner, repo, err)
+		return "", fmt.Errorf("tags of the package's repository: %w", err)
 	}
 	var candidates []string
 	for _, t := range tags {
@@ -389,12 +404,12 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 		}
 	}
 	if len(candidates) == 0 {
-		return "", fmt.Errorf("no tag of %s/%s passes the version filter", owner, repo)
+		return "", errors.New("no tag of the package's repository passes the version filter")
 	}
 	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
 		return pick, nil
 	}
-	return "", fmt.Errorf("tags of %s/%s: %w", owner, repo, errOnlyPrereleases)
+	return "", fmt.Errorf("tags of the package's repository: %w", errOnlyPrereleases)
 }
 
 // tagPasses reports whether a tag satisfies the package's version prefix

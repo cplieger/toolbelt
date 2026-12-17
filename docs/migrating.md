@@ -2,6 +2,28 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An aqua definition's repository names are checked
+
+An aqua tool's GitHub lookup and download now refuse a `repo_owner` or `repo_name` that is not one GitHub name: ASCII letters, digits, `.`, `-` or `_`, not `.` or `..`, and not starting with `-`. The engine put such a value into its api.github.com, github.com and raw.githubusercontent.com URLs as it was.
+
+- A version lookup that reads GitHub checks the definition's `repo_owner` and `repo_name` when it sets both, and otherwise the first two parts of the aqua ref. The `nodejs/node` and `golang/go` lookups read their projects' release indexes and check no repository field. An install of a pinned version runs no lookup.
+- A download from a GitHub release, a repository file or a repository archive, and a checksum from a GitHub release, check the names of the variant the version selects: each name a version override sets replaces the root's. `AquaPackage.ResolveSpec` and `AquaPackage.Verify` refuse the same way.
+- The catalog compiler checks downloads only. Compiling the registries, it skips a definition whose download needs such a name, as it skips any definition it cannot install, so the tool takes its next backend or is listed as unavailable. An overlay that names such a registry definition fails the compile, and a definition an overlay embeds is checked for its structure only. `verify -require` runs the download check on the tools it requires. Nothing checks a lookup's names before the lookup, so an `http` definition with such names compiles and then fails its lookup.
+- The refusal of a definition's names reads `aqua: repo_owner and repo_name must each be one GitHub name: ...`. It names both fields and quotes no value.
+
+The published catalog has none: every `repo_owner` and `repo_name` it sets is a GitHub name.
+
+Other changes:
+
+- A refusal a definition declares for a version names the version and no longer the repository: `aqua: version v1.2.3 ships no asset`, `aqua: version v1.2.3 is refused upstream: <message>` and `aqua: version v1.2.3 is not available for linux/arm64`, where they read `aqua: <owner>/<repo> v1.2.3 ...`.
+- A lookup that walks an aqua package's tags no longer names the repository in its errors.
+- An aqua ref longer than owner/repo whose definition sets no repository now reads the releases or tags of the ref's first two parts, as an install does, where the lookup read a path with the package name in it.
+
+Steps:
+
+1. If you build a catalog or overlay by hand or with your own tool, give each aqua definition `repo_owner` and `repo_name` values that are GitHub names. Nothing changes for the published catalog.
+2. If you match an aqua error by the repository in its text, match the new texts.
+
 ## A TLS refusal is `400 bad_request`, a broken Go module proxy answer `502 tool_upstream_failed`
 
 A version lookup now sorts more failures by whether a retry can clear them.

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 // TestLatestGitHubTag_PaginatesAndVersionCompares reproduces the
@@ -73,8 +75,70 @@ func TestLatestGitHubTag_NoMatchErrors(t *testing.T) {
 	}))
 	v := newTestVersionResolver(srv.Client())
 	aq := &AquaPackage{VersionFilter: `Version startsWith "go"`}
-	if _, err := v.latestGitHubTag(t.Context(), "o", "r", aq, false); err == nil {
+	_, err := v.latestGitHubTag(t.Context(), "OWNER-MARK", "REPO-MARK", aq, false)
+	if err == nil {
 		t.Fatal("want error when nothing matches")
+	}
+	if got := err.Error(); got != "no tag of the package's repository passes the version filter" || strings.Contains(got, "MARK") {
+		t.Errorf("error = %q, want the fixed text that names no repository", got)
+	}
+}
+
+func TestLatestGitHubTag_ErrorsNameNoRepository(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+		want   error
+	}{
+		"only prereleases":       {body: `[{"name":"v1.1.0-rc.1"}]`, status: http.StatusOK, want: errOnlyPrereleases},
+		"the tag list not found": {body: `{"message":"Not Found"}`, status: http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			v := newTestVersionResolver(srv.Client())
+			_, err := v.latestGitHubTag(t.Context(), "OWNER-MARK", "REPO-MARK", &AquaPackage{VersionPrefix: "v"}, false)
+			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) {
+				t.Fatalf("latestGitHubTag = %v, want an error matching %v", err, tc.want)
+			}
+			for e := err; e != nil; e = errors.Unwrap(e) {
+				if strings.Contains(e.Error(), "MARK") {
+					t.Errorf("error %q names the repository", e)
+				}
+			}
+			if se, ok := errors.AsType[*httpclient.StatusError](err); tc.status != http.StatusOK && (!ok || se.Code != tc.status) {
+				t.Errorf("latestGitHubTag = %v, want the %d status kept in the chain", err, tc.status)
+			}
+		})
+	}
+}
+
+func TestLatestAqua_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("asked %s", r.URL)
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+	for _, bad := range []string{"MARK?x", "MARK/x", ".", "..", "-MARK", "MARK x", "MARK\u00e9"} {
+		for name, aq := range map[string]*AquaPackage{
+			"repo_owner": {Type: aquaTypeGitHubRelease, RepoOwner: bad, RepoName: "r"},
+			"repo_name":  {Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: bad},
+		} {
+			_, err := v.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, aq)
+			if !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+				t.Errorf("Latest with %s %q = %v, want errAquaRepo naming no value", name, bad, err)
+			}
+		}
+	}
+	cat := &Catalog{Entries: map[string]CatalogEntry{"widget": {
+		Name: "widget", Source: "aqua:o/r",
+		Aqua: &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "MARK?x", Asset: "w.tar.gz"},
+	}}}
+	_, err := newTestEngineClient(t, cat, srv.Client(), nil).Add(t.Context(), &AddRequest{Name: "widget"})
+	if !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+		t.Errorf("Add = %v, want errAquaRepo naming no value", err)
 	}
 }
 
@@ -185,8 +249,10 @@ func TestLatestAqua_ReadsTheDefinitionsRepository(t *testing.T) {
 	v := newTestVersionResolver(srv.Client())
 	tool := &Tool{Source: "aqua:concourse/concourse/fly"}
 	for name, aq := range map[string]*AquaPackage{
-		"the catalog's definition":         {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
-		"a definition outside the catalog": newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+		"the catalog's definition":          {Type: aquaTypeGitHubRelease, RepoOwner: "concourse", RepoName: "concourse"},
+		"a definition outside the catalog":  newTestEngine(t, &Catalog{}).aquaDef(tool.Source),
+		"a definition naming no repository": {Type: aquaTypeGitHubRelease},
+		"a definition naming half of one":   {Type: aquaTypeGitHubRelease, RepoOwner: "-unused"},
 	} {
 		got, err := v.Latest(t.Context(), tool, aq)
 		if err != nil || got != "v8.3.4" {
@@ -255,6 +321,13 @@ func TestLatestAqua_RuntimeResolvesFromItsOwnIndex(t *testing.T) {
 			body: `[{"version":"v27.0.0-alpha.0.0.0"},{"version":"v26.13.0"},{"version":"v26.12.1"}]`,
 			aq:   &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "nodejs", RepoName: "node"},
 			want: "v27.0.0-alpha.0.0.0",
+		},
+		{
+			name: "node reads no repository field", source: "aqua:nodejs/node",
+			host: "nodejs.org", path: "/dist/index.json",
+			body: `[{"version":"v26.10.0"}]`,
+			aq:   &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "-unused", RepoName: "node?unused"},
+			want: "v26.10.0",
 		},
 		{
 			name: "go skips a release candidate without a filter", source: "aqua:golang/go", version: "go1.27.1",

@@ -2445,13 +2445,11 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 	}
 	// Fallback: a github_release definition naming only the repository, so
 	// an aqua ref outside the catalog resolves its latest version; with no
-	// asset it cannot install. A longer ref names a package inside
-	// owner/repo, as aqua's names do.
-	owner, rest, ok := strings.Cut(ref, "/")
-	if !ok {
+	// asset it cannot install.
+	owner, repo := refRepo(ref)
+	if repo == "" {
 		return nil
 	}
-	repo, _, _ := strings.Cut(rest, "/")
 	return &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: owner, RepoName: repo}
 }
 
