@@ -1091,6 +1091,18 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			wantErr: errOnlyPrereleases,
 		},
 		{
+			name:    "a stable row over a self-retracting prerelease meets the prerelease rule first",
+			list:    "v1.1.0-rc.1\n",
+			mods:    map[string]string{"v1.1.0-rc.1": "module example.com/m\nretract v1.1.0-rc.1\n"},
+			wantErr: errOnlyPrereleases,
+		},
+		{
+			name:    "a listed pseudo-version does not survive a retracted release",
+			list:    "v1.0.0\n" + pseudo + "\n",
+			mods:    map[string]string{"v1.0.0": "module example.com/m\nretract v1.0.0\n"},
+			wantErr: errAllRetracted,
+		},
+		{
 			name:     "a prerelease row reads the retractions of the highest release",
 			list:     "v1.0.0\nv1.1.0-rc.1\n",
 			recorded: "v1.1.0-beta.1",
@@ -1424,9 +1436,9 @@ func TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty(t *testing.T) {
 	}
 }
 
-// The expected answers are the go command's (cmd/go/internal/modfetch,
-// codeRepo.convert).
-func TestIsModuleVersion_FollowsTheGoCommand(t *testing.T) {
+// The expected answers follow https://go.dev/ref/mod#major-version-suffixes
+// and https://go.dev/ref/mod#incompatible-versions.
+func TestIsModuleVersion_MajorAndIncompatibleRules(t *testing.T) {
 	for name, tc := range map[string]struct {
 		path, ver string
 		want      bool
@@ -1477,4 +1489,36 @@ func TestLatestGoModule_LatestPseudoVersionWithNoGoMod(t *testing.T) {
 			t.Errorf("Latest = %q, %v after asking %v; want errOnlyPrereleases without asking for %s", got, err, *asked, mod)
 		}
 	})
+}
+
+func TestLatestGoModule_AGoModThatOnlyDecidesNeedsNoModuleLine(t *testing.T) {
+	for name, tc := range map[string]struct {
+		list string
+		mods map[string]string
+	}{
+		"a prerelease that decides +incompatible and names no module": {
+			list: "v1.0.0\nv1.1.0-rc.1\nv2.0.0+incompatible\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0-rc.1": "go 1.21\n"},
+		},
+		"a prerelease that decides +incompatible and does not parse": {
+			list: "v1.0.0\nv1.1.0-rc.1\nv2.0.0+incompatible\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0-rc.1": "module (\n"},
+		},
+		"a retraction source that names no module": {
+			list: "v1.0.0\nv1.1.0\n",
+			mods: map[string]string{"v1.0.0": "module example.com/m\n", "v1.1.0": "retract v1.1.0\n"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := map[string]string{"/example.com/m/@v/list": tc.list}
+			for ver, mod := range tc.mods {
+				routes["/example.com/m/@v/"+ver+".mod"] = mod
+			}
+			v, _ := goProxy(t, routes)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if err != nil || got != "v1.0.0" {
+				t.Errorf("Latest(go:example.com/m) = %q, %v; want v1.0.0", got, err)
+			}
+		})
+	}
 }

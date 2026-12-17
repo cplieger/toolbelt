@@ -50,11 +50,10 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 		"a registry's fatal alert":             {&url.Error{Op: "Get", URL: "https://registry.example/", Err: &net.OpError{Op: "remote error", Err: errors.New("tls: handshake failure")}}, false},
 		"a registry's plain-HTTP answer":       {&url.Error{Op: "Get", URL: "https://registry.example/", Err: http.ErrSchemeMismatch}, false},
 		"a registry's cut handshake":           {&url.Error{Op: "Get", URL: "https://registry.example/", Err: io.ErrUnexpectedEOF}, true},
-		// The proxy's own reason decides, even with a TLS alert in the chain.
-		"a proxy that closes after an alert":  {errors.Join(&ssrf.ProxyError{Reason: ssrf.ProxyClosed}, &net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}), true},
-		"an answer over the cap":              {&http.MaxBytesError{Limit: 1}, false},
-		"a URL that does not parse":           {unparsable, false},
-		"a Permanent URL that does not parse": {httpclient.Permanent(unparsable), false},
+		"a proxy that closes after an alert":   {errors.Join(&ssrf.ProxyError{Reason: ssrf.ProxyClosed}, &net.OpError{Op: "remote error", Err: errors.New("tls: internal error")}), true},
+		"an answer over the cap":               {&http.MaxBytesError{Limit: 1}, false},
+		"a URL that does not parse":            {unparsable, false},
+		"a Permanent URL that does not parse":  {httpclient.Permanent(unparsable), false},
 	} {
 		if got := errors.Is(requestError("x", tc.err), ErrUpstream); got != tc.want {
 			t.Errorf("requestError(%s) carries ErrUpstream = %v, want %v", name, got, tc.want)

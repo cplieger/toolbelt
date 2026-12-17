@@ -18,7 +18,8 @@ import (
 // the connection (its TLS handshake included) or failed on its side. Not: a
 // cancellation, a 4xx about the tool, an over-cap answer, a TLS refusal, an
 // address-check refusal, a URL that does not parse, or any other proxy answer
-// or setting. Add and EnsureInstalled return it from a lookup.
+// or setting. A failure none of these names counts as one a retry can clear.
+// Add and EnsureInstalled return it from a lookup.
 var ErrUpstream = errors.New("toolbelt: upstream failure")
 
 // ErrUpstreamRefused marks a registry or download host that answered a 5xx no
@@ -34,15 +35,14 @@ func (e upstreamError) Error() string   { return e.err.Error() }
 func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
 // requestError renders a failed outbound request as op and the failure's
-// most specific safe detail; any other part of the error can quote the URL or
-// a server's free text, so none of it is shown. The cause is reduced first, so
-// a *url.Error neither drops this text from httpclient's retry line nor hands
-// the raw URL to a caller that unwraps; a provider failure keeps the
-// provider's own error as the cause.
+// most specific safe detail: any other part of the error can quote the URL or
+// a server's free text. The cause is reduced first, so a *url.Error neither
+// drops this text from httpclient's retry line nor hands the raw URL to a
+// caller that unwraps.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)
-	// The reduction above replaces the *url.Error; a request whose URL does
-	// not parse was never sent, and no retry changes it.
+	// Read from err, since the reduction drops the *url.Error: a request
+	// whose URL does not parse was never sent, and no retry changes it.
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
 		return weburl.Fixed(op+": the URL does not parse", cause)
 	}
