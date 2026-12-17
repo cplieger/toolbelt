@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 )
@@ -1188,6 +1187,25 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			},
 			want: "v1.0.0",
 		},
+		{
+			name: "a retract block with quoted bounds and an +incompatible version",
+			list: "v0.9.1\nv1.0.0\nv1.1.0\nv2.0.0+incompatible\n",
+			mods: map[string]string{
+				"v1.0.0": "module example.com/m\n",
+				"v1.1.0": "module example.com/m\n\nretract (\n\t\"v1.1.0\" // broken\n\t[\"v0.9.0\", \"v0.9.5\"]\n\tv2.0.0+incompatible\n)\n",
+			},
+			want: "v1.0.0",
+		},
+		{
+			name:     "a prerelease row takes a release above its prereleases",
+			list:     "v1.1.0-rc.1\nv1.2.0\nv1.3.0-rc.1\n",
+			recorded: "v1.1.0-beta.1",
+			mods: map[string]string{
+				"v1.2.0":      "module example.com/m\nretract v1.3.0-rc.1\n",
+				"v1.3.0-rc.1": "module example.com/m\n",
+			},
+			want: "v1.2.0",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1789,6 +1807,7 @@ func TestLatestGoModule_AnAnswerTheRulesRuleOutIsAnUpstreamFailure(t *testing.T)
 		"a retract interval low above high":         retracting("retract [v0.9.0, v0.8.0]\n"),
 		"a retract with a token after it":           retracting("retract v0.9.0 " + marker + "\n"),
 		"a retract block with a bad interval":       retracting("retract (\n\tv0.8.0\n\t[v0.9.0 " + marker + "]\n)\n"),
+		"a retract of a quoted bracket":             retracting("retract \"(\" )\n"),
 		"a picked go.mod only lax parsing reads":    {"/example.com/m/@v/list": "v1.0.0\n", mod: "module example.com/m\n" + marker + " directive\n"},
 		"a picked go.mod declaring an invalid path": {"/example.com/m/@v/list": "v1.0.0\n", mod: "module \"example.com/" + marker + " path\"\n"},
 	}
@@ -1811,10 +1830,11 @@ func TestLatestGoModule_A2xxOtherThan200IsAnUpstreamFailure(t *testing.T) {
 		path   string
 		status int
 	}{
-		"a 204 list":    {"/example.com/m/@v/list", http.StatusNoContent},
-		"a 206 list":    {"/example.com/m/@v/list", http.StatusPartialContent},
-		"a 203 @latest": {"/example.com/m/@latest", http.StatusNonAuthoritativeInfo},
-		"a 202 go.mod":  {"/example.com/m/@v/v1.0.0.mod", http.StatusAccepted},
+		"a 204 list":                     {"/example.com/m/@v/list", http.StatusNoContent},
+		"a 206 list":                     {"/example.com/m/@v/list", http.StatusPartialContent},
+		"a 203 @latest":                  {"/example.com/m/@latest", http.StatusNonAuthoritativeInfo},
+		"a 202 go.mod":                   {"/example.com/m/@v/v1.0.0.mod", http.StatusAccepted},
+		"a 206 go.mod past the size cap": {"/example.com/m/@v/v1.0.0.mod", http.StatusPartialContent},
 	} {
 		t.Run(name, func(t *testing.T) {
 			routes := map[string]string{
@@ -1824,6 +1844,9 @@ func TestLatestGoModule_A2xxOtherThan200IsAnUpstreamFailure(t *testing.T) {
 			if tc.path == "/example.com/m/@latest" {
 				routes["/example.com/m/@v/list"] = ""
 				routes[tc.path] = `{"Version":"v1.0.0"}`
+			}
+			if strings.HasSuffix(name, "past the size cap") {
+				routes[tc.path] = strings.Repeat("x", versionResponseCap+1)
 			}
 			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, ok := routes[r.URL.Path]
@@ -1909,25 +1932,134 @@ func TestLatestGoModule_OnlyThePickIsHeldToGoInstallsChecks(t *testing.T) {
 	}
 }
 
-// fetchJSON keeps no decoder error: its text can quote the answer.
-func TestFetchJSON_KeepsNoDecoderError(t *testing.T) {
+// A lookup keeps no decoder error, whose text can quote the answer: npm's
+// goes through fetchJSON, PyPI's through its own reader.
+func TestLatest_KeepsNoDecoderError(t *testing.T) {
 	const marker = "MARKER"
-	for name, body := range map[string]string{
-		"not JSON":       marker,
-		"a wrong type":   `{"version":["` + marker + `"]}`,
-		"trailing bytes": `{"version":"v1"}` + marker,
+	for name, tc := range map[string]struct{ source, path, body string }{
+		"npm, not JSON":       {"npm:pkg", "/pkg/latest", marker},
+		"npm, a wrong type":   {"npm:pkg", "/pkg/latest", `{"version":["` + marker + `"]}`},
+		"npm, trailing bytes": {"npm:pkg", "/pkg/latest", `{"version":"1.0.0"}` + marker},
+		"PyPI, not JSON":      {"pip:pkg", "/pypi/pkg/json", marker},
+		"PyPI, a wrong type":  {"pip:pkg", "/pypi/pkg/json", `{"info":{"version":["` + marker + `"]}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
-			defer srv.Close()
-			var out struct {
-				Version string `json:"version"`
-			}
-			err := fetchJSON(t.Context(), srv.Client(), nil, "t", weburl.New(srv.URL), 1<<10, &out)
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: tc.source}, nil)
 			if !errors.Is(err, ErrUpstream) {
-				t.Fatalf("fetchJSON = %v, want ErrUpstream", err)
+				t.Fatalf("Latest(%s) = %q, %v; want ErrUpstream", tc.source, got, err)
 			}
 			assertNoAnswerInChain(t, err, marker)
+		})
+	}
+}
+
+// A 410 says what a 404 says (https://go.dev/ref/mod#goproxy-protocol): for a
+// list, no such module, so the walk goes on; for a go.mod the proxy named,
+// its failure. The error names no version the proxy sent.
+func TestLatestGoModule_A410IsA404(t *testing.T) {
+	const version = "v1.2.3456"
+	for name, tc := range map[string]struct {
+		gone, list string
+		wantErr    bool
+	}{
+		"a gone nested module walks on": {gone: "/example.com/m/cmd/@v/list", list: "v1.0.0\n"},
+		"a gone go.mod the list names":  {gone: "/example.com/m/@v/" + version + ".mod", list: version + "\n", wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes := map[string]string{
+				"/example.com/m/@v/list":       tc.list,
+				"/example.com/m/@v/v1.0.0.mod": "module example.com/m\n",
+			}
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, ok := routes[r.URL.Path]
+				switch {
+				case r.URL.Path == tc.gone:
+					http.Error(w, "gone", http.StatusGone)
+				case !ok:
+					http.NotFound(w, r)
+				default:
+					fmt.Fprint(w, body)
+				}
+			}))
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "go:example.com/m/cmd"}, nil)
+			if !tc.wantErr {
+				if err != nil || got != "v1.0.0" {
+					t.Errorf("Latest = %q, %v; want v1.0.0", got, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUpstream) || !isNotFound(err) {
+				t.Fatalf("Latest = %q, %v; want ErrUpstream keeping the 410", got, err)
+			}
+			assertNoAnswerInChain(t, err, strings.TrimPrefix(version, "v"))
+		})
+	}
+}
+
+// A lookup that cannot reach the proxy names no part of the request's URL.
+func TestLatestGoModule_ATransportFailureNamesNoURL(t *testing.T) {
+	const marker = "markerpkg"
+	srv := httptest.NewTestServer(t, http.NotFoundHandler())
+	client := srv.Client()
+	srv.Close()
+	_, err := newTestVersionResolver(client).Latest(t.Context(), &Tool{Source: "go:example.com/" + marker}, nil)
+	if err == nil {
+		t.Fatal("Latest succeeded against a closed server")
+	}
+	assertNoAnswerInChain(t, err, marker)
+}
+
+// GetBytes retries a 503, so the status that decides is the one of the
+// attempt whose body it returned, never an earlier one.
+func TestLatestGoModule_TheReturnedAttemptsStatusDecides(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		wantErr bool
+	}{
+		"a 503 then a 204": {http.StatusNoContent, true},
+		"a 503 then a 206": {http.StatusPartialContent, true},
+		"a 503 then a 200": {http.StatusOK, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lists := 0
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/example.com/m/@v/list":
+					lists++
+					if lists == 1 {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					w.WriteHeader(tc.status)
+					if tc.status != http.StatusNoContent {
+						fmt.Fprint(w, "v1.0.0\n")
+					}
+				case "/example.com/m/@v/v1.0.0.mod":
+					fmt.Fprint(w, "module example.com/m\n")
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if lists != 2 {
+				t.Errorf("the list was asked %d times, want 2", lists)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(tc.status)) {
+					t.Errorf("Latest = %q, %v; want ErrUpstream naming HTTP %d", got, err, tc.status)
+				}
+				return
+			}
+			if err != nil || got != "v1.0.0" {
+				t.Errorf("Latest = %q, %v; want v1.0.0", got, err)
+			}
 		})
 	}
 }

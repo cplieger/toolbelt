@@ -120,9 +120,9 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 	v := newTestVersionResolver(http.DefaultClient)
 
 	t.Run("not found", func(t *testing.T) {
-		_, err := (&moduleLookup{v: v, base: srv.URL + "/missing/" + marker}).get(t.Context(), "?q="+marker)
+		err := v.getJSON(t.Context(), labelRegistry, weburl.New(srv.URL+"/missing/"+marker+"?q="+marker), &struct{}{})
 		if !isNotFound(err) {
-			t.Errorf("get(404) = %v, want isNotFound", err)
+			t.Errorf("getJSON(404) = %v, want isNotFound", err)
 		}
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
@@ -135,9 +135,9 @@ func TestRegistryErrorsOmitTheURL(t *testing.T) {
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})
 	t.Run("transport", func(t *testing.T) {
-		_, err := (&moduleLookup{v: v, base: closedURL + "/" + marker}).get(t.Context(), "?q="+marker)
+		err := v.getJSON(t.Context(), labelRegistry, weburl.New(closedURL+"/"+marker+"?q="+marker), &struct{}{})
 		if err == nil {
-			t.Fatal("get(closed server) succeeded")
+			t.Fatal("getJSON(closed server) succeeded")
 		}
 		assertNoMarker(t, marker, map[string]string{"error": err.Error()})
 	})

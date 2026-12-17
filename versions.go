@@ -63,12 +63,8 @@ var errIncompleteWalk = errors.New("the version list runs past the page cap")
 // go command may still try it.
 var errAllRetracted = errors.New("every published version is retracted")
 
-// errModuleRenamed is the answer of a module whose picked version's go.mod
-// declares another module path, which go install refuses.
 var errModuleRenamed = errors.New("the module at this path declares another module path")
 
-// errModuleDirectives is the answer of a module whose picked version's go.mod
-// has a replace or exclude directive, which go install path@version refuses.
 var errModuleDirectives = errors.New("the go.mod of the picked version has a replace or exclude directive, which go install refuses")
 
 // versionResolver finds the latest upstream version for a tool source.
@@ -576,7 +572,7 @@ func (v *versionResolver) pypiVersionOnce(ctx context.Context, u weburl.URL) (st
 		// does not change.
 		return "", weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", versionResponseCap), httpclient.NewResponseTooLargeError(versionResponseCap))
 	case err != nil:
-		return "", httpclient.Permanent(weburl.Fixed("response is not the expected JSON", err))
+		return "", httpclient.Permanent(weburl.Fixed("response is not the expected JSON", ErrUpstream))
 	}
 	return version, nil
 }
@@ -682,14 +678,12 @@ func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, al
 	return "", fmt.Errorf("no module on the Go module proxy provides package %q", pkgPath)
 }
 
-// goModulePrefixes lists the module paths that could own pkgPath, longest
-// first, so a nested module wins over its parent.
+// goModulePrefixes lists pkgPath and its parents, longest first, so a nested
+// module wins over its parent.
 func goModulePrefixes(pkgPath string) []string {
 	var out []string
 	for p := pkgPath; p != "." && p != "/"; p = path.Dir(p) {
-		if module.CheckPath(p) == nil {
-			out = append(out, p)
-		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -697,9 +691,10 @@ func goModulePrefixes(pkgPath string) []string {
 // latestModuleVersion reads one module's latest version from the proxy;
 // found is false when the proxy has no such module.
 func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath string, allowPre bool) (version string, found bool, err error) {
+	// EscapePath refuses a prefix that is not a module path, which names none.
 	esc, err := module.EscapePath(modPath)
 	if err != nil {
-		return "", false, fmt.Errorf("invalid module path %q: %w", modPath, err)
+		return "", false, nil
 	}
 	l := &moduleLookup{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string][]byte{}}
 	return l.latest(ctx, allowPre)
@@ -715,8 +710,6 @@ type moduleLookup struct {
 	base string            // https://proxy.golang.org/<escaped path>/@
 }
 
-// latest picks the module's latest version for a row that follows
-// prereleases (allowPre) or not.
 func (l *moduleLookup) latest(ctx context.Context, allowPre bool) (version string, found bool, err error) {
 	candidates, found, err := l.candidates(ctx)
 	if err != nil || !found {
@@ -853,7 +846,7 @@ func (l *moduleLookup) retractions(ctx context.Context, source string) ([]modfil
 		return nil, l.proxyFailure("a go.mod it reads for retractions does not parse")
 	}
 	const malformed = "a go.mod it reads for retractions has a retract directive it cannot read"
-	strict, err := modfile.Parse("go.mod", modfile.Format(&modfile.FileSyntax{Stmt: retractStatements(lax.Syntax)}), nil)
+	strict, err := modfile.Parse("go.mod", retractText(body, lax.Syntax), nil)
 	if err != nil {
 		return nil, l.proxyFailure(malformed)
 	}
@@ -867,25 +860,37 @@ func (l *moduleLookup) retractions(ctx context.Context, source string) ([]modfil
 	return out, nil
 }
 
-// retractStatements is the retract lines and blocks of a go.mod.
-func retractStatements(f *modfile.FileSyntax) []modfile.Expr {
-	isRetract := func(tokens []string) bool { return len(tokens) > 0 && tokens[0] == "retract" }
-	var out []modfile.Expr
+// retractText cuts the retract statements out of body, each from its start
+// to the end of its last line. The bytes are cut, not printed from f, because
+// parsing rewrites a statement's tokens: a quoted "(" comes back bare.
+func retractText(body []byte, f *modfile.FileSyntax) []byte {
+	var out []byte
 	for _, stmt := range f.Stmt {
+		var tokens []string
 		switch s := stmt.(type) {
 		case *modfile.Line:
-			if isRetract(s.Token) {
-				out = append(out, s)
-			}
+			tokens = s.Token
 		case *modfile.LineBlock:
-			if isRetract(s.Token) {
-				out = append(out, s)
-			}
+			tokens = s.Token
+		default:
+			continue
 		}
+		if len(tokens) == 0 || tokens[0] != "retract" {
+			continue
+		}
+		start, end := stmt.Span()
+		stop := len(body)
+		if i := bytes.IndexByte(body[end.Byte:], '\n'); i >= 0 {
+			stop = end.Byte + i
+		}
+		out = append(out, body[start.Byte:stop]...)
+		out = append(out, '\n')
 	}
 	return out
 }
 
+// isCanonicalVersion reports whether ver is a semver version in canonical
+// form, +incompatible kept (module.CanonicalVersion).
 func isCanonicalVersion(ver string) bool {
 	return semver.IsValid(ver) && module.CanonicalVersion(ver) == ver
 }
@@ -921,9 +926,9 @@ func isIncompatible(ver string) bool {
 }
 
 // checkPick holds the picked version's go.mod to what go install
-// path@version needs of it (cmd/go/internal/load,
-// PackagesAndErrorsOutsideModule): a strict parse, this module's path, and
-// no replace or exclude directive.
+// path@version needs of it: a strict parse and no replace or exclude directive
+// (cmd/go/internal/load, PackagesAndErrorsOutsideModule), and this module's
+// path (cmd/go/internal/modload, goModSummary).
 func (l *moduleLookup) checkPick(ctx context.Context, version string) error {
 	body, err := l.goMod(ctx, version)
 	if err != nil {
@@ -984,22 +989,23 @@ func (l *moduleLookup) get(ctx context.Context, suffix string) ([]byte, error) {
 		httpclient.WithLogger(l.v.log),
 		httpclient.WithObserver(httpclient.Observer{Attempt: func(a httpclient.Attempt) { status = a.Status }}),
 	)
+	// A 2xx other than 200 is the proxy's failure even when its body also
+	// failed, such as one past the size cap.
+	if status != http.StatusOK && (err == nil || status/100 == 2) {
+		return nil, weburl.Fixed(fmt.Sprintf("%s: HTTP %d", hostRequest(u), status), ErrUpstream)
+	}
 	if err != nil {
 		return nil, requestError(hostRequest(u), err)
-	}
-	if status != http.StatusOK {
-		return nil, weburl.Fixed(fmt.Sprintf("%s: HTTP %d", hostRequest(u), status), ErrUpstream)
 	}
 	return body, nil
 }
 
-// proxyFailure is an answer the proxy protocol rules out: ErrUpstream, with
-// fixed text that names the module path and none of the answer.
+// proxyFailure marks text as the proxy's failure; text must quote nothing
+// the proxy sent.
 func (l *moduleLookup) proxyFailure(text string) error {
 	return weburl.Fixed(fmt.Sprintf("go module %q: %s", l.path, text), ErrUpstream)
 }
 
-// refusal is an answer about the module itself, which no retry changes.
 func (l *moduleLookup) refusal(err error) error {
 	return fmt.Errorf("go module %q: %w", l.path, err)
 }
@@ -1023,10 +1029,10 @@ func highestModuleVersion(candidates []string, allowPre bool) string {
 // path with no major suffix (https://go.dev/ref/mod#incompatible-versions).
 // module.Check alone admits +incompatible where that rule refuses it.
 func isModuleVersion(modPath, ver string) bool {
-	base, incompatible := strings.CutSuffix(ver, "+incompatible")
-	if base == "" || semver.Canonical(base) != base {
+	if !isCanonicalVersion(ver) {
 		return false
 	}
+	base, incompatible := strings.CutSuffix(ver, "+incompatible")
 	_, pathMajor, _ := module.SplitPathVersion(modPath)
 	if incompatible {
 		return pathMajor == "" && !module.MatchPathMajor(base, "")
