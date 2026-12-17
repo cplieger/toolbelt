@@ -74,10 +74,6 @@ func TestEngineClient_RedirectRefusalLogsToTheEngineLogger(t *testing.T) {
 	}
 }
 
-// recordingTransport stands in for the engine client's SafeRoundTripper, which
-// TestEngineClientPolicyComposition covers: it records the URL and headers of
-// each request it is handed and answers the first with a redirect to location,
-// the rest with 200.
 type recordingTransport struct {
 	location string
 	mu       sync.Mutex
