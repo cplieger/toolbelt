@@ -263,12 +263,14 @@ func (s *store) readManifestLocked() manifestRead {
 }
 
 // ParseManifest decodes and validates a tools.json document exactly as the
-// engine reads the file, ignoring one leading UTF-8 byte-order mark. A parse
-// error, a version other than ManifestVersion, or a name, source, version,
-// requires or python value outside its grammar is an error naming the field
-// as tools.<name>.<field>, never its value. A consumer that writes tools.json
-// for a user calls it first, since a document it refuses fails New at the
-// next start. Every error matches ErrManifestInvalid.
+// engine reads the file, ignoring one leading UTF-8 byte-order mark. A
+// document that does not decode is an error naming the byte and, where the
+// decoder can place it, the field path with each tool name as [*]. A version
+// other than ManifestVersion, or a name, source, version, requires or python
+// value outside its grammar, is an error naming the field as
+// tools.<name>.<field>. Neither quotes a value. A consumer that writes
+// tools.json for a user calls it first, since a document it refuses fails New
+// at the next start. Every error matches ErrManifestInvalid.
 func ParseManifest(data []byte) (*Manifest, error) {
 	return parseManifest(data, false)
 }
@@ -559,7 +561,7 @@ func decodeState(data []byte) (State, error) {
 		Tools map[string]*ToolStatus `json:"tools"`
 	}
 	if err := jsonx.Unmarshal(data, &doc, jsonx.Limits{RefuseUnknownFields: true}); err != nil {
-		return State{}, jsonDecodeError(reflect.TypeFor[State](), err)
+		return State{}, jsonDecodeError(reflect.TypeOf(doc), err)
 	}
 	if doc.Tools == nil {
 		return State{}, errors.New("no tools object")

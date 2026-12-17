@@ -2,6 +2,20 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Decode refusals name the class, the byte and the field path
+
+Every JSON document the engine refuses to decode now reads the same way: `tools.json` (through `ParseManifest`, `New`, `WriteManifest` and `ReplaceManifest`), `tools-state.json`, a catalog, a catalog overlay and an npm `package.json`. The text is jsonx's `Fault` rendering: the class, the byte, and the field path through the document's schema where the decoder can place it, with a map key, such as a tool name, as `[*]` and an array element by its index. No byte of the document appears. For example:
+
+- `parse: field tools.*.disabled: want true or false` is now `parse: value does not fit its Go type at byte 60 in tools[*].disabled: want boolean, got string`.
+- `parse: a member name is repeated in one object: the repeated name starts at byte 39` is now `parse: duplicate object key at byte 39`.
+- `parse: malformed JSON: last complete token ends at byte 34` is now `parse: malformed JSON at byte 34`.
+- A wrong element in a list, such as a number in `requires`, names its index: `tools[*].requires[1]`, where the path used to stop at `tools.*`.
+
+A refused overlay used to carry the decoder's own text, which could name an entry key, so a private tool's name could reach your logs. It now reads like the others. The errors still match `ErrManifestInvalid`, `ErrStateUnreadable`, `jsonx.ErrDuplicateKey` and jsonx's other classes with `errors.Is`, and `errors.As` still reaches the decoder's error.
+
+Steps:
+
+1. If you match a refusal's text, match its class with `errors.Is` instead, or read its byte and path with `jsonx.Fault`.
 ## toolbelt decodes with jsonx/v2, and a request body's trailing data has its own text
 
 toolbelt now decodes JSON with `github.com/cplieger/go/jsonx/v2` and requires `github.com/cplieger/go/httpserver/v3` at `v3.0.0-dev.59`, which names every refusal of a request body with a `*httpserver.DecodeRefusalError`.

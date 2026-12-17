@@ -633,7 +633,7 @@ func TestCatalogRefreshJob(t *testing.T) {
 		srv := serve(t, body)
 		e, _ := setup(t, srv.URL, nil)
 		final := refreshAndWait(t, e)
-		if final.State != JobFailed || !strings.Contains(final.Error, "a member name is repeated in one object") || strings.Contains(final.Error, "SECRET") {
+		if final.State != JobFailed || !strings.Contains(final.Error, "duplicate object key at byte ") || strings.Contains(final.Error, "SECRET") {
 			t.Errorf("job = %s (%s), want failed naming the repeat and not the key", final.State, final.Error)
 		}
 		if _, ok := e.cat().Lookup("old-marker"); !ok || e.CatalogInfo().Source != CatalogSourceBaked {
