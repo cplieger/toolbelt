@@ -16,12 +16,8 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// TestErrUpstream_MarksWhatTheUpstreamCaused pins which failures carry
-// ErrUpstream: those a retry can clear do; a cancellation, an answer over the
-// cap, a TLS refusal from the registry (an untrusted certificate, a fatal
-// alert, a plain-HTTP answer), a 4xx other than 408 and 429, an address
-// refusal, a URL that does not parse and any other proxy answer or setting do
-// not.
+// TestErrUpstream_MarksWhatTheUpstreamCaused pins that ErrUpstream marks
+// exactly the failures its godoc names.
 func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 	if err := requestError("x", errors.New("dial failed")); !errors.Is(err, ErrUpstream) {
 		t.Errorf("requestError(dial failure) = %v, want ErrUpstream", err)

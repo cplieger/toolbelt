@@ -686,7 +686,7 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 	if err != nil {
 		return "", false, err
 	}
-	listed := moduleCandidates(strings.Fields(string(body)))
+	listed := moduleCandidates(modPath, strings.Fields(string(body)))
 	if len(listed) == 0 {
 		return v.moduleLatestQuery(ctx, mp.base, modPath, allowPre)
 	}
@@ -717,7 +717,6 @@ type moduleProxy struct {
 	base string
 }
 
-// proxyMod is one listed version's go.mod, as served and as parsed.
 type proxyMod struct {
 	body []byte
 	file *modfile.File
@@ -795,7 +794,7 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 	if err != nil {
 		return "", false, err
 	}
-	if len(moduleCandidates([]string{doc.Version})) == 0 || module.Check(modPath, doc.Version) != nil {
+	if len(moduleCandidates(modPath, []string{doc.Version})) == 0 {
 		return "", false, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's latest answer is not a version of it", modPath)}
 	}
 	if !allowPre && semver.Prerelease(doc.Version) != "" {
@@ -805,8 +804,9 @@ func (v *versionResolver) moduleLatestQuery(ctx context.Context, base, modPath s
 }
 
 // goMod reads and parses the module's go.mod at version, a version the proxy
-// listed. The proxy serves a go.mod for every version it lists, so a missing
-// or unusable one is the proxy's failure, ErrUpstream.
+// listed. The proxy serves a go.mod for every version it lists
+// (https://go.dev/ref/mod#goproxy-protocol), so a missing or unusable one is
+// the proxy's failure, ErrUpstream.
 func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, error) {
 	if m, ok := mp.mods[version]; ok {
 		return m, nil
@@ -826,8 +826,8 @@ func (mp *moduleProxy) goMod(ctx context.Context, version string) (proxyMod, err
 	if err != nil {
 		return proxyMod{}, weburl.Fixed("a go.mod from the module proxy does not parse", upstreamError{ErrUpstream, err})
 	}
-	if f.Module == nil {
-		return proxyMod{}, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's go.mod at %s has no module directive", mp.path, version)}
+	if f.Module == nil || f.Module.Mod.Path == "" {
+		return proxyMod{}, upstreamError{ErrUpstream, fmt.Errorf("go module %q: the module proxy's go.mod at %s names no module", mp.path, version)}
 	}
 	m := proxyMod{body: body, file: f}
 	mp.mods[version] = m
@@ -862,12 +862,12 @@ func highestModuleVersion(candidates []string, allowPre bool) string {
 	return slices.MaxFunc(candidates, semver.Compare)
 }
 
-// moduleCandidates keeps the versions the go command can select from a list:
-// canonical semver, with or without +incompatible.
-func moduleCandidates(listed []string) []string {
+// moduleCandidates keeps the versions the go command can select for modPath:
+// canonical semver, with or without +incompatible, at a major the path allows.
+func moduleCandidates(modPath string, listed []string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(ver string) bool {
 		canon := semver.Canonical(ver)
-		return ver != canon && ver != canon+"+incompatible"
+		return canon == "" || ver != canon && ver != canon+"+incompatible" || module.Check(modPath, ver) != nil
 	})
 }
 

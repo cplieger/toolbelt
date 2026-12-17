@@ -1339,9 +1339,7 @@ func TestLatestGoModule_AMalformedGoModIsAnUpstreamFailure(t *testing.T) {
 }
 
 // TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure pins that a
-// module proxy answer the protocol rules out fails the lookup as the proxy's
-// fault, ErrUpstream: a listed version with no go.mod or with one that names
-// no module, and an @latest that is not a version of the module.
+// module proxy answer its protocol rules out is the proxy's failure.
 func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 	for name, routes := range map[string]map[string]string{
 		"a listed version with no go.mod": {
@@ -1354,6 +1352,10 @@ func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 		"an empty go.mod": {
 			"/example.com/m/@v/list":       "v1.0.0\n",
 			"/example.com/m/@v/v1.0.0.mod": "",
+		},
+		"a go.mod that names an empty module": {
+			"/example.com/m/@v/list":       "v1.0.0\n",
+			"/example.com/m/@v/v1.0.0.mod": "module \"\"\n",
 		},
 		"an @latest with no version": {
 			"/example.com/m/@v/list": "",
@@ -1373,6 +1375,28 @@ func TestLatestGoModule_AnUnusableProxyAnswerIsAnUpstreamFailure(t *testing.T) {
 			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
 			if !errors.Is(err, ErrUpstream) || strings.Contains(err.Error(), "SECRET") {
 				t.Errorf("Latest(go:example.com/m) = %q, %v; want ErrUpstream quoting none of the answer", got, err)
+			}
+		})
+	}
+}
+
+// TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty pins that list lines
+// the go command cannot select are dropped, so the lookup falls back to
+// @latest as for an empty list.
+func TestLatestGoModule_AListWithNoUsableVersionReadsAsEmpty(t *testing.T) {
+	for name, list := range map[string]string{
+		"a bare +incompatible":            "+incompatible\n",
+		"a major the path does not carry": "v2.0.0\n",
+		"text that is not a version":      "latest\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, _ := goProxy(t, map[string]string{
+				"/example.com/m/@v/list": list,
+				"/example.com/m/@latest": `{"Version":"v1.2.3"}`,
+			})
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+			if err != nil || got != "v1.2.3" {
+				t.Errorf("Latest(go:example.com/m) = %q, %v; want v1.2.3 from @latest", got, err)
 			}
 		})
 	}
