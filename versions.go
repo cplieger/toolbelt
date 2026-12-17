@@ -694,6 +694,11 @@ func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath strin
 		}
 		listed = []string{latest}
 	}
+	// Retractions only ever remove versions, so a list with nothing the row
+	// may take needs no go.mod.
+	if highestModuleVersion(listed, allowPre) == "" {
+		return "", false, fmt.Errorf("go module %q: %w", modPath, errOnlyPrereleases)
+	}
 	kept, err := mp.unretracted(ctx, listed)
 	if err != nil {
 		return "", false, err
@@ -866,18 +871,16 @@ func highestModuleVersion(candidates []string, allowPre bool) string {
 	return slices.MaxFunc(candidates, semver.Compare)
 }
 
-// moduleCandidates keeps the listed versions isModuleVersion accepts.
+// moduleCandidates drops pseudo-versions as the go command's proxy list does
+// (cmd/go/internal/modfetch, proxyRepo.Versions).
 func moduleCandidates(modPath string, listed []string) []string {
 	return slices.DeleteFunc(slices.Clone(listed), func(ver string) bool {
-		return !isModuleVersion(modPath, ver)
+		return module.IsPseudoVersion(ver) || !isModuleVersion(modPath, ver)
 	})
 }
 
-// isModuleVersion reports whether the go command accepts ver as a version of
-// modPath: canonical semver at the path's major, or +incompatible on a major
-// of v2 or above for a path with no major suffix (cmd/go/internal/modfetch,
-// codeRepo.convert). module.Check alone also admits v1.2.3+incompatible, and
-// v3.0.0+incompatible on a /v3 path.
+// isModuleVersion is the go command's check (cmd/go/internal/modfetch,
+// codeRepo.convert): module.Check alone admits +incompatible where it refuses.
 func isModuleVersion(modPath, ver string) bool {
 	base, incompatible := strings.CutSuffix(ver, "+incompatible")
 	if base == "" || semver.Canonical(base) != base {
