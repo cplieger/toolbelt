@@ -121,7 +121,7 @@ func TestResolveSpec_ErrorMessageRefusesTheRange(t *testing.T) {
 		}},
 	}
 	_, err := p.resolveSpecFor("v3.0.0", "amd64")
-	want := "aqua: sharkdp/fd v3.0.0 is refused upstream: The version is too old. Please  [31mupgrade."
+	want := "aqua: version v3.0.0 is refused upstream: The version is too old. Please  [31mupgrade."
 	if err == nil || err.Error() != want {
 		t.Errorf("resolve v3.0.0 error = %v, want %q", err, want)
 	}
@@ -195,6 +195,54 @@ func TestResolveSpec_RefusesARepositoryThatIsNoGitHubName(t *testing.T) {
 	}
 }
 
+// TestResolveSpec_ChecksTheSelectedVariantsRepository: the repository checked
+// is the one the version's variant builds its URLs from, so a bad override
+// refuses only its range and a good one installs under a bad root.
+func TestResolveSpec_ChecksTheSelectedVariantsRepository(t *testing.T) {
+	for name, tc := range map[string]struct {
+		root, override  [2]string
+		refused, served string
+	}{
+		"a bad override under a good root": {root: [2]string{"o", "r"}, override: [2]string{"o", "MARK?x"}, refused: "1.0.0", served: "2.0.0"},
+		"a good override under a bad root": {root: [2]string{"MARK?x", "r"}, override: [2]string{"o", "r"}, refused: "2.0.0", served: "1.0.0"},
+	} {
+		p := &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: tc.root[0], RepoName: tc.root[1], Asset: "t.tar.gz",
+			Files: []AquaFile{{Name: "t"}}, VersionConstr: `Version startsWith "2."`,
+			VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", RepoOwner: tc.override[0], RepoName: tc.override[1]}},
+		}
+		if _, err := p.resolveSpecFor(tc.refused, "amd64"); !errors.Is(err, errAquaRepo) || strings.Contains(err.Error(), "MARK") {
+			t.Errorf("%s: resolve %s = %v, want errAquaRepo naming no value", name, tc.refused, err)
+		}
+		spec, err := p.resolveSpecFor(tc.served, "amd64")
+		if want := "https://github.com/o/r/releases/download/" + tc.served + "/t.tar.gz"; err != nil || spec.URL != want {
+			t.Errorf("%s: resolve %s = %+v, %v, want %s", name, tc.served, spec, err, want)
+		}
+	}
+}
+
+// TestResolveSpec_FenceRefusalsNameNoRepository: a refusal upstream declares
+// names the version, never the definition's repository.
+func TestResolveSpec_FenceRefusalsNameNoRepository(t *testing.T) {
+	for name, tc := range map[string]struct {
+		want string
+		p    AquaPackage
+	}{
+		"no asset":       {p: AquaPackage{NoAsset: true}, want: "aqua: version v1.0.0 ships no asset"},
+		"another system": {p: AquaPackage{SupportedEnvs: []string{"darwin"}}, want: "aqua: version v1.0.0 is not available for linux/amd64"},
+		"an error message": {
+			p:    AquaPackage{VersionConstr: "false", VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", ErrorMessage: new("withdrawn")}}},
+			want: "aqua: version v1.0.0 is refused upstream: withdrawn",
+		},
+	} {
+		p := tc.p
+		p.Type, p.RepoOwner, p.RepoName, p.Asset = aquaTypeGitHubRelease, "OWNER-MARK", "REPO-MARK", "t.tar.gz"
+		if _, err := p.resolveSpecFor("v1.0.0", "amd64"); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: ResolveSpec = %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
 // TestResolveSpec_OverrideSwitchesTheType: a version or platform override's
 // type replaces the package's, so a range aqua builds with go install is
 // refused rather than resolved as a release asset.
@@ -220,7 +268,7 @@ func TestResolveSpec_OverrideSwitchesTheType(t *testing.T) {
 
 // TestResolveSpec_OverrideSwitchesTheRepository: a version override's
 // repo_owner and repo_name replace the root's for that range, in the
-// artifact URL, the checksum URL and a refusal's name, as
+// artifact URL, the checksum URL and the default binary name, as
 // mintoolkit/mint's 1.40.11 range moves to slimtoolkit/slim.
 func TestResolveSpec_OverrideSwitchesTheRepository(t *testing.T) {
 	p := &AquaPackage{
@@ -249,8 +297,8 @@ func TestResolveSpec_OverrideSwitchesTheRepository(t *testing.T) {
 	if len(root.Files) != 1 || root.Files[0].Name != "mint" {
 		t.Errorf("1.41.0 files = %+v, want one binary named mint", root.Files)
 	}
-	if _, err := p.resolveSpecFor("1.40.10", "amd64"); err == nil || !strings.Contains(err.Error(), "aqua: slimtoolkit/mint 1.40.10 is refused upstream") {
-		t.Errorf("resolve 1.40.10 error = %v, want the refusal to name slimtoolkit/mint", err)
+	if _, err := p.resolveSpecFor("1.40.10", "amd64"); err == nil || err.Error() != "aqua: version 1.40.10 is refused upstream: withdrawn" {
+		t.Errorf("resolve 1.40.10 error = %v, want the range's own refusal", err)
 	}
 }
 

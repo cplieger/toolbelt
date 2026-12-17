@@ -310,23 +310,19 @@ type flatDef struct {
 	noAsset        bool
 }
 
-// displayRef renders owner/repo and version, catalog text, for an error.
-func (d *flatDef) displayRef(version string) string {
-	return textsafe.SanitizeSingleLine(d.repoOwner + "/" + d.repoName + " " + version)
-}
-
 // fenced reports the refusal upstream declares for this variant on
 // linux/goarch: no asset, an error message, or an arch outside
 // supported_envs.
 func (d *flatDef) fenced(version, goarch string) error {
+	v := textsafe.SanitizeSingleLine(version)
 	switch {
 	case d.noAsset:
-		return fmt.Errorf("aqua: %s ships no asset", d.displayRef(version))
+		return fmt.Errorf("aqua: version %s ships no asset", v)
 	case d.errorMessage != "":
-		return fmt.Errorf("aqua: %s is refused upstream: %s", d.displayRef(version),
+		return fmt.Errorf("aqua: version %s is refused upstream: %s", v,
 			strings.TrimSpace(textsafe.SanitizeSingleLine(d.errorMessage)))
 	case !envSupported(d.supportedEnvs, goarch):
-		return fmt.Errorf("aqua: %s not available for linux/%s", d.displayRef(version), goarch)
+		return fmt.Errorf("aqua: version %s is not available for linux/%s", v, goarch)
 	}
 	return nil
 }
@@ -699,11 +695,13 @@ func (d *flatDef) mergeOverride(o *AquaOverride, scope string) {
 // errPackageType is a package type the aqua source does not install.
 var errPackageType = errors.New("aqua: unsupported package type")
 
-// errAquaRepo refuses a repository whose GitHub URLs cannot be built: they
-// take repo_owner and repo_name as they are.
+// errAquaRepo is a repo_owner or repo_name that is not one GitHub name:
+// each is one path segment of a GitHub URL, so another value could name
+// another resource.
 var errAquaRepo = errors.New("aqua: repo_owner and repo_name must each be one GitHub name: ASCII letters, digits, '.', '-' or '_', not '.' or '..', and not led by '-'")
 
-// githubRepo is the owner/repo path of d's GitHub URLs.
+// githubRepo is the owner/repo path every GitHub URL of d is built from,
+// so none takes an unchecked name.
 func (d *flatDef) githubRepo() (string, error) {
 	if !validRepoPart(d.repoOwner) || !validRepoPart(d.repoName) {
 		return "", errAquaRepo
@@ -711,9 +709,7 @@ func (d *flatDef) githubRepo() (string, error) {
 	return d.repoOwner + "/" + d.repoName, nil
 }
 
-// artifactURL renders the download URL for the definition: http types
-// carry a full url template; the GitHub types build theirs in
-// githubArtifactURL.
+// artifactURL renders the variant's download URL.
 func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error) {
 	switch d.typ {
 	case aquaTypeHTTP:
@@ -728,10 +724,7 @@ func (d *flatDef) artifactURL(p *AquaPackage, vars *templateVars) (string, error
 	}
 }
 
-// githubArtifactURL is artifactURL for the GitHub types: github_release
-// composes the release download URL from the asset template;
-// github_content downloads a raw file from the repo at the version tag;
-// github_archive downloads the repository's source archive at that tag.
+// githubArtifactURL is artifactURL for the GitHub types.
 func (d *flatDef) githubArtifactURL(p *AquaPackage, vars *templateVars) (string, error) {
 	repo, err := d.githubRepo()
 	if err != nil {

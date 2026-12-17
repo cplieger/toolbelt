@@ -258,12 +258,13 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 // http, github_content and github_archive types, whose artifact needs a
 // tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
+	if feed, ok := runtimeVersionFeeds[ref]; ok {
+		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
+	}
+	// The feeds read no repository field, so only the GitHub reads check one.
 	owner, repo, ok := aquaRepo(ref, aq)
 	if !ok {
 		return "", errAquaRepo
-	}
-	if feed, ok := runtimeVersionFeeds[ref]; ok {
-		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
 	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
@@ -286,10 +287,8 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 }
 
 // aquaRepo is the repository latestAqua reads for the package ref: the
-// definition's when both repo_owner and repo_name are set, since ref is the
-// package name and can name a package inside the repository
-// (concourse/concourse/fly); otherwise the ref's. ok is false unless each
-// part is one GitHub name, since the API URLs are built from them.
+// definition's when both repo_owner and repo_name are set, otherwise the
+// ref's. ok is false unless each part is one GitHub name (errAquaRepo).
 func aquaRepo(ref string, aq *AquaPackage) (owner, repo string, ok bool) {
 	owner, repo = refRepo(ref)
 	if aq != nil && aq.RepoOwner != "" && aq.RepoName != "" {
