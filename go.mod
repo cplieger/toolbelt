@@ -4,18 +4,18 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/cplieger/go/filesafe v1.2.0
-	github.com/cplieger/go/httpclient v1.2.0
+	github.com/cplieger/go/filesafe v1.2.1
+	github.com/cplieger/go/httpclient v1.2.1
 	github.com/cplieger/go/httpserver v1.5.0
-	github.com/cplieger/go/keyenc v1.3.0
-	github.com/cplieger/go/pathinside v1.1.0
+	github.com/cplieger/go/keyenc v1.3.1
+	github.com/cplieger/go/pathinside v1.1.1
 	github.com/cplieger/go/scheduler v1.1.0
-	github.com/cplieger/go/ssrf v1.1.0
-	github.com/cplieger/go/textsafe v1.1.0
+	github.com/cplieger/go/ssrf v1.1.1
+	github.com/cplieger/go/textsafe v1.1.1
 	github.com/expr-lang/expr v1.18.2
 	github.com/hashicorp/go-version v1.9.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/mod v0.44.0
 )
 
-require github.com/cplieger/go/urlform v1.2.0 // indirect
+require github.com/cplieger/go/urlform v1.2.1 // indirect
