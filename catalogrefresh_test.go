@@ -3,9 +3,11 @@ package toolbelt
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -1027,9 +1029,6 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		{"objects host", "https://objects.githubusercontent.com/github-production-release-asset/x", 0},
 		{"plaintext", "http://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", ssrf.KindBadScheme},
 		{"another scheme", "ftp://github.com/tool-catalog.json", ssrf.KindBadScheme},
-		// Note: a non-443 port is enforced at DIAL time by
-		// ssrf.SafeTransport(WithAllowedPorts(443)), not by the URL
-		// policy; that layer is covered by the ssrf library's suite.
 		{"loopback", "https://127.0.0.1/tool-catalog.json", ssrf.KindNonPublicIP},
 		{"private address", "https://192.168.1.10/tool-catalog.json", ssrf.KindNonPublicIP},
 	}
@@ -1060,6 +1059,27 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		})
 	}
 
+	t.Run("a refusal closes the body and logs its reason, not the request", func(t *testing.T) {
+		var logs lockedBuffer
+		token := func(context.Context) (string, error) { return "SECRET-TOKEN", nil }
+		client := newEngineClient(token, proxy, slog.New(slog.NewTextHandler(&logs, nil)))
+		body := &closeCounter{}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://SECRET-USER:SECRET-PASS@api.github.com/repos/o/r?sig=SECRET-QUERY", body)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+			t.Fatal("Do(ftp) succeeded, want a refusal")
+		}
+		if n := body.closes.Load(); n != 1 {
+			t.Errorf("the request body was closed %d times, want once", n)
+		}
+		if got := logs.String(); strings.Count(got, "ssrf request blocked") != 1 || !strings.Contains(got, "reason=scheme") || strings.Contains(got, "SECRET") {
+			t.Errorf("engine logger got %q, want one ssrf request line with reason=scheme and nothing of the request's credentials", got)
+		}
+	})
+
 	first, _ := http.NewRequest(http.MethodGet,
 		"https://github.com/cplieger/tool-catalog/releases/latest/download/tool-catalog.json", http.NoBody)
 	hops := []struct {
@@ -1086,6 +1106,15 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 			}
 		})
 	}
+}
+
+type closeCounter struct{ closes atomic.Int32 }
+
+func (*closeCounter) Read([]byte) (int, error) { return 0, io.EOF }
+
+func (c *closeCounter) Close() error {
+	c.closes.Add(1)
+	return nil
 }
 
 func TestParseRequireList(t *testing.T) {
