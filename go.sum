@@ -12,8 +12,8 @@ github.com/cplieger/go/pathinside v1.1.1 h1:Hz/v1cEzfMtl0HpRyc7LsFFLO5MEI+chqUKs
 github.com/cplieger/go/pathinside v1.1.1/go.mod h1:0AeBErC3Me8BEO7YqL+B1pwMUnhcmB2/PM1fWRz/6w0=
 github.com/cplieger/go/scheduler v1.1.0 h1:AzmRDvZ/wEEwK7Ab5Uz0Pa5Xx67oWndalpVknoWsGDQ=
 github.com/cplieger/go/scheduler v1.1.0/go.mod h1:PEVHRl8YalcfFnicvMQdoWQKM16Ddrby9GPlG1oxyQI=
-github.com/cplieger/go/ssrf v1.1.1 h1:cNn3CtS3DOTi+IyFDZzUGNmrSTjeBBcdyAxPW285bWQ=
-github.com/cplieger/go/ssrf v1.1.1/go.mod h1:laVQUmV7/QfieIIRMK/rL+1Ah9VmmJZ8LdytFxblPIY=
+github.com/cplieger/go/ssrf v1.1.2 h1:LzFp4Nh9Gf1DD1W5ChvVwRfxZTI52MXuTPjlkF0MuWc=
+github.com/cplieger/go/ssrf v1.1.2/go.mod h1:cHaoxCdE3Nhc9pzALZDy9mWl8Id7Ly6iKhkQ9/NmSAs=
 github.com/cplieger/go/textsafe v1.1.1 h1:dSR1D6YniUGjzSHoJuny+NN5ws5WrOHhDz2vEZk0EcA=
 github.com/cplieger/go/textsafe v1.1.1/go.mod h1:Rtaf+NDDYytxacLjtKbcyyf1BByRHr89W4Dr0FZ6dfI=
 github.com/cplieger/go/urlform v1.2.1 h1:OmRcXZxFtA2AGXEMhnl7u/pZZA3HgOh6dXTXeBf0KLM=
