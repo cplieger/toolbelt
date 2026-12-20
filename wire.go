@@ -7,7 +7,7 @@ package toolbelt
 import (
 	"slices"
 
-	"github.com/cplieger/go/jsonx"
+	"github.com/cplieger/go/jsonx/v2"
 )
 
 // Job states.
