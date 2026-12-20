@@ -479,11 +479,11 @@ func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
 	}
 }
 
-// TestWideArtifactKeepsThePathOutOfItsRefusal pins what the log lines and the
+// TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath pins what the log lines and the
 // install's error rely on: a check that failed on the operating system is no
 // refusal but a failure to look, naming no path and still matching the system
 // error.
-func TestWideArtifactKeepsThePathOutOfItsRefusal(t *testing.T) {
+func TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath(t *testing.T) {
 	env := newFakeEnv(t)
 	missing := filepath.Join(env.root, "absent")
 	entry, refusal, err := env.manager().wideArtifact(missing)

@@ -167,9 +167,9 @@ func (m *Manager) publishLink(root *os.Root, name, target string) bool {
 
 // slotWritable reports whether this manager may write its link for artifact at
 // <LinkDir>/<entry>: the slot is free, or holds this manager's own link, which
-// clear removes first (the staging name, where a symlink cannot be created over
-// an entry). It warns when it may not.
-func (m *Manager) slotWritable(root *os.Root, entry, artifact string, clear bool) bool {
+// removeOwn removes first (the staging name, where a symlink cannot be created
+// over an entry). It warns when it may not.
+func (m *Manager) slotWritable(root *os.Root, entry, artifact string, removeOwn bool) bool {
 	path := filepath.Join(m.cfg.LinkDir, entry)
 	free, own, err := m.linkSlot(root, m.cfg.LinkDir, entry, artifact)
 	switch {
@@ -181,7 +181,7 @@ func (m *Manager) slotWritable(root *os.Root, entry, artifact string, clear bool
 		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
 			"package", m.cfg.Name, "path", path)
 		return false
-	case own && clear:
+	case own && removeOwn:
 		if err := root.Remove(path); err != nil {
 			m.log.Warn("not publishing a convenience symlink: its stale staged link could not be removed",
 				"package", m.cfg.Name, "path", path, "reason", osReason(err))

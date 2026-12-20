@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -39,6 +40,15 @@ func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
 					return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
 				}
 				return readSentinel(path)
+			}
+		},
+		"its installed binary cannot be examined": func(_ *testing.T, env *fakeEnv, m *Manager) {
+			bin := filepath.Join(env.versionDir(pinnedVersion), toolName)
+			m.lstat = func(path string) (fs.FileInfo, error) {
+				if path == bin {
+					return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.EIO}
+				}
+				return os.Lstat(path)
 			}
 		},
 		"its directory entry cannot be described": func(_ *testing.T, env *fakeEnv, m *Manager) {
@@ -297,5 +307,166 @@ func TestAForeignEntryAtTheStagingNameIsLeftAlone(t *testing.T) {
 	}
 	if !warnedAbout(logs, filepath.Join(testLinkDir, stagedLinkName(toolName))) {
 		t.Errorf("no warning names the staging entry, want one")
+	}
+}
+
+// TestAPinPublishedButNotInspectableIsNoSuccess pins Ensure's answer after an
+// install whose published directory then cannot be inspected: the selection
+// that follows serves the predecessor, and Ensure returns that failure rather
+// than success on an older version.
+func TestAPinPublishedButNotInspectableIsNoSuccess(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	sentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
+	m.readSentinel = func(path string) ([]byte, error) {
+		if path == sentinel && env.fetchCount() > 0 {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+		return readSentinel(path)
+	}
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be inspected") {
+		t.Fatalf("Ensure error = %v, want the published pin's inspection failure", err)
+	}
+	if env.fetchCount() != 1 {
+		t.Errorf("fetches = %d, want the one install", env.fetchCount())
+	}
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
+	}
+	if !exists(env.versionDir(pinnedVersion)) {
+		t.Errorf("the published pin was deleted")
+	}
+}
+
+// TestAFirstSelectionsInspectionFailureOutlastsTheInstall pins that an
+// inspection failure the operation met before its install still keeps that
+// directory from retention after it, even when the scan after the install reads
+// it: one successful read says nothing about the failure.
+func TestAFirstSelectionsInspectionFailureOutlastsTheInstall(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	older := env.placeVersion("1.0.0")
+	m := env.manager()
+	sentinel := filepath.Join(older, sentinelName)
+	m.readSentinel = func(path string) ([]byte, error) {
+		if path == sentinel && env.fetchCount() == 0 {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+		return readSentinel(path)
+	}
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if got := m.Version(); got != pinnedVersion {
+		t.Fatalf("Version() = %q, want the installed pin", got)
+	}
+	if !exists(older) {
+		t.Errorf("retention deleted %s, whose sentinel the same operation could not read", older)
+	}
+}
+
+// TestAWidePinIsReinstalled pins the replacement a refusal on evidence still
+// earns: a pinned directory with an entry others can write is excluded,
+// reinstalled from the verified archive, and the fresh copy serves.
+func TestAWidePinIsReinstalled(t *testing.T) {
+	env := newFakeEnv(t)
+	dir := env.placeVersion(pinnedVersion)
+	bin := filepath.Join(dir, toolName)
+	if err := os.Chmod(bin, 0o777); err != nil {
+		t.Fatalf("chmod the artifact: %v", err)
+	}
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if env.fetchCount() != 1 {
+		t.Errorf("fetches = %d, want 1: a wide pin is reinstalled", env.fetchCount())
+	}
+	if ready, why := m.Ready(); !ready || m.Version() != pinnedVersion {
+		t.Errorf("Ready() = (%v, %v), Version() = %q, want the reinstalled pin ready", ready, why, m.Version())
+	}
+	fi, err := os.Stat(bin)
+	if err != nil || fi.Mode().Perm()&0o022 != 0 {
+		t.Errorf("Stat(%s) = %v, %v, want the fresh copy writable by its owner alone", bin, fi, err)
+	}
+	if got := env.countCalls("probe " + bin); got == 0 {
+		t.Errorf("the reinstalled pin was never probed")
+	}
+}
+
+// onWarn is a log handler that calls on for each Warn record.
+type onWarn struct{ on func(slog.Record) }
+
+func (h onWarn) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h onWarn) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn {
+		h.on(r)
+	}
+	return nil
+}
+
+func (h onWarn) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+func (h onWarn) WithGroup(string) slog.Handler { return h }
+
+// TestARefusalIsRecordedBeforeItIsLogged pins the order in checkCustody: the
+// refusal withdraws the active version before the log line about it is written,
+// so a log handler that blocks never holds a refused tree's version in a
+// reader's hands.
+func TestARefusalIsRecordedBeforeItIsLogged(t *testing.T) {
+	env := newFakeEnv(t)
+	var m *Manager
+	var seen []string
+	h := onWarn{on: func(r slog.Record) {
+		if strings.HasPrefix(r.Message, "this process does not exclusively control the installation tree") {
+			ready, _ := m.Ready()
+			seen = append(seen, fmt.Sprintf("ready=%v path=%q version=%q entry=%q", ready, m.Path(), m.Version(), m.PathEntry()))
+		}
+	}}
+	m = env.manager(func(c *Config) { c.Logger = slog.New(h) })
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if err := os.Chmod(env.root, 0o777); err != nil {
+		t.Fatalf("chmod the install root: %v", err)
+	}
+	if _, err := m.Rescan(t.Context()); !refusedForCustody(err) {
+		t.Fatalf("Rescan error = %v, want the custody refusal", err)
+	}
+	want := `ready=false path="" version="" entry=""`
+	if len(seen) != 1 || seen[0] != want {
+		t.Errorf("readers at the refusal's log line saw %q, want one %q", seen, want)
+	}
+}
+
+// TestAReadThatFailsOnceIsTheAnswer pins that the partial sweep and the
+// selection read one scan: a sentinel read that fails once keeps the pin out of
+// both, and its failure is Ensure's answer, never lost to a second read that
+// happens to succeed.
+func TestAReadThatFailsOnceIsTheAnswer(t *testing.T) {
+	env := newFakeEnv(t)
+	pinDir := env.placeVersion(pinnedVersion)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	sentinel := filepath.Join(pinDir, sentinelName)
+	failed := false
+	m.readSentinel = func(path string) ([]byte, error) {
+		if path == sentinel && !failed {
+			failed = true
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+		return readSentinel(path)
+	}
+	if err := m.Ensure(t.Context()); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Ensure error = %v, want the one failed read's EIO", err)
+	}
+	if env.fetchCount() != 0 || !exists(pinDir) {
+		t.Errorf("fetches = %d, pin kept = %v, want no install and the pin kept", env.fetchCount(), exists(pinDir))
+	}
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
 	}
 }

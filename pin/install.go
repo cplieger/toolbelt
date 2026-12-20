@@ -569,9 +569,9 @@ func (m *Manager) assemble(stage *stageTree) error {
 	// filesystem may store a wider mode than requested (an inherited NFSv4 ACE on
 	// OpenZFS), and publishing it would install a version selection refuses forever,
 	// each attempt reporting success.
-	wide, refusal, err := m.wideArtifact(stage.versionDir)
-	if err != nil {
-		return fmt.Errorf("refusing to publish the staged version directory, which could not be inspected: %w", err)
+	wide, refusal, inspectErr := m.wideArtifact(stage.versionDir)
+	if inspectErr != nil {
+		return fmt.Errorf("refusing to publish the staged version directory, which could not be inspected: %w", inspectErr)
 	}
 	if wide != "" {
 		// Same wording discipline as selectActive's refusal in versions.go, because
@@ -641,12 +641,11 @@ func (m *Manager) writeSentinel(dir string) error {
 // returns nil. The delete and the rename go through one [os.Root], because both
 // land at the same name in a directory another principal may write.
 func (m *Manager) publish(stage *stageTree) error {
-	// The destination exists only when selection refused the pinned directory on
-	// what it inspected (a failed probe or a wide entry) and left it in place, or
-	// when its removal of a replaced artifact failed and this delete is the second
-	// attempt. Ensure installs only on such a verdict: a pin it could not inspect
-	// is never replaced. The retained predecessor covers the crash window between
-	// the remove and the rename. The delete goes through an [os.Root], since this is the one entry
+	// Ensure installs only when selection found the pin absent, incomplete or
+	// refused on what it inspected (a failed probe, a wide entry, a replaced
+	// artifact), never when it could not inspect it, so this delete replaces a
+	// directory selection judged. The retained predecessor covers the crash window
+	// between the remove and the rename. The delete goes through an [os.Root], since this is the one entry
 	// here another principal may have replaced.
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {

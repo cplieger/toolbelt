@@ -166,8 +166,7 @@ type Manager struct {
 	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
-	// The reads that decide whether a version directory is complete, which the
-	// tests fail to prove that a failure to look is never read as absence.
+	// The reads that decide whether a version directory is complete.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
 	readSentinel func(path string) ([]byte, error)
@@ -338,9 +337,13 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	if m.custodyVerdict() != nil {
 		return m.recordUnavailable(nil)
 	}
-	m.prunePartials()
-
-	c := m.selectActive(ctx)
+	// One scan feeds the sweep and the selection, so a read that failed is
+	// neither swept nor lost to a second read.
+	inv, scanErr := m.completeVersions()
+	if scanErr == nil {
+		m.prunePartials(&inv)
+	}
+	c := m.selectFrom(ctx, &inv, scanErr)
 	var installErr error
 	switch {
 	case c.ok && c.sel.version == m.cfg.Version:
@@ -352,9 +355,14 @@ func (m *Manager) Ensure(ctx context.Context) error {
 			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
 	default:
 		installErr = m.install(ctx)
-		if installErr == nil {
-			c = m.selectActive(ctx)
-		} else {
+		switch {
+		case installErr == nil:
+			c = m.reselect(ctx, c.unknown)
+			// The pin just published could not be inspected: the answer is that
+			// failure, never success on an older version.
+			installErr = c.pinErr
+		case m.custodyVerdict() == nil:
+			// A custody refusal keeps nothing: finish ends the operation on it.
 			m.log.Warn("install failed; keeping any previously complete version",
 				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
 		}
@@ -363,6 +371,22 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		return m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
 	}
 	return m.finish(ctx, &c, installErr)
+}
+
+// reselect selects again after an install, keeping every version directory the
+// operation's first selection could not inspect among those never deleted, since
+// a later read that succeeds says nothing about the first one's failure.
+func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice {
+	c := m.selectActive(ctx)
+	if c.unknown == nil {
+		return c
+	}
+	for name, err := range unknown {
+		if _, seen := c.unknown[name]; !seen {
+			c.unknown[name] = err
+		}
+	}
+	return c
 }
 
 // finish activates c's selection: it re-asserts the assertions against the

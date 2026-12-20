@@ -15,12 +15,16 @@ import (
 func (m *Manager) checkCustody() {
 	dir := nearestExisting(m.versionsDir)
 	err := m.trust.CheckCustody(dir, dir == m.versionsDir)
-	if err != nil {
-		err = fmt.Errorf("the installation root fails the custody check: %w", err)
-		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; nothing there is activated, executed or changed until the custody check passes",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
+	if err == nil {
+		m.setCustody(nil)
+		return
 	}
+	err = fmt.Errorf("the installation root fails the custody check: %w", err)
+	// Recorded before it is logged: a log handler that blocks must not keep the
+	// refused tree's version in readers' hands.
 	m.setCustody(err)
+	m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; nothing there is activated, executed or changed until the custody check passes",
+		"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 }
 
 // requireCustody judges the versions directory itself, which install has

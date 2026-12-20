@@ -82,27 +82,24 @@ func probeUnstarted(err error) bool {
 var errNotSentinel = errors.New("not a regular file")
 
 // readSentinel reads the completion sentinel at path, at most one byte past
-// sentinelMaxBytes, without following its final component, and from the
-// descriptor whose type it checked: a symlink there, or anything else but a
-// regular file, is errNotSentinel. O_NONBLOCK keeps a FIFO from holding the
-// open.
+// sentinelMaxBytes. It opens the version directory first, so a failure to
+// resolve that directory stays a failure to look, then the sentinel inside it
+// without following it, refusing a symlink or anything but a regular file
+// before any open (errNotSentinel), and reads the descriptor it checked.
 func readSentinel(path string) ([]byte, error) {
-	// #nosec G304 -- path is Root plus a directory entry name and sentinelName.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, syscall.ELOOP) {
-		return nil, errNotSentinel
-	}
+	dir, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	f, _, err := filesafe.OpenRegularInRootNoFollow(dir, filepath.Base(path))
+	switch {
+	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):
+		return nil, errNotSentinel
+	case err != nil:
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !fi.Mode().IsRegular() {
-		return nil, errNotSentinel
-	}
 	return io.ReadAll(io.LimitReader(f, sentinelMaxBytes+1))
 }
 
@@ -236,12 +233,14 @@ func (m *Manager) warnUninspectable(version string, err error) {
 		"package", m.cfg.Name, "version", version, "reason", err.Error())
 }
 
-// inventory is what a scan of the versions directory established: the complete
-// version directories in retain.Order, and the ones it could not inspect, by
-// name, with why. A directory in neither is absent or incomplete.
+// inventory is what one scan of the versions directory established: the
+// complete version directories in retain.Order, the ones it could not inspect,
+// by name, with why, and partial, the directories it saw are incomplete plus the
+// staging trees, which the partial sweep removes.
 type inventory struct {
 	unknown  map[string]error
 	complete []retain.Entry
+	partial  []string
 }
 
 // completeVersions scans the versions directory. One that does not exist is an
@@ -258,8 +257,12 @@ func (m *Manager) completeVersions() (inventory, error) {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		// Dot-prefixed entries are staging trees, never versions.
-		if !e.IsDir() || strings.HasPrefix(name, ".") {
+		switch {
+		case strings.HasPrefix(name, stagePrefix):
+			inv.partial = append(inv.partial, name)
+			continue
+		case !e.IsDir(), strings.HasPrefix(name, "."):
+			// Dot-prefixed entries are never versions.
 			continue
 		}
 		activated, complete, err := m.scanEntry(e)
@@ -268,6 +271,8 @@ func (m *Manager) completeVersions() (inventory, error) {
 			inv.unknown[name] = err
 		case complete:
 			inv.complete = append(inv.complete, retain.Entry{Name: name, Activated: activated})
+		default:
+			inv.partial = append(inv.partial, name)
 		}
 	}
 	inv.complete = retain.Order(inv.complete)
@@ -382,16 +387,23 @@ func (c *choice) inspectErr() error {
 	return fmt.Errorf("version directory %s could not be inspected: %w", names[0], c.unknown[names[0]])
 }
 
-// selectActive picks the version to run: the pin when it is activatable, else the
-// most recently activated other complete version, else none. A sentinel is not
-// proof: each candidate's primary artifact must answer the version its directory
-// claims, and one that does not is removed, so the pin reinstalls and no false
-// sentinel stays behind. The checks live in [Manager.activatable]; the wording
-// and severity stay here. Its callers run under a clean custody verdict.
+// selectActive is [Manager.selectFrom] on a fresh scan.
 func (m *Manager) selectActive(ctx context.Context) choice {
 	inv, err := m.completeVersions()
-	if err != nil {
-		return choice{pinErr: err}
+	return m.selectFrom(ctx, &inv, err)
+}
+
+// selectFrom picks the version to run from inv, the scan the caller made, or
+// from nothing when that scan's listing failed (scanErr): the pin when it is
+// activatable, else the most recently activated other complete version, else
+// none. A sentinel is not proof: each candidate's primary artifact must answer
+// the version its directory claims, and one that does not is removed, so the
+// pin reinstalls and no false sentinel stays behind. The checks live in
+// [Manager.activatable]; the wording and severity stay here. Its callers run
+// under a clean custody verdict.
+func (m *Manager) selectFrom(ctx context.Context, inv *inventory, scanErr error) choice {
+	if scanErr != nil {
+		return choice{pinErr: scanErr}
 	}
 	c := choice{unknown: inv.unknown}
 	for _, name := range slices.Sorted(maps.Keys(inv.unknown)) {
@@ -505,42 +517,19 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 	}
 }
 
-// prunePartials removes incomplete version directories and orphan staging trees.
-// It runs before selection so a partial directory is never a candidate, and it
-// runs while no staging tree of this manager exists: Ensure holds opSem and
-// creates its stage later. It deletes only a directory it saw is incomplete: one
-// it could not list or inspect stays, and the selection that follows in the same
-// operation reports it.
+// prunePartials removes what inv saw is incomplete: version directories an
+// interrupted install left, and orphan staging trees. It runs on the scan
+// selection then reads, so a partial directory is never a candidate and one
+// that scan could not inspect is kept and reported there. It runs while no
+// staging tree of this manager exists: Ensure holds opSem and creates its stage
+// later.
 //
 // Its caller runs it only under a clean custody verdict.
-func (m *Manager) prunePartials() {
-	entries, err := m.readDir(m.versionsDir)
-	if err != nil {
-		return
-	}
-	victims := make([]string, 0, len(entries))
-	for _, e := range entries {
-		name := e.Name()
-		switch {
-		case strings.HasPrefix(name, stagePrefix):
-			victims = append(victims, name)
-		case !e.IsDir(), strings.HasPrefix(name, "."):
-			continue
-		case m.seenIncomplete(name):
-			victims = append(victims, name)
-		}
-	}
-	if removed := m.removeUnderRoot(victims); removed > 0 {
+func (m *Manager) prunePartials(inv *inventory) {
+	if removed := m.removeUnderRoot(inv.partial); removed > 0 {
 		m.log.Info("removed incomplete install directories",
 			"package", m.cfg.Name, "removed", removed)
 	}
-}
-
-// seenIncomplete reports whether version's directory was inspected and found
-// incomplete.
-func (m *Manager) seenIncomplete(version string) bool {
-	complete, err := m.versionDirComplete(version)
-	return err == nil && !complete
 }
 
 // removeUnderRoot deletes the named entries through an os.Root confined to the

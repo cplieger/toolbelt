@@ -8,13 +8,13 @@ pin now acts only on what it could inspect, and a custody refusal ends the opera
 
 - A refusal the install's own check finds, after `Ensure` had picked an older version to fall back on, ends the operation: that version is not activated and no assertion runs against it. `Ensure` returns the refusal, no version is active, and `Ready` reports `ReasonUnavailable`, or `ReasonRetrying` while `EnsureWithRetry` has an attempt left. Before, the older version was activated.
 - A first start in a tree the check refuses no longer creates `<Root>/<Name>-versions`.
-- A version directory whose `.complete` file, binary or file list cannot be read for a reason other than absence, or whose binary cannot be started, is no longer removed as incomplete, installed over or pruned. When it is the pinned version, `Ensure` installs nothing, a usable older version serves, and `Ensure` returns the failure. A versions directory that cannot be listed is no longer read as empty. When nothing is usable, `Ensure` and `Rescan` return the inspection failure, where they returned `ErrNoVersion` or installed the pin again.
+- A version directory whose `.complete` file, binary or file list cannot be read for a reason other than absence, or whose binary the system refuses to start (an errno other than `ENOEXEC`), is no longer removed as incomplete, installed over or pruned. When it is the pinned version, `Ensure` installs nothing, a usable older version serves, and `Ensure` returns the failure. A versions directory that cannot be listed is no longer read as empty. When nothing is usable, `Ensure` and `Rescan` return the inspection failure, where they returned `ErrNoVersion` or installed the pin again.
 - An entry at `.<Name>.newlink` in `LinkDir` that is not a link this manager published is no longer removed, and the convenience link is not published while it is there.
 
 Steps:
 
 1. Code that reads `errors.Is(err, ErrNoVersion)` as "nothing usable" reads `Ready` instead. The error can now be an inspection failure, which names no path and matches the system's error, such as `errors.Is(err, syscall.EIO)`.
-2. An operator told that a version directory could not be inspected repairs the volume, such as its permissions or the disk, and then runs `Rescan`. pin never removes such a directory itself.
+2. An operator told that a version directory could not be inspected repairs the volume, such as its permissions or the disk, and then runs `Rescan`, or `Ensure` when no usable version is left to serve, since `Rescan` installs nothing. pin never removes such a directory itself.
 3. An operator who finds the convenience link missing and a `.<Name>.newlink` entry beside it removes that entry.
 
 ## A custody refusal's hint names no setting
