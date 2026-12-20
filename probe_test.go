@@ -36,15 +36,13 @@ func writeNpmPackage(t *testing.T, e *Engine, pkg, manifest string) {
 // link, or the wrong version all read as NOT installed.
 func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 	cases := []struct {
-		name        string
-		setup       func(t *testing.T, e *Engine) (Tool, ToolStatus)
-		want        bool
-		wantMode    string
-		wantWarning string
-		wantReason  string
-		// wantReasonIs is the whole reason, for a row whose reason must not
-		// carry a package.json refusal ahead of the bin probe's.
-		wantReasonIs string
+		name            string
+		setup           func(t *testing.T, e *Engine) (Tool, ToolStatus)
+		want            bool
+		wantMode        string
+		wantWarning     string
+		wantReason      string
+		wantExactReason string
 	}{
 		{
 			name: "runnable binary, no version shape declared",
@@ -190,7 +188,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			},
 			// Naming the missing bin is the whole diagnostic: every
 			// RECORDED bin is checked, not just the one that gets run.
-			want: false, wantReasonIs: "bin tsserver is missing",
+			want: false, wantExactReason: "bin tsserver is missing",
 		},
 		{
 			// An npm package can ship no bin at all (a preset or shared
@@ -232,7 +230,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "@size-limit/preset-app", `{"name":"@size-limit/preset-app","version":"14.3.0","bin":"cli.js"}`)
 				return Tool{Source: "npm:@size-limit/preset-app"}, ToolStatus{InstalledVersion: "14.3.0"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package declaring a bin map is probed through its bin",
@@ -240,7 +238,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"tool":"cli.js"}}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package with an empty bin map is a library package",
@@ -256,7 +254,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":["","bin/tool"]}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package declaring a bin map with one entry npm keeps is probed through its bin",
@@ -264,7 +262,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"..":"cli.js","a":"./","b":1,"tool":":"}}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package whose bin entries npm all drops is a library package",
@@ -315,30 +313,6 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: "package",
 		},
 		{
-			name: "npm package whose bin is null is a library package",
-			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
-				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":null}`)
-				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
-			},
-			want: true, wantMode: "package",
-		},
-		{
-			name: "npm package whose bin is false is a library package",
-			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
-				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":false}`)
-				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
-			},
-			want: true, wantMode: "package",
-		},
-		{
-			name: "npm package whose bin is empty is a library package",
-			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
-				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":""}`)
-				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
-			},
-			want: true, wantMode: "package",
-		},
-		{
 			name: "npm package whose directories is not an object is a library package",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","directories":"docs"}`)
@@ -368,7 +342,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":0,"directories":{"bin":"./bin"}}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package whose bin key is spelled BIN is a library package",
@@ -384,7 +358,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"tool":"cli.js"},"BIN":null}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package whose repeated directories key ends null is a library package",
@@ -411,6 +385,70 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: "package",
 		},
 		{
+			name: "npm package declaring a bin directory beside a null bin is probed through its bin",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":null,"directories":{"bin":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: false, wantExactReason: "bin tool is missing",
+		},
+		{
+			name: "npm package declaring a bin directory beside a false bin is probed through its bin",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":false,"directories":{"bin":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: false, wantExactReason: "bin tool is missing",
+		},
+		{
+			name: "npm package declaring a bin directory beside an empty bin path is probed through its bin",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":"","directories":{"bin":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: false, wantExactReason: "bin tool is missing",
+		},
+		{
+			name: "npm package whose bin directory sits beside an empty bin list is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":[],"directories":{"bin":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose bin directory sits beside an empty bin map is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{},"directories":{"bin":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose bin directory key is spelled BIN is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","directories":{"BIN":"./bin"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose repeated bin directory key ends null is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","directories":{"bin":"./bin","b\u0069n":null}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose repeated bin entry ends null is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"tool":"cli.js","t\u006fol":null}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
 			name: "npm package whose bin is a number is a library package",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":1e400}`)
@@ -424,7 +462,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool"}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{}
 			},
-			want: false, wantReasonIs: "the package.json of tool carries no version; bin tool is missing",
+			want: false, wantExactReason: "the package.json of tool carries no version; bin tool is missing",
 		},
 		{
 			// A recorded bin is the install's footprint, so it is checked
@@ -434,7 +472,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3"}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3", PMBins: []string{"tool"}}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package declaring a bin directory is probed through its bin",
@@ -442,7 +480,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","directories":{"bin":"./bin"}}`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "bin tool is missing",
+			want: false, wantExactReason: "bin tool is missing",
 		},
 		{
 			name: "npm package that is not installed is probed through its bin",
@@ -469,7 +507,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"version":`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantReasonIs: "the package.json of tool does not decode: malformed JSON at byte 11; bin tool is missing",
+			want: false, wantExactReason: "the package.json of tool does not decode: malformed JSON at byte 11; bin tool is missing",
 		},
 		{
 			name: "nothing installed at all",
@@ -510,8 +548,8 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
 				t.Errorf("probe reason = %q, want it to carry %q", got.Reason, tc.wantReason)
 			}
-			if tc.wantReasonIs != "" && got.Reason != tc.wantReasonIs {
-				t.Errorf("probe reason = %q, want %q", got.Reason, tc.wantReasonIs)
+			if tc.wantExactReason != "" && got.Reason != tc.wantExactReason {
+				t.Errorf("probe reason = %q, want %q", got.Reason, tc.wantExactReason)
 			}
 			if elapsed > probeTimeout+probeGrace+2*time.Second {
 				t.Errorf("probe took %s: not bounded", elapsed)

@@ -262,16 +262,14 @@ func (s *store) readManifestLocked() manifestRead {
 	return manifestRead{kind: SeenValid, data: data, m: m}
 }
 
-// ParseManifest decodes and validates a tools.json document exactly as the
-// engine reads the file, ignoring one leading UTF-8 byte-order mark. A
-// document that does not decode is an error naming the byte where the
-// decoder reports one and, where it can place it, the field path with each
-// tool name as [*]. A version
-// other than ManifestVersion, or a name, source, version, requires or python
-// value outside its grammar, is an error naming the field as
-// tools.<name>.<field>. Neither quotes a value. A consumer that writes
-// tools.json for a user calls it first, since a document it refuses fails New
-// at the next start. Every error matches ErrManifestInvalid.
+// ParseManifest decodes and validates a tools.json document as the engine
+// reads the file, ignoring one leading UTF-8 byte-order mark. A decode
+// failure names the byte where the decoder reports one and the field path
+// where it can place it, each tool name as [*]; a version other than
+// ManifestVersion, or a name, source, version, requires or python value
+// outside its grammar, names the field as tools.<name>.<field>. Neither
+// quotes a value, and every error matches ErrManifestInvalid. Call it before
+// writing tools.json for a user: New fails on a document it refuses.
 func ParseManifest(data []byte) (*Manifest, error) {
 	return parseManifest(data, false)
 }

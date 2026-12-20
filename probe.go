@@ -466,13 +466,11 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
-// declaresBin reports whether package.json declares a bin entry that
-// npm-normalize-package-bin 5.0.0 keeps
-// (https://github.com/npm/npm-normalize-package-bin/blob/v5.0.0/lib/index.js):
-// a "bin" path keyed by "name", a list of paths keyed by their last element,
-// or a map of names to paths. A "directories.bin" path counts only when
-// "bin" is falsy, as @npmcli/package-json 7.0.5 expands it. It reads the
-// declaration only; whether its file exists is the bin probe's to find.
+// declaresBin reports whether package.json declares a bin entry by the rules
+// of npm-normalize-package-bin 5.0.0
+// (https://github.com/npm/npm-normalize-package-bin/blob/v5.0.0/lib/index.js),
+// with "directories.bin" counted only under a falsy "bin", as
+// @npmcli/package-json 7.0.5 expands it. It reads the declaration only.
 func declaresBin(pkg map[string]json.RawMessage) bool {
 	bin := pkg["bin"]
 	if !jsTruthy(bin) {
@@ -481,25 +479,26 @@ func declaresBin(pkg map[string]json.RawMessage) bool {
 		dir, _ := jsonString(dirs["bin"])
 		return dir != ""
 	}
-	var entries map[string]json.RawMessage
-	var list []json.RawMessage
-	switch {
-	case bin[0] == '"':
+	switch bin[0] {
+	case '"':
 		name, _ := jsonString(pkg["name"])
-		entries = map[string]json.RawMessage{name: bin}
-	case json.Unmarshal(bin, &list) == nil:
-		entries = make(map[string]json.RawMessage, len(list))
+		target, _ := jsonString(bin)
+		return npmKeeps(name, target)
+	case '[':
+		var list []json.RawMessage
+		_ = json.Unmarshal(bin, &list)
 		for _, raw := range list {
-			if target, ok := jsonString(raw); ok {
-				entries[path.Base(target)] = raw
+			if target, ok := jsonString(raw); ok && npmKeeps(path.Base(target), target) {
+				return true
 			}
 		}
-	default:
-		_ = json.Unmarshal(bin, &entries)
-	}
-	for name, raw := range entries {
-		if target, ok := jsonString(raw); ok && npmBinName(name) && npmBinTarget(target) {
-			return true
+	case '{':
+		var named map[string]json.RawMessage
+		_ = json.Unmarshal(bin, &named)
+		for name, raw := range named {
+			if target, ok := jsonString(raw); ok && npmKeeps(name, target) {
+				return true
+			}
 		}
 	}
 	return false
@@ -527,17 +526,12 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return *s, true
 }
 
-// npmBinName reports whether npm keeps an entry named name: it turns each
-// backslash and colon into "/" and keeps the last element, which must clean
-// to something other than "__proto__", the one key a JavaScript assignment
-// never stores.
-func npmBinName(name string) bool {
+// npmKeeps reports whether npm keeps the bin entry name -> target. npm
+// stores each kept entry on a plain object, where a "__proto__" key sets
+// the prototype, which a string cannot be, so that entry is lost.
+func npmKeeps(name, target string) bool {
 	base := path.Clean("/" + path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name)))
-	return base != "/" && base != "/__proto__"
-}
-
-func npmBinTarget(target string) bool {
-	return path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
+	return base != "/" && base != "/__proto__" && path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
 }
 
 // logVerdict reports a FRESH verdict (cache hits stay quiet, so a stable
