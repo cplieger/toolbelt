@@ -223,7 +223,8 @@ func withoutURL(err error) error {
 }
 
 // copyWithStallGuard streams src into dst, cancelling the transfer when no bytes
-// arrive for window. It refuses an empty body: a zero-length "success" is a
+// arrive for window, and names a failure of dst as the archive file's, not
+// the transfer's. It refuses an empty body: a zero-length "success" is a
 // partial download, and the digest check would otherwise report it as a mismatch
 // and hide the real cause.
 func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader, window time.Duration) error {
@@ -247,7 +248,8 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 		}
 	}()
 
-	written, err := io.Copy(dst, readerFunc(func(p []byte) (int, error) {
+	out := &destination{w: dst}
+	written, err := io.Copy(out, readerFunc(func(p []byte) (int, error) {
 		n, rerr := src.Read(p)
 		if n > 0 {
 			select {
@@ -264,6 +266,9 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 		return fmt.Errorf("archive transfer made no progress for %s and was aborted", window)
 	default:
 	}
+	if out.err != nil {
+		return osFailure("writing the archive file", out.err)
+	}
 	if err != nil {
 		return transferError("reading the archive body", err)
 	}
@@ -278,6 +283,24 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 type readerFunc func(p []byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+// destination keeps the first failure of w, a short write included, so the
+// copy can tell its destination's failure from its source's.
+type destination struct {
+	w   io.Writer
+	err error
+}
+
+func (d *destination) Write(p []byte) (int, error) {
+	n, err := d.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil && d.err == nil {
+		d.err = err
+	}
+	return n, err
+}
 
 // The staging tree's fixed layout under its own root. Named so the absolute paths
 // below and the root-relative names [Manager.assemble] and [Manager.publish] hand
@@ -347,13 +370,12 @@ func (m *Manager) install(ctx context.Context) error {
 	// rather than holding a copy of the download alongside the extracted tree and
 	// the version directory for the rest of the install.
 	if err := archive.close(); err != nil {
-		return fmt.Errorf("closing the archive: %w", err)
+		return osFailure("closing the archive", err)
 	}
-	src := filepath.Join(stage.extract, m.cfg.ArtifactDir)
-	if err := m.gateStaged(ctx, filepath.Join(src, m.primary)); err != nil {
+	if err := m.gateStaged(ctx, filepath.Join(stage.extract, m.cfg.ArtifactDir, m.primary)); err != nil {
 		return err
 	}
-	if err := m.assemble(stage, src); err != nil {
+	if err := m.assemble(stage); err != nil {
 		return err
 	}
 	if err := m.publish(stage); err != nil {
@@ -372,7 +394,7 @@ func (m *Manager) install(ctx context.Context) error {
 func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *stageTree) error {
 	dst, err := os.OpenRoot(stage.extract)
 	if err != nil {
-		return fmt.Errorf("opening the extraction directory: %w", err)
+		return osFailure("opening the extraction directory", err)
 	}
 	defer func() { _ = dst.Close() }()
 	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, systemCommand); err != nil {
@@ -404,7 +426,7 @@ func (m *Manager) downloadArchive(ctx context.Context) (*verifiedArchive, error)
 	size, err := f.Seek(0, io.SeekCurrent)
 	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("measuring the archive that was written: %w", err)
+		return nil, osFailure("measuring the archive that was written", err)
 	}
 	got := hex.EncodeToString(sum.Sum(nil))
 	if got != m.digest {
@@ -425,11 +447,11 @@ func (m *Manager) downloadArchive(ctx context.Context) (*verifiedArchive, error)
 func (m *Manager) anonymousFile() (*os.File, error) {
 	f, err := os.CreateTemp(m.versionsDir, ".download-*")
 	if err != nil {
-		return nil, fmt.Errorf("creating the archive file: %w", err)
+		return nil, osFailure("creating the archive file", err)
 	}
 	if err := os.Remove(f.Name()); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("unlinking the archive file: %w", err)
+		return nil, osFailure("unlinking the archive file", err)
 	}
 	return f, nil
 }
@@ -466,7 +488,7 @@ func (a *verifiedArchive) close() error { return a.file.Close() }
 func (m *Manager) newStage() (*stageTree, error) {
 	root, err := os.MkdirTemp(m.versionsDir, stagePrefix+"*")
 	if err != nil {
-		return nil, fmt.Errorf("creating the staging tree: %w", err)
+		return nil, osFailure("creating the staging tree", err)
 	}
 	stage := &stageTree{
 		root:       root,
@@ -475,7 +497,7 @@ func (m *Manager) newStage() (*stageTree, error) {
 		versionDir: filepath.Join(root, stageVersionDir),
 	}
 	if err := os.MkdirAll(stage.extract, dirMode); err != nil {
-		return nil, fmt.Errorf("creating %s: %w", stage.extract, err)
+		return nil, osFailure("creating the staging tree's extraction directory", err)
 	}
 	return stage, nil
 }
@@ -487,7 +509,7 @@ func (m *Manager) newStage() (*stageTree, error) {
 // verdict rather than a repair.
 func (m *Manager) ensureVersionsDir() error {
 	if err := os.MkdirAll(m.versionsDir, dirMode); err != nil {
-		return fmt.Errorf("creating the installation root: %w", err)
+		return osFailure("creating the installation root", err)
 	}
 	return nil
 }
@@ -496,7 +518,7 @@ func (m *Manager) ensureVersionsDir() error {
 // primary artifact, and refuses one whose required assertions do not hold.
 func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 	if !selfContained(staged) {
-		return fmt.Errorf("no self-contained executable at %s. It is absent, not executable, or a symlink whose target is removed during staging cleanup", staged)
+		return fmt.Errorf("no self-contained executable at %s. It is absent, not executable, or a symlink whose target is removed during staging cleanup", m.rootRel(staged))
 	}
 	got, err := m.probeVersion(ctx, staged)
 	if err != nil {
@@ -513,31 +535,28 @@ func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 	return m.applyRequiredAssertions(ctx, staged)
 }
 
-// assemble moves the artifact out of src into the staged version directory and
+// assemble moves the artifact out of the extracted ArtifactDir into the staged
+// version directory and
 // makes the result durable: the file synced, then the ".complete" sentinel
 // written and synced last, then the directory synced; only then may publish
 // rename it. Any sync failure fails the install and leaves every complete
 // version untouched. The move goes through an [os.Root] on the staging tree, so an
 // archive symlink at ArtifactDir cannot pull a file from outside it.
-func (m *Manager) assemble(stage *stageTree, src string) error {
+func (m *Manager) assemble(stage *stageTree) error {
 	root, err := os.OpenRoot(stage.root)
 	if err != nil {
-		return fmt.Errorf("opening the staging tree: %w", err)
+		return osFailure("opening the staging tree", err)
 	}
 	defer root.Close()
-	srcRel, err := filepath.Rel(stage.root, src)
-	if err != nil {
-		return fmt.Errorf("locating the artifact directory inside the staging tree: %w", err)
-	}
 	if mkErr := root.MkdirAll(stageVersionDir, dirMode); mkErr != nil {
-		return fmt.Errorf("creating the staged version directory: %w", mkErr)
+		return osFailure("creating the staged version directory", mkErr)
 	}
-	moved, err := m.moveArtifact(root, srcRel)
+	moved, err := m.moveArtifact(root, filepath.Join(stageExtractDir, m.cfg.ArtifactDir))
 	if err != nil {
 		return fmt.Errorf("artifact %s: %w", m.primary, err)
 	}
 	if err := m.syncFile(moved); err != nil {
-		return fmt.Errorf("syncing %s: %w", m.primary, err)
+		return osFailure("syncing "+m.primary, err)
 	}
 	if err := m.writeSentinel(stage.versionDir); err != nil {
 		return err
@@ -557,11 +576,11 @@ func (m *Manager) assemble(stage *stageTree, src string) error {
 		if wide == "." {
 			what = "the directory itself"
 		}
-		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the version directory %s, which selection would never activate, because %s %s",
-			stage.versionDir, what, withCause(reason, cause))
+		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s",
+			what, withCause(reason, cause))
 	}
 	if err := m.syncDir(stage.versionDir); err != nil {
-		return fmt.Errorf("syncing the staged version directory: %w", err)
+		return osFailure("syncing the staged version directory", err)
 	}
 	return nil
 }
@@ -574,7 +593,7 @@ func (m *Manager) assemble(stage *stageTree, src string) error {
 func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	fromRel := filepath.Join(srcRel, m.primary)
 	if _, err := root.Lstat(fromRel); err != nil {
-		return "", fmt.Errorf("is not reachable inside the staging tree: %w", err)
+		return "", osFailure("is not reachable inside the staging tree", err)
 	}
 	from := filepath.Join(root.Name(), fromRel)
 	if !selfContained(from) {
@@ -589,7 +608,7 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	}
 	toRel := filepath.Join(stageVersionDir, m.primary)
 	if err := m.rename(root, fromRel, toRel); err != nil {
-		return "", err
+		return "", osFailure("moving it into the staged version directory", err)
 	}
 	return filepath.Join(root.Name(), toRel), nil
 }
@@ -604,10 +623,10 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 func (m *Manager) writeSentinel(dir string) error {
 	path := filepath.Join(dir, sentinelName)
 	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), fileMode); err != nil {
-		return fmt.Errorf("writing the completion sentinel: %w", err)
+		return osFailure("writing the completion sentinel", err)
 	}
 	if err := m.syncFile(path); err != nil {
-		return fmt.Errorf("syncing the completion sentinel: %w", err)
+		return osFailure("syncing the completion sentinel", err)
 	}
 	return nil
 }
@@ -625,17 +644,17 @@ func (m *Manager) publish(stage *stageTree) error {
 	// here another principal may have replaced.
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
-		return fmt.Errorf("opening the installation root to clear the previous %s directory: %w", m.cfg.Version, err)
+		return osFailure("opening the installation root to clear the previous "+m.cfg.Version+" directory", err)
 	}
 	defer root.Close()
 	if err := root.RemoveAll(m.cfg.Version); err != nil {
-		return fmt.Errorf("clearing the previous %s directory: %w", m.cfg.Version, err)
+		return osFailure("clearing the previous "+m.cfg.Version+" directory", err)
 	}
 	if err := m.rename(root, filepath.Join(stage.rel, stageVersionDir), m.cfg.Version); err != nil {
-		return fmt.Errorf("publishing the version directory: %w", err)
+		return osFailure("publishing the version directory", err)
 	}
 	if err := m.syncDir(m.versionsDir); err != nil {
-		return fmt.Errorf("syncing the installation root: %w", err)
+		return osFailure("syncing the installation root", err)
 	}
 	return nil
 }
@@ -645,11 +664,11 @@ func (m *Manager) publish(stage *stageTree) error {
 // record can be redirected out of the tree, and refuses a write it cannot commit.
 func (m *Manager) writeFileDurably(name string, data []byte) error {
 	if err := os.MkdirAll(m.cfg.Root, dirMode); err != nil {
-		return fmt.Errorf("creating %s: %w", m.cfg.Root, err)
+		return osFailure("creating the root directory", err)
 	}
 	root, err := os.OpenRoot(m.cfg.Root)
 	if err != nil {
-		return fmt.Errorf("opening %s to write %s: %w", m.cfg.Root, name, err)
+		return osFailure("opening the root directory to write "+name, err)
 	}
 	defer root.Close()
 	// Each write stages under a fresh temp name, so a crash orphan accumulates
@@ -661,10 +680,10 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 	}
 	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
 	if err != nil {
-		return err
+		return osFailure("writing "+name, err)
 	}
 	if !res.Durable {
-		return fmt.Errorf("writing %s: %w", res.Path, errNotDurable)
+		return fmt.Errorf("writing %s: %w", name, errNotDurable)
 	}
 	return nil
 }
@@ -689,10 +708,7 @@ func syncFile(path string) error {
 		return err
 	}
 	defer f.Close()
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("fsync %s: %w", path, err)
-	}
-	return nil
+	return f.Sync()
 }
 
 // flushDir is filesafe.SyncDir, a package var so a test can return the

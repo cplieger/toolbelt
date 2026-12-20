@@ -40,18 +40,15 @@ func selfContained(path string) bool {
 
 // probeVersion asks an artifact for its version, bounded.
 func (m *Manager) probeVersion(ctx context.Context, bin string) (string, error) {
-	out, err := m.run(ctx, &command{
-		Path:    bin,
-		Env:     m.commandEnv(bin),
-		Args:    m.cfg.ProbeArgs,
-		Timeout: probeTimeout,
-	})
+	out, err := m.runArtifact(ctx, bin, m.cfg.ProbeArgs, probeTimeout)
 	if err != nil {
 		return "", err
 	}
+	// A last field that is not a version, such as the path a warning ends in,
+	// is no answer: it would reach the error and the log lines as one.
 	version := lastFieldOfFirstLine(string(out))
-	if version == "" {
-		return "", fmt.Errorf("the version probe produced no parseable version at %s", bin)
+	if version == "" || validateVersion(version) != nil {
+		return "", fmt.Errorf("the version probe produced no parseable version at %s", m.rootRel(bin))
 	}
 	return version, nil
 }
@@ -243,7 +240,7 @@ func (m *Manager) wideArtifact(dir string) (name, reason string, cause error) {
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ".", "could not be listed", err
+		return ".", "could not be listed", filesafe.ReduceOSError(err)
 	}
 	for _, e := range entries {
 		if e.IsDir() {

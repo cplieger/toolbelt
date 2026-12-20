@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // maxLinkTarget bounds a zip symlink entry's content, its target text.
@@ -314,9 +316,9 @@ func (x *extractor) parent(name, p string) error {
 		if cerr := x.count(); cerr != nil {
 			return cerr
 		}
-		return named(name, x.mkdir(p))
+		return named(name+": parent "+p, x.mkdir(p))
 	case err != nil:
-		return named(name, err)
+		return named(name+": parent "+p, err)
 	case fi.Mode()&fs.ModeSymlink != 0:
 		return fmt.Errorf("unpack: %s: parent %s is a symlink", name, p)
 	case !fi.IsDir():
@@ -326,8 +328,10 @@ func (x *extractor) parent(name, p string) error {
 	return nil
 }
 
-// named names the entry on a destination error, leaving a limit, a
-// cancellation and a stream error as they are.
+// named names the entry or the filter on a failure, reduced to the failed
+// operation and its operating-system reason: a file dst opened and a filter's
+// binary each name an absolute path. A limit, a cancellation and a stream
+// error stay as they are.
 func named(name string, err error) error {
 	if err == nil || own(err) {
 		return err
@@ -335,7 +339,25 @@ func named(name string, err error) error {
 	if _, ok := errors.AsType[*streamError](err); ok {
 		return err
 	}
-	return fmt.Errorf("unpack: %s: %w", name, err)
+	if op := failedOp(err); op != "" {
+		name += ": " + op
+	}
+	return fmt.Errorf("unpack: %s: %w", name, filesafe.ReduceOSError(err))
+}
+
+// failedOp is the operation or system call the first path or system call
+// error in err's tree names, or "".
+func failedOp(err error) string {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Op
+	}
+	if le, ok := errors.AsType[*os.LinkError](err); ok {
+		return le.Op
+	}
+	if se, ok := errors.AsType[*os.SyscallError](err); ok {
+		return se.Syscall
+	}
+	return ""
 }
 
 // checkLinkTarget refuses a symlink target that is not a relative path,
@@ -378,14 +400,14 @@ func withoutDots(p string) string {
 func checkTree(dst *os.Root) error {
 	return fs.WalkDir(dst.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return fmt.Errorf("unpack: %s: %w", name, err)
+			return named(name, err)
 		}
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		target, err := dst.Readlink(name)
 		if err != nil {
-			return fmt.Errorf("unpack: %s: %w", name, err)
+			return named(name, err)
 		}
 		if err := checkLinkTarget(name, target); err != nil {
 			return err

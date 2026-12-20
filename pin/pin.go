@@ -594,18 +594,20 @@ func (m *Manager) commandEnv(bin string) []string {
 	return append(slices.Clone(m.cfg.Env), binPathEnv(bin)...)
 }
 
+// runArtifact runs bin with args. A failed start names bin's absolute path,
+// so its error is reduced (filesafe.ReduceOSError).
+func (m *Manager) runArtifact(ctx context.Context, bin string, args []string, timeout time.Duration) ([]byte, error) {
+	out, err := m.run(ctx, &command{Path: bin, Env: m.commandEnv(bin), Args: args, Timeout: timeout})
+	return out, filesafe.ReduceOSError(err)
+}
+
 // applyAssertions runs every configured assertion against bin. A required
 // failure is returned (it withholds readiness); a best-effort failure only
 // warns.
 func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 	var required error
 	for _, a := range m.cfg.Assertions {
-		_, err := m.run(ctx, &command{
-			Path:    bin,
-			Env:     m.commandEnv(bin),
-			Args:    a.Args,
-			Timeout: assertionTimeout,
-		})
+		_, err := m.runArtifact(ctx, bin, a.Args, assertionTimeout)
 		switch {
 		case err == nil:
 			continue
@@ -630,12 +632,7 @@ func (m *Manager) applyRequiredAssertions(ctx context.Context, bin string) error
 		if !a.Required {
 			continue
 		}
-		if _, err := m.run(ctx, &command{
-			Path:    bin,
-			Env:     m.commandEnv(bin),
-			Args:    a.Args,
-			Timeout: assertionTimeout,
-		}); err != nil {
+		if _, err := m.runArtifact(ctx, bin, a.Args, assertionTimeout); err != nil {
 			return fmt.Errorf("refusing to publish a version whose required assertion %s does not hold: %w", a.Name, err)
 		}
 	}

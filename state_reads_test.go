@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -100,6 +101,9 @@ func TestStateUnreadableRefusesEveryOperation(t *testing.T) {
 			// the file by base name only, since it also reaches job records.
 			if !storefault.Is(err) || strings.Contains(err.Error(), filepath.Dir(e.store.statePath)) {
 				t.Errorf("State() = %v, want a storefault naming no host path", err)
+			}
+			if _, ok := errors.AsType[*fs.PathError](err); ok {
+				t.Errorf("errors.As reaches an *fs.PathError in State() = %v", err)
 			}
 		})
 	}

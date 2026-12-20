@@ -542,13 +542,19 @@ func TestReplaceManifest_AFileItCannotReadRefusesACheckedSave(t *testing.T) {
 
 // TestManifestStoreErrorsNameNoHostPath: a returned store error names
 // tools.json by base name, as the state store's do, since its text reaches
-// job records and the engine's log lines.
+// job records and the engine's log lines, and errors.As reaches no path
+// error under it.
 func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 	readOnly := func(path string) (*os.File, error) { return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) }
 	for name, setup := range map[string]func(t *testing.T, st *store){
 		"open error": func(_ *testing.T, st *store) {
 			st.open = func(path string) (*os.File, error) {
 				return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}
+			}
+		},
+		"system call error": func(_ *testing.T, st *store) {
+			st.open = func(string) (*os.File, error) {
+				return nil, &os.SyscallError{Syscall: "openat2", Err: syscall.EIO}
 			}
 		},
 		"stat error": func(_ *testing.T, st *store) {
@@ -591,8 +597,18 @@ func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 			}
 			st := newStore(dir, nil, slog.Default())
 			setup(t, st)
-			if err := st.initFiles(); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
+			err := st.initFiles()
+			if err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
 				t.Errorf("initFiles() = %v, want an error naming %s and no host path", err, manifestFile)
+			}
+			if _, ok := errors.AsType[*fs.PathError](err); ok {
+				t.Errorf("errors.As reaches an *fs.PathError in initFiles() = %v", err)
+			}
+			if _, ok := errors.AsType[*os.SyscallError](err); ok {
+				t.Errorf("errors.As reaches an *os.SyscallError in initFiles() = %v", err)
+			}
+			if name == "system call error" && !errors.Is(err, syscall.EIO) {
+				t.Errorf("initFiles() = %v, want the system call's EIO", err)
 			}
 			if err := st.MutateManifest(func(*Manifest) error { return nil }); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
 				t.Errorf("MutateManifest() = %v, want an error naming %s and no host path", err, manifestFile)

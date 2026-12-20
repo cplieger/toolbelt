@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/systembin"
 )
 
@@ -53,14 +54,14 @@ func (x *extractor) filtered(ctx context.Context, filter FilterFunc, name string
 	defer cancel()
 	cmd, err := filter(fctx, name, "-dc")
 	if err != nil {
-		return fmt.Errorf("unpack: %s: %w", name, err)
+		return named(name, err)
 	}
 	var stderr stderrCap
 	// stdout is an *os.File, so exec copies only stderr and WaitDelay never
 	// cuts output; filterOut ends the stream once the exited filter's pipe idles.
 	r, w, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("unpack: %s: %w", name, err)
+		return named(name, err)
 	}
 	defer r.Close()
 	cmd.Stdin = src
@@ -73,7 +74,7 @@ func (x *extractor) filtered(ctx context.Context, filter FilterFunc, name string
 	err = cmd.Start()
 	_ = w.Close() // the child holds its own copy
 	if err != nil {
-		return fmt.Errorf("unpack: %s: %w", name, err)
+		return named(name, err)
 	}
 	reaped := &reap{done: make(chan struct{})}
 	go func() {
@@ -92,7 +93,7 @@ func (x *extractor) filtered(ctx context.Context, filter FilterFunc, name string
 		return ctx.Err()
 	case werr != nil && !errors.Is(werr, exec.ErrWaitDelay):
 		// The filter failed after a complete-looking stream: corrupt input.
-		return fmt.Errorf("unpack: %s: %w%s", name, werr, stderr.suffix())
+		return fmt.Errorf("unpack: %s: %w%s", name, filesafe.ReduceOSError(werr), stderr.suffix())
 	}
 	return nil
 }
