@@ -48,9 +48,9 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 // openLinkDir opens the link directory dir under root once the custody check
 // passes it as it passes the versions directory: no other principal can change
 // what its name reaches or plant a name in it an operator's shell resolves.
-// Every later step goes through the returned handle, so no step lands anywhere
-// but the directory judged. With create set, a missing dir is created first,
-// from a handle opened through root ([Manager.makeDir]).
+// Every link change goes through the returned handle; only the directory sync
+// after one resolves the name again. With create set, a missing dir is created
+// first, from a handle opened through root ([Manager.makeDir]).
 func (m *Manager) openLinkDir(root *os.Root, dir string, create bool) (*os.Root, error) {
 	path := filepath.Join(m.cfg.Root, dir)
 	if create {

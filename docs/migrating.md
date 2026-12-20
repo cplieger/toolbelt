@@ -4,21 +4,21 @@ This page lists each change that needs something from your code or your operator
 
 ## pin checks its link directories and keeps its state record in the versions directory
 
-pin now reads or changes a directory under `Root` only once the custody check passed it, and keeps no file of its own directly in `Root`.
+pin now reads or changes a directory under `Root` only once the custody check passed it, and keeps its state record out of `Root` itself.
 
 - Before it reads or changes anything in `LinkDir` or a directory in `FormerLinkDirs`, pin checks that directory and every directory above it as it checks the versions directory. The link directory itself must not be writable by another account, even when it is sticky, and a directory above it only when it is sticky. A refused directory gets no link published and none removed, and a warning names it. Readiness is unaffected. Before, the links were published and removed in whatever directory under `Root` the name reached at each step.
 - A missing `LinkDir` is created inside `Root` only, one directory at a time from the nearest existing directory above it, once that passes the check, and a name planted on the way is refused, never followed. The links are then staged, renamed and removed through the checked directory itself, never through its name again.
-- A directory in `<Root>/<Name>-versions` whose name is not a valid version, such as one holding `:`, is never a version: it is not probed, activated or removed. Before, its binary was probed with the directory on `PATH`.
+- A directory in `<Root>/<Name>-versions` whose name is not a valid version, such as one holding `:`, is never a version: it is not probed, activated or removed. A `.stage-` directory stays pin's own staging tree, removed at the next start. Before, such a directory's binary was probed with the directory on `PATH`.
 - The state record moved from `<Root>/<Name>-state.json` to `<Root>/<Name>-versions/.state.json`, and the sweep of its stale temps, `.atomicfile-<digits>.tmp` files older than an hour, runs there. A failure to write it warns with the path `<Name>-versions/.state.json`. pin never read the record back, so nothing else depends on where it is.
-- pin no longer writes, sweeps or removes anything directly in `Root`. An existing `<Root>/<Name>-state.json`, and a temp of that shape left in `Root`, stay where they are and are never updated again. pin no longer creates `Root` to write the record either: when the versions directory is gone at that point, the record is not written and pin warns.
+- pin no longer writes the state record, or sweeps temps, directly in `Root`. An existing `<Root>/<Name>-state.json`, and a temp of that shape left in `Root`, stay where they are and are never updated again. pin no longer creates `Root` to write the record either: when the versions directory is gone at that point, the record is not written and pin warns.
 - `New` refuses a `Root` or a `Name` that contains `:`, the PATH list separator, because the version directory built from them leads the `PATH` of every command pin runs.
 
 Steps:
 
 1. An operator deletes `<Root>/<Name>-state.json`, and any `.atomicfile-<digits>.tmp` file pin left in `Root`, and reads the record at `<Root>/<Name>-versions/.state.json` from now on.
-2. When a warning says the link dir could not be created, judged or opened, the operator reads its reason. A reason that names a depth and a writer is the custody check's: remove that writer's access to the directory at that depth, even when it is a sticky link directory, or declare the user in `TrustedUIDs` when it is already as privileged as the server. Any other reason is the system's: fix the directory, such as a link directory reached through a symlink that leaves `Root`.
+2. When a warning says the link dir could not be created, judged or opened, the operator reads its reason. A reason that starts with `filesafe: not under this process's exclusive control` is the custody check's and names the depth of the directory it refused: when it names an owner or a writer, remove that account's access there, even on a sticky link directory, or declare the user in `TrustedUIDs` when it is already as privileged as the server; when it says the access list could not be read, fix that list. Any other reason is the system's: fix the directory, such as a link directory reached through a symlink that leaves `Root`. A link directory other accounts could write before may hold entries they planted: check its entries before running anything from it in a shell.
 3. Move a `Root` that contains `:`. `Name` is also the binary's file name in the archive, so a release whose binary name contains `:` cannot be pinned.
-4. Rename a directory in the versions directory whose name is not a valid version, if it holds a version you want pin to use, or remove it.
+4. A directory in the versions directory whose name is not a valid version stays as it is and pin never uses it: remove it, or move it out of the versions directory to keep it. Renaming it in place does not make it usable, since its `.complete` file names the old name, and the next start removes it as incomplete.
 
 ## A staged pin binary runs only from the checked version directory
 

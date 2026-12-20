@@ -223,9 +223,9 @@ func (c *Config) validateDeployment() error {
 }
 
 // validateLinkDir refuses a link directory that is absolute, escapes Root or
-// holds a ".." component. The custody check and the opens resolve ".." after a
-// symlink, while every fsync and log path is Join-cleaned, so the two would
-// reach different directories.
+// holds a ".." component. The custody check and every fsync get the
+// Join-cleaned path, while the rooted open resolves the spelling as configured,
+// where ".." follows a symlink, so the two would reach different directories.
 func validateLinkDir(field, value string) error {
 	if err := validateRelPath(field, value); err != nil {
 		return err

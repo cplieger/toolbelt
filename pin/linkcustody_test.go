@@ -76,28 +76,36 @@ func TestALinkDirThatFailsTheCustodyCheckIsLeftAlone(t *testing.T) {
 }
 
 // TestAFormerLinkDirThatFailsTheCustodyCheckIsLeftAlone pins the same judgement
-// for a former link dir: its links are kept, and a warning names it.
+// for a former link dir, sticky or not: its links are kept, and a warning names
+// it.
 func TestAFormerLinkDirThatFailsTheCustodyCheckIsLeftAlone(t *testing.T) {
-	logs := captureLogs(t)
-	var link string
-	env, dir := newFormerEnv(t, func(env *fakeEnv, dir string) {
-		link = filepath.Join(dir, toolName)
-		symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), link)
-		if err := os.Chmod(dir, 0o777); err != nil {
-			t.Fatalf("chmod the former link dir: %v", err)
-		}
-	})
-	if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if !exists(link) {
-		t.Errorf("%s was retracted in a former link dir that fails the check", link)
-	}
-	if !warnedWith(logs, "not retracting the convenience symlinks in a former link dir", formerLinkDir) {
-		t.Errorf("warnings = %q, want one naming %s", logs.messages(slog.LevelWarn), formerLinkDir)
-	}
-	if got := logs.mentioning(dir); len(got) != 0 {
-		t.Errorf("records naming the server path %s = %v, want none", dir, got)
+	for name, mode := range map[string]os.FileMode{
+		"writable by others":            0o777,
+		"sticky and writable by others": os.ModeSticky | 0o777,
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			var link string
+			env, dir := newFormerEnv(t, func(env *fakeEnv, dir string) {
+				link = filepath.Join(dir, toolName)
+				symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), link)
+				if err := os.Chmod(dir, mode); err != nil {
+					t.Fatalf("chmod the former link dir: %v", err)
+				}
+			})
+			if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if !exists(link) {
+				t.Errorf("%s was retracted in a former link dir that fails the check", link)
+			}
+			if !warnedWith(logs, "not retracting the convenience symlinks in a former link dir", formerLinkDir) {
+				t.Errorf("warnings = %q, want one naming %s", logs.messages(slog.LevelWarn), formerLinkDir)
+			}
+			if got := logs.mentioning(dir); len(got) != 0 {
+				t.Errorf("records naming the server path %s = %v, want none", dir, got)
+			}
+		})
 	}
 }
 
@@ -129,14 +137,15 @@ func TestAMissingLinkDirIsCreatedOnlyInsideRoot(t *testing.T) {
 
 // TestAFormerLinkDirThatCannotBeResolvedIsWarnedAbout pins that only a former
 // link dir absent under Root is silent: a dangling link there, whose target
-// the custody check cannot reach, is reported, never read as absence.
+// the custody check cannot reach, is reported, never read as absence. The link
+// is relative, so a lookup that followed it would read it as absent.
 func TestAFormerLinkDirThatCannotBeResolvedIsWarnedAbout(t *testing.T) {
 	logs := captureLogs(t)
 	env, dir := newFormerEnv(t, func(env *fakeEnv, dir string) {
 		if err := os.Remove(dir); err != nil {
 			t.Fatalf("Remove: %v", err)
 		}
-		symlinkAt(t, filepath.Join(filepath.Dir(env.root), "gone"), dir)
+		symlinkAt(t, "gone", dir)
 	})
 	if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
