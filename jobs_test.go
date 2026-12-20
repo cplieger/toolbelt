@@ -606,8 +606,7 @@ func TestJobQueue_StopReleasesAWaiterOnAQueuedJob(t *testing.T) {
 // CancelJob answer from inside it instead of deadlocking the queue.
 func TestOnJobChanged_MayReadTheEngineAndCancel(t *testing.T) {
 	e := newTestEngine(t, nil)
-	closeQueue(e.queue)
-	e.queue = newJobQueue(func(j *Job) {
+	_, release := holdWorker(e, func(j *Job) {
 		if inv, err := e.Inventory(); err != nil || inv == nil {
 			t.Errorf("Inventory from the callback = %v, %v", inv, err)
 		}
@@ -615,16 +614,20 @@ func TestOnJobChanged_MayReadTheEngineAndCancel(t *testing.T) {
 		if j.Kind == JobKindUpdate && j.State == JobQueued && !e.CancelJob(j.ID) {
 			t.Errorf("CancelJob(%s) from its queued view = false", j.ID)
 		}
-	}, nil, slog.Default(), e.executeJob)
-
-	running, queued := busyQueue(t, e)
+	})
+	held, err := e.queue.Enqueue(JobKindInstall, []string{"hold"})
+	if err != nil {
+		t.Fatalf("Setup: Enqueue(hold): %v", err)
+	}
+	queued, err := e.Update()
+	if err != nil {
+		t.Fatalf("Setup: Update: %v", err)
+	}
 	if v := waitJob(t, e, queued.ID); v.State != JobCancelled || v.CancelCause != CancelCaller {
 		t.Errorf("update cancelled from the callback = %s cause %q, want cancelled by the caller", v.State, v.CancelCause)
 	}
-	if !e.CancelJob(running.ID) {
-		t.Fatal("Setup: cancel the running job")
-	}
-	waitJob(t, e, running.ID)
+	close(release)
+	waitJob(t, e, held.ID)
 	closeQueue(e.queue) // every view delivered before Shutdown refuses Inventory
 }
 
@@ -721,8 +724,8 @@ func TestJobQueue_TheFirstStopDecidesHowARunningJobEnds(t *testing.T) {
 		cause         CancelCause
 		err           string
 	}{
-		"a caller cancel, then the timeout": {
-			first: cancel, second: pastTheTimeout,
+		"a caller cancel, then the shutdown": {
+			first: cancel, second: func(q *jobQueue, _ string) { q.stop() },
 			state: JobCancelled, cause: CancelCaller, err: "cancelled",
 		},
 		"the timeout, then a caller cancel": {

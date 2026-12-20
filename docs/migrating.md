@@ -10,7 +10,7 @@ The job queue now runs on the `admit` queue of `github.com/cplieger/go/scheduler
 - Each call carries the job as it stood at that change, and a read from the callback can already show a later state. The return of any call that starts a job, or of `Wait` or `EnsureInstalled`, no longer means the callback has seen that job's change.
 - A callback can run while your code holds a lock of its own that it took around the engine call, so the callback must not take that lock.
 - `Shutdown` returns nil only after every job change queued so far has reached the callback, so you may close your event sink once it returns nil.
-- At `Shutdown`, the queued jobs end cancelled at once, before the running job ends, and a job whose write was already under way when `Shutdown` began ends cancelled with no `queued` change before it.
+- At `Shutdown`, the queued jobs end cancelled at once, before the running job ends, and a job that `Add`, `Patch` or `Remove` queues once the queue has stopped ends cancelled with no `queued` change before it.
 - The first stop to reach a running job decides how it ends. A job cancelled by `CancelJob` or `Shutdown` while it runs ends `cancelled` even when its install then finishes, and a job past the 30-minute timeout ends `failed` with `timed out after 30m0s` even when its install then finishes. Before, a job whose install still succeeded ended `done`.
 - A queued reconcile no longer takes one of the 8 places of the job queue: a job that arrives while a reconcile is queued is refused with `ErrQueueFull` and `tool_queue_full` once 8 other jobs wait, where 7 did before.
 
@@ -20,7 +20,7 @@ Steps:
 
 1. If your callback hands work to a goroutine of its own only because it ran under the queue's lock, such as a recount through `Inventory`, you may call it from the callback.
 2. If your callback calls one of the methods that start or wait for a job, move that call out of the callback.
-3. If your code reads what the callback recorded right after `Wait`, `EnsureInstalled` or a call that starts a job returns, use the job that call returned instead, or wait for the callback's view.
+3. If your code reads what the callback recorded right after `Wait`, `EnsureInstalled` or a call that starts a job returns, use the job that call or `Wait` returned instead, or wait for the callback's view; `EnsureInstalled` returns no job.
 4. If your callback takes a lock your code holds around engine calls, stop taking it there.
 
 ## A failed proxy is named by its reason only

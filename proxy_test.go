@@ -43,6 +43,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
+	deliverEveryView(e)
 	if got := logs.String(); !strings.Contains(got, "ssrf proxy failed") || strings.Contains(got, "S3cretPW") {
 		t.Errorf("Config.Logger got %q, want ssrf's proxy line and no proxy password", got)
 	}

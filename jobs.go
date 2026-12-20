@@ -63,9 +63,10 @@ type job struct {
 
 	// id is set as the job starts and read only by its own run.
 	id admit.ID
-	// shown closes, by showOnce, once the job's running view has reached
-	// OnJobChanged. runOne holds the job's output until then, so a consumer
-	// never gets the lines of a job before the view that says it runs.
+	// shown closes, by showOnce, when the first delivery of the job's
+	// running view returns or unwinds. runOne holds the job's output until
+	// then, so a consumer never gets the lines of a job before the view
+	// that says it runs.
 	shown chan struct{}
 
 	// ring is a circular buffer of the most recent output lines: ringLen
@@ -407,8 +408,6 @@ func withDropNote(lines []string, size, n int) []string {
 	return append(lines, note())
 }
 
-// runOne is admit's Run: it runs a job's body and keeps and batches its
-// output.
 func (q *jobQueue) runOne(ctx context.Context, id admit.ID, j *job) error {
 	j.id = id
 	var outMu sync.Mutex

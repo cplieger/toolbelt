@@ -90,6 +90,26 @@ func closeQueue(q *jobQueue) {
 	q.wait()
 }
 
+// holdWorker replaces e's job queue with one whose install job named
+// "hold" runs until release is closed or the job is stopped; every other
+// job runs as the engine runs it. started closes once "hold" runs.
+func holdWorker(e *Engine, onChanged func(*Job)) (started, release chan struct{}) {
+	started, release = make(chan struct{}), make(chan struct{})
+	closeQueue(e.queue)
+	e.queue = newJobQueue(onChanged, nil, slog.Default(), func(ctx context.Context, j *job, output func(string)) error {
+		if j.kind != JobKindInstall || j.names[0] != "hold" {
+			return e.executeJob(ctx, j, output)
+		}
+		close(started)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	return started, release
+}
+
 // deliverEveryView stops e's queue and returns once every job view has
 // been delivered, and with it each job's end line logged, so a test can
 // read the logs whole.
@@ -2430,6 +2450,7 @@ func captureLogs(e *Engine) *logCapture {
 	log := slog.New(cap)
 	e.log = log
 	e.inst.log = log
+	e.queue.log = log
 	return cap
 }
 
@@ -3302,13 +3323,24 @@ func TestReconcile_AFullQueueCoalescesRatherThanRefuses(t *testing.T) {
 // reconcile.
 func TestReconcile_AQueuedReconcileTakesNoPlaceOfTheCap(t *testing.T) {
 	e := newTestEngine(t, nil)
-	busyQueue(t, e) // a running job, and one update waiting behind it
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["tool"] = manualEntry("tool")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	started, release := holdWorker(e, nil)
+	defer close(release)
+	if _, err := e.queue.Enqueue(JobKindInstall, []string{"hold"}); err != nil {
+		t.Fatalf("Setup: Enqueue(hold): %v", err)
+	}
+	<-started
 	if _, enqueued, err := e.Reconcile(ReconcileMissing); err != nil || !enqueued {
 		t.Fatalf("Setup: Reconcile = %v, %v; want a queued reconcile", enqueued, err)
 	}
-	for i := range jobQueueCap - 1 {
+	for i := range jobQueueCap {
 		if _, err := e.Update(); err != nil {
-			t.Fatalf("update %d of %d beside the queued reconcile: %v", i+2, jobQueueCap, err)
+			t.Fatalf("update %d of %d beside the queued reconcile: %v", i+1, jobQueueCap, err)
 		}
 	}
 	if _, err := e.Update(); !errors.Is(err, ErrQueueFull) {

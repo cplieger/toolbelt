@@ -49,6 +49,7 @@ func TestChildFailureTailNeverReachesTheLogger(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := waitJob(t, e, job.ID)
+	deliverEveryView(e)
 	if final.State != JobFailed {
 		t.Fatalf("job state = %s, want failed", final.State)
 	}
@@ -193,6 +194,7 @@ func TestInstallCheckFailureOutputNeverReachesTheLogger(t *testing.T) {
 				t.Fatal(err)
 			}
 			final := waitJob(t, e, job.ID)
+			deliverEveryView(e)
 			if final.State != JobFailed || !strings.Contains(final.Error, "VERIFYMARK") {
 				t.Fatalf("job = %s (%q), want failed with the probe's output", final.State, final.Error)
 			}
@@ -230,6 +232,7 @@ func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, "cannot execute") {
 		t.Fatalf("job = %s (%q), want failed on the start error", final.State, final.Error)
 	}
+	deliverEveryView(e)
 	logged := logged(logs)
 	if !strings.Contains(logged, "reason=cannot execute") || strings.Contains(logged, "class=did not complete") {
 		t.Errorf("logger got %q, want the start error's own text", logged)
