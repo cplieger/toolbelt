@@ -67,7 +67,7 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 	}
 	e.initLife()
 	e.catalog.Store(cat)
-	e.inst = &installer{toolsDir: toolsDir, client: client, output: func(string) {}}
+	e.inst = &installer{toolsDir: toolsDir, client: client, forges: e.versions.forges, output: func(string) {}}
 	e.queue = newJobQueue(nil, nil, slog.Default(), e.executeJob)
 	t.Cleanup(func() { shutdownForTest(t, e) })
 	return e

@@ -147,15 +147,15 @@ type EssentialDetail struct {
 	Dependent string `json:"dependent,omitempty"`
 }
 
-// RateLimitResponse is the 503 github_rate_limited envelope.
+// RateLimitResponse is the 503 forge_rate_limited envelope.
 type RateLimitResponse struct {
 	httpserver.ErrorResponse
 	RateLimitDetail
 }
 
-// RateLimitDetail is the limit GitHub's API refused under.
+// RateLimitDetail is the forge rate limit that stopped the read.
 type RateLimitDetail struct {
-	RateLimit toolbelt.GitHubRateLimit `json:"rate_limit"`
+	RateLimit toolbelt.ForgeRateLimit `json:"rate_limit"`
 }
 
 // RemoveResponse rides a 409-free DELETE alongside the job (dependents
@@ -215,8 +215,8 @@ type Code struct {
 	Code   string
 	Status int
 	// RetryAfter is the wait every answer's Retry-After header states; 0 when
-	// it states none or, for github_rate_limited, a wait of its own until
-	// GitHub's reset.
+	// it states none or, for forge_rate_limited, a wait of its own until
+	// the forge's reset.
 	RetryAfter time.Duration
 }
 
@@ -254,7 +254,7 @@ var (
 	engineCodes = []Code{
 		codeOf("tool_exists"),
 		codeOf("tool_has_dependents"),
-		codeOf(toolbelt.ErrorCodeGitHubRateLimited),
+		codeOf(toolbelt.ErrorCodeForgeRateLimited),
 		codeOf("tool_essential"),
 		codeNotFound,
 		codeOf("tool_disabled"),
@@ -805,7 +805,7 @@ const (
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
 	var dep *toolbelt.DependentsError
 	var ess *toolbelt.EssentialError
-	var rl *toolbelt.GitHubRateLimitError
+	rl, limited := toolbelt.ForgeRateLimitOf(err)
 	switch {
 	case storefault.Is(err):
 		logDetail(r, err)
@@ -815,13 +815,13 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 			ErrorResponse: newErrorResponse(r, "tool_has_dependents", dep.Error()),
 			Dependents:    dep.Dependents,
 		})
-	case errors.As(err, &rl):
-		if !rl.Reset.IsZero() {
-			setRetryAfter(w, time.Until(rl.Reset))
+	case limited:
+		if rl.ResetAt != 0 {
+			setRetryAfter(w, time.Until(time.UnixMilli(int64(rl.ResetAt))))
 		}
 		httpserver.WriteErrorBody(w, http.StatusServiceUnavailable, RateLimitResponse{
-			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeGitHubRateLimited, err.Error()),
-			RateLimit:     rl.Wire(),
+			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeForgeRateLimited, err.Error()),
+			RateLimit:     rl,
 		})
 	case errors.As(err, &ess):
 		httpserver.WriteErrorBody(w, http.StatusConflict, EssentialResponse{

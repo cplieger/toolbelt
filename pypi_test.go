@@ -27,7 +27,7 @@ func TestLatestPyPI_StopsAfterInfo(t *testing.T) {
 				asked = r.URL.String()
 				_, _ = io.WriteString(w, tc.doc)
 			})}
-			got, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
+			got, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
 			if err != nil || got != tc.want {
 				t.Errorf("latestPyPI = %q, %v; want %q", got, err, tc.want)
 			}
@@ -39,7 +39,7 @@ func TestLatestPyPI_StopsAfterInfo(t *testing.T) {
 	t.Run("info past the cap", func(t *testing.T) {
 		doc := `{` + releases + `,"info":{"version":"1"}}`
 		client := &http.Client{Transport: handlerTransport(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, doc) })}
-		_, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
+		_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
 		if err == nil || !strings.Contains(err.Error(), "no info in the first") || errors.Is(err, ErrUpstream) {
 			t.Errorf("latestPyPI = %v, want a size refusal a retry cannot clear", err)
 		}
@@ -50,7 +50,7 @@ func TestLatestPyPI_StopsAfterInfo(t *testing.T) {
 			attempts++
 			_, _ = io.WriteString(w, `{"info":`)
 		})}
-		_, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
+		_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
 		if err == nil || !strings.Contains(err.Error(), "response is not the expected JSON") || !errors.Is(err, ErrUpstream) || attempts != 1 {
 			t.Errorf("latestPyPI = %v after %d attempts, want one attempt and the decode refusal marked ErrUpstream", err, attempts)
 		}
@@ -100,7 +100,7 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 				tc.answer(w, attempts)
 			})}
 			start := time.Now()
-			_, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
+			_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
 			if strings.Contains(name, "Retry-After") && time.Since(start) < 2*time.Second {
 				t.Errorf("retried after %v, want the 2 s Retry-After", time.Since(start))
 			}
@@ -122,7 +122,7 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 			body := io.MultiReader(strings.NewReader(`{"info":{"vers`), errReader{syscall.ECONNRESET})
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
 		})}
-		_, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
+		_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff")
 		if err == nil || err.Error() != "pypi.org request failed: reset" || attempts != 1 {
 			t.Errorf("latestPyPI = %v after %d attempts, want one attempt and the reset", err, attempts)
 		}
@@ -131,7 +131,7 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		client := &http.Client{Transport: handlerTransport(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })}
-		_, err := newVersionResolver(client, nil, slog.Default()).latestPyPI(ctx, "ruff")
+		_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(ctx, "ruff")
 		if !errors.Is(err, ErrUpstream) || !strings.HasPrefix(err.Error(), "pypi.org request") {
 			t.Errorf("latestPyPI = %v, want ErrUpstream naming pypi.org", err)
 		}

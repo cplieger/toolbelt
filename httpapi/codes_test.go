@@ -54,11 +54,11 @@ func TestRoutesCodes_matchSpecs(t *testing.T) {
 }
 
 // Every code this package owns carries the tool_ prefix, so a catalog that
-// merges several libraries' codes takes them without a clash; the GitHub code
-// is shared with the Job wire and keeps its name.
+// merges several libraries' codes takes them without a clash; the forge rate
+// limit code is shared with the Job wire and keeps its name.
 func TestCodeSpecs_OwnedCodesArePrefixed(t *testing.T) {
 	for code := range CodeSpecs() {
-		if code != toolbelt.ErrorCodeGitHubRateLimited && !strings.HasPrefix(string(code), "tool_") {
+		if code != toolbelt.ErrorCodeForgeRateLimited && !strings.HasPrefix(string(code), "tool_") {
 			t.Errorf("code %q lacks the tool_ prefix", code)
 		}
 	}

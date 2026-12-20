@@ -36,10 +36,10 @@ engine, err := toolbelt.New(&toolbelt.Config{
         Interval: 24 * time.Hour, // 0 = on demand only
         Require:  []string{"node", "rust-analyzer"},
     },
-    // Optional: a token raises GitHub's limit on version checks.
-    GitHubToken: func(ctx context.Context) (string, error) {
-        return os.Getenv("GITHUB_TOKEN"), nil
-    },
+    // Optional: githubClient, a *forgeapi.Client opened with your
+    // token, raises GitHub's limit on version checks. Nil reads
+    // anonymously.
+    GitHub: githubClient,
 })
 if err != nil {
     log.Fatal(err)
@@ -75,7 +75,7 @@ job, err = engine.Patch("gopls", toolbelt.PatchRequest{Disabled: &disabled})
 
 `DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. Nothing downloads until one is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. The engine refuses to replace a `bin/` entry it did not link there when it publishes an artifact, npm or pip tool; go, cargo and `manual` installers write their binaries where their own tool puts them. [The catalog](docs/catalog.md) explains when the engine fetches a newer catalog. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication, origin check and CSRF guard, since the handler applies none of them. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
 
-Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows 60 of them an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable, so set `GitHubToken` to keep authenticated GitHub requests.
+Without `GitHub`, the engine reads GitHub through an anonymous [forgeapi](https://github.com/cplieger/forgeapi) client of its own, and GitHub allows 60 of those requests an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable, so pass a `*forgeapi.Client` that carries your token, or an adapter of your own, to keep authenticated GitHub reads. `GitLab` does the same for gitlab.com.
 
 ## API
 
@@ -85,7 +85,7 @@ Without `GitHubToken`, GitHub API requests go without a token, and GitHub allows
 - `ReplaceManifest` writes a whole `tools.json` a person edited, under the engine's store lock, and queues a reconcile. It refuses a document that drops an essential tool. `WriteManifest` writes one while no engine runs on that directory.
 - `SyncManifest` applies a `tools.json` another process changed. A consumer that polls the file calls it with what it read; see [How toolbelt works](docs/how-it-works.md#editing-toolsjson).
 - `Jobs`, `Wait` and `CancelJob` follow the job queue. `RefreshCatalog` and `CatalogInfo` refresh and describe the catalog.
-- `ErrNotFound`, `ErrExists`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrGitHubRateLimited`, `ErrAptUnavailable`, `ErrDpkgInterrupted`, `ErrUpstream` and `ErrUpstreamRefused` match with `errors.Is`. An `ErrEssential` refusal is an `*EssentialError` naming the tool and, for a cascade, the essential tool that needs it. A failed job's `Err()` returns its error. A job GitHub's rate limit failed carries the code `github_rate_limited`, an apt job where apt cannot work carries `tool_apt_unavailable`, and an apt job apt refused because an earlier dpkg run was interrupted carries `tool_dpkg_interrupted`.
+- `ErrNotFound`, `ErrExists`, `ErrDisabled`, `ErrHasDependents`, `ErrEssential`, `ErrManifestInvalid`, `ErrUnknownJob`, `ErrRefreshNotConfigured`, `ErrRootIntegrity`, `ErrQueueFull`, `ErrShuttingDown`, `ErrAptUnavailable`, `ErrDpkgInterrupted`, `ErrUpstream` and `ErrUpstreamRefused` match with `errors.Is`. An `ErrEssential` refusal is an `*EssentialError` naming the tool and, for a cascade, the essential tool that needs it. A failed job's `Err()` returns its error. `ForgeRateLimitOf` reads a GitHub or GitLab rate limit from an error. A job such a limit failed carries the code `forge_rate_limited`, an apt job where apt cannot work carries `tool_apt_unavailable`, and an apt job apt refused because an earlier dpkg run was interrupted carries `tool_dpkg_interrupted`.
 - `httpapi.Handler` serves the engine over HTTP, and `cmd/toolcatalog` compiles and checks a catalog.
 - `pin` installs and runs one release at a pinned version and SHA-256.
 
@@ -107,7 +107,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 | `GET {prefix}/jobs` | none |
 | `GET {prefix}/catalog` | none |
 | `POST {prefix}/catalog/refresh` | `409 tool_not_configured` without `Config.Refresh`, `503 tool_queue_full` |
-| `POST {prefix}` | `400 bad_request` for an invalid field, an unknown tool with no source or a version lookup that fails another way, such as a registry 4xx, `409 tool_exists`, `409 tool_apt_unavailable`, `500 internal_error`, `502 tool_upstream_failed` for a version lookup a retry can clear, `502 tool_upstream_refused` for one the registry refuses with a 5xx no retry clears, `503 github_rate_limited`, `503 tool_queue_full` |
+| `POST {prefix}` | `400 bad_request` for an invalid field, an unknown tool with no source or a version lookup that fails another way, such as a registry 4xx, `409 tool_exists`, `409 tool_apt_unavailable`, `500 internal_error`, `502 tool_upstream_failed` for a version lookup a retry can clear, `502 tool_upstream_refused` for one the registry refuses with a 5xx no retry clears, `503 forge_rate_limited`, `503 tool_queue_full` |
 | `PATCH {prefix}/{name}` | `400 bad_request` for an invalid field, `404 not_found`, `409 tool_has_dependents`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/{name}/install` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/update` | `400 bad_request` for a missing or `null` body or an invalid name, `503 tool_queue_full` |

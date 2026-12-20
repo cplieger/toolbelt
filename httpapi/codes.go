@@ -16,20 +16,20 @@ import (
 // httpserver codes it writes; httpservertest.CheckCodeSpecs holds it to the
 // source. Every refusal here changes nothing, so each is safe to resend.
 var codeSpecs = map[errcode.Code]errcode.Spec{
-	"tool_inventory_failed":             {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log's line for this request id carries the operating-system reason, when the failure has one.", NoEffect: true},
-	"tool_exists":                       {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
-	"tool_body_too_large":               {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
-	"tool_manifest_invalid":             {Status: http.StatusBadRequest, Remediation: "Fix the key or field the message names in tools.json on disk.", NoEffect: true},
-	"tool_has_dependents":               {Status: http.StatusConflict, Remediation: "Remove or disable the tools listed in dependents first, or resend with force=1 to remove them too.", NoEffect: true},
-	toolbelt.ErrorCodeGitHubRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or give the server a GitHub token to raise the limit.", NoEffect: true},
-	"tool_essential":                    {Status: http.StatusConflict, Remediation: "Keep the tool: the product that serves this API needs it.", NoEffect: true},
-	"tool_disabled":                     {Status: http.StatusConflict, Remediation: "Enable the tool's entry, then install it.", NoEffect: true},
-	"tool_not_configured":               {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
-	toolbelt.ErrorCodeAptUnavailable:    {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
-	queueFullCode:                       {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
-	"tool_upstream_failed":              {Status: http.StatusBadGateway, Remediation: "The tool's registry or the outbound proxy failed or sent an answer that does not decode; retry later, and check the proxy if one is set.", NoEffect: true},
-	"tool_upstream_refused":             {Status: http.StatusBadGateway, Remediation: "The tool's registry refused the request in a way a retry will not fix; check the tool's source and version.", NoEffect: true},
-	shuttingDownCode:                    {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
+	"tool_inventory_failed":            {Status: http.StatusInternalServerError, Remediation: "Retry the request; if it fails again, the server log's line for this request id carries the operating-system reason, when the failure has one.", NoEffect: true},
+	"tool_exists":                      {Status: http.StatusConflict, Remediation: "Pick another name, or change the existing entry with PATCH.", NoEffect: true},
+	"tool_body_too_large":              {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
+	"tool_manifest_invalid":            {Status: http.StatusBadRequest, Remediation: "Fix the key or field the message names in tools.json on disk.", NoEffect: true},
+	"tool_has_dependents":              {Status: http.StatusConflict, Remediation: "Remove or disable the tools listed in dependents first, or resend with force=1 to remove them too.", NoEffect: true},
+	toolbelt.ErrorCodeForgeRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or give the server a forge client that carries a credential to raise the limit.", NoEffect: true},
+	"tool_essential":                   {Status: http.StatusConflict, Remediation: "Keep the tool: the product that serves this API needs it.", NoEffect: true},
+	"tool_disabled":                    {Status: http.StatusConflict, Remediation: "Enable the tool's entry, then install it.", NoEffect: true},
+	"tool_not_configured":              {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
+	toolbelt.ErrorCodeAptUnavailable:   {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
+	queueFullCode:                      {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
+	"tool_upstream_failed":             {Status: http.StatusBadGateway, Remediation: "The tool's registry or the outbound proxy failed or sent an answer that does not decode; retry later, and check the proxy if one is set.", NoEffect: true},
+	"tool_upstream_refused":            {Status: http.StatusBadGateway, Remediation: "The tool's registry refused the request in a way a retry will not fix; check the tool's source and version.", NoEffect: true},
+	shuttingDownCode:                   {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
 }
 
 const (
@@ -48,11 +48,11 @@ const (
 
 // codeFacts holds each code's [Code] facts besides its code and status.
 var codeFacts = map[errcode.Code]Code{
-	"tool_has_dependents":               {Detail: reflect.TypeFor[DependentsDetail]()},
-	"tool_essential":                    {Detail: reflect.TypeFor[EssentialDetail]()},
-	toolbelt.ErrorCodeGitHubRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
-	queueFullCode:                       {RetryAfter: queueRetry},
-	shuttingDownCode:                    {RetryAfter: shutdownRetry},
+	"tool_has_dependents":              {Detail: reflect.TypeFor[DependentsDetail]()},
+	"tool_essential":                   {Detail: reflect.TypeFor[EssentialDetail]()},
+	toolbelt.ErrorCodeForgeRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
+	queueFullCode:                      {RetryAfter: queueRetry},
+	shuttingDownCode:                   {RetryAfter: shutdownRetry},
 }
 
 // CodeSpecs returns every code this package answers that httpserver's own
@@ -83,7 +83,7 @@ type Option func(*server)
 // WithErrors sets the writer of every plain refusal, such as an app's catalog
 // responder; the last one given wins, and nil means the default envelope with
 // this package's remediation. The refusals with extra fields
-// (tool_has_dependents, tool_essential, github_rate_limited) are always
+// (tool_has_dependents, tool_essential, forge_rate_limited) are always
 // written here, with their remediation from CodeSpecs.
 func WithErrors(r httpserver.ErrorResponder) Option {
 	if r == nil {

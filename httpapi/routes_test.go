@@ -160,11 +160,11 @@ func TestRoutes_NamesAndResend(t *testing.T) {
 // name their detail type, and the route table carries both.
 func TestRoutes_CodeFacts(t *testing.T) {
 	want := map[string]Code{
-		"tool_queue_full":                   {RetryAfter: queueRetry},
-		"tool_shutting_down":                {RetryAfter: shutdownRetry},
-		"tool_has_dependents":               {Detail: reflect.TypeFor[DependentsDetail]()},
-		"tool_essential":                    {Detail: reflect.TypeFor[EssentialDetail]()},
-		toolbelt.ErrorCodeGitHubRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
+		"tool_queue_full":                  {RetryAfter: queueRetry},
+		"tool_shutting_down":               {RetryAfter: shutdownRetry},
+		"tool_has_dependents":              {Detail: reflect.TypeFor[DependentsDetail]()},
+		"tool_essential":                   {Detail: reflect.TypeFor[EssentialDetail]()},
+		toolbelt.ErrorCodeForgeRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
 	}
 	for _, rt := range Routes() {
 		for _, c := range rt.Codes {

@@ -40,6 +40,8 @@ import (
 // worker goroutine, so no internal locking is needed.
 type installer struct {
 	client *http.Client
+	// forges list a release source's assets.
+	forges forges
 	// output receives human-readable progress lines (wired to the
 	// running job's ring buffer + the OnJobOutput callback).
 	output func(line string)

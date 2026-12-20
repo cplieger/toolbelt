@@ -1,7 +1,6 @@
 package toolbelt
 
 import (
-	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -59,7 +58,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 // slog.Default.
 func TestEngineClient_RedirectRefusalLogsToTheEngineLogger(t *testing.T) {
 	var logs lockedBuffer
-	client := newEngineClient(nil, nil, slog.New(slog.NewTextHandler(&logs, nil)))
+	client := newEngineClient(nil, slog.New(slog.NewTextHandler(&logs, nil)))
 	first, _ := http.NewRequest(http.MethodGet, "https://github.com/o/r/releases/download/v1/a.zip", http.NoBody)
 	hop, _ := http.NewRequest(http.MethodGet, "http://example.com/a.zip", http.NoBody)
 	if err := client.CheckRedirect(hop, []*http.Request{first}); err == nil {
@@ -94,15 +93,11 @@ func (r *recordingTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return resp, nil
 }
 
-// TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost drives a GitHub API asset
-// download through the production client's GitHub transport and redirect
-// policy: the token reaches api.github.com only, the asset host's hop carries
-// neither the token nor a Referer, and a hop the policy refuses is never sent.
-func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
-	const (
-		token = "ghp_test_MARKER"
-		asset = "https://api.github.com/repos/o/r/releases/assets/1"
-	)
+// TestEngineClient_RedirectHopsAreJudged drives a release download through
+// the production client's redirect policy: the asset host's hop carries no
+// Referer, and a hop the policy refuses is never sent.
+func TestEngineClient_RedirectHopsAreJudged(t *testing.T) {
+	const asset = "https://github.com/o/r/releases/download/v1.0.0/r.tar.gz"
 	cases := []struct {
 		name     string
 		location string
@@ -115,7 +110,7 @@ func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recordingTransport{location: tc.location}
-			client := engineClientOver(rec, ssrf.NewURLPolicy(), func(context.Context) (string, error) { return token, nil })
+			client := engineClientOver(rec, ssrf.NewURLPolicy())
 			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, asset, http.NoBody)
 			resp, err := client.Do(req)
 			if resp != nil {
@@ -123,8 +118,8 @@ func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
 			}
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
-			if len(rec.sent) == 0 || rec.sent[0].url != asset || rec.sent[0].header.Get("Authorization") != "Bearer "+token {
-				t.Fatalf("the first request was not the API request with the token: %d requests", len(rec.sent))
+			if len(rec.sent) == 0 || rec.sent[0].url != asset {
+				t.Fatalf("the first request was not the download: %d requests", len(rec.sent))
 			}
 			if tc.kind != 0 {
 				if se, ok := errors.AsType[*ssrf.Error](err); !ok || se.Kind != tc.kind {
@@ -139,16 +134,11 @@ func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
 				t.Fatalf("Do = %v, want the asset hop followed", err)
 			}
 			if len(rec.sent) != 2 || rec.sent[1].url != tc.location {
-				t.Fatalf("requests sent = %d, want the API request and then %s", len(rec.sent), tc.location)
+				t.Fatalf("requests sent = %d, want the download and then %s", len(rec.sent), tc.location)
 			}
 			for name, values := range rec.sent[1].header {
 				if strings.EqualFold(name, "Referer") {
 					t.Errorf("asset hop header %s = %q, want no Referer header", name, values)
-				}
-				for _, v := range values {
-					if strings.Contains(v, token) {
-						t.Errorf("asset hop header %s carries the token", name)
-					}
 				}
 			}
 		})
@@ -189,7 +179,7 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 // than http or https reads: the URL policy's refusal, which no retry clears,
 // never an upstream failure.
 func TestRequestError_OtherSchemeIsARefusal(t *testing.T) {
-	client := newEngineClient(nil, nil, slog.New(slog.DiscardHandler))
+	client := newEngineClient(nil, slog.New(slog.DiscardHandler))
 	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://example.com/tool.tar.gz", http.NoBody)
 	resp, err := client.Do(req)
 	if resp != nil {

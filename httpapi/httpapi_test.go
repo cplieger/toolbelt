@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/toolbelt/v3"
@@ -1195,19 +1196,39 @@ func TestMergeSearchHits_KeepsTheFeaturedOrderForAnEmptyQuery(t *testing.T) {
 	}
 }
 
-// rateLimitedServer serves an engine whose every GitHub API request is
-// refused for a rate limit resetting at reset. The refusal comes from the
-// token source, which the engine consults before sending, so no request
-// leaves the process.
+// forgeReader is a toolbelt.ForgeReader whose every read answers err.
+type forgeReader struct{ err error }
+
+func (f forgeReader) LatestRelease(context.Context, forgeapi.RepoRef) (forgeapi.Release, error) {
+	return forgeapi.Release{}, f.err
+}
+
+func (f forgeReader) ReleaseByTag(context.Context, forgeapi.RepoRef, string) (forgeapi.Release, error) {
+	return forgeapi.Release{}, f.err
+}
+
+func (f forgeReader) ListReleases(context.Context, forgeapi.RepoRef, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error) {
+	return forgeapi.Page[forgeapi.Release]{}, f.err
+}
+
+func (f forgeReader) ListTags(context.Context, forgeapi.RepoRef, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
+	return forgeapi.Page[forgeapi.Tag]{}, f.err
+}
+
+// rateLimitedServer serves an engine whose every GitHub read is refused for
+// a spent anonymous budget resetting at reset. The refusal comes from the
+// app's reader, so no request leaves the process.
 func rateLimitedServer(t *testing.T, reset time.Time) *httptest.Server {
 	t.Helper()
 	dir := t.TempDir()
-	rl := &toolbelt.GitHubRateLimitError{Reset: reset, Limit: 60}
 	e, err := toolbelt.New(&toolbelt.Config{
-		ConfigDir:   dir,
-		ToolsDir:    dir + "/tools",
-		Logger:      slog.Default(),
-		GitHubToken: func(context.Context) (string, error) { return "", rl },
+		ConfigDir: dir,
+		ToolsDir:  dir + "/tools",
+		Logger:    slog.Default(),
+		GitHub: forgeReader{err: &forgeapi.Error{
+			Op: "LatestRelease", Family: forgeapi.FamilyGitHub, Status: http.StatusForbidden, Anonymous: true,
+			Kind: forgeapi.KindRateLimited, Retryable: true, Remaining: 0, Reset: reset,
+		}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1235,10 +1256,10 @@ func TestJobsRoute_RateLimitedJobCarriesTheCode(t *testing.T) {
 
 	var code string
 	_ = json.Unmarshal(j["error_code"], &code)
-	if code != "github_rate_limited" {
-		t.Errorf("job %s error_code = %s, want %q", jr.Job.ID, j["error_code"], "github_rate_limited")
+	if code != "forge_rate_limited" {
+		t.Errorf("job %s error_code = %s, want %q", jr.Job.ID, j["error_code"], "forge_rate_limited")
 	}
-	want := fmt.Sprintf(`{"reset_at":%d,"limit":60,"authenticated":false}`, reset.UnixMilli())
+	want := fmt.Sprintf(`{"family":"github","reset_at":%d,"authenticated":false}`, reset.UnixMilli())
 	if got := string(j["rate_limit"]); got != want {
 		t.Errorf("job %s rate_limit = %s, want %s", jr.Job.ID, got, want)
 	}
@@ -1276,10 +1297,10 @@ func TestAddRoute_RateLimitIsCoded(t *testing.T) {
 	if status != http.StatusServiceUnavailable {
 		t.Errorf("POST /api/tools %s = %d, want %d", body, status, http.StatusServiceUnavailable)
 	}
-	if code := string(got["code"]); code != `"github_rate_limited"` {
-		t.Errorf("POST /api/tools code = %s, want %q", code, "github_rate_limited")
+	if code := string(got["code"]); code != `"forge_rate_limited"` {
+		t.Errorf("POST /api/tools code = %s, want %q", code, "forge_rate_limited")
 	}
-	want := fmt.Sprintf(`{"reset_at":%d,"limit":60,"authenticated":false}`, reset.UnixMilli())
+	want := fmt.Sprintf(`{"family":"github","reset_at":%d,"authenticated":false}`, reset.UnixMilli())
 	if rl := string(got["rate_limit"]); rl != want {
 		t.Errorf("POST /api/tools rate_limit = %s, want %s", rl, want)
 	}
@@ -1335,7 +1356,7 @@ func TestWriteEngineError_ExtendedEnvelopesCarryRequestID(t *testing.T) {
 		extra  string
 	}{
 		"dependents": {&toolbelt.DependentsError{Dependents: []string{"dep"}}, http.StatusConflict, "tool_has_dependents", "dependents"},
-		"rate limit": {&toolbelt.GitHubRateLimitError{}, http.StatusServiceUnavailable, toolbelt.ErrorCodeGitHubRateLimited, "rate_limit"},
+		"rate limit": {&forgeapi.Error{Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitHub}, http.StatusServiceUnavailable, toolbelt.ErrorCodeForgeRateLimited, "rate_limit"},
 		"essential":  {fmt.Errorf("wrapped: %w", &toolbelt.EssentialError{Tool: "base", Dependent: "top"}), http.StatusConflict, "tool_essential", "dependent"},
 	}
 	for name, tc := range cases {
@@ -1365,18 +1386,16 @@ func TestWriteEngineError_ExtendedEnvelopesCarryRequestID(t *testing.T) {
 	}
 }
 
-// TestAddRoute_TokenProviderErrorIsNotEchoed keeps a credential provider's
-// own text out of the 400 an Add answers when the provider fails.
-func TestAddRoute_TokenProviderErrorIsNotEchoed(t *testing.T) {
+// TestAddRoute_ForgeReaderErrorIsNotEchoed keeps an app reader's own text out
+// of the 400 an Add answers when the reader fails.
+func TestAddRoute_ForgeReaderErrorIsNotEchoed(t *testing.T) {
 	const marker = "MARKER-vault/team/gh"
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{
 		ConfigDir: dir,
 		ToolsDir:  dir + "/tools",
 		Logger:    slog.Default(),
-		GitHubToken: func(context.Context) (string, error) {
-			return "", errors.New("credential lookup failed for " + marker)
-		},
+		GitHub:    forgeReader{err: errors.New("credential lookup failed for " + marker)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1384,8 +1403,8 @@ func TestAddRoute_TokenProviderErrorIsNotEchoed(t *testing.T) {
 	t.Cleanup(func() { shutdownForTest(t, e) })
 	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
 	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), marker) ||
-		!strings.Contains(rec.Body.String(), "github token provider failed") {
-		t.Errorf("POST /api/tools = %d %s, want 400 with the fixed provider text and no part of the provider's", rec.Code, rec.Body.String())
+		!strings.Contains(rec.Body.String(), "GitHub read failed") {
+		t.Errorf("POST /api/tools = %d %s, want 400 with the fixed reader text and no part of the reader's", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1538,8 +1557,8 @@ func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
 		"the proxy function fails": func(c *toolbelt.Config) {
 			c.Proxy = func(*http.Request) (*url.URL, error) { return nil, errors.New("no proxy") }
 		},
-		"the token function fails": func(c *toolbelt.Config) {
-			c.GitHubToken = func(context.Context) (string, error) { return "", errors.New("vault sealed") }
+		"the reader fails": func(c *toolbelt.Config) {
+			c.GitHub = forgeReader{err: errors.New("vault sealed")}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

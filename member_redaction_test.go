@@ -1,7 +1,6 @@
 package toolbelt
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -128,32 +127,37 @@ func TestArtifactBodyErrorIsClassified(t *testing.T) {
 	})
 }
 
-// TestNestedProviderURLErrorStaysOutOfLogsAndChain keeps a token provider's
-// own *url.Error out of the default retry logger and the engine's logger,
-// while errors.As still reaches it and the DNS error under it.
-func TestNestedProviderURLErrorStaysOutOfLogsAndChain(t *testing.T) {
+// TestNestedReaderURLErrorStaysOutOfLogsAndChain keeps a forge reader's own
+// *url.Error out of the default logger and the engine's logger, while
+// errors.As still reaches it and the DNS error under it.
+func TestNestedReaderURLErrorStaysOutOfLogsAndChain(t *testing.T) {
 	const marker = "MARKER-vault.invalid"
-	provErr := &url.Error{Op: "Get", URL: "https://" + marker + "/token", Err: &net.DNSError{Name: marker, Err: "no such host", IsNotFound: true}}
-	retryLogs, engineLogs := &lockedBuffer{}, &lockedBuffer{}
-	capture.SwapDefault(t, slog.New(slog.NewTextHandler(retryLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	readErr := &url.Error{Op: "Get", URL: "https://" + marker + "/token", Err: &net.DNSError{Name: marker, Err: "no such host", IsNotFound: true}}
+	defaultLogs, engineLogs := &lockedBuffer{}, &lockedBuffer{}
+	capture.SwapDefault(t, slog.New(slog.NewTextHandler(defaultLogs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
-	srv, _ := githubFixture(t)
-	e := engineAgainst(t, srv, &Config{
-		GitHubToken: func(context.Context) (string, error) { return "", provErr },
-		Logger:      slog.New(slog.NewJSONHandler(engineLogs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	dir := t.TempDir()
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
+		GitHub: failingForge(t, readErr),
+		Logger: slog.New(slog.NewJSONHandler(engineLogs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
-	_, err := e.Add(t.Context(), &AddRequest{Name: "r", Source: "release:github/o/r"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	_, err = e.Add(t.Context(), &AddRequest{Name: "r", Source: "release:github/o/r"})
 
 	var ue *url.Error
 	var de *net.DNSError
-	if !errors.Is(err, provErr) || !errors.As(err, &ue) || !errors.As(err, &de) {
-		t.Errorf("Add = %v, want errors.Is and errors.As to reach the provider's *url.Error and *net.DNSError", err)
+	if !errors.Is(err, readErr) || !errors.As(err, &ue) || !errors.As(err, &de) {
+		t.Errorf("Add = %v, want errors.Is and errors.As to reach the reader's *url.Error and *net.DNSError", err)
 	}
-	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "github token provider failed") {
-		t.Errorf("Add = %v, want the fixed provider text", err)
+	if err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "GitHub read failed") {
+		t.Errorf("Add = %v, want the fixed reader text", err)
 	}
-	if strings.Contains(retryLogs.String(), marker) || strings.Contains(engineLogs.String(), marker) {
-		t.Errorf("a log carries the provider's text:\nretry: %s\nengine: %s", retryLogs.String(), engineLogs.String())
+	if strings.Contains(defaultLogs.String(), marker) || strings.Contains(engineLogs.String(), marker) {
+		t.Errorf("a log carries the reader's text:\ndefault: %s\nengine: %s", defaultLogs.String(), engineLogs.String())
 	}
 }
 
