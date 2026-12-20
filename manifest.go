@@ -433,12 +433,12 @@ const (
 // volume, which a test running as root cannot stage.
 var probeWritable = filesafe.ProbeWritable
 
-// verifyConfigWritable proves configDir can stage a file and publish it by
-// rename, the steps every store write takes. New writes nothing over an
-// existing manifest, so without it a read-only volume first fails at an
-// install's state commit, after the tool is on disk with no recorded owner.
-// A teardown-only failure is a Warn: the store's writes rename the temp away
-// and never unlink it.
+// verifyConfigWritable proves configDir can stage a file the way every store
+// write does: create it, write and sync a byte, set its mode. New writes
+// nothing over an existing manifest, so without it a read-only volume first
+// fails at an install's state commit, after the tool is on disk with no
+// recorded owner. A teardown-only failure is a Warn: the store's writes
+// rename the temp away and never unlink it.
 func verifyConfigWritable(log *slog.Logger, configDir string) error {
 	res, err := probeWritable(context.Background(), configDir, filesafe.WithMode(engineFileMode))
 	if err != nil {

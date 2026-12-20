@@ -767,7 +767,8 @@ func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 
 // bodyRefusal answers a failed body read: 413 past the route's cap, else 400
 // with this package's fixed text for the refusal's class, which quotes no
-// byte of the body. The host's access line names the class as reason.
+// byte of the body. All it adds to the host's access line is the class, as
+// reason.
 func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) {
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		s.refuse(w, r, http.StatusRequestEntityTooLarge, "tool_body_too_large", fmt.Sprintf("request body exceeds %d KiB", tooLarge.Limit>>10))
@@ -791,20 +792,13 @@ func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) 
 	s.refuse(w, r, http.StatusBadRequest, "bad_request", msg)
 }
 
-// The fixed 400 texts: an empty or null body (DecodeJSONInto's io.EOF),
-// a string that is not Unicode text, a member sent twice, and data after
-// the JSON value.
 const (
 	noBodyReason       = "a JSON request body is required; send {} for the defaults"
 	bodyTextReason     = "a string in the request body is not valid Unicode text; remove that character and resend"
 	bodyRepeatReason   = "the request body names one member twice; send each member once"
 	bodyTrailingReason = "the request body has data after its JSON value; send one JSON value and nothing after it"
+	badBodyReason      = "the request body is not a JSON object this route accepts; check the member names and types in the API reference"
 )
-
-// badBodyReason is the 400 text for any other body that failed to read or
-// decode: malformed JSON, a wrong type, an unknown member, nesting too deep,
-// or a read the client cut short.
-const badBodyReason = "the request body is not a JSON object this route accepts; check the member names and types in the API reference"
 
 // writeEngineError maps engine sentinels onto wire responses. A store
 // failure is checked first, whatever it wraps: it answers with fixed text.

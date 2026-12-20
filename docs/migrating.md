@@ -8,18 +8,19 @@ toolbelt now decodes JSON with `github.com/cplieger/go/jsonx/v2` and requires `g
 
 - An error toolbelt returns from a decode, such as `ParseManifest`'s, an overlay's from `ApplyOverlay` or that of an unreadable `tools-state.json`, now wraps jsonx/v2's values. A check such as `errors.Is(err, jsonx.ErrDuplicateKey)` written against `github.com/cplieger/go/jsonx` still compiles and no longer matches. The error texts are unchanged.
 - A request body with data after its JSON value, such as `{} {}` or `{}x`, answers `400 bad_request` with `the request body has data after its JSON value; send one JSON value and nothing after it`, where it answered `httpserver: unexpected data after JSON value`. Every other body refusal keeps its code and its text.
-- The host's `Logging` access line of a refused body now carries the refusal's class as `reason`: `malformed`, `invalid_text`, `repeated_member`, `unknown_member`, `trailing_data`, `over_limit` or `value_refused`. An empty body, a body over 64 KiB and a body the client cut short carry none.
-- The module also requires filesafe `v1.3.0-dev.16`, httpclient/v2 `v2.0.0-dev.19` and apptest `v1.0.0-dev.19`. Minimal version selection raises an app that pins anything older to these versions.
+- Behind httpserver's `Logging`, the access line of a refused JSON body now carries its class as `reason`: `malformed`, `invalid_text`, `repeated_member`, `unknown_member`, `trailing_data`, `over_limit` or `value_refused`. An empty, blank or `null` body, a body over 64 KiB and a body the client cut short carry none, and so does a line that already holds eight added attributes.
+- The module also requires filesafe `v1.3.0-dev.16`, httpclient/v2 `v2.0.0-dev.19` and apptest `v1.0.0-dev.19`. Minimal version selection raises an app that pins anything older to these versions. With httpclient `v2.0.0-dev.19`, the retry and exhaustion lines of the engine's requests (`httpclient: request failed, retrying`, `httpclient: retries exhausted`, `http request failed, will retry` and `http retries exhausted`) name a failure by `cause` and `status`, where they carried `error`, and a timeout a transport wraps is retried as a timeout.
 
 Steps:
 
 1. If your code checks a toolbelt error against a jsonx value, import `github.com/cplieger/go/jsonx/v2` for that check, as jsonx's "Upgrading to v2" says.
-2. If your own code calls `httpserver.DecodeJSONInto` or checks its errors, take httpserver's steps up to `v3.0.0-dev.59` in the same change, starting with "DecodeJSONInto names each refusal with DecodeRefusalError". `httpserver.ErrTrailingData` and `httpserver.ErrUnknownField` are gone, so a build that names them fails.
+2. httpserver/v3 `v3.0.0-dev.59` comes with this release by minimal version selection, even if your code never calls it. Take the steps in httpserver's docs/migrating.md between your pin and `v3.0.0-dev.59` for the parts your host uses, such as its listener, certificates and logging. If your own code calls `httpserver.DecodeJSONInto` or checks its errors, the section "DecodeJSONInto names each refusal with DecodeRefusalError" applies too: `httpserver.ErrTrailingData` and `httpserver.ErrUnknownField` are gone, so a build that names them fails.
 3. If you match the trailing-data text, match the new text.
+4. If an alert, a query or a test reads the `error` attribute of a request's retry or exhaustion line, read `cause` and `status` instead.
 
 ## New starts on a config directory whose new files others can reach
 
-`New` no longer refuses a `ConfigDir` whose new files get a wider mode than the engine asks for, for example through an inherited ACL. toolbelt requires filesafe `v1.3.0-dev.11` or later since `v3.16.0-dev.156`, and from that filesafe on, the write test `New` runs reports who else can reach the file in one warning and passes. A `ConfigDir` the engine cannot write still fails `New`, naming the directory.
+`New` no longer refuses a `ConfigDir` whose new files get a wider mode than the engine asks for, for example through an inherited ACL. toolbelt requires filesafe `v1.3.0-dev.11` or later since `v3.16.0-dev.156`, and from that filesafe on, the write test `New` runs reports who else can reach the file in one warning and passes. A `ConfigDir` where that test cannot write the file or set its mode still fails `New`, naming the directory.
 
 Steps:
 

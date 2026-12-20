@@ -216,8 +216,8 @@ func TestArtifactDownloadRendersOnlyTheOrigin(t *testing.T) {
 // TestArtifactTransportFailureDropsTheURLError pins that a transport failure,
 // which net/http reports as a *url.Error quoting the URL, keeps every marker
 // out of the default logger and leaves no *url.Error for a caller that
-// unwraps the download's error, while the retry and exhaustion lines keep the
-// fixed text.
+// unwraps the download's error, while the retry and exhaustion lines name the
+// failure by its class.
 func TestArtifactTransportFailureDropsTheURLError(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		logs := captureDefaultLog(t)
@@ -233,8 +233,8 @@ func TestArtifactTransportFailureDropsTheURLError(t *testing.T) {
 			t.Errorf("download error unwraps to *url.Error %q", ue.URL)
 		}
 		assertNoRequestMarker(t, logs, [][]string{
-			{"httpclient: request failed, retrying", "operation=artifact download", "error=download failed: refused"},
-			{"httpclient: retries exhausted", "operation=artifact download", "error=download failed: refused"},
+			{"httpclient: request failed, retrying", "operation=artifact download", "cause=refused", "status=0"},
+			{"httpclient: retries exhausted", "operation=artifact download", "cause=refused", "status=0"},
 		}, map[string]string{"download error": err.Error()})
 	})
 }

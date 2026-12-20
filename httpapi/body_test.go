@@ -77,14 +77,15 @@ func TestRequestBodies(t *testing.T) {
 // carries a second value is refused as a body with its own message, before
 // the engine sees it.
 func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
+	const trailing = "the request body has data after its JSON value; send one JSON value and nothing after it"
 	_, h := newHandler(t)
 	for name, tc := range map[string]struct{ body, want string }{
 		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, bodyRepeatReason},
 		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", bodyTextReason},
 		"a lone surrogate":       {`{"names":["a\ud800"]}`, bodyTextReason},
-		"a second value":         {`{} {}`, bodyTrailingReason},
-		"trailing bytes":         {`{}x`, bodyTrailingReason},
-		"two nulls":              {`null null`, bodyTrailingReason},
+		"a second value":         {`{} {}`, trailing},
+		"trailing bytes":         {`{}x`, trailing},
+		"two nulls":              {`null null`, trailing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -341,26 +342,55 @@ func TestBodyRefusal_WritesTheFixedTextOnly(t *testing.T) {
 	}
 }
 
-// A refused body puts httpserver's name for its class on the access line,
-// and no byte of the body.
+// A refused body answers its class's fixed text and adds only the class, as
+// reason, to the access line: no byte of the body and no offset. An empty
+// body's line, which carries no class, gives the line's own attributes.
 func TestBodyRefusal_TheAccessLineNamesTheClass(t *testing.T) {
 	e, _ := newHandler(t)
-	for body, want := range map[string]string{
-		`{"names":["secretish"]}x`:              "trailing_data",
-		`{"names":"secretish"}`:                 "value_refused",
-		`{"secretish":1}`:                       "unknown_member",
-		`{"names":[secretish`:                   "malformed",
-		`{"names":["secretish"],"Names":["b"]}`: "repeated_member",
-		"{\"names\":[\"secretish\xff\"]}":       "invalid_text",
-		`{"names":` + strings.Repeat("[", 70):   "over_limit",
-	} {
+	post := func(body string) (int, string, map[string]any) {
+		t.Helper()
 		var logs bytes.Buffer
-		h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
-		if status, _ := postCode(t, h, "/api/tools/update", strings.NewReader(body)); status != http.StatusBadRequest {
-			t.Errorf("POST %q = %d, want 400", body, status)
+		h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewJSONHandler(&logs, nil)))))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(body)))
+		var env httpserver.ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("POST %q: body %q: %v", body, rec.Body.String(), err)
 		}
-		if line := logs.String(); !strings.Contains(line, " reason="+want+"\n") || strings.Contains(line, "secretish") {
-			t.Errorf("POST %q: access line %q, want reason=%s last and no byte of the body", body, line, want)
+		if strings.Contains(logs.String(), "secretish") {
+			t.Errorf("POST %q: access line %q holds a byte of the body", body, logs.String())
+		}
+		var line map[string]any
+		dec := json.NewDecoder(&logs)
+		if err := dec.Decode(&line); err != nil || dec.More() {
+			t.Fatalf("POST %q: want one access line, got %q (%v)", body, logs.String(), err)
+		}
+		return rec.Code, env.Message, line
+	}
+	_, _, own := post("")
+	if _, ok := own["reason"]; ok {
+		t.Fatalf("an empty body's access line %v carries a reason", own)
+	}
+	for body, want := range map[string]struct{ reason, message string }{
+		`{"names":["secretish"]}x`:              {"trailing_data", bodyTrailingReason},
+		`{"names":"secretish"}`:                 {"value_refused", badBodyReason},
+		`{"secretish":1}`:                       {"unknown_member", badBodyReason},
+		`{"names":[secretish`:                   {"malformed", badBodyReason},
+		`{"names":["secretish"],"Names":["b"]}`: {"repeated_member", bodyRepeatReason},
+		"{\"names\":[\"secretish\xff\"]}":       {"invalid_text", bodyTextReason},
+		`{"names":` + strings.Repeat("[", 70):   {"over_limit", badBodyReason},
+	} {
+		status, message, line := post(body)
+		if status != http.StatusBadRequest || message != want.message {
+			t.Errorf("POST %q = %d %q, want 400 %q", body, status, message, want.message)
+		}
+		if line["reason"] != want.reason {
+			t.Errorf("POST %q: access line reason = %v, want %q", body, line["reason"], want.reason)
+		}
+		for key := range line {
+			if _, ok := own[key]; !ok && key != "reason" {
+				t.Errorf("POST %q: access line adds %q = %v", body, key, line[key])
+			}
 		}
 	}
 }
