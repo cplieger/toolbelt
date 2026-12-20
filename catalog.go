@@ -595,14 +595,12 @@ type overlayDoc struct {
 
 // decodeOverlay decodes an overlay document, ignoring one leading UTF-8
 // byte-order mark. A repeated tool name or member is refused, since an
-// operator's hand edit would otherwise lose one of the two silently.
+// operator's hand edit would otherwise lose one of the two silently. A
+// refusal names no byte of the document: an overlay can name private tools.
 func decodeOverlay(data []byte) (overlayDoc, error) {
 	var ov overlayDoc
 	if err := jsonx.Unmarshal(stripBOM(data), &ov, jsonx.Limits{}); err != nil {
-		if errors.Is(err, jsonx.ErrDuplicateKey) {
-			return ov, weburl.Fixed(repeatedMember(err), err)
-		}
-		return ov, sanitizedError(err)
+		return ov, jsonDecodeError(reflect.TypeFor[overlayDoc](), err)
 	}
 	return ov, nil
 }

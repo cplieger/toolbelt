@@ -248,6 +248,54 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: "package",
 		},
 		{
+			name: "npm package declaring a bin list is probed through its bin",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":["","bin/tool"]}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: false, wantReason: "bin tool is missing",
+		},
+		{
+			name: "npm package declaring a bin map with one entry npm keeps is probed through its bin",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"..":"cli.js","a":"./","b":1,"tool":":"}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: false, wantReason: "bin tool is missing",
+		},
+		{
+			name: "npm package whose bin entries npm all drops is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":{"":"cli.js","..":"cli.js",":":"cli.js","a":"./","b":1,"c":".","d":"a\\..\\","tool":null}}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose bin list npm all drops is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":["","/",".."]}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose bin path npm drops is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":"./"}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
+			name: "npm package whose bin is neither a path nor a map is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":1e400}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
 			name: "npm package.json without a version proves nothing",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool"}`)

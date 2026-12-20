@@ -26,7 +26,7 @@ func TestParseCatalogBounds(t *testing.T) {
 	})
 	t.Run("a repeated member is refused by its byte", func(t *testing.T) {
 		const doc = `{"entries":{"SECRET-a":{},"SECRET-a":{}}}`
-		const want = "a member name is repeated in one object: the repeated name starts at byte 26"
+		const want = "duplicate object key at byte 26"
 		if _, err := parseCatalog([]byte(doc)); !errors.Is(err, jsonx.ErrDuplicateKey) || err.Error() != want {
 			t.Errorf("parseCatalog = %v, want %q", err, want)
 		}

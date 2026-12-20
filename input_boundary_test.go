@@ -87,13 +87,17 @@ func TestNpmPackageVersionIsValidatedBeforeDisplay(t *testing.T) {
 	}
 }
 
-// TestPackageJSONBinDecodeErrorIsFixed pins that a package.json the decoder
-// refuses is reported by field and type, never by the value it held.
-func TestPackageJSONBinDecodeErrorIsFixed(t *testing.T) {
-	e := newTestEngine(t, nil)
-	writeNpmPackage(t, e, "lib", `{"name":"lib","version":"1.0.0","bin":1e400}`)
-	v, _ := e.probeNpmPackage("lib", "1.0.0")
-	if strings.Contains(v.Reason, "1e400") || !strings.Contains(v.Reason, "field bin") {
-		t.Errorf("reason = %q, want the bin field named and its value absent", v.Reason)
+// TestPackageJSONDecodeErrorIsFixed pins that a package.json the decoder
+// refuses is reported by its field path and byte, never by the value it held.
+func TestPackageJSONDecodeErrorIsFixed(t *testing.T) {
+	for doc, want := range map[string]string{
+		`{"name":"lib","version":1e400}`:             "the package.json of lib does not decode: value does not fit its Go type at byte 29 in version: want string, got number",
+		`{"name":"lib","version":"1.0.0",secretish}`: "the package.json of lib does not decode: malformed JSON at byte 33",
+	} {
+		e := newTestEngine(t, nil)
+		writeNpmPackage(t, e, "lib", doc)
+		if v, _ := e.probeNpmPackage("lib", "1.0.0"); v.Reason != want {
+			t.Errorf("package.json %s: reason = %q, want %q", doc, v.Reason, want)
+		}
 	}
 }

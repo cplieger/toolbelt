@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -320,15 +321,17 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	case len(data) > npmPackageCap:
 		return unread("exceeds " + strconv.Itoa(npmPackageCap) + " bytes")
 	}
-	// npm links a bin from "bin" (a path or a name-to-path map) or from
-	// every file in "directories.bin":
+	// npm links a bin from "bin" (a path, a list of paths or a name-to-path
+	// map) or from every file in "directories.bin":
 	// https://docs.npmjs.com/cli/v11/configuring-npm/package-json#bin
+	// npm ignores a "bin" of any other type, so it stays raw and never fails
+	// the read.
 	var pkg struct {
-		Bin         any    `json:"bin"`
 		Version     string `json:"version"`
 		Directories struct {
 			Bin string `json:"bin"`
 		} `json:"directories"`
+		Bin json.RawMessage `json:"bin"`
 	}
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
 		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())
@@ -468,14 +471,50 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
-func declaresBin(bin any) bool {
-	switch b := bin.(type) {
-	case string:
-		return b != ""
-	case map[string]any:
-		return len(b) > 0
+// declaresBin reports whether npm links a bin from package.json's "bin": a
+// path, a list of paths or a map of names to paths, counting an entry whose
+// name and path survive npm's clean-up, as npm-normalize-package-bin does:
+// https://github.com/npm/npm-normalize-package-bin/blob/main/lib/index.js
+func declaresBin(bin json.RawMessage) bool {
+	if target, ok := jsonString(bin); ok {
+		return npmBinTarget(target)
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(bin, &list) == nil {
+		for _, raw := range list {
+			if target, ok := jsonString(raw); ok && npmBinName(path.Base(target)) && npmBinTarget(target) {
+				return true
+			}
+		}
+		return false
+	}
+	var named map[string]json.RawMessage
+	if json.Unmarshal(bin, &named) != nil {
+		return false
+	}
+	for name, raw := range named {
+		if target, ok := jsonString(raw); ok && npmBinName(name) && npmBinTarget(target) {
+			return true
+		}
 	}
 	return false
+}
+
+// jsonString decodes raw when it is a JSON string, null excluded.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var s *string
+	if json.Unmarshal(raw, &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
+}
+
+func npmBinName(name string) bool {
+	return path.Clean("/"+path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name))) != "/"
+}
+
+func npmBinTarget(target string) bool {
+	return path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
 }
 
 // logVerdict reports a FRESH verdict (cache hits stay quiet, so a stable
