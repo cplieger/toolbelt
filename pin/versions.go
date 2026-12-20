@@ -11,7 +11,6 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
-	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // lastFieldOfFirstLine reads a version probe's answer: the last
@@ -233,7 +232,7 @@ func (m *Manager) trusted(version string) (mayActivate bool, verdict error) {
 // path: filesafe's custody refusal, or the listing failure's errno.
 func (m *Manager) wideArtifact(dir string) (name string, refusal error) {
 	if err := m.trust.CheckCustodyEntry(dir); err != nil {
-		return ".", trusted.Refusal("fails the custody check", err, m.trust)
+		return ".", fmt.Errorf("fails the custody check: %w", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -244,7 +243,7 @@ func (m *Manager) wideArtifact(dir string) (name string, refusal error) {
 			continue
 		}
 		if err := m.trust.CheckCustodyEntry(filepath.Join(dir, e.Name())); err != nil {
-			return e.Name(), trusted.Refusal("fails the custody check", err, m.trust)
+			return e.Name(), fmt.Errorf("fails the custody check: %w", err)
 		}
 	}
 	return "", nil

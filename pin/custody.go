@@ -4,11 +4,10 @@ package pin
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-
-	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // checkCustody judges the versions directory, or its nearest existing
@@ -17,7 +16,7 @@ func (m *Manager) checkCustody() {
 	dir := nearestExisting(m.versionsDir)
 	err := m.trust.CheckCustody(dir, dir == m.versionsDir)
 	if err != nil {
-		err = trusted.Refusal("the installation root fails the custody check", err, m.trust)
+		err = fmt.Errorf("the installation root fails the custody check: %w", err)
 		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; only versions installed by this process will be activated",
 			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 	}
@@ -29,7 +28,7 @@ func (m *Manager) checkCustody() {
 func (m *Manager) requireCustody() error {
 	err := m.trust.CheckCustody(m.versionsDir, true)
 	if err != nil {
-		err = trusted.Refusal("the installation root fails the custody check", err, m.trust)
+		err = fmt.Errorf("the installation root fails the custody check: %w", err)
 	}
 	m.setCustody(err)
 	return err

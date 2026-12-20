@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A custody refusal's hint names no setting
+
+A custody refusal that names a user, while `TrustedUIDs` is empty, ends with filesafe's own hint, `If that user is already privileged on this host, declare the user as trusted`, where toolbelt added `in TrustedUIDs`. The refusal comes from pin (`Ensure`, `EnsureWithRetry`, `Rescan`, `LastError`) and from the engine's root integrity check (`RootIntegrityFinding.Reason`). `TrustedUIDs` is a field your app exposes to its operators under its own name, such as an environment variable, so the name toolbelt gave was one they could not set.
+
+Steps:
+
+1. If your app shows a pin custody refusal and wants to name the setting, name your own: with `errors.As` on the error pin returns, find the `*filesafe.CustodyError`, check `Principal == filesafe.PrincipalNamedUser` while your trusted list is empty, and add your setting's name to your own text.
+2. The engine's `RootIntegrityFinding.Reason` and pin's `LastError` are display text: an app that names its setting there words its own hint beside them. On engine startup, decide with `errors.Is(err, toolbelt.ErrRootIntegrity)` and the `*toolbelt.RootIntegrityError`'s `Findings`.
+3. Code that matched `in TrustedUIDs` at the end of a refusal no longer matches. Decide on a pin refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on the text.
+
 ## Custody refusals name a depth, not a path
 
 The custody check is now filesafe's (`github.com/cplieger/go/filesafe`), and its refusals name no path: they locate the refused directory or link by its depth, the number of components below `/` of the directory the check had reached, with every symlink on the way already followed, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning: it is filesafe's `Trust.UIDs`. The texts change:

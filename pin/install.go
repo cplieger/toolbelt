@@ -22,7 +22,6 @@ import (
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/systembin"
-	"github.com/cplieger/toolbelt/v3/internal/trusted"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -601,7 +600,7 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	// another principal can rewrite. It is refused, not repaired, with the
 	// predicate's own diagnosis.
 	if err := m.trust.CheckCustodyEntry(from); err != nil {
-		return "", trusted.Refusal("this package will not publish an artifact it executes that it cannot prove is private", err, m.trust)
+		return "", fmt.Errorf("this package will not publish an artifact it executes that it cannot prove is private: %w", err)
 	}
 	toRel := filepath.Join(stageVersionDir, m.primary)
 	if err := m.rename(root, fromRel, toRel); err != nil {
