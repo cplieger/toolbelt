@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -470,13 +471,47 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
+// declaresBin reports whether npm links a bin from package.json's "bin", by
+// npm's own normalization (npm-normalize-package-bin): a path, linked under
+// the package's name; a list of paths, each under its base name; or a map of
+// names to paths whose entry counts when npm keeps both its name and its
+// path. Any other value links nothing.
 func declaresBin(bin json.RawMessage) bool {
-	var path string
-	if json.Unmarshal(bin, &path) == nil {
-		return path != ""
+	var target string
+	if json.Unmarshal(bin, &target) == nil {
+		return npmBinTarget(target)
 	}
-	var paths map[string]json.RawMessage
-	return json.Unmarshal(bin, &paths) == nil && len(paths) > 0
+	var list []json.RawMessage
+	if json.Unmarshal(bin, &list) == nil {
+		for _, raw := range list {
+			if json.Unmarshal(raw, &target) == nil && npmBinName(path.Base(target)) && npmBinTarget(target) {
+				return true
+			}
+		}
+		return false
+	}
+	var named map[string]json.RawMessage
+	if json.Unmarshal(bin, &named) != nil {
+		return false
+	}
+	for name, raw := range named {
+		if json.Unmarshal(raw, &target) == nil && npmBinName(name) && npmBinTarget(target) {
+			return true
+		}
+	}
+	return false
+}
+
+// npmBinName reports whether npm keeps a bin name: its base, with a
+// backslash or a colon read as a slash, cleans to more than the root.
+func npmBinName(name string) bool {
+	return path.Clean("/"+path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name))) != "/"
+}
+
+// npmBinTarget reports whether npm keeps a bin path: with a backslash read
+// as a slash, it cleans as a rooted path to more than the root.
+func npmBinTarget(target string) bool {
+	return path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
 }
 
 // logVerdict reports a FRESH verdict (cache hits stay quiet, so a stable
