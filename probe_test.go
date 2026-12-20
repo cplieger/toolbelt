@@ -248,6 +248,14 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: "package",
 		},
 		{
+			name: "npm package whose bin is neither a path nor a map is a library package",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeNpmPackage(t, e, "tool", `{"name":"tool","version":"1.2.3","bin":1e400}`)
+				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
+			},
+			want: true, wantMode: "package",
+		},
+		{
 			name: "npm package.json without a version proves nothing",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				writeNpmPackage(t, e, "tool", `{"name":"tool"}`)

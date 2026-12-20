@@ -323,9 +323,11 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	// npm links a bin from "bin" (a path or a name-to-path map) or from
 	// every file in "directories.bin":
 	// https://docs.npmjs.com/cli/v11/configuring-npm/package-json#bin
+	// npm ignores a "bin" of any other type, so it stays raw and never fails
+	// the read.
 	var pkg struct {
-		Bin         any    `json:"bin"`
-		Version     string `json:"version"`
+		Bin         json.RawMessage `json:"bin"`
+		Version     string          `json:"version"`
 		Directories struct {
 			Bin string `json:"bin"`
 		} `json:"directories"`
@@ -468,14 +470,13 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
-func declaresBin(bin any) bool {
-	switch b := bin.(type) {
-	case string:
-		return b != ""
-	case map[string]any:
-		return len(b) > 0
+func declaresBin(bin json.RawMessage) bool {
+	var path string
+	if json.Unmarshal(bin, &path) == nil {
+		return path != ""
 	}
-	return false
+	var paths map[string]json.RawMessage
+	return json.Unmarshal(bin, &paths) == nil && len(paths) > 0
 }
 
 // logVerdict reports a FRESH verdict (cache hits stay quiet, so a stable

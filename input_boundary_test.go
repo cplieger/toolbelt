@@ -87,13 +87,13 @@ func TestNpmPackageVersionIsValidatedBeforeDisplay(t *testing.T) {
 	}
 }
 
-// TestPackageJSONBinDecodeErrorIsFixed pins that a package.json the decoder
+// TestPackageJSONDecodeErrorIsFixed pins that a package.json the decoder
 // refuses is reported by its field path and byte, never by the value it held.
-func TestPackageJSONBinDecodeErrorIsFixed(t *testing.T) {
+func TestPackageJSONDecodeErrorIsFixed(t *testing.T) {
 	e := newTestEngine(t, nil)
-	writeNpmPackage(t, e, "lib", `{"name":"lib","version":"1.0.0","bin":1e400}`)
+	writeNpmPackage(t, e, "lib", `{"name":"lib","version":1e400}`)
 	v, _ := e.probeNpmPackage("lib", "1.0.0")
-	if strings.Contains(v.Reason, "1e400") || !strings.Contains(v.Reason, " in bin") {
-		t.Errorf("reason = %q, want the bin field named and its value absent", v.Reason)
+	if strings.Contains(v.Reason, "1e400") || !strings.Contains(v.Reason, " in version") {
+		t.Errorf("reason = %q, want the version field named and its value absent", v.Reason)
 	}
 }
