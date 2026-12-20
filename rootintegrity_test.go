@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -30,10 +31,15 @@ type wantFinding struct {
 // TestNew_VerifyRootIntegrityLogsRefusal.
 func quietLogger() *slog.Logger { return slog.New(&logCapture{}) }
 
+// absolutePath finds an absolute path in a reason: a "/" that starts it or
+// follows a space or an opening parenthesis.
+var absolutePath = regexp.MustCompile(`(^|[\s(])/`)
+
 // assertFindings checks every expectation against err: the class
-// (errors.Is), the detail (errors.AsType), and that each wanted path
-// appears with the wanted reason. Reported, not fatal, so one bad
-// fixture does not hide the rest of the table.
+// (errors.Is), the detail (errors.AsType), that each wanted path appears
+// with the wanted reason, and that no reason names a path, which only Path
+// does. Reported, not fatal, so one bad fixture does not hide the rest of
+// the table.
 func assertFindings(t *testing.T, err error, want []wantFinding) {
 	t.Helper()
 	if err == nil {
@@ -48,6 +54,11 @@ func assertFindings(t *testing.T, err error, want []wantFinding) {
 	}
 	if !strings.HasPrefix(err.Error(), "toolbelt: ") {
 		t.Errorf("error %q is not prefixed at the New boundary", err)
+	}
+	for _, got := range detail.Findings {
+		if absolutePath.MatchString(got.Reason) {
+			t.Errorf("the reason for %s names a path: %q", got.Path, got.Reason)
+		}
 	}
 	for _, w := range want {
 		hit := false
@@ -387,7 +398,7 @@ func TestNew_VerifyRootIntegrityLogsRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted a world-writable tools dir")
 	}
-	if !logs.has("ERROR", "REFUSING to start", "finding_count=1", "findings=ToolsDir is not under this process's exclusive control") {
+	if !logs.has("ERROR", "REFUSING to start", "finding_count=1", "findings=ToolsDir fails the custody check: filesafe: not under this process's exclusive control: the directory at depth") {
 		t.Errorf("refusal does not name the offending root and reason in a field; lines=%v", logs.all())
 	}
 	for _, line := range logs.all() {

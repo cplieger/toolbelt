@@ -154,7 +154,7 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 			"package", m.cfg.Name, "version", version, "verdict", slogx.Reason(a.verdict))
 		return retain.Immune
 	case stageWideEntry:
-		m.log.Warn("not counting a version directory towards retention: selection would refuse it because an entry is not provably private to this process",
+		m.log.Warn("not counting a version directory towards retention: selection would refuse it because it, or an entry in it, is not provably private to this process",
 			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", a.refusal.Error())
 		return retain.Immune
 	case stageProbeFailed:

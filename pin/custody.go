@@ -3,6 +3,8 @@
 package pin
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -34,10 +36,12 @@ func (m *Manager) requireCustody() error {
 	return err
 }
 
-// nearestExisting returns dir or its closest ancestor that exists.
+// nearestExisting returns dir or its closest ancestor that exists. It stops at
+// a path it cannot examine for any reason but its absence, so the check judges
+// and refuses that path rather than vouching for an ancestor.
 func nearestExisting(dir string) string {
 	for {
-		if _, err := os.Lstat(dir); err == nil {
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 			return dir
 		}
 		parent := filepath.Dir(dir)

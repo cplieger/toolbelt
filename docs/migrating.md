@@ -4,22 +4,22 @@ This page lists each change that needs something from your code or your operator
 
 ## Custody refusals name a depth, not a path
 
-The custody check is now filesafe's (`github.com/cplieger/go/filesafe`), and its refusals name no path: they locate the refused directory or link by its depth on the resolved path, the number of components below `/`, so `/srv/tools/kiro-cli-versions` is depth 3. `TrustedUIDs` keeps its meaning: it is filesafe's `Trust.UIDs`. The texts change:
+The custody check is now filesafe's (`github.com/cplieger/go/filesafe`), and its refusals name no path: they locate the refused directory or link by its depth, the number of components below `/` of the directory the check had reached, with every symlink on the way already followed, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning: it is filesafe's `Trust.UIDs`. The texts change:
 
 | Where | Before | After |
-|---|---|---|
+| --- | --- | --- |
 | pin, the installation root (`Ensure`, `EnsureWithRetry` and `Rescan` errors, `LastError`) | `the installation root is not under this process's exclusive control: /srv/tools/kiro-cli-versions, mode 0707, can be modified by everyone` | `the installation root fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 3, mode 0707, can be modified by everyone` |
 | pin, an artifact the install will not publish | `this package will not publish an artifact it executes that it cannot prove is private: it is writable by gid 1000` | `this package will not publish an artifact it executes that it cannot prove is private: filesafe: not under this process's exclusive control: the entry is writable by gid 1000` |
 | pin, a staged version directory the install will not publish | `the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because the directory itself is writable by gid 1000` | `refusing to publish the staged version directory, which selection would never activate, because the directory itself fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by gid 1000` |
 | The engine's root integrity check (`RootIntegrityFinding.Reason`) | `is not under this process's exclusive control: /tools, mode 0775, can be modified by gid 1001` | `fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 1, mode 0775, can be modified by gid 1001` |
 | The hint after a refused user, while `TrustedUIDs` is empty | `If that user is already privileged on this host, declare it in TrustedUIDs` | `If that user is already privileged on this host, declare the user as trusted in TrustedUIDs` |
 
-pin's log lines for a version directory that selection or retention excludes carry the refusal's text as `reason`.
+The root integrity check's other reasons name no path either: `cannot be inspected` and `cannot be resolved` carry the system's reason only, and a managed directory that leaves the tools tree reads `resolves outside the tool tree`, where it named the target. Its `REFUSING to start` log line carries the same reasons. pin's log lines for a version directory that selection or retention excludes carry the refusal's text as `reason`.
 
 Steps:
 
 1. Decide on a pin custody refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on its text. `errors.As` gives the `*filesafe.CustodyError` with its `Kind`, `Depth`, `ID`, `Mode` and `Principal`.
-2. If you show the refused directory, find it from the depth on your own configured path, resolved: the error no longer names it.
+2. If you show the refused directory, treat the depth as a pointer, not a name: walk your configured path component by component, following each symlink as the check does (`namei -l <path>` lists that walk), to find the directory it reached at that depth. The error no longer names it.
 3. A `LastError` that pin recorded before the upgrade stays in its state file until pin writes the record again, at the next `Ensure` or `Rescan` that may write it.
 
 ## An install's filesystem failure names no server path

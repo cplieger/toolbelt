@@ -129,11 +129,39 @@ func TestFirstStartOnAStickySharedParentIsTrusted(t *testing.T) {
 	}
 
 	m := env.manager()
+	if ok, err := m.Rescan(t.Context()); ok || !errors.Is(err, ErrNoVersion) {
+		t.Fatalf("Rescan before the first install = (%v, %v), want (false, ErrNoVersion): nothing is installed yet", ok, err)
+	}
+	if err := m.custodyVerdict(); err != nil {
+		t.Fatalf("custodyVerdict after Rescan = %v, want nil: the sticky parent is judged as an ancestor", err)
+	}
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
 	if err := m.custodyVerdict(); err != nil {
 		t.Errorf("custodyVerdict = %v, want nil on the first start", err)
+	}
+}
+
+// TestNearestExistingStopsAtAPathItCannotExamine pins the verdict's start on a
+// first install: it climbs past a path only when that path is absent. A path it
+// cannot examine for another reason is the one judged, and refused, never its
+// ancestor.
+func TestNearestExistingStopsAtAPathItCannotExamine(t *testing.T) {
+	dir := t.TempDir()
+	if got := nearestExisting(filepath.Join(dir, "absent", "deeper")); got != dir {
+		t.Errorf("nearestExisting(an absent path) = %q, want its existing ancestor %q", got, dir)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	under := filepath.Join(file, "versions")
+	if got := nearestExisting(under); got != under {
+		t.Errorf("nearestExisting(a path under a file, which lstat refuses with ENOTDIR) = %q, want the path itself %q", got, under)
+	}
+	if err := (filesafe.Trust{}).CheckCustody(under, true); !refusedForCustody(err) {
+		t.Errorf("CheckCustody(%q) = %v, want the refusal the verdict then records", under, err)
 	}
 }
 
@@ -171,8 +199,8 @@ func TestDeclaringTheOwnerKeepsCustodyAndAvoidsAReinstall(t *testing.T) {
 		err := m.Ensure(t.Context())
 		want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the component at depth %d is owned by uid %d rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted in TrustedUIDs",
 			depthOf(t, env.root), owner)
-		if !refusedForCustody(err) || m.custodyVerdict() == nil || m.custodyVerdict().Error() != want {
-			t.Fatalf("Ensure error = %v, verdict %v, want the refusal %q", err, m.custodyVerdict(), want)
+		if !refusedForCustody(err) || err.Error() != want {
+			t.Fatalf("Ensure error = %v, want the refusal %q", err, want)
 		}
 	})
 
@@ -182,8 +210,8 @@ func TestDeclaringTheOwnerKeepsCustodyAndAvoidsAReinstall(t *testing.T) {
 		err := m.Ensure(t.Context())
 		want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the component at depth %d is owned by uid %d rather than the effective uid or root, so its permissions are that user's to change",
 			depthOf(t, env.root), owner)
-		if !refusedForCustody(err) || m.custodyVerdict() == nil || m.custodyVerdict().Error() != want {
-			t.Fatalf("Ensure error = %v, verdict %v, want the refusal %q", err, m.custodyVerdict(), want)
+		if !refusedForCustody(err) || err.Error() != want {
+			t.Fatalf("Ensure error = %v, want the refusal %q", err, want)
 		}
 	})
 
@@ -226,7 +254,7 @@ func widenStaged(env *fakeEnv, widen func(path string) error) {
 // points at TrustedUIDs only for an owner, never for a group, which no
 // declaration covers.
 func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
-	const refusal = "will not publish an artifact it executes that it cannot prove is private"
+	const refusal = "this package will not publish an artifact it executes that it cannot prove is private"
 	t.Run("writable by its group", func(t *testing.T) {
 		env := newFakeEnv(t)
 		var gid uint32
@@ -235,9 +263,9 @@ func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 			return os.Chmod(path, 0o775)
 		})
 		err := env.manager().Ensure(t.Context())
-		want := fmt.Sprintf("%s: filesafe: not under this process's exclusive control: the entry is writable by gid %d", refusal, gid)
-		if !refusedForCustody(err) || !strings.HasSuffix(err.Error(), want) {
-			t.Fatalf("Ensure error = %v, want it to end with the move's refusal %q", err, want)
+		want := fmt.Sprintf("artifact %s: %s: filesafe: not under this process's exclusive control: the entry is writable by gid %d", toolName, refusal, gid)
+		if !refusedForCustody(err) || err.Error() != want {
+			t.Fatalf("Ensure error = %v, want the move's refusal %q", err, want)
 		}
 		if dirs := env.versionDirs(); len(dirs) != 0 {
 			t.Errorf("installation root holds %v, want nothing published", dirs)
@@ -250,9 +278,9 @@ func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 		env := newFakeEnv(t)
 		widenStaged(env, func(path string) error { return os.Chown(path, 4242, -1) })
 		err := env.manager().Ensure(t.Context())
-		want := refusal + ": filesafe: not under this process's exclusive control: the entry is owned by uid 4242 rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"
-		if !refusedForCustody(err) || !strings.HasSuffix(err.Error(), want) {
-			t.Fatalf("Ensure error = %v, want it to end with the move's refusal %q", err, want)
+		want := "artifact " + toolName + ": " + refusal + ": filesafe: not under this process's exclusive control: the entry is owned by uid 4242 rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"
+		if !refusedForCustody(err) || err.Error() != want {
+			t.Fatalf("Ensure error = %v, want the move's refusal %q", err, want)
 		}
 	})
 }
@@ -281,8 +309,8 @@ func TestPublishRefusesAVersionDirectoryTheFilesystemWidened(t *testing.T) {
 	})
 	err := env.manager().Ensure(t.Context())
 	want := fmt.Sprintf("refusing to publish the staged version directory, which selection would never activate, because the directory itself fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by gid %d", gid)
-	if !refusedForCustody(err) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("Ensure error = %v, want it to end with assemble's refusal of the version directory %q", err, want)
+	if !refusedForCustody(err) || err.Error() != want {
+		t.Fatalf("Ensure error = %v, want assemble's refusal of the version directory %q", err, want)
 	}
 	if dirs := env.versionDirs(); len(dirs) != 0 {
 		t.Errorf("installation root holds %v, want nothing published", dirs)
@@ -297,8 +325,8 @@ func TestPublishRefusesAWidenedSentinel(t *testing.T) {
 	widenAtSentinelSync(env, func(sentinel string) error { return os.Chmod(sentinel, 0o606) })
 	err := env.manager().Ensure(t.Context())
 	want := "refusing to publish the staged version directory, which selection would never activate, because an entry in it (" + sentinelName + ") fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by everyone"
-	if !refusedForCustody(err) || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("Ensure error = %v, want it to end with assemble's refusal naming the sentinel %q", err, want)
+	if !refusedForCustody(err) || err.Error() != want {
+		t.Fatalf("Ensure error = %v, want assemble's refusal naming the sentinel %q", err, want)
 	}
 	if dirs := env.versionDirs(); len(dirs) != 0 {
 		t.Errorf("installation root holds %v, want nothing published", dirs)

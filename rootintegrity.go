@@ -32,8 +32,8 @@ type RootIntegrityFinding struct {
 	// Reason states the first thing that disqualified it, in operator
 	// terms ("is a symlink", "fails the custody check: filesafe: not under
 	// this process's exclusive control: the directory at depth 1, mode
-	// 0775, can be modified by gid 1001"). A custody refusal locates the
-	// refused directory by its depth on the resolved path, never by name.
+	// 0775, can be modified by gid 1001"). It names no path: Path does, and
+	// a custody refusal locates the refused directory by its depth.
 	Reason string
 }
 
@@ -64,12 +64,11 @@ func findingLines(findings []RootIntegrityFinding) []string {
 	return lines
 }
 
-// rootFinding is a finding with its log form: logPath is "ConfigDir",
-// "ToolsDir" or a path relative to ToolsDir, and logReason holds no path or
-// error text, both of which Reason can quote.
+// rootFinding is a finding with the name the log gives its path: "ConfigDir",
+// "ToolsDir" or a path relative to ToolsDir.
 type rootFinding struct {
 	RootIntegrityFinding
-	logPath, logReason string
+	logPath string
 }
 
 // verifyRootIntegrity inspects the managed roots and, when any of them
@@ -86,7 +85,7 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust fil
 	logged := make([]string, 0, len(found))
 	for _, f := range found {
 		findings = append(findings, f.RootIntegrityFinding)
-		logged = append(logged, f.logPath+" "+f.logReason)
+		logged = append(logged, f.logPath+" "+f.Reason)
 	}
 	log.Error("toolbelt: REFUSING to start: a managed root is not fit to execute from",
 		"finding_count", len(found), "findings", strings.Join(logged, "; "))
@@ -99,14 +98,14 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust fil
 // legitimately outside ToolsDir).
 func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFinding {
 	var out []rootFinding
-	add := func(path, logPath, reason, logReason string) {
+	add := func(path, logPath, reason string) {
 		if reason != "" {
-			out = append(out, rootFinding{RootIntegrityFinding{Path: path, Reason: reason}, logPath, logReason})
+			out = append(out, rootFinding{RootIntegrityFinding{Path: path, Reason: reason}, logPath})
 		}
 	}
-	configReason, configLog, _ := inspectRootDir(configDir, trust)
-	add(configDir, "ConfigDir", configReason, configLog)
-	toolsReason, toolsLog, toolsIsDir := inspectRootDir(toolsDir, trust)
+	configReason, _ := inspectRootDir(configDir, trust)
+	add(configDir, "ConfigDir", configReason)
+	toolsReason, toolsIsDir := inspectRootDir(toolsDir, trust)
 
 	// Judged against the RESOLVED ToolsDir: a volume may sit behind a
 	// symlinked ancestor (/config -> /mnt/config), and comparing against
@@ -115,20 +114,20 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFindin
 	if toolsIsDir {
 		resolved, err := filepath.EvalSymlinks(toolsDir)
 		if err != nil && toolsReason == "" {
-			toolsReason, toolsLog = "cannot be resolved: "+err.Error(), withOSReason("cannot be resolved", err)
+			toolsReason = osReason("cannot be resolved", err)
 		} else if err == nil {
 			toolsRoot, contained = pathinside.Root(resolved), true
 		}
 	}
-	add(toolsDir, "ToolsDir", toolsReason, toolsLog)
+	add(toolsDir, "ToolsDir", toolsReason)
 
 	for _, path := range managedDirs(toolsDir) {
-		reason, logReason, isDir := inspectRootDir(path, trust)
+		reason, isDir := inspectRootDir(path, trust)
 		if reason == "" && isDir && contained {
-			reason, logReason = inspectContainment(toolsRoot, path)
+			reason = inspectContainment(toolsRoot, path)
 		}
 		rel, _ := filepath.Rel(toolsDir, path)
-		add(path, rel, reason, logReason)
+		add(path, rel, reason)
 	}
 
 	slices.SortFunc(out, func(a, b rootFinding) int {
@@ -140,29 +139,29 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFindin
 	return out
 }
 
-// inspectRootDir returns the first leg path fails ("" for none), its log
-// form, and whether it is a real directory, which the containment leg needs. Lstat,
+// inspectRootDir returns the first leg path fails ("" for none) and whether it
+// is a real directory, which the containment leg needs. Lstat,
 // so a root that is a symlink is refused, not followed; an unreadable root
 // is not assumed clean. Writers are judged by principal, not mode bits:
 // under a POSIX.1e list the group bits are its mask, so a mode test would
 // refuse a writer TrustedUIDs declares.
-func inspectRootDir(path string, trust filesafe.Trust) (reason, logReason string, isDir bool) {
+func inspectRootDir(path string, trust filesafe.Trust) (reason string, isDir bool) {
 	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		// Nothing to judge: a fresh volume has almost none of these yet.
-		return "", "", false
+		return "", false
 	case err != nil:
-		return "cannot be inspected: " + err.Error(), withOSReason("cannot be inspected", err), false
+		return osReason("cannot be inspected", err), false
 	case fi.Mode()&os.ModeSymlink != 0:
-		return "is a symlink", "is a symlink", false
+		return "is a symlink", false
 	case !fi.IsDir():
-		return "is not a directory", "is not a directory", false
+		return "is not a directory", false
 	}
 	if err := trust.CheckCustody(path, true); err != nil {
-		return trusted.Refusal("fails the custody check", err, trust).Error(), withOSReason("is not under this process's exclusive control", err), true
+		return trusted.Refusal("fails the custody check", err, trust).Error(), true
 	}
-	return "", "", true
+	return "", true
 }
 
 // inspectContainment resolves a real directory and confirms it is still
@@ -172,13 +171,19 @@ func inspectRootDir(path string, trust filesafe.Trust) (reason, logReason string
 //
 // The tree travels as a pathinside.Root constructed once by inspectRoots,
 // so the containment pair cannot be supplied transposed.
-func inspectContainment(toolsRoot pathinside.Root, path string) (reason, logReason string) {
+func inspectContainment(toolsRoot pathinside.Root, path string) (reason string) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "cannot be resolved: " + err.Error(), withOSReason("cannot be resolved", err)
+		return osReason("cannot be resolved", err)
 	}
 	if !toolsRoot.Contains(resolved) {
-		return "resolves to " + resolved + ", outside the tool tree", "resolves outside the tool tree"
+		return "resolves outside the tool tree"
 	}
-	return "", ""
+	return ""
+}
+
+// osReason is class followed by err's operating-system reason, with the path
+// its text holds taken out (filesafe.ReduceOSError).
+func osReason(class string, err error) string {
+	return class + ": " + filesafe.ReduceOSError(err).Error()
 }
