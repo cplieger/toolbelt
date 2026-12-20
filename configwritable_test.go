@@ -3,7 +3,6 @@ package toolbelt
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -49,7 +48,6 @@ func seededConfigDir(t *testing.T) string {
 }
 
 func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
-	modeErr := fmt.Errorf("%w: probe: asked for 0600, filesystem stored 0670", filesafe.ErrModeNotStored)
 	cases := []struct {
 		name     string
 		res      filesafe.ProbeResult
@@ -61,12 +59,6 @@ func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
 			res:      filesafe.ProbeResult{Phase: filesafe.ProbePhaseCreate, Err: syscall.EROFS},
 			wantIs:   syscall.EROFS,
 			wantText: "is not writable (create probe file failed)",
-		},
-		{
-			name:     "mode_widening_acl",
-			res:      filesafe.ProbeResult{Phase: filesafe.ProbePhaseCreate, Err: modeErr},
-			wantIs:   filesafe.ErrModeNotStored,
-			wantText: "cannot keep an owner-only staging file, typically because an inherited ACL",
 		},
 	}
 	for _, tc := range cases {

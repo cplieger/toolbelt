@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,9 +82,9 @@ func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
 		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, bodyRepeatReason},
 		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", bodyTextReason},
 		"a lone surrogate":       {`{"names":["a\ud800"]}`, bodyTextReason},
-		"a second value":         {`{} {}`, httpserver.ErrTrailingData.Error()},
-		"trailing bytes":         {`{}x`, httpserver.ErrTrailingData.Error()},
-		"two nulls":              {`null null`, httpserver.ErrTrailingData.Error()},
+		"a second value":         {`{} {}`, bodyTrailingReason},
+		"trailing bytes":         {`{}x`, bodyTrailingReason},
+		"two nulls":              {`null null`, bodyTrailingReason},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -323,19 +325,42 @@ func TestRefusals_CarryNoPathOrEcho(t *testing.T) {
 	})
 }
 
-// An error of a classified kind, wrapped with detail of its own, answers that
-// kind's fixed text alone.
+// An empty body's error, wrapped with detail of its own, answers the fixed
+// text alone. Only httpserver builds a DecodeRefusalError, so the routes pin
+// those.
 func TestBodyRefusal_WritesTheFixedTextOnly(t *testing.T) {
-	for sentinel, want := range map[error]string{io.EOF: noBodyReason, httpserver.ErrTrailingData: httpserver.ErrTrailingData.Error()} {
-		rec := httptest.NewRecorder()
-		s := newRouteServer(nil, nil)
-		s.bodyRefusal(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), fmt.Errorf("%w: near secretish_input", sentinel))
-		var env httpserver.ErrorResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
-			t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	rec := httptest.NewRecorder()
+	s := newRouteServer(nil, nil)
+	s.bodyRefusal(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", http.NoBody), fmt.Errorf("%w: near secretish_input", io.EOF))
+	var env httpserver.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	if rec.Code != http.StatusBadRequest || env.Message != noBodyReason {
+		t.Errorf("bodyRefusal(io.EOF) = %d %q, want 400 %q", rec.Code, env.Message, noBodyReason)
+	}
+}
+
+// A refused body puts httpserver's name for its class on the access line,
+// and no byte of the body.
+func TestBodyRefusal_TheAccessLineNamesTheClass(t *testing.T) {
+	e, _ := newHandler(t)
+	for body, want := range map[string]string{
+		`{"names":["secretish"]}x`:              "trailing_data",
+		`{"names":"secretish"}`:                 "value_refused",
+		`{"secretish":1}`:                       "unknown_member",
+		`{"names":[secretish`:                   "malformed",
+		`{"names":["secretish"],"Names":["b"]}`: "repeated_member",
+		"{\"names\":[\"secretish\xff\"]}":       "invalid_text",
+		`{"names":` + strings.Repeat("[", 70):   "over_limit",
+	} {
+		var logs bytes.Buffer
+		h := httpserver.Chain(Handler(e, "/api/tools"), httpserver.Logging(httpserver.WithLogger(slog.New(slog.NewTextHandler(&logs, nil)))))
+		if status, _ := postCode(t, h, "/api/tools/update", strings.NewReader(body)); status != http.StatusBadRequest {
+			t.Errorf("POST %q = %d, want 400", body, status)
 		}
-		if rec.Code != http.StatusBadRequest || env.Message != want {
-			t.Errorf("bodyRefusal(%v) = %d %q, want 400 %q", sentinel, rec.Code, env.Message, want)
+		if line := logs.String(); !strings.Contains(line, " reason="+want+"\n") || strings.Contains(line, "secretish") {
+			t.Errorf("POST %q: access line %q, want reason=%s last and no byte of the body", body, line, want)
 		}
 	}
 }

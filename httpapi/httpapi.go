@@ -20,7 +20,6 @@ import (
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/jsonx"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
@@ -767,37 +766,44 @@ func (s *server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 }
 
 // bodyRefusal answers a failed body read: 413 past the route's cap, else 400
-// with fixed text, since a decoder's message quotes the sender's own bytes.
+// with this package's fixed text for the refusal's class, which quotes no
+// byte of the body. The host's access line names the class as reason.
 func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) {
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		s.refuse(w, r, http.StatusRequestEntityTooLarge, "tool_body_too_large", fmt.Sprintf("request body exceeds %d KiB", tooLarge.Limit>>10))
 		return
 	}
 	msg := badBodyReason
-	switch {
-	case errors.Is(err, io.EOF):
+	if errors.Is(err, io.EOF) {
 		msg = noBodyReason
-	case errors.Is(err, httpserver.ErrTrailingData):
-		msg = httpserver.ErrTrailingData.Error()
-	case errors.Is(err, jsonx.ErrInvalidUTF8):
-		msg = bodyTextReason
-	case errors.Is(err, jsonx.ErrDuplicateKey):
-		msg = bodyRepeatReason
+	} else if refusal, ok := errors.AsType[*httpserver.DecodeRefusalError](err); ok {
+		httpserver.AddLogAttrs(r.Context(), slog.String("reason", refusal.Reason().String()))
+		switch refusal.Reason() {
+		case httpserver.DecodeInvalidText:
+			msg = bodyTextReason
+		case httpserver.DecodeRepeatedMember:
+			msg = bodyRepeatReason
+		case httpserver.DecodeTrailingData:
+			msg = bodyTrailingReason
+		default:
+		}
 	}
 	s.refuse(w, r, http.StatusBadRequest, "bad_request", msg)
 }
 
 // The fixed 400 texts: an empty or null body (DecodeJSONInto's io.EOF),
-// a string that is not Unicode text, and a member sent twice.
+// a string that is not Unicode text, a member sent twice, and data after
+// the JSON value.
 const (
-	noBodyReason     = "a JSON request body is required; send {} for the defaults"
-	bodyTextReason   = "a string in the request body is not valid Unicode text; remove that character and resend"
-	bodyRepeatReason = "the request body names one member twice; send each member once"
+	noBodyReason       = "a JSON request body is required; send {} for the defaults"
+	bodyTextReason     = "a string in the request body is not valid Unicode text; remove that character and resend"
+	bodyRepeatReason   = "the request body names one member twice; send each member once"
+	bodyTrailingReason = "the request body has data after its JSON value; send one JSON value and nothing after it"
 )
 
-// badBodyReason is the 400 text for any body that failed to read or decode:
-// malformed JSON, a wrong type, an unknown member, or a read the client cut
-// short.
+// badBodyReason is the 400 text for any other body that failed to read or
+// decode: malformed JSON, a wrong type, an unknown member, nesting too deep,
+// or a read the client cut short.
 const badBodyReason = "the request body is not a JSON object this route accepts; check the member names and types in the API reference"
 
 // writeEngineError maps engine sentinels onto wire responses. A store
