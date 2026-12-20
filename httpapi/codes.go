@@ -119,7 +119,11 @@ func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, code
 
 // setRetryAfter states d in whole seconds, rounded up, and at least one.
 func setRetryAfter(w http.ResponseWriter, d time.Duration) {
-	w.Header().Set("Retry-After", strconv.FormatInt(max(int64((d+time.Second-1)/time.Second), 1), 10))
+	secs := int64(d / time.Second)
+	if d%time.Second > 0 {
+		secs++
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(max(secs, 1), 10))
 }
 
 // writeError is the default refusal writer: httpserver's envelope, with this

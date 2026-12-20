@@ -257,6 +257,20 @@ func primaryLimit(reset time.Time) *forgeapi.Error {
 	}
 }
 
+// asOnly is an adapter error that exposes its *forgeapi.Error only through an
+// As method, as errors.As reads one.
+type asOnly struct{ fe *forgeapi.Error }
+
+func (e asOnly) Error() string { return "adapter: " + e.fe.Error() }
+
+func (e asOnly) As(target any) bool {
+	if p, ok := target.(**forgeapi.Error); ok {
+		*p = e.fe
+		return true
+	}
+	return false
+}
+
 func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	limit := primaryLimit(reset)
@@ -274,6 +288,11 @@ func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 		"a limit behind another error": {err: errors.Join(notFound, limit), want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
 		"a limit under a refusal of another kind": {
 			err:  &forgeapi.Error{Code: forgeapi.CodeAttemptRefused, Refusal: limit},
+			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
+		},
+		"a limit an adapter's As exposes": {err: asOnly{limit}, want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
+		"the first limit, not the engine's later one": {
+			err:  errors.Join(limit, &rateLimitedError{err: limit, limit: ForgeRateLimit{Family: "gitlab"}}),
 			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
 		},
 		"a poll-interval hold is no limit": {err: pollHeld},
@@ -319,6 +338,10 @@ func TestForgeRateLimitOf_ResetAt(t *testing.T) {
 		"a hold naming no end follows the budget rule": {
 			err: forgeapi.Error{Code: forgeapi.CodeReserveHeld, Kind: forgeapi.KindDeferred, Remaining: 30}, want: ms(now.Add(time.Minute)),
 		},
+		// Its UnixMilli wraps past int64 to 384, a value the wire would carry.
+		"a reset UnixMilli cannot convert counts as none": {
+			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.Unix(18446744073709552, 0)},
+		},
 		"a reset past what UnixMillis holds counts as none": {
 			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.UnixMilli(9007199254740991 + 1)},
 		},
@@ -360,9 +383,17 @@ func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
 		text     string
 		recovers error
 	}{
-		"a retryable failure":          {err: &forgeapi.Error{Op: "ListTags", Code: forgeapi.CodeUnreachable, Kind: forgeapi.KindUpstream, Retryable: true}, mark: ErrUpstream, text: "GitHub read: ListTags: " + forgeapi.CodeUnreachable},
-		"a 5xx no retry clears":        {err: &forgeapi.Error{Op: "ListTags", Status: http.StatusNotImplemented, Kind: forgeapi.KindUpstream}, mark: ErrUpstreamRefused, text: "GitHub read: ListTags (status 501)"},
-		"not found":                    {err: &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}, text: "GitHub read: LatestRelease (status 404)"},
+		"a retryable failure":   {err: &forgeapi.Error{Op: "ListTags", Code: forgeapi.CodeUnreachable, Kind: forgeapi.KindUpstream, Retryable: true}, mark: ErrUpstream, text: "GitHub read: ListTags: " + forgeapi.CodeUnreachable},
+		"a 5xx no retry clears": {err: &forgeapi.Error{Op: "ListTags", Status: http.StatusNotImplemented, Kind: forgeapi.KindUpstream}, mark: ErrUpstreamRefused, text: "GitHub read: ListTags (status 501)"},
+		"not found":             {err: &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}, text: "GitHub read: LatestRelease (status 404)"},
+		"a 2xx forgeapi could not read": {
+			err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeValidation, Status: http.StatusOK, Kind: forgeapi.KindUpstream}, mark: ErrUpstream,
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeValidation + " (status 200)",
+		},
+		"an answer over forgeapi's bound": {
+			err:  &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeResponseTooLarge, Status: http.StatusOK, Kind: forgeapi.KindUpstream},
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeResponseTooLarge + " (status 200)",
+		},
 		"a proxy refusal":              {err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeProxyRefused, Kind: forgeapi.KindUpstream}, text: "GitHub read: LatestRelease: " + forgeapi.CodeProxyRefused},
 		"a cancelled read":             {err: context.Canceled, text: "GitHub read canceled"},
 		"a read past its deadline":     {err: context.DeadlineExceeded, mark: ErrUpstream, text: "GitHub read timed out"},
@@ -420,6 +451,10 @@ func TestAMovedRepositoryIsReadOnceAtItsNewHome(t *testing.T) {
 			moves: map[string]*forgeapi.Move{"old/r": movedRepo(forgeapi.FamilyGitHub, "")},
 			reads: []string{"old/r"},
 		},
+		"a new home the path rules refuse fails the read": {
+			moves: map[string]*forgeapi.Move{"old/r": movedRepo(forgeapi.FamilyGitHub, "new/r?x")},
+			reads: []string{"old/r"},
+		},
 		"a move to another forge fails the read": {
 			moves: map[string]*forgeapi.Move{"old/r": movedRepo(forgeapi.FamilyGitLab, "new/r")},
 			reads: []string{"old/r"},
@@ -473,9 +508,10 @@ func TestAMovedRepositoryIsReadOnceAtItsNewHome(t *testing.T) {
 				if strings.Join(reads, " ") != strings.Join(tc.reads, " ") {
 					t.Errorf("list %v: reads = %v, want %v", list, reads, tc.reads)
 				}
+				warnings := strings.Count(logged(rec), "a forge repository moved")
 				warned := strings.Contains(logged(rec), "repository=old/r") && strings.Contains(logged(rec), "moved_to=new/r")
-				if followed := len(tc.reads) > 1; warned != followed {
-					t.Errorf("list %v: warned = %v, want a warning naming both homes exactly when the move is followed; logs:\n%s", list, warned, logged(rec))
+				if followed := len(tc.reads) > 1; warned != followed || warnings != len(tc.reads)-1 {
+					t.Errorf("list %v: %d warnings, naming both homes %v; want one exactly when the move is followed; logs:\n%s", list, warnings, warned, logged(rec))
 				}
 			}
 		})
@@ -615,5 +651,65 @@ func TestAnonymousForge_AProxyLoginFailsTheReadsUndialled(t *testing.T) {
 	}
 	if n := p.conns.Load(); n != 0 {
 		t.Errorf("proxy saw %d connections, want none: the client is refused before it dials", n)
+	}
+}
+
+// TestAMoveOnALaterPageRestartsTheWalk pins that a list whose second page
+// names a move is read again from the new home's first page, the old home's
+// rows dropped, with one warning.
+func TestAMoveOnALaterPageRestartsTheWalk(t *testing.T) {
+	calls := 0
+	fake := &fakeForge{t: t, tags: func(repo forgeapi.RepoRef) (forgeapi.Page[forgeapi.Tag], error) {
+		calls++
+		switch {
+		case repo.Selector == "new/r":
+			return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v2.0.0"}}}, nil
+		case calls == 1:
+			return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Next: "p2"}, nil
+		}
+		return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v9.9.9"}}, Moved: movedRepo(forgeapi.FamilyGitHub, "new/r")}, nil
+	}}
+	logger, rec := capture.New()
+	tags, err := newForge(forgeapi.FamilyGitHub, fake, nil, logger).tags(t.Context(), "old/r")
+	if err != nil || len(tags) != 1 || tags[0].Name != "v2.0.0" {
+		t.Errorf("tags = %v, %v; want only the new home's v2.0.0", tags, err)
+	}
+	if n := strings.Count(logged(rec), "a forge repository moved"); n != 1 || calls != 3 {
+		t.Errorf("%d warnings over %d reads, want 1 warning over 3 reads (two pages, then the new home)", n, calls)
+	}
+}
+
+// TestARateLimitReadsAsTheLimit pins that a read failed under a limit is
+// worded by the limit, even when another forgeapi error wraps it.
+func TestARateLimitReadsAsTheLimit(t *testing.T) {
+	limit := primaryLimit(time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC))
+	f := newForge(forgeapi.FamilyGitHub, failingForge(t, &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeAttemptRefused, Refusal: limit}), nil, slog.Default())
+	_, err := f.latestRelease(t.Context(), "o/r")
+	if want := "GitHub read: " + limit.Error(); err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestAnonymousForge_AnEmptyProxyURLIsRefused(t *testing.T) {
+	f := newForge(forgeapi.FamilyGitHub, nil, func(*http.Request) (*url.URL, error) { return &url.URL{}, nil }, slog.Default())
+	if _, err := f.reader(t.Context()); err == nil || !strings.Contains(err.Error(), "answered an empty URL") {
+		t.Errorf("reader with a proxy answering an empty URL = %v, want the fixed refusal, never a direct client", err)
+	}
+	if f.anon != nil {
+		t.Error("an anonymous client was kept after an empty proxy URL")
+	}
+}
+
+// TestAnonymousForge_AProxyFailureAfterTheReadEndedIsTheReadsOwn pins that a
+// proxy function failing because the read's context ended reads as a
+// cancelled read, not as a refused setting.
+func TestAnonymousForge_AProxyFailureAfterTheReadEndedIsTheReadsOwn(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	f := newForge(forgeapi.FamilyGitHub, nil, func(r *http.Request) (*url.URL, error) {
+		cancel()
+		return nil, r.Context().Err()
+	}, slog.Default())
+	if _, err := f.reader(ctx); err == nil || err.Error() != "GitHub read canceled" {
+		t.Errorf("reader = %v, want the cancelled read", err)
 	}
 }

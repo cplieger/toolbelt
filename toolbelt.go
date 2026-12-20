@@ -77,10 +77,11 @@ type Config struct {
 	// GitHub and GitLab answer the engine's github.com and gitlab.com API
 	// reads: a release source's latest release and assets, and an aqua
 	// package's latest release or tag. Pass a *forgeapi.Client that carries
-	// your credential, or an adapter of your own. Nil means the engine opens
-	// one anonymous forgeapi client for that instance itself, on its first
-	// read. Where the engine returns a failed read (Add, for example),
-	// errors.As reaches your reader's error.
+	// your credential, or an adapter of your own; Proxy does not reach it.
+	// Nil means the engine opens one anonymous forgeapi client for that
+	// instance itself, on its first read. Where the engine returns a failed
+	// read (Add, for example), its text is a *forgeapi.Error's own, or fixed
+	// text for any other error, and errors.As reaches your reader's error.
 	GitHub ForgeReader
 	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog
@@ -167,10 +168,12 @@ type Engine struct {
 	// literal-name oracle the install gate consults. Lazily refreshed by
 	// the first search that asks for apt results, never at boot (see
 	// aptIndex).
-	aptIdx          *aptIndex
-	refresh         *CatalogRefresh
-	refreshURL      weburl.URL
-	client          *http.Client
+	aptIdx     *aptIndex
+	refresh    *CatalogRefresh
+	refreshURL weburl.URL
+	client     *http.Client
+	// forges are the GitHub and GitLab readers, which Shutdown closes.
+	forges          forges
 	queue           *jobQueue
 	inst            *installer
 	versions        *versionResolver
@@ -320,6 +323,7 @@ func New(cfg *Config) (*Engine, error) {
 		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
+		forges:          reads,
 		log:             log,
 		configDir:       cfg.ConfigDir,
 		toolsDir:        cfg.ToolsDir,
@@ -366,6 +370,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			e.queue.wait()
 			e.aptIdx.wait()
 			e.active.Wait()
+			e.forges.close()
 			close(e.shutDown)
 		}()
 	})

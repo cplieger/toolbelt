@@ -17,9 +17,10 @@ import (
 // ForgeReader is the forge reads the engine makes for its GitHub and GitLab
 // sources: a release source's latest release and the assets of the release it
 // installs, and an aqua package's latest release or tag. *forgeapi.Client
-// satisfies it. The engine neither asserts it to another type nor keeps an
-// answer, so an adapter may send each read through whichever client is current.
-// Must be safe for concurrent use.
+// satisfies it. The engine never asserts it to another type, and every lookup
+// calls it, the engine keeping only the latest version it resolved, for
+// Inventory; so an adapter may send each read through whichever client is
+// current. Must be safe for concurrent use.
 type ForgeReader interface {
 	LatestRelease(ctx context.Context, repo forgeapi.RepoRef) (forgeapi.Release, error)
 	ListReleases(ctx context.Context, repo forgeapi.RepoRef, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error)
@@ -36,6 +37,15 @@ const minRateLimitWait = time.Minute
 
 // forges are the forges a source can name.
 type forges struct{ github, gitlab *forge }
+
+// close releases the engine's own anonymous clients.
+func (f forges) close() {
+	for _, one := range []*forge{f.github, f.gitlab} {
+		if one != nil {
+			one.close()
+		}
+	}
+}
 
 // of is the forge a release source's host names.
 func (f forges) of(host string) *forge {
@@ -94,11 +104,16 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 			return nil, err
 		}
 		u, err := f.proxy(req)
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
+			return nil, f.failure(ctx.Err())
+		case err != nil:
 			return nil, weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
-		}
-		if u != nil {
-			conn.Proxy = u.String()
+		case u != nil:
+			// Only nil dials direct: a URL that renders empty names no proxy.
+			if conn.Proxy = u.String(); conn.Proxy == "" {
+				return nil, weburl.Fixed(f.name+" read: the outbound proxy setting answered an empty URL", errEmptyProxy)
+			}
 		}
 	}
 	c, err := forgeapi.Open(ctx, conn, forgeapi.WithLogger(f.log))
@@ -107,6 +122,20 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	}
 	f.anon = c
 	return c, nil
+}
+
+// errEmptyProxy is a Config.Proxy answer that is a URL naming nothing.
+var errEmptyProxy = errors.New("the proxy URL is empty")
+
+// close releases the engine's own anonymous client, once Shutdown's cleanup
+// is done; an app's reader keeps its own lifecycle.
+func (f *forge) close() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.anon != nil {
+		f.anon.Close()
+		f.anon = nil
+	}
 }
 
 // latestRelease is the release the forge names the latest of the repository
@@ -163,10 +192,10 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 		return zero, err
 	}
 	v, moved, err := read(ctx, r, repo)
-	if moved != nil && moved.To != nil && moved.To.Ref.Family == f.family {
+	if home, ok := movedHome(moved, f.family); ok {
 		f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
-			"forge", f.family.String(), "repository", path, "moved_to", moved.To.Ref.Selector)
-		v, moved, err = read(ctx, r, moved.To.Ref)
+			"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
+		v, moved, err = read(ctx, r, home)
 	}
 	switch {
 	case err != nil:
@@ -175,6 +204,16 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 		return zero, weburl.Fixed(f.name+" read: "+errRepoMoved.Error(), errRepoMoved)
 	}
 	return v, nil
+}
+
+// movedHome is the new home move names on family, minted again with RepoAt so
+// a selector the forge's own rules refuse is neither followed nor logged.
+func movedHome(move *forgeapi.Move, family forgeapi.Family) (forgeapi.RepoRef, bool) {
+	if move == nil || move.To == nil || move.To.Ref.Family != family {
+		return forgeapi.RepoRef{}, false
+	}
+	home, err := forgeapi.RepoAt(family, move.To.Ref.Selector)
+	return home, err == nil
 }
 
 // staleMove is the move a single read's refusal names: CodeRepoRefStale,
@@ -214,15 +253,21 @@ func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.Lis
 }
 
 // failure is err, a failed read of f, as the engine returns it. Its text names
-// the forge and, for a forgeapi failure, forgeapi's operation, code, status
-// and message, which name no credential; never the text of an app's own
-// error. A rate limit is read once, now, for ForgeRateLimitOf. Otherwise a
-// failure forgeapi marks retryable matches ErrUpstream, and a 5xx it does not,
+// the forge and, for a *forgeapi.Error, that error's own text: forgeapi's
+// operation, code, status and message, which name no credential the exchange
+// carried. Any other error of an app's reader is fixed text. A rate limit is
+// read once, now, for ForgeRateLimitOf, and its text is the limit's own.
+// Otherwise a failure forgeapi marks retryable, or one carrying a 2xx status
+// other than an answer over forgeapi's bound (the forge answered, but not with
+// an answer), matches ErrUpstream, and a 5xx not marked retryable
 // ErrUpstreamRefused.
 func (f *forge) failure(err error) error {
 	op := f.name + " read"
 	if errors.Is(err, context.Canceled) {
 		return weburl.Fixed(op+" canceled", err)
+	}
+	if _, limit := firstLimit(err); limit != nil {
+		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
 	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
@@ -235,11 +280,8 @@ func (f *forge) failure(err error) error {
 		return weburl.Fixed(op+" failed", err)
 	}
 	msg := op + ": " + fe.Error()
-	if limit := limitOnTree(err); limit != nil {
-		return &rateLimitedError{err: weburl.Fixed(msg, err), limit: forgeRateLimit(limit, time.Now())}
-	}
 	switch {
-	case fe.Retryable:
+	case fe.Retryable, fe.Status >= 200 && fe.Status < 300 && fe.Code != forgeapi.CodeResponseTooLarge:
 		return weburl.Fixed(msg, upstreamError{ErrUpstream, err})
 	case fe.Status >= http.StatusInternalServerError:
 		return weburl.Fixed(msg, upstreamError{ErrUpstreamRefused, err})
@@ -267,32 +309,45 @@ func (e *rateLimitedError) Unwrap() error { return e.err }
 // error the engine returned, it is the limit as the engine read it when the
 // read failed, which Job.RateLimit and the HTTP API's rate_limit carry.
 func ForgeRateLimitOf(err error) (ForgeRateLimit, bool) {
-	if rl, ok := errors.AsType[*rateLimitedError](err); ok {
-		return rl.limit, true
-	}
-	if fe := limitOnTree(err); fe != nil {
+	held, fe := firstLimit(err)
+	switch {
+	case held != nil:
+		return held.limit, true
+	case fe != nil:
 		return forgeRateLimit(fe, time.Now()), true
 	}
 	return ForgeRateLimit{}, false
 }
 
-// limitOnTree is ForgeRateLimitOf's error: the first rate-limit
-// *forgeapi.Error on err's tree, nil when there is none.
-func limitOnTree(err error) *forgeapi.Error {
-	if fe, ok := err.(*forgeapi.Error); ok && fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
-		return fe
+// firstLimit walks err's tree in the order errors.As does, an As method
+// included, to its first rate limit: an engine error holding one as read when
+// its read failed, or a rate-limit *forgeapi.Error. Both are nil when the tree
+// holds none.
+func firstLimit(err error) (*rateLimitedError, *forgeapi.Error) {
+	if err == nil {
+		return nil, nil
+	}
+	if held, ok := err.(*rateLimitedError); ok {
+		return held, nil
+	}
+	fe, ok := err.(*forgeapi.Error)
+	if as, can := err.(interface{ As(any) bool }); !ok && can {
+		as.As(&fe)
+	}
+	if fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
+		return nil, fe
 	}
 	switch u := err.(type) {
 	case interface{ Unwrap() error }:
-		return limitOnTree(u.Unwrap())
+		return firstLimit(u.Unwrap())
 	case interface{ Unwrap() []error }:
 		for _, e := range u.Unwrap() {
-			if fe := limitOnTree(e); fe != nil {
-				return fe
+			if held, fe := firstLimit(e); held != nil || fe != nil {
+				return held, fe
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // forgeRateLimit is fe's wire form, read at now.
@@ -330,9 +385,10 @@ func forgeReset(fe *forgeapi.Error, now time.Time) time.Time {
 	return reset
 }
 
-// onTheWire is t where UnixMillis holds it, else the zero time.
+// onTheWire is t where UnixMillis holds it, else the zero time. The bounds
+// are compared before UnixMilli, which is undefined past int64.
 func onTheWire(t time.Time) time.Time {
-	if ms := t.UnixMilli(); ms <= 0 || ms > jsonx.MaxSafeInteger {
+	if !t.After(time.UnixMilli(0)) || t.After(time.UnixMilli(jsonx.MaxSafeInteger)) {
 		return time.Time{}
 	}
 	return t

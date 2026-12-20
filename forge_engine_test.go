@@ -16,6 +16,7 @@ import (
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/githubtest"
+	"github.com/cplieger/forgeapi/v3/gitlab/gitlabtest"
 )
 
 // engineReading is an engine built through New whose GitHub reads go to gh.
@@ -239,5 +240,76 @@ func TestAForgeHoldSendsNothing(t *testing.T) {
 	}
 	if n := fake.Sent("GET /repos/o/r/releases/latest"); n != 1 {
 		t.Errorf("latest-release requests sent = %d, want 1: the read inside the hold is held unsent", n)
+	}
+}
+
+// TestADecodeFailureIsAnUpstreamFailure pins that a 2xx answer a real client
+// cannot read as an answer is one a retry can clear, as a registry's is.
+func TestADecodeFailureIsAnUpstreamFailure(t *testing.T) {
+	fake := githubFake(t, 0)
+	fake.Answer("GET /repos/o/r/releases/latest", http.StatusOK, nil, `<html>not an answer</html>`)
+	e := engineReading(t, fake.Client(t, "tok"), nil)
+	_, err := e.Add(t.Context(), &AddRequest{Name: "r", Source: "release:github/o/r"})
+	if !errors.Is(err, ErrUpstream) {
+		t.Errorf("Add with a latest release that does not decode = %v, want ErrUpstream", err)
+	}
+}
+
+// TestAPassedGitLabClientServesTheReads drives the GitLab reads through a real
+// *forgeapi.Client on forgeapi's fake gitlab.com: the release walk across
+// pages, picked by version, and a release's links as its assets.
+func TestAPassedGitLabClientServesTheReads(t *testing.T) {
+	fake := gitlabtest.New(t)
+	fake.Add(gitlabtest.Namespace{ID: 5, Path: "o", Name: "o", Kind: forgeapi.OwnerOrg})
+	fake.AddProject(&gitlabtest.Project{ID: 42, Path: "o/r", Name: "r", DefaultBranch: "main", Visibility: "public"})
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range listPageSize + 50 {
+		at := day.Add(time.Duration(i) * time.Hour)
+		rel := &gitlabtest.Release{TagName: "v1.0." + strconv.Itoa(i), Commit: fmt.Sprintf("%040x", i+1), CreatedAt: at, ReleasedAt: at}
+		if i == 7 {
+			at = day.Add(1000 * time.Hour) // released last, a back-branch patch
+			rel.ReleasedAt = at
+			rel.Links = []gitlabtest.Link{{ID: 51, Name: "r-linux-amd64.tar.gz", URL: "https://gitlab.com/o/r/-/releases/v1.0.7/downloads/r-linux-amd64.tar.gz", LinkType: "package"}}
+		}
+		fake.Releases.Add(42, rel)
+	}
+	dir := t.TempDir()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitLab: fake.Client(t, "glpat-tok"), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+
+	want := "v1.0." + strconv.Itoa(listPageSize+49)
+	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r"}, nil); err != nil || got != want {
+		t.Errorf("Latest(release:gitlab/o/r) = %q, %v; want %s, the highest version across both pages", got, err, want)
+	}
+	if n := fake.Sent("GET /projects/o%2Fr/releases"); n != 2 {
+		t.Errorf("release pages read = %d, want 2 at %d rows a page", n, listPageSize)
+	}
+	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
+	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
+		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
+	}
+}
+
+// TestShutdownClosesTheAnonymousClients pins that Shutdown releases the
+// clients the engine opened itself.
+func TestShutdownClosesTheAnonymousClients(t *testing.T) {
+	dir := t.TempDir()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []*forge{e.forges.github, e.forges.gitlab} {
+		if _, err := f.reader(t.Context()); err != nil {
+			t.Fatalf("%s reader = %v", f.name, err)
+		}
+	}
+	shutdownForTest(t, e)
+	for _, f := range []*forge{e.forges.github, e.forges.gitlab} {
+		if f.anon != nil {
+			t.Errorf("%s anonymous client still held after Shutdown", f.name)
+		}
 	}
 }
