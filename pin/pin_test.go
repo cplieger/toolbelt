@@ -508,7 +508,8 @@ func TestServingAPredecessorSaysThePinIsNotInstalled(t *testing.T) {
 	m := env.manager()
 
 	// The install failure is reported; the previous version still serves.
-	if err := m.Ensure(t.Context()); err == nil {
+	err := m.Ensure(t.Context())
+	if err == nil {
 		t.Fatal("Ensure returned nil although the pinned version could not be installed")
 	}
 	if ready, why := m.Ready(); !ready {
@@ -518,9 +519,9 @@ func TestServingAPredecessorSaysThePinIsNotInstalled(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("Warn records naming the active version = %v, want 1 for a start serving a predecessor", got)
 	}
-	if got[0].attrs["active"] != prevVersion || got[0].attrs["pinned"] != pinnedVersion {
-		t.Errorf("Warn named active=%q pinned=%q, want active=%q pinned=%q",
-			got[0].attrs["active"], got[0].attrs["pinned"], prevVersion, pinnedVersion)
+	if got[0].attrs["active"] != prevVersion || got[0].attrs["pinned"] != pinnedVersion || got[0].attrs["reason"] != err.Error() {
+		t.Errorf("Warn named active=%q pinned=%q reason=%q, want active=%q pinned=%q reason=%q",
+			got[0].attrs["active"], got[0].attrs["pinned"], got[0].attrs["reason"], prevVersion, pinnedVersion, err)
 	}
 }
 
@@ -534,15 +535,22 @@ func TestExhaustedRetriesWithNothingUsableIsAnError(t *testing.T) {
 	env.archiveLacksArtifacts = true
 	m := env.manager(func(c *Config) { c.MaxAttempts = 2 })
 
-	if err := m.EnsureWithRetry(t.Context()); err == nil {
+	err := m.EnsureWithRetry(t.Context())
+	if err == nil {
 		t.Fatal("EnsureWithRetry returned nil although every attempt failed")
 	}
 	got := logs.at(slog.LevelError, "attempts")
 	if len(got) != 1 {
 		t.Fatalf("Error records naming the attempt bound = %v, want 1 once the retries are exhausted", got)
 	}
-	if got[0].attrs["attempts"] != "2" {
-		t.Errorf("attempts = %q, want %q", got[0].attrs["attempts"], "2")
+	if got[0].attrs["attempts"] != "2" || got[0].attrs["reason"] != err.Error() {
+		t.Errorf("attempts = %q reason = %q, want %q and the last error %q", got[0].attrs["attempts"], got[0].attrs["reason"], "2", err)
+	}
+	// Each attempt stages under a fresh name, so the first attempt's text is
+	// the last one's up to that name.
+	const lead = "no self-contained executable at "
+	if retried := logs.at(slog.LevelWarn, "retry_in"); len(retried) != 1 || !strings.HasPrefix(retried[0].attrs["reason"], lead) {
+		t.Errorf("retry warnings = %v, want one whose reason is the attempt's error, starting %q", retried, lead)
 	}
 
 	// A run that ends ready reports no such thing.

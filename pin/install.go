@@ -676,7 +676,7 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 		m.log.Warn("failed to sweep stale temps beside the state record",
 			"package", m.cfg.Name, "failed", swept.Failed, "reason", osReason(err))
 	case swept.Failed > 0:
-		m.log.Warn("failed to remove some stale temps beside the state record",
+		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
 			"package", m.cfg.Name, "failed", swept.Failed)
 	}
 	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))

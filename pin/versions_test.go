@@ -3,7 +3,6 @@
 package pin
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -979,17 +978,16 @@ func TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var logs bytes.Buffer
-			m := env.manager(func(c *Config) {
-				c.Untrusted = true
-				c.Logger = slog.New(slog.NewTextHandler(&logs, nil))
-			})
+			logs := captureLogs(t)
+			m := env.manager(func(c *Config) { c.Untrusted = true })
 			m.installed[pinnedVersion] = true
 			if _, ok := m.selectActive(t.Context()); ok != tc.selected {
 				t.Errorf("selectActive selected = %v, want %v", ok, tc.selected)
 			}
-			if got := strings.Contains(logs.String(), "degraded evidence"); got != tc.selected {
-				t.Errorf("degraded-evidence line logged = %v, want %v; logs:\n%s", got, tc.selected, logs.String())
+			errs := logs.messages(slog.LevelError)
+			degraded := slices.ContainsFunc(errs, func(msg string) bool { return strings.Contains(msg, "degraded evidence") })
+			if degraded != tc.selected {
+				t.Errorf("degraded-evidence line logged = %v, want %v; errors logged: %q", degraded, tc.selected, errs)
 			}
 		})
 	}

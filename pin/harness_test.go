@@ -5,6 +5,7 @@ package pin
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -73,20 +75,22 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// fixtureTemp is the directory every fixture tree lives under (t.TempDir).
-var fixtureTemp = filepath.Clean(os.TempDir()) + string(filepath.Separator)
+// fixturePath matches a path under the directory every fixture tree lives
+// in, where t.TempDir creates it (GOTMPDIR, else os.TempDir), at the start of
+// a path rather than inside a root-relative one.
+var fixturePath = regexp.MustCompile(`(^|[^\w./-])` +
+	regexp.QuoteMeta(filepath.Clean(cmp.Or(os.Getenv("GOTMPDIR"), os.TempDir()))+string(filepath.Separator)))
 
-// logViolation reports how r breaks the log rule, or "": a log line names a
-// file by its path under Root or by its base name, never a server path, and
-// its reason is the failure's own text, never empty.
-func logViolation(r logRecord) string {
-	if v, ok := r.attrs["reason"]; ok && v == "" {
-		return fmt.Sprintf("%q carries an empty reason", r.msg)
-	}
-	for k, v := range r.attrs {
-		if strings.Contains(v, fixtureTemp) {
-			return fmt.Sprintf("%q names a server path: %s=%q", r.msg, k, v)
-		}
+// logViolation reports how one log line's message or attribute breaks the log
+// rule, or "": a log line names a file by its path under Root or by its base
+// name, never a server path, and its reason is the failure's own text, never
+// empty.
+func logViolation(msg, key, value string) string {
+	switch {
+	case key == "reason" && value == "":
+		return fmt.Sprintf("%q carries an empty reason", msg)
+	case fixturePath.MatchString(value):
+		return fmt.Sprintf("%q names a server path: %s=%q", msg, key, value)
 	}
 	return ""
 }
@@ -111,14 +115,18 @@ func (*logRecorder) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *logRecorder) Handle(_ context.Context, r slog.Record) error {
 	rec := logRecord{level: r.Level, msg: r.Message, attrs: make(map[string]string, r.NumAttrs())}
+	bad := []string{logViolation(r.Message, "", r.Message)}
 	r.Attrs(func(a slog.Attr) bool {
 		rec.attrs[a.Key] = a.Value.String()
+		bad = append(bad, logViolation(r.Message, a.Key, a.Value.String()))
 		return true
 	})
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if v := logViolation(rec); v != "" {
-		h.bad = append(h.bad, v)
+	for _, v := range bad {
+		if v != "" {
+			h.bad = append(h.bad, v)
+		}
 	}
 	if !h.drop {
 		h.seen = append(h.seen, rec)

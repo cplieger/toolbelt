@@ -158,8 +158,10 @@ func TestEnsureStagedRefusalNamesNoServerPath(t *testing.T) {
 }
 
 // TestRescanAssertionFailureNamesNoServerPath: an installed binary's required
-// assertion that cannot start is recorded with its reason, not its path.
+// assertion that cannot start is recorded and logged with its reason, not its
+// path.
 func TestRescanAssertionFailureNamesNoServerPath(t *testing.T) {
+	logs := captureLogs(t)
 	env := newFakeEnv(t)
 	m := env.manager()
 	if err := m.Ensure(t.Context()); err != nil {
@@ -178,6 +180,9 @@ func TestRescanAssertionFailureNamesNoServerPath(t *testing.T) {
 		if !strings.Contains(text, "required assertion") || !strings.Contains(text, syscall.EIO.Error()) || strings.Contains(text, env.root) {
 			t.Errorf("%s = %q, want the required assertion and its EIO with no path under %s", what, text, env.root)
 		}
+	}
+	if got := logs.at(slog.LevelError, "assertion"); len(got) != 1 || got[0].attrs["reason"] != err.Error() {
+		t.Errorf("assertion errors logged = %v, want one whose reason is Rescan's error %q", got, err)
 	}
 }
 

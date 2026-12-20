@@ -613,10 +613,11 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 			m.log.Warn("a best-effort assertion failed; a dependent feature may misbehave",
 				"package", m.cfg.Name, "assertion", a.Name, "reason", err.Error())
 		default:
+			err = fmt.Errorf("required assertion %s: %w", a.Name, err)
 			m.log.Error("failed to assert a required assertion; withholding readiness because a guarantee the install depends on does not hold",
 				"package", m.cfg.Name, "assertion", a.Name, "path", m.rootRel(bin), "reason", err.Error())
 			if required == nil {
-				required = fmt.Errorf("required assertion %s: %w", a.Name, err)
+				required = err
 			}
 		}
 	}
@@ -658,7 +659,7 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 
 	if installErr != nil {
 		m.log.Warn("serving a previously installed version; the pinned version could not be installed",
-			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", m.rootRel(sel.bin))
+			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", m.rootRel(sel.bin), "reason", installErr.Error())
 	} else {
 		m.log.Info("version active", "package", m.cfg.Name, "version", sel.version, "path", m.rootRel(sel.bin))
 	}
