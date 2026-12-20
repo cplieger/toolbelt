@@ -576,11 +576,8 @@ func (m *Manager) assemble(stage *stageTree) error {
 		if wide == "." {
 			what = "the directory itself"
 		}
-		refusal := fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s", what, reason)
-		if cause != nil {
-			refusal = fmt.Errorf("%w: %w", refusal, cause)
-		}
-		return refusal
+		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s",
+			what, withCause(reason, cause))
 	}
 	if err := m.syncDir(stage.versionDir); err != nil {
 		return osFailure("syncing the staged version directory", err)

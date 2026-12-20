@@ -5,9 +5,11 @@ package pin
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -137,11 +139,11 @@ func TestEnsureStagedRefusalNamesNoServerPath(t *testing.T) {
 				t.Fatal("Ensure() = nil, want the staged gate's refusal")
 			}
 			// The staged binary's path under Root: <Name>-versions/.stage-*/x/<ArtifactDir>/<primary>.
-			under := filepath.Join(filepath.Base(env.versionsRoot()), stagePrefix)
-			tail := filepath.Join(stageExtractDir, env.release.ArtifactDir, toolName)
+			staged := regexp.MustCompile(regexp.QuoteMeta(tc.want+filepath.Join(filepath.Base(env.versionsRoot()), stagePrefix)) +
+				`[^/]+/` + regexp.QuoteMeta(filepath.Join(stageExtractDir, env.release.ArtifactDir, toolName)))
 			for what, text := range map[string]string{"Ensure's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
-				if !strings.Contains(text, tc.want+under) || !strings.Contains(text, tail) || strings.Contains(text, env.root) {
-					t.Errorf("%s = %q, want %q naming %s...%s, with no path under %s", what, text, tc.want, under, tail, env.root)
+				if !staged.MatchString(text) || strings.Contains(text, env.root) {
+					t.Errorf("%s = %q, want it to match %s, with no path under %s", what, text, staged, env.root)
 				}
 			}
 		})
@@ -190,8 +192,35 @@ func TestCopyWithStallGuardNamesAFailedDestination(t *testing.T) {
 		t.Errorf("errors.As reaches the write's *fs.PathError in %v", err)
 	}
 	short := shortWriter{}
-	if err := copyWithStallGuard(func() {}, short, strings.NewReader("archive"), time.Minute); err == nil || err.Error() != "writing the archive file: short write" {
-		t.Errorf("copyWithStallGuard() over a short write = %v, want the archive file's short write", err)
+	if err := copyWithStallGuard(func() {}, short, strings.NewReader("archive"), time.Minute); err == nil || err.Error() != "writing the archive file: short write" || !errors.Is(err, io.ErrShortWrite) {
+		t.Errorf("copyWithStallGuard() over a short write = %v, want the archive file's io.ErrShortWrite", err)
+	}
+}
+
+// TestSelectionKeepsAVersionWhoseProbeAnswersNoVersion: an installed
+// version whose binary answers something that is not a version did not
+// answer the probe, as with an empty answer: selection skips the directory
+// and nothing removes it. Only a different version is evidence of a
+// replaced install.
+func TestSelectionKeepsAVersionWhoseProbeAnswersNoVersion(t *testing.T) {
+	env := newFakeEnv(t)
+	prev := env.placeVersion(prevVersion)
+	env.onProbe = func(bin string) ([]byte, error) {
+		if filepath.Dir(bin) == prev {
+			return []byte("warning: no settings at " + filepath.Join(env.root, "settings.json") + "\n"), nil
+		}
+		return env.probeAnswer(bin)
+	}
+	m := env.manager()
+
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure() = %v, want the pinned install", err)
+	}
+	if got := m.Version(); got != pinnedVersion {
+		t.Errorf("Version() = %q, want %q", got, pinnedVersion)
+	}
+	if !exists(prev) {
+		t.Errorf("%s was removed; a probe answer that is not a version must leave it in place", prev)
 	}
 }
 

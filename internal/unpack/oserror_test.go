@@ -1,6 +1,7 @@
 package unpack
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -20,6 +21,29 @@ func TestNamedReducesADestinationFailure(t *testing.T) {
 	}
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		t.Errorf("errors.As reaches the write's *fs.PathError in %v", err)
+	}
+}
+
+// TestArchiveDestinationFailureNamesTheEntryAndOperation: an entry whose
+// create fails names the entry, the operation and the reason, and errors.As
+// reaches no path error under it.
+func TestArchiveDestinationFailureNamesTheEntryAndOperation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/tool", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	data := tarOf(t, reg("tool", "x", 0o755))
+	err = Archive(t.Context(), io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))), formatTar, root, generous, nil)
+	if err == nil || err.Error() != "unpack: tool: openat: file exists" || !errors.Is(err, fs.ErrExist) {
+		t.Errorf("Archive() = %v, want the entry's create failure with its operation", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		t.Errorf("errors.As reaches the create's *fs.PathError in %v", err)
 	}
 }
 

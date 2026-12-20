@@ -607,6 +607,9 @@ func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 			if _, ok := errors.AsType[*os.SyscallError](err); ok {
 				t.Errorf("errors.As reaches an *os.SyscallError in initFiles() = %v", err)
 			}
+			if name == "system call error" && !errors.Is(err, syscall.EIO) {
+				t.Errorf("initFiles() = %v, want the system call's EIO", err)
+			}
 			if err := st.MutateManifest(func(*Manifest) error { return nil }); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
 				t.Errorf("MutateManifest() = %v, want an error naming %s and no host path", err, manifestFile)
 			}

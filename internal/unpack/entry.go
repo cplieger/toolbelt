@@ -316,9 +316,9 @@ func (x *extractor) parent(name, p string) error {
 		if cerr := x.count(); cerr != nil {
 			return cerr
 		}
-		return named(name, x.mkdir(p))
+		return named(name+": parent "+p, x.mkdir(p))
 	case err != nil:
-		return named(name, err)
+		return named(name+": parent "+p, err)
 	case fi.Mode()&fs.ModeSymlink != 0:
 		return fmt.Errorf("unpack: %s: parent %s is a symlink", name, p)
 	case !fi.IsDir():
@@ -345,13 +345,17 @@ func named(name string, err error) error {
 	return fmt.Errorf("unpack: %s: %w", name, filesafe.ReduceOSError(err))
 }
 
-// failedOp is the operation the first path error in err's tree names, or "".
+// failedOp is the operation or system call the first path or system call
+// error in err's tree names, or "".
 func failedOp(err error) string {
 	if pe, ok := errors.AsType[*fs.PathError](err); ok {
 		return pe.Op
 	}
 	if le, ok := errors.AsType[*os.LinkError](err); ok {
 		return le.Op
+	}
+	if se, ok := errors.AsType[*os.SyscallError](err); ok {
+		return se.Syscall
 	}
 	return ""
 }
