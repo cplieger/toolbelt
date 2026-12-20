@@ -411,7 +411,7 @@ func TestAWidePinIsReinstalled(t *testing.T) {
 // onWarn is a log handler that calls on for each Warn record.
 type onWarn struct{ on func(slog.Record) }
 
-func (h onWarn) Enabled(context.Context, slog.Level) bool { return true }
+func (onWarn) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h onWarn) Handle(_ context.Context, r slog.Record) error {
 	if r.Level == slog.LevelWarn {
