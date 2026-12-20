@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 )
 
@@ -21,7 +22,7 @@ func (m *Manager) checkCustody() {
 			m.refuseCustody(err)
 			return
 		}
-		if err := m.ensureVersionsDir(); err != nil {
+		if err := m.createVersionsDir(dir); err != nil {
 			m.setCustody(err)
 			return
 		}
@@ -43,8 +44,27 @@ func (m *Manager) refuseCustody(err error) {
 		"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 }
 
-// requireCustody judges the versions directory again before an install
-// fetches, and refuses the install when another principal can write it.
+// createVersionsDir creates the versions directory, and every missing directory
+// above it, through an [os.Root] on ancestor, the nearest existing directory,
+// which custody judged: a name another principal plants on the way cannot carry
+// the creation outside it. It requests dirMode and does not read the result
+// back: what the filesystem stored is the custody check's question.
+func (m *Manager) createVersionsDir(ancestor string) error {
+	root, err := os.OpenRoot(ancestor)
+	if err != nil {
+		return osFailure("creating the installation root", err)
+	}
+	defer root.Close()
+	rel, _ := filepath.Rel(ancestor, m.versionsDir)
+	if err := root.MkdirAll(rel, dirMode); err != nil {
+		return osFailure("creating the installation root", err)
+	}
+	return nil
+}
+
+// requireCustody judges the versions directory again during an install, before
+// it fetches and before it stages, and refuses the install when another
+// principal can write it.
 func (m *Manager) requireCustody() error {
 	err := m.trust.CheckCustody(m.versionsDir, true)
 	if err != nil {

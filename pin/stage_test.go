@@ -36,7 +36,7 @@ func TestTheStagedGateRunsOnlyTheMovedArtifact(t *testing.T) {
 	}
 	staged := 0
 	for i, c := range calls {
-		if !strings.Contains(c, stagePrefix) || !(strings.HasPrefix(c, "probe ") || strings.HasPrefix(c, "assert ")) {
+		if !strings.Contains(c, stagePrefix) || (!strings.HasPrefix(c, "probe ") && !strings.HasPrefix(c, "assert ")) {
 			continue
 		}
 		staged++
@@ -49,11 +49,13 @@ func TestTheStagedGateRunsOnlyTheMovedArtifact(t *testing.T) {
 	}
 }
 
-// TestAStagedDirectoryThatFailsCustodyRunsNothing pins the custody check on the
-// staged version directory and every directory above it, before the artifact is
-// moved there and run. A refusal of the installation root itself ends the
-// operation, as at the install's start: the older version it picked is not
-// activated. A refusal below it refuses the install alone.
+// TestAStagedDirectoryThatFailsCustodyRunsNothing pins the custody checks around
+// staging: the installation root is judged again after the download, before the
+// first staging write, and the staged version directory with every directory
+// above it before the artifact is moved there and run. A refusal of the
+// installation root itself ends the operation, as at the install's start: the
+// older version it picked is not activated. A refusal below it refuses the
+// install alone.
 func TestAStagedDirectoryThatFailsCustodyRunsNothing(t *testing.T) {
 	t.Run("the installation root changed during the download", func(t *testing.T) {
 		env := newFakeEnv(t)
@@ -78,15 +80,54 @@ func TestAStagedDirectoryThatFailsCustodyRunsNothing(t *testing.T) {
 			t.Errorf("Version() = %q, want none: the refusal ends the operation", got)
 		}
 		for _, c := range env.called() {
-			if strings.Contains(c, stagePrefix) && (strings.HasPrefix(c, "probe ") || strings.HasPrefix(c, "assert ")) {
-				t.Errorf("staged command %q ran, want none in a tree the install refused", c)
+			if strings.Contains(c, stagePrefix) {
+				t.Errorf("call %q touched a staging tree, want none after the refusal", c)
 			}
+		}
+		if got := env.countCalls("assert "); got != 0 {
+			t.Errorf("%d assertions ran, want none: the refusal ends the operation", got)
 		}
 	})
 
-	for name, widen := range map[string]func(stage *stageTree) string{
-		"the staged version directory": func(stage *stageTree) string { return stage.versionDir },
-		"the staging tree":             func(stage *stageTree) string { return stage.root },
+	t.Run("the installation root before staging", func(t *testing.T) {
+		env := newFakeEnv(t)
+		m := env.manager()
+		m.checkCustody()
+		if err := os.Chmod(env.versionsRoot(), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		_, err := m.newStage()
+		want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0777, can be modified by gid %d", depthOf(t, env.versionsRoot()), groupOf(t, env.versionsRoot()))
+		if !refusedForCustody(err) || err.Error() != want {
+			t.Fatalf("newStage error = %v, want %q", err, want)
+		}
+		if m.custodyVerdict() == nil {
+			t.Error("the refusal was not recorded as the operation's verdict")
+		}
+		if names := dirNames(t, env.versionsRoot()); len(names) != 0 {
+			t.Errorf("the installation root holds %v, want no staging tree created", names)
+		}
+	})
+
+	const stagedRefusal = "refusing to run the staged artifact, because the staged version directory fails the custody check"
+	for name, tc := range map[string]struct {
+		widen    func(env *fakeEnv, stage *stageTree) string
+		lead     string
+		terminal bool
+	}{
+		"the staged version directory": {
+			widen: func(_ *fakeEnv, stage *stageTree) string { return stage.versionDir },
+			lead:  stagedRefusal,
+		},
+		"the staging tree": {
+			widen: func(_ *fakeEnv, stage *stageTree) string { return stage.root },
+			lead:  stagedRefusal,
+		},
+		"the installation root": {
+			widen:    func(env *fakeEnv, _ *stageTree) string { return env.versionsRoot() },
+			lead:     "the installation root fails the custody check",
+			terminal: true,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
@@ -100,17 +141,17 @@ func TestAStagedDirectoryThatFailsCustodyRunsNothing(t *testing.T) {
 				t.Fatalf("newStage: %v", err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(stage.root) })
-			dir := widen(stage)
+			dir := tc.widen(env, stage)
 			if err := os.Chmod(dir, 0o777); err != nil {
 				t.Fatalf("chmod %s: %v", name, err)
 			}
 			_, err = m.stageArtifact(stage)
-			want := fmt.Sprintf("refusing to run the staged artifact, because the staged version directory fails the custody check: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0777, can be modified by gid %d", depthOf(t, dir), groupOf(t, dir))
+			want := fmt.Sprintf("%s: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0777, can be modified by gid %d", tc.lead, depthOf(t, dir), groupOf(t, dir))
 			if !refusedForCustody(err) || err.Error() != want {
 				t.Fatalf("stageArtifact error = %v, want %q", err, want)
 			}
-			if err := m.custodyVerdict(); err != nil {
-				t.Errorf("custodyVerdict = %v, want nil: the installation root still passes", err)
+			if verdict := m.custodyVerdict(); (verdict != nil) != tc.terminal {
+				t.Errorf("custodyVerdict = %v, want a recorded refusal: %v", verdict, tc.terminal)
 			}
 		})
 	}
@@ -118,11 +159,12 @@ func TestAStagedDirectoryThatFailsCustodyRunsNothing(t *testing.T) {
 
 // TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt pins the first
 // start's verdict: the nearest existing ancestor clears only the creation of
-// the versions directory, and that directory is judged itself before anything
-// lists, sweeps or writes under Root. The fixture plants a symlink at the
-// versions directory's name right after the first look found nothing there,
-// the race another account wins under a sticky shared parent; its target is
-// writable by everyone and holds a directory the partial sweep would remove.
+// the versions directory, through that ancestor, before anything lists, sweeps
+// or writes under Root. The fixture plants a symlink at the versions
+// directory's name right after the first look found nothing there, the race
+// another account wins under a sticky shared parent; its target holds a
+// directory the partial sweep would remove, and the creation refuses to follow
+// the symlink out of the ancestor.
 func TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt(t *testing.T) {
 	for name, run := range map[string]func(m *Manager, ctx context.Context) error{
 		"Ensure": func(m *Manager, ctx context.Context) error { return m.Ensure(ctx) },
@@ -134,9 +176,6 @@ func TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			victim := t.TempDir()
-			if err := os.Chmod(victim, 0o777); err != nil {
-				t.Fatal(err)
-			}
 			kept := filepath.Join(victim, "1.0.0")
 			if err := os.Mkdir(kept, 0o755); err != nil {
 				t.Fatal(err)
@@ -160,9 +199,8 @@ func TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt(t *testing.T) {
 			}
 
 			err := run(m, t.Context())
-			want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0777, can be modified by gid %d", depthOf(t, victim), groupOf(t, victim))
-			if !refusedForCustody(err) || err.Error() != want {
-				t.Fatalf("%s error = %v, want the versions directory's own refusal %q", name, err, want)
+			if err == nil || !strings.HasPrefix(err.Error(), "creating the installation root: ") || strings.Contains(err.Error(), env.root) {
+				t.Fatalf("%s error = %v, want the creation's refusal, naming no path", name, err)
 			}
 			if !planted {
 				t.Fatal("the fixture never planted the symlink")
@@ -177,6 +215,43 @@ func TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt(t *testing.T) {
 				t.Errorf("%s wrote %s for a versions directory it refused", name, env.statePath())
 			}
 		})
+	}
+}
+
+// TestAFirstStartCreatesNothingOutsideTheJudgedAncestor pins where a first
+// start creates the versions directory: through the nearest existing ancestor
+// it judged, so a missing component another account plants as a symlink on the
+// way cannot carry the creation elsewhere. The fixture plants it right after the
+// first look found nothing at Root.
+func TestAFirstStartCreatesNothingOutsideTheJudgedAncestor(t *testing.T) {
+	env := newFakeEnv(t)
+	outside := t.TempDir()
+	root := filepath.Join(env.root, "tools")
+	m := env.manager(func(c *Config) { c.Root = root })
+	planted := false
+	m.lstat = func(path string) (fs.FileInfo, error) {
+		if path == root && !planted {
+			planted = true
+			if err := os.Symlink(outside, root); err != nil {
+				return nil, err
+			}
+			return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
+		}
+		return os.Lstat(path)
+	}
+
+	err := m.Ensure(t.Context())
+	if err == nil || !strings.HasPrefix(err.Error(), "creating the installation root: ") || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the creation's refusal, naming no path", err)
+	}
+	if !planted {
+		t.Fatal("the fixture never planted the symlink")
+	}
+	if names := dirNames(t, outside); len(names) != 0 {
+		t.Errorf("the planted symlink's target holds %v, want nothing created through it", names)
+	}
+	if env.fetchCount() != 0 {
+		t.Errorf("fetches = %d, want none", env.fetchCount())
 	}
 }
 
