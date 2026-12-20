@@ -268,10 +268,14 @@ func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 		want ForgeRateLimit
 		ok   bool
 	}{
-		"a refusal under a limit":          {err: limit, want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
-		"a hold forgeapi made":             {err: held, want: ForgeRateLimit{Family: "gitlab", ResetAt: UnixMillis(reset.UnixMilli()), Authenticated: true}, ok: true},
-		"a limit an adapter wrapped":       {err: fmt.Errorf("adapter: %w", limit), want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
-		"a limit behind another error":     {err: errors.Join(notFound, limit), want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
+		"a refusal under a limit":      {err: limit, want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
+		"a hold forgeapi made":         {err: held, want: ForgeRateLimit{Family: "gitlab", ResetAt: UnixMillis(reset.UnixMilli()), Authenticated: true}, ok: true},
+		"a limit an adapter wrapped":   {err: fmt.Errorf("adapter: %w", limit), want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
+		"a limit behind another error": {err: errors.Join(notFound, limit), want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true},
+		"a limit under a refusal of another kind": {
+			err:  &forgeapi.Error{Code: forgeapi.CodeAttemptRefused, Refusal: limit},
+			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
+		},
 		"a poll-interval hold is no limit": {err: pollHeld},
 		"a refusal of another kind":        {err: notFound},
 		"no forgeapi error":                {err: errors.New("boom")},
