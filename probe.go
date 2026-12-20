@@ -504,18 +504,23 @@ func declaresBin(pkg map[string]json.RawMessage) bool {
 	return false
 }
 
-// jsTruthy reports whether JavaScript reads raw as true, as npm's checks
-// of a field do; an absent field is false.
+// jsTruthy reports whether JavaScript reads raw, a value encoding/json has
+// already checked, as true, as npm's checks of a field do; an absent field
+// is false. The first byte names the kind, and only "" is an empty string.
 func jsTruthy(raw json.RawMessage) bool {
-	switch s := string(raw); {
-	case s == "", s == "null", s == "false", s == `""`:
+	if len(raw) == 0 {
 		return false
-	case s[0] == '-' || s[0] >= '0' && s[0] <= '9':
-		f, _ := strconv.ParseFloat(s, 64)
-		return f != 0
-	default:
-		return true
 	}
+	switch raw[0] {
+	case 'n', 'f':
+		return false
+	case '"':
+		return len(raw) > 2
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		f, _ := strconv.ParseFloat(string(raw), 64)
+		return f != 0
+	}
+	return true
 }
 
 func jsonString(raw json.RawMessage) (string, bool) {
