@@ -118,9 +118,9 @@ func TestEnsureRefusesAStickyInstallationRoot(t *testing.T) {
 }
 
 // TestFirstStartOnAStickySharedParentIsTrusted pins that the verdict on a first
-// start judges the nearest existing directory as an ancestor. That directory ends
-// the chain while the versions directory does not exist, and judged as the
-// installation root a /tmp-shaped (1777) parent would refuse every first start.
+// start judges the nearest existing directory as an ancestor before it creates
+// the versions directory, which it then judges itself: judged as the
+// installation root, a /tmp-shaped (1777) parent would refuse every first start.
 func TestFirstStartOnAStickySharedParentIsTrusted(t *testing.T) {
 	env := newFakeEnv(t)
 	if err := os.MkdirAll(env.root, 0o755); err != nil {
@@ -159,8 +159,9 @@ func TestFirstStartOnAStickySharedParentIsTrusted(t *testing.T) {
 // cannot examine for another reason is the one judged, and refused, never its
 // ancestor.
 func TestNearestExistingStopsAtAPathItCannotExamine(t *testing.T) {
+	m := newFakeEnv(t).manager()
 	dir := t.TempDir()
-	if got := nearestExisting(filepath.Join(dir, "absent", "deeper")); got != dir {
+	if got := m.nearestExisting(filepath.Join(dir, "absent", "deeper")); got != dir {
 		t.Errorf("nearestExisting(an absent path) = %q, want its existing ancestor %q", got, dir)
 	}
 	file := filepath.Join(dir, "file")
@@ -168,7 +169,7 @@ func TestNearestExistingStopsAtAPathItCannotExamine(t *testing.T) {
 		t.Fatal(err)
 	}
 	under := filepath.Join(file, "versions")
-	if got := nearestExisting(under); got != under {
+	if got := m.nearestExisting(under); got != under {
 		t.Errorf("nearestExisting(a path under a file, which lstat refuses with ENOTDIR) = %q, want the path itself %q", got, under)
 	}
 	if err := (filesafe.Trust{}).CheckCustody(under, true); !refusedForCustody(err) {
@@ -246,28 +247,28 @@ func TestDeclaringTheOwnerKeepsCustodyAndAvoidsAReinstall(t *testing.T) {
 	})
 }
 
-// widenStaged makes env change the staged artifact as the staged probe runs, the
-// last moment before the move judges it.
-func widenStaged(env *fakeEnv, widen func(path string) error) {
-	env.onProbe = func(bin string) ([]byte, error) {
-		if strings.Contains(bin, stagePrefix) {
-			if err := widen(bin); err != nil {
-				return nil, err
-			}
+// widenAtMove makes env change the extracted artifact as it is moved into the
+// staged version directory: the extraction directory is never judged, so this is
+// what another principal able to write it could leave there.
+func widenAtMove(env *fakeEnv, widen func(path string) error) {
+	env.onRename = func(oldpath, _ string) error {
+		if strings.Contains(oldpath, stagePrefix) && filepath.Base(oldpath) == toolName {
+			return widen(oldpath)
 		}
-		return env.probeAnswer(bin)
+		return nil
 	}
 }
 
 // TestMoveArtifactRefusesToPublishAWritableArtifact pins the artifact rule at the
 // move, the last point at which what the archive or the filesystem made of the
-// artifact can be refused: publish renames this inode into place.
+// artifact can be refused: the moved entry is judged where it then lies, before
+// the staged gate runs it, and publish renames this inode into place.
 func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 	const refusal = "this package will not publish an artifact it executes that it cannot prove is private"
 	t.Run("writable by its group", func(t *testing.T) {
 		env := newFakeEnv(t)
 		var gid uint32
-		widenStaged(env, func(path string) error {
+		widenAtMove(env, func(path string) error {
 			gid = groupOf(t, path)
 			return os.Chmod(path, 0o775)
 		})
@@ -275,6 +276,9 @@ func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 		want := fmt.Sprintf("artifact %s: %s: filesafe: not under this process's exclusive control: the entry is writable by gid %d", toolName, refusal, gid)
 		if !refusedForCustody(err) || err.Error() != want {
 			t.Fatalf("Ensure error = %v, want the move's refusal %q", err, want)
+		}
+		if ran := env.countCalls("probe ") + env.countCalls("assert "); ran != 0 {
+			t.Errorf("%d staged commands ran, want none: the artifact was refused before it could run", ran)
 		}
 		if dirs := env.versionDirs(); len(dirs) != 0 {
 			t.Errorf("installation root holds %v, want nothing published", dirs)
@@ -285,11 +289,14 @@ func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 			t.Skip("handing the artifact to another uid needs root")
 		}
 		env := newFakeEnv(t)
-		widenStaged(env, func(path string) error { return os.Chown(path, 4242, -1) })
+		widenAtMove(env, func(path string) error { return os.Chown(path, 4242, -1) })
 		err := env.manager().Ensure(t.Context())
 		want := "artifact " + toolName + ": " + refusal + ": filesafe: not under this process's exclusive control: the entry is owned by uid 4242 rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted"
 		if !refusedForCustody(err) || err.Error() != want {
 			t.Fatalf("Ensure error = %v, want the move's refusal %q", err, want)
+		}
+		if ran := env.countCalls("probe ") + env.countCalls("assert "); ran != 0 {
+			t.Errorf("%d staged commands ran, want none: the artifact was refused before it could run", ran)
 		}
 	})
 }

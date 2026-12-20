@@ -167,7 +167,8 @@ type Manager struct {
 	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
-	// The reads that decide whether a version directory is complete.
+	// The reads that decide where the custody verdict starts on a first start
+	// and whether a version directory is complete.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
 	readSentinel func(path string) ([]byte, error)
@@ -208,7 +209,8 @@ type Manager struct {
 	active selection
 	state  stateRecord
 
-	// custodyErr is the last filesafe.Trust.CheckCustody verdict on the installation tree,
+	// custodyErr is the last filesafe.Trust.CheckCustody verdict on the versions
+	// directory, or why that directory could not be created to be judged,
 	// re-evaluated at the start of every operation because a volume can be
 	// remounted or re-permissioned under a running process. nil means this
 	// process has exclusive control, which is what makes a sentinel in that tree
@@ -331,9 +333,11 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	}
 	defer m.releaseOp()
 
-	// Custody first, and NOTHING touches the tree before it. A refusal ends the
-	// operation: deleting, creating or executing inside a tree this library
-	// refuses would assert exactly the authority the refusal exists to disclaim.
+	// Custody first, and nothing but the versions directory's own creation, under
+	// a clean verdict on its nearest ancestor, touches the tree before it. A
+	// refusal ends the operation: deleting, creating or executing inside a tree
+	// this library refuses would assert exactly the authority the refusal exists
+	// to disclaim.
 	m.checkCustody()
 	if m.custodyVerdict() != nil {
 		return m.recordUnavailable(nil)
@@ -632,9 +636,12 @@ func (m *Manager) commandEnv(bin string) []string {
 }
 
 // runArtifact runs bin with args. A failed start names bin's absolute path,
-// so its error is reduced (filesafe.ReduceOSError).
+// so its error is reduced (filesafe.ReduceOSError), and stays a [startError].
 func (m *Manager) runArtifact(ctx context.Context, bin string, args []string, timeout time.Duration) ([]byte, error) {
 	out, err := m.run(ctx, &command{Path: bin, Env: m.commandEnv(bin), Args: args, Timeout: timeout})
+	if se, ok := errors.AsType[*startError](err); ok {
+		return out, &startError{err: filesafe.ReduceOSError(se.err)}
+	}
 	return out, filesafe.ReduceOSError(err)
 }
 

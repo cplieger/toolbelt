@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A staged pin binary runs only from the checked version directory
+
+pin now runs nothing it staged before checking the directory it runs it from, and a first start checks the versions directory itself before anything else.
+
+- An install moves the binary out of the unpacked archive into the new version directory before it runs it. That directory, and every directory above it, must pass the custody check first, and the binary must then be private to the process, or the install is refused. The probe and the `Required` assertions then run the binary there, with `PATH` led by that directory, which holds only the binary. Before, they ran it in the unpacked archive, beside the archive's other files.
+- A staged version directory that fails the check refuses the install with `refusing to run the staged artifact, because the staged version directory fails the custody check: ...`, and a usable older version keeps serving. When the versions directory itself fails at that point, the operation ends at that refusal, as when the install's own check finds it.
+- A first start creates `<Root>/<Name>-versions` at the start of `Ensure` or `Rescan`, once the nearest existing directory above it passes the check, and checks it before it lists, removes or writes anything. When it cannot be created, the operation ends with `creating the installation root: ...`, and no state file is written. Before, `Ensure` created it at the install and `Rescan` not at all.
+- A version directory whose binary is not in the listing the custody check reads, although the scan found it, is an inspection failure: it is kept and its binary is not run.
+- A probe whose command never started, because the system refused to start it or its time limit passed first, is an inspection failure: the directory is kept, and when it is the pinned version, it is not installed again. A probe that started and failed, with a system error included, is a failed probe. Before, an expired time limit read as a failed probe, and any system error as a start failure.
+
+Steps:
+
+1. Make each `Required` assertion and the probe rely only on the binary and the system, never on another file of the archive. Such an assertion now refuses the install. Before, it passed the staged check and then failed against the installed binary, which withheld readiness.
+2. An operator told that the staged version directory fails the custody check gives the versions directory's access-control list no inheritable entry for another account, then retries the install.
+
 ## A pin operation ends at a custody refusal and leaves what it cannot inspect
 
 pin now acts only on what it could inspect, and a custody refusal ends the operation that finds it.

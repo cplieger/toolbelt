@@ -59,7 +59,9 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 			}
 		}
 	}
-	startFails := func(bin string) error { return &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO} }
+	startFails := func(bin string) error {
+		return &startError{err: &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO}}
+	}
 	// want is the step the error names; every case also names EIO's reason.
 	tests := map[string]struct {
 		inject func(*fakeEnv)
@@ -116,24 +118,28 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 	}
 }
 
-// TestEnsureStagedRefusalNamesNoServerPath: a staged artifact the gate
-// refuses is named by its path under Root, and an answer that is not a
-// version, such as a warning ending in a path, is no version.
+// TestEnsureStagedRefusalNamesNoServerPath: a staged artifact the move or the
+// gate refuses is named by its path under Root, in the unpacked archive or in
+// the staged version directory, and an answer that is not a version, such as a
+// warning ending in a path, is no version.
 func TestEnsureStagedRefusalNamesNoServerPath(t *testing.T) {
 	answer := func(text func(env *fakeEnv) string) func(*fakeEnv) {
 		return func(env *fakeEnv) {
 			env.onProbe = func(string) ([]byte, error) { return []byte(text(env)), nil }
 		}
 	}
+	unpacked := filepath.Join(stageExtractDir, toolArtifactDir, toolName)
+	moved := filepath.Join(stageVersionDir, toolName)
 	tests := map[string]struct {
 		inject func(*fakeEnv)
 		want   string
+		staged string
 	}{
-		"no executable":     {func(env *fakeEnv) { env.archiveLacksArtifacts = true }, "no self-contained executable at "},
-		"no version answer": {answer(func(*fakeEnv) string { return "\n" }), "produced no parseable version at "},
+		"no executable":     {func(env *fakeEnv) { env.archiveLacksArtifacts = true }, "no self-contained executable at ", unpacked},
+		"no version answer": {answer(func(*fakeEnv) string { return "\n" }), "produced no parseable version at ", moved},
 		"a path as the answer": {answer(func(env *fakeEnv) string {
 			return "warning: no settings at " + filepath.Join(env.root, "settings.json") + "\n"
-		}), "produced no parseable version at "},
+		}), "produced no parseable version at ", moved},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -145,9 +151,10 @@ func TestEnsureStagedRefusalNamesNoServerPath(t *testing.T) {
 			if err == nil {
 				t.Fatal("Ensure() = nil, want the staged gate's refusal")
 			}
-			// The staged binary's path under Root: <Name>-versions/.stage-*/x/<ArtifactDir>/<primary>.
+			// The staged binary's path under Root: <Name>-versions/.stage-*/ and its
+			// place in the staging tree.
 			staged := regexp.MustCompile(regexp.QuoteMeta(tc.want+filepath.Join(filepath.Base(env.versionsRoot()), stagePrefix)) +
-				`[^/]+/` + regexp.QuoteMeta(filepath.Join(stageExtractDir, env.release.ArtifactDir, toolName)))
+				`[^/]+/` + regexp.QuoteMeta(tc.staged))
 			for what, text := range map[string]string{"Ensure's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
 				if !staged.MatchString(text) || strings.Contains(text, env.root) {
 					t.Errorf("%s = %q, want it to match %s, with no path under %s", what, text, staged, env.root)
@@ -167,7 +174,9 @@ func TestRescanAssertionFailureNamesNoServerPath(t *testing.T) {
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Setup: Ensure() = %v", err)
 	}
-	env.onAssert = func(bin string, _ []string) error { return &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO} }
+	env.onAssert = func(bin string, _ []string) error {
+		return &startError{err: &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO}}
+	}
 
 	_, err := m.Rescan(t.Context())
 	if !errors.Is(err, syscall.EIO) {

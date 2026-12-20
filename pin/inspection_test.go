@@ -161,7 +161,8 @@ func TestAPinItCouldNotInspectIsNeverPruned(t *testing.T) {
 	pinBin := filepath.Join(pinDir, toolName)
 	env.onProbe = func(bin string) ([]byte, error) {
 		if bin == pinBin {
-			return nil, syscall.EMFILE
+			// What exec returns when the system refuses to start a program.
+			return nil, &startError{err: &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EMFILE}}
 		}
 		return env.probeAnswer(bin)
 	}
@@ -178,8 +179,8 @@ func TestAPinItCouldNotInspectIsNeverPruned(t *testing.T) {
 	}
 
 	err := m.Ensure(t.Context())
-	if !errors.Is(err, syscall.EMFILE) || !strings.Contains(err.Error(), "could not be inspected") {
-		t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching EMFILE", err)
+	if !errors.Is(err, syscall.EMFILE) || !strings.Contains(err.Error(), "could not be inspected") || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching EMFILE and naming no path", err)
 	}
 	if env.fetchCount() != 0 {
 		t.Errorf("fetches = %d, want 0: an install replaces the pin's directory, which could not be inspected", env.fetchCount())
@@ -189,18 +190,19 @@ func TestAPinItCouldNotInspectIsNeverPruned(t *testing.T) {
 	}
 }
 
-// TestProbeUnstartedIsOnlyAnOperatingSystemRefusalToRun pins which probe failures
-// say nothing about the artifact: an errno from starting it. ENOEXEC is the
-// kernel's verdict on the file itself, and an artifact that ran and failed
-// answered.
-func TestProbeUnstartedIsOnlyAnOperatingSystemRefusalToRun(t *testing.T) {
+// TestProbeUnstartedIsOnlyAFailureToStart pins which probe failures say nothing
+// about the artifact: a command that never started, whatever stopped it, a
+// deadline included. ENOEXEC is the kernel's verdict on the file itself, and an
+// artifact that ran and failed answered, an errno it failed with included.
+func TestProbeUnstartedIsOnlyAFailureToStart(t *testing.T) {
 	for err, want := range map[error]bool{
-		syscall.EMFILE: true,
-		syscall.EIO:    true,
-		fmt.Errorf("starting it: %w", syscall.EACCES): true,
-		syscall.ENOEXEC:              false,
-		errors.New("exit status 1"):  false,
-		errors.New("signal: killed"): false,
+		&startError{err: syscall.EMFILE}:                            true,
+		&startError{err: context.DeadlineExceeded}:                  true,
+		fmt.Errorf("probing: %w", &startError{err: syscall.EACCES}): true,
+		&startError{err: syscall.ENOEXEC}:                           false,
+		syscall.EIO:                                                 false,
+		errors.New("exit status 1"):                                 false,
+		errors.New("signal: killed"):                                false,
 	} {
 		if got := probeUnstarted(err); got != want {
 			t.Errorf("probeUnstarted(%v) = %v, want %v", err, got, want)
@@ -233,22 +235,18 @@ func TestARecordedRefusalWithdrawsTheActiveVersionAtOnce(t *testing.T) {
 	}
 }
 
-// TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason pins the staged gate's
-// could-not-look leg: an install whose staged artifact cannot be examined fails
-// saying so, with the system's reason and no server path, never "no
-// self-contained executable", and publishes nothing.
+// TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason pins the staged
+// move's could-not-look leg: an install whose extracted artifact cannot be
+// examined fails saying so, with the system's reason and no server path, never
+// "no self-contained executable", and publishes nothing. An archive whose
+// ArtifactDir is a regular file makes the look fail with ENOTDIR.
 func TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason(t *testing.T) {
 	env := newFakeEnv(t)
+	env.useArchive(buildZip(t, map[string]zipEntry{env.release.ArtifactDir: {body: "not a directory\n", mode: 0o644}}))
 	m := env.manager()
-	m.lstat = func(path string) (fs.FileInfo, error) {
-		if strings.Contains(path, string(filepath.Separator)+stagePrefix) {
-			return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.EIO}
-		}
-		return os.Lstat(path)
-	}
 	err := m.Ensure(t.Context())
-	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be examined") || strings.Contains(err.Error(), env.root) {
-		t.Fatalf("Ensure error = %v, want the staged artifact's EIO, naming no server path", err)
+	if !errors.Is(err, syscall.ENOTDIR) || !strings.Contains(err.Error(), "is not reachable inside the staging tree") || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the staged artifact's ENOTDIR, naming no server path", err)
 	}
 	if dirs := env.versionDirs(); len(dirs) != 0 {
 		t.Errorf("published %v from a staged artifact that could not be examined", dirs)
