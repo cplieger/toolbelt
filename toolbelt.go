@@ -59,11 +59,14 @@ const ManifestVersion = 2
 
 // Config wires an Engine. ConfigDir and ToolsDir are required, with no ".." component.
 type Config struct {
-	// OnJobChanged, when non-nil, receives every job state transition
-	// (queued, running, done, failed, cancelled). Views carry no output
-	// tail; stream output via OnJobOutput or poll Jobs(). It runs under the
-	// job queue's lock, so it must not block or call the Engine. The job is
-	// never nil.
+	// OnJobChanged, when non-nil, receives every job state transition with
+	// the job as it stood then (never nil, no output tail). Calls are
+	// ordered, each happening before the next, and run outside the job
+	// queue's lock on the goroutine of the Engine call or worker step that
+	// delivers them, so a slow callback delays that call. It may call
+	// Inventory, Jobs, SearchWithCounts, CatalogInfo and CancelJob, never a
+	// method that starts or waits for a job, and a return from one does not
+	// mean the callback saw that job's view (docs/how-it-works.md).
 	OnJobChanged func(*Job)
 	// OnJobOutput, when non-nil, receives coalesced batches of a running
 	// job's output lines (~150 ms cadence, each line at most 4 KiB, at most
@@ -340,14 +343,14 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Shutdown stops admitting jobs and manifest changes, signals every
-// participant (the refresh schedule, an apt index refresh, the job worker,
-// whose jobs get CancelCause CancelShutdown, and in-flight probes and apt
-// reads, which return ErrShuttingDown), then waits for them and for a manifest
-// write already begun, and returns nil. If ctx ends first, it SIGKILLs the
-// group of each command still running and returns ctx.Err(); a host stopping
-// inside the 2-minute apt grace may leave dpkg interrupted (ErrDpkgInterrupted).
-// A later call waits for the same cleanup under its ctx.
+// Shutdown stops admitting jobs and manifest changes and signals every
+// participant: the refresh schedule, an apt index refresh, the job worker (its
+// jobs get CancelCause CancelShutdown) and in-flight probes and apt reads (they
+// return ErrShuttingDown). It returns nil once they, a manifest write already
+// begun and the delivery of every job view queued so far to OnJobChanged are
+// done. If ctx ends first, it SIGKILLs each command's process group and returns
+// ctx.Err(); a stop inside apt's 2-minute grace may leave dpkg interrupted
+// (ErrDpkgInterrupted). A later call waits for the same cleanup under its ctx.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
 		e.queue.stop()

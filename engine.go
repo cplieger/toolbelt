@@ -535,7 +535,7 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 		return nil, err
 	}
 	defer done()
-	var res *job
+	var res reservation
 	err = e.store.MutateManifest(func(m *Manifest) error {
 		if _, exists := m.Tools[name]; exists {
 			return fmt.Errorf("%w: %s", ErrExists, name)
@@ -555,12 +555,12 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 // reserved inside the manifest mutation, so a refusal aborts the write and
 // no rollback can clobber a concurrent edit, and it is published only after
 // the write, so the worker never runs it against the old manifest.
-func (e *Engine) commitJob(res *job, err error) (*Job, error) {
+func (e *Engine) commitJob(res reservation, err error) (*Job, error) {
 	if err != nil {
 		e.queue.release(res)
 		return nil, err
 	}
-	if res == nil {
+	if res == "" {
 		return nil, nil
 	}
 	return e.queue.publish(res), nil
@@ -737,7 +737,7 @@ type patchOutcome struct {
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 	var (
 		out patchOutcome
-		res *job
+		res reservation
 	)
 	done, aerr := e.admit()
 	if aerr != nil {
@@ -1016,7 +1016,7 @@ func (e *Engine) RemoveWithDependents(name string) (*Job, []string, error) {
 func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
 	var (
 		dependents []string
-		res        *job
+		res        reservation
 	)
 	removed := map[string]Tool{}
 	done, aerr := e.admit()

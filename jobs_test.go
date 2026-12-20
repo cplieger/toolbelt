@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -252,14 +254,14 @@ func TestInstallingSet_ReportsAJobBeforeItHasResolvedAPlan(t *testing.T) {
 // its job ended must still collect the result, not be told its job never
 // existed.
 func TestJobQueue_TerminalViewsSurviveTheRecentWindow(t *testing.T) {
-	// Exactly the terminal map's retention bound: the first job must
-	// still be there when the last one lands.
-	const burst = 4 * jobHistory
+	// Exactly the wait window: the first job must still be there when the
+	// last one lands.
+	const burst = jobWaitWindow
 	finished := make(chan string, burst)
 	q := newJobQueue(
 		func(v *Job) {
 			if v.State == JobDone {
-				finished <- v.ID // buffered: the callback runs under the queue lock
+				finished <- v.ID // buffered, so the callback never waits on the test
 			}
 		},
 		nil, slog.New(&logCapture{}),
@@ -310,12 +312,6 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	unblock := make(chan struct{})
 	var q *jobQueue
 	q = newLineQueue(t, func(j *job, _ func(string)) error {
-		q.mu.Lock()
-		reserved := j.reserved
-		q.mu.Unlock()
-		if reserved {
-			t.Errorf("job %v ran while reserved", j.names)
-		}
 		if j.names[0] == "busy" {
 			<-unblock
 		}
@@ -340,10 +336,10 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	if v, err := q.Wait(t.Context(), busy.ID); err != nil || v.State != JobDone {
 		t.Fatalf("Setup: Wait(busy) = %+v, %v", v, err)
 	}
-	if _, err := q.Wait(t.Context(), res.id); !errors.Is(err, ErrUnknownJob) {
+	if _, err := q.Wait(t.Context(), string(res)); !errors.Is(err, ErrUnknownJob) {
 		t.Errorf("Wait on the reserved job = %v, want ErrUnknownJob (unseen)", err)
 	}
-	if q.Cancel(res.id) {
+	if q.Cancel(string(res)) {
 		t.Error("Cancel reached the reserved job, want it unseen")
 	}
 	if set := q.InstallingSet(); set["reserved"] {
@@ -354,8 +350,8 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	}
 
 	published := q.publish(res)
-	if published.ID != res.id || published.State != JobQueued {
-		t.Errorf("publish = %+v, want %s queued", published, res.id)
+	if published.ID != string(res) || published.State != JobQueued {
+		t.Errorf("publish = %+v, want %s queued", published, string(res))
 	}
 	for _, id := range []string{published.ID, later.ID} {
 		if v, err := q.Wait(t.Context(), id); err != nil || v.State != JobDone {
@@ -367,7 +363,7 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	}
 
 	t.Run("a reservation counts against the cap until released", func(t *testing.T) {
-		held := make([]*job, 0, jobQueueCap)
+		held := make([]reservation, 0, jobQueueCap)
 		for range jobQueueCap {
 			r, err := q.reserve(JobKindInstall, []string{"held"}, nil)
 			if err != nil {
@@ -418,19 +414,19 @@ func TestJobQueue_PublishAfterStopIsCancelled(t *testing.T) {
 
 // TestJobQueue_WaitKeepsItsJobThroughABurstPastTheHistory pins that a
 // caller already blocked in Wait (EnsureInstalled, a boot gate) receives
-// its job's result however many jobs finish after it: the bounded
-// terminal history may drop the job's id, never a live waiter's answer.
+// its job's result however many jobs finish after it: the bounded wait
+// window may drop the job's id, never a live waiter's answer.
 func TestJobQueue_WaitKeepsItsJobThroughABurstPastTheHistory(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// More than the terminal history keeps, so the waited job's id is
+		// More than the wait window keeps, so the waited job's id is
 		// gone from it by the time the burst ends.
-		const burst = 4*jobHistory + 5
+		const burst = jobWaitWindow + 5
 		gate := make(chan struct{})
 		finished := make(chan string, burst+1)
 		q := newJobQueue(
 			func(v *Job) {
 				if v.State == JobDone {
-					finished <- v.ID // buffered: the callback runs under the queue lock
+					finished <- v.ID // buffered, so the callback never waits on the test
 				}
 			},
 			nil, slog.New(&logCapture{}),
@@ -605,4 +601,196 @@ func TestJobQueue_StopReleasesAWaiterOnAQueuedJob(t *testing.T) {
 			t.Errorf("Wait = state %s cause %v, want cancelled by shutdown", r.v.State, r.v.CancelCause)
 		}
 	})
+}
+
+// TestOnJobChanged_MayReadTheEngineAndCancel pins the callback contract:
+// it runs outside the job queue's lock, so the Engine's reads and
+// CancelJob answer from inside it instead of deadlocking the queue.
+func TestOnJobChanged_MayReadTheEngineAndCancel(t *testing.T) {
+	e := newTestEngine(t, nil)
+	var mu sync.Mutex
+	var states []string
+	closeQueue(e.queue)
+	e.queue = newJobQueue(func(j *Job) {
+		inv, err := e.Inventory()
+		if err != nil || inv == nil {
+			t.Errorf("Inventory from the callback = %v, %v", inv, err)
+		}
+		e.Jobs()
+		if e.CancelJob("tj-0-0") {
+			t.Error("CancelJob of an unknown id from the callback = true")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		states = append(states, j.State)
+	}, nil, slog.Default(), e.executeJob)
+
+	jv, err := e.Add(t.Context(), &AddRequest{
+		Name: "tool", Source: SourceManual, Version: "1", Install: binStub("tool"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, jv.ID); final.State != JobDone {
+		t.Fatalf("job = %s (%s), want done", final.State, final.Error)
+	}
+	closeQueue(e.queue) // returns once every view has been delivered
+	mu.Lock()
+	got := slices.Clone(states)
+	mu.Unlock()
+	if len(got) < 3 || got[0] != JobQueued || got[len(got)-1] != JobDone {
+		t.Errorf("states the callback saw = %v, want queued first and done last", got)
+	}
+}
+
+// TestOnJobChanged_CallsAreOrderedOneAtATime pins the order a consumer
+// keeps state by without a lock of its own: one call at a time, and each
+// job's views in transition order, while several goroutines enqueue.
+func TestOnJobChanged_CallsAreOrderedOneAtATime(t *testing.T) {
+	var inFlight atomic.Int32
+	var overlapped atomic.Bool
+	var mu sync.Mutex
+	seen := map[string][]string{}
+	q := newJobQueue(func(v *Job) {
+		if inFlight.Add(1) > 1 {
+			overlapped.Store(true)
+		}
+		runtime.Gosched() // gives an overlapping call the chance to show
+		mu.Lock()
+		seen[v.ID] = append(seen[v.ID], v.State)
+		mu.Unlock()
+		inFlight.Add(-1)
+	}, nil, slog.New(&logCapture{}), func(context.Context, *job, func(string)) error { return nil })
+	t.Cleanup(func() { closeQueue(q) })
+
+	ids := make(chan string, jobQueueCap)
+	var wg sync.WaitGroup
+	for range jobQueueCap {
+		wg.Go(func() {
+			jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+			if err != nil {
+				t.Errorf("Enqueue: %v", err)
+				return
+			}
+			ids <- jv.ID
+		})
+	}
+	wg.Wait()
+	close(ids)
+	var all []string
+	for id := range ids {
+		if _, err := q.Wait(t.Context(), id); err != nil {
+			t.Fatalf("Wait(%s): %v", id, err)
+		}
+		all = append(all, id)
+	}
+	closeQueue(q) // returns once every view has been delivered
+
+	if overlapped.Load() {
+		t.Error("two OnJobChanged calls ran at once")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, id := range all {
+		if got := seen[id]; !slices.Equal(got, []string{JobQueued, JobRunning, JobDone}) {
+			t.Errorf("views of %s = %v, want queued, running, done", id, got)
+		}
+	}
+}
+
+// TestJobQueue_TheFirstStopDecidesHowARunningJobEnds pins the rule the
+// migrating note states: a cancel or the timeout that reaches a running
+// job first decides its end, even when the job's body then returns nil.
+func TestJobQueue_TheFirstStopDecidesHowARunningJobEnds(t *testing.T) {
+	cases := map[string]struct {
+		stop  func(q *jobQueue, id string)
+		state string
+		cause CancelCause
+		err   string
+	}{
+		"a caller cancel": {
+			stop:  func(q *jobQueue, id string) { q.Cancel(id) },
+			state: JobCancelled, cause: CancelCaller, err: "cancelled",
+		},
+		"the timeout": {
+			stop:  func(*jobQueue, string) {},
+			state: JobFailed, err: "timed out after 30m0s",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan struct{})
+				q := newJobQueue(nil, nil, slog.New(&logCapture{}),
+					func(ctx context.Context, _ *job, _ func(string)) error {
+						close(started)
+						<-ctx.Done()
+						return nil
+					})
+				defer closeQueue(q)
+				jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
+				if err != nil {
+					t.Fatalf("Enqueue: %v", err)
+				}
+				<-started
+				tc.stop(q, jv.ID)
+				v, err := q.Wait(t.Context(), jv.ID)
+				if err != nil {
+					t.Fatalf("Wait: %v", err)
+				}
+				if v.State != tc.state || v.CancelCause != tc.cause || v.Error != tc.err {
+					t.Errorf("job = %s cause %q error %q, want %s cause %q error %q",
+						v.State, v.CancelCause, v.Error, tc.state, tc.cause, tc.err)
+				}
+			})
+		})
+	}
+}
+
+// TestJobQueue_AReserveNeverDeliversAShutdownsViews pins why reserve waits
+// for stop. A reserve runs under the store lock, so were it the call that
+// applies the queue's shutdown, admit would hand the cancelled views to
+// OnJobChanged under that lock, and a callback taking it (Inventory does)
+// would deadlock. Here the test holds the lock the callback takes.
+func TestJobQueue_AReserveNeverDeliversAShutdownsViews(t *testing.T) {
+	for range 20 {
+		var held sync.Mutex
+		running := make(chan struct{})
+		q := newJobQueue(func(v *Job) {
+			if v.State == JobCancelled {
+				held.Lock()
+				held.Unlock() //nolint:staticcheck // SA2001: the wait for the lock is the point
+			}
+		}, nil, slog.New(&logCapture{}), func(ctx context.Context, j *job, _ func(string)) error {
+			if j.names[0] == "busy" {
+				close(running)
+				<-ctx.Done()
+			}
+			return nil
+		})
+		if _, err := q.Enqueue(JobKindInstall, []string{"busy"}); err != nil {
+			t.Fatalf("Setup: Enqueue: %v", err)
+		}
+		<-running
+		if _, err := q.Enqueue(JobKindInstall, []string{"queued"}); err != nil {
+			t.Fatalf("Setup: Enqueue: %v", err)
+		}
+
+		held.Lock()
+		q.stop()
+		reserved := make(chan error, 1)
+		go func() {
+			_, err := q.reserve(JobKindInstall, []string{"late"}, nil)
+			reserved <- err
+		}()
+		err, ok := returnsWithin(reserved, 5*time.Second)
+		held.Unlock()
+		q.wait()
+		if !ok {
+			t.Fatal("reserve after stop delivered the shutdown's views to the callback")
+		}
+		if !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("reserve after stop = %v, want ErrShuttingDown", err)
+		}
+	}
 }

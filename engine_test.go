@@ -662,8 +662,6 @@ func TestInstallPlan_PublishesWhileTheJobRuns(t *testing.T) {
 	e := newTestEngine(t, nil)
 	var mu sync.Mutex
 	var running int
-	// The callback runs under the queue lock, so it may only record.
-	// Reading the inventory from here would re-enter that lock.
 	closeQueue(e.queue)
 	e.queue = newJobQueue(func(j *Job) {
 		if j.State != JobRunning {
@@ -695,6 +693,7 @@ func TestInstallPlan_PublishesWhileTheJobRuns(t *testing.T) {
 	if final := waitJob(t, e, job.ID); final.State != JobDone {
 		t.Errorf("job = %+v tail=%v", final, final.OutputTail)
 	}
+	closeQueue(e.queue) // returns once every view has been delivered
 	mu.Lock()
 	got := running
 	mu.Unlock()
@@ -1609,25 +1608,6 @@ func busyQueue(t *testing.T, e *Engine) (running, queued *Job) {
 	return running, queued
 }
 
-// cancelActiveContext kills the running job's context WITHOUT going
-// through Cancel or Shutdown — the shape a cancellation path added later
-// would have before it learns to name its cause. Nothing may infer
-// shutdown from it.
-func cancelActiveContext(t *testing.T, e *Engine, _, _ *Job) {
-	t.Helper()
-	e.queue.mu.Lock()
-	active := e.queue.active
-	var cancel context.CancelFunc
-	if active != nil {
-		cancel = active.cancel
-	}
-	e.queue.mu.Unlock()
-	if cancel == nil {
-		t.Fatal("no active job context to cancel")
-	}
-	cancel()
-}
-
 // TestRunOne_FlushesOutputBeforeTheTerminalState pins the ordering rule a
 // consumer's UI depends on: a job's LAST output batch reaches OnJobOutput
 // BEFORE the OnJobChanged transition that says the job finished. The final
@@ -1659,11 +1639,12 @@ func TestRunOne_FlushesOutputBeforeTheTerminalState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Wait observes the terminal view under the same lock hold that
-	// publishes the terminal transition, so the sequence is complete here.
 	if _, err := q.Wait(t.Context(), jv.ID); err != nil {
 		t.Fatal(err)
 	}
+	// Wait can return before the terminal view is delivered; closeQueue
+	// returns once every view has been, so the sequence is complete here.
+	closeQueue(q)
 
 	mu.Lock()
 	got := slices.Clone(seq)
@@ -1687,8 +1668,8 @@ func TestRunOne_FlushesOutputBeforeTheTerminalState(t *testing.T) {
 
 // TestJobCancelCause pins WHO each cancellation path reports. A consumer
 // keys its alerting on the cause, so a shutdown must never read as a
-// caller cancel, a caller cancel must never read as shutdown, and a path
-// that names no cause must stay unknown instead of defaulting to either.
+// caller cancel, a caller cancel must never read as shutdown, and the
+// first cause wins.
 func TestJobCancelCause(t *testing.T) {
 	// want is the expected outcome for one of the two jobs busyQueue
 	// leaves behind: "running" holds the worker, "queued" sits behind it.
@@ -1723,9 +1704,14 @@ func TestJobCancelCause(t *testing.T) {
 				{job: "queued", cause: CancelShutdown},
 			},
 		},
-		"a context cancelled by no named path stays unknown": {
-			cancel: cancelActiveContext,
-			want:   []want{{job: "running", cause: CancelUnknown}},
+		"a shutdown after a caller cancel keeps the caller's": {
+			cancel: func(t *testing.T, e *Engine, running, _ *Job) {
+				if !e.CancelJob(running.ID) {
+					t.Fatal("cancel running failed")
+				}
+				shutdownForTest(t, e)
+			},
+			want: []want{{job: "running", cause: CancelCaller}},
 		},
 	}
 	for name, tc := range cases {
@@ -1746,37 +1732,13 @@ func TestJobCancelCause(t *testing.T) {
 				if v.CancelCause != w.cause {
 					t.Errorf("%s job cause = %q, want %q", w.job, v.CancelCause, w.cause)
 				}
-			}
-		})
-	}
-}
-
-// TestJobCancelAttribution pins the two attribution rules that only a
-// race can reach through the public API: a job that already reached a
-// terminal state is never stamped with a cancel cause (a Shutdown arriving
-// after a successful finish must not mark it cancelled-by-shutdown), and
-// the FIRST cause wins (an operator cancel followed by a shutdown stays
-// attributed to the operator, because their cancel is why it stopped).
-func TestJobCancelAttribution(t *testing.T) {
-	cases := map[string]struct {
-		state string
-		have  CancelCause
-		note  CancelCause
-		want  CancelCause
-	}{
-		"running job takes the cause":     {state: JobRunning, have: CancelUnknown, note: CancelShutdown, want: CancelShutdown},
-		"queued job takes the cause":      {state: JobQueued, have: CancelUnknown, note: CancelCaller, want: CancelCaller},
-		"first cause wins over shutdown":  {state: JobRunning, have: CancelCaller, note: CancelShutdown, want: CancelCaller},
-		"finished job is never stamped":   {state: JobDone, have: CancelUnknown, note: CancelShutdown, want: CancelUnknown},
-		"failed job is never stamped":     {state: JobFailed, have: CancelUnknown, note: CancelCaller, want: CancelUnknown},
-		"cancelled job keeps its verdict": {state: JobCancelled, have: CancelCaller, note: CancelShutdown, want: CancelCaller},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			j := &job{state: tc.state, cause: tc.have}
-			j.noteCancelLocked(tc.note)
-			if j.cause != tc.want {
-				t.Errorf("cause = %q, want %q", j.cause, tc.want)
+				wantErr := "cancelled"
+				if w.job == "queued" {
+					wantErr = "" // it never ran
+				}
+				if v.Error != wantErr {
+					t.Errorf("%s job error = %q, want %q", w.job, v.Error, wantErr)
+				}
 			}
 		})
 	}
@@ -3259,17 +3221,18 @@ func TestReconcileFull_UpdatePassRefusedByAFullQueue(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Leave room for exactly the reconcile job, so its update pass is the
-	// enqueue that gets refused.
-	for range jobQueueCap - 1 {
+	// Fill the cap: the reconcile, which the cap neither counts nor
+	// refuses, is still queued, and its update pass is the enqueue that
+	// gets refused.
+	for range jobQueueCap {
 		if _, err := e.Update(); err != nil {
-			t.Fatalf("filling the queue to cap-1: %v", err)
+			t.Fatalf("filling the queue to cap: %v", err)
 		}
 	}
 
 	jv, enqueued, err := e.Reconcile(ReconcileFull)
 	if err != nil || !enqueued || jv == nil {
-		t.Fatalf("full reconcile with a nearly full queue: job=%v enqueued=%v err=%v", jv, enqueued, err)
+		t.Fatalf("full reconcile with a full queue: job=%v enqueued=%v err=%v", jv, enqueued, err)
 	}
 	if !logs.has("update pass not enqueued") {
 		t.Errorf("the dropped update pass was not logged: %v", logs.lines)
@@ -3316,11 +3279,8 @@ func TestReconcile_AFullQueueCoalescesRatherThanRefuses(t *testing.T) {
 	if second.ID != first.ID {
 		t.Errorf("second Reconcile queued job %s, want the already-queued %s", second.ID, first.ID)
 	}
-	e.queue.mu.Lock()
-	queued := len(e.queue.pending)
-	e.queue.mu.Unlock()
-	if queued != jobQueueCap+1 {
-		t.Errorf("queued jobs = %d, want the %d updates plus one reconcile", queued, jobQueueCap)
+	if _, queued, _ := e.queue.adm.Snapshot(); len(queued) != jobQueueCap+1 {
+		t.Errorf("queued jobs = %d, want the %d updates plus one reconcile", len(queued), jobQueueCap)
 	}
 }
 
