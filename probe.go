@@ -321,34 +321,29 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	case len(data) > npmPackageCap:
 		return unread("exceeds " + strconv.Itoa(npmPackageCap) + " bytes")
 	}
-	// npm links a bin from "bin" (a path, a list of paths or a name-to-path
-	// map) or from every file in "directories.bin":
-	// https://docs.npmjs.com/cli/v11/configuring-npm/package-json#bin
-	// npm ignores a "bin" of any other type, so it stays raw and never fails
-	// the read.
-	var pkg struct {
-		Version     string `json:"version"`
-		Directories struct {
-			Bin string `json:"bin"`
-		} `json:"directories"`
-		Bin json.RawMessage `json:"bin"`
-	}
+	// npm reads package.json with JSON.parse: a property name matches
+	// exactly, a repeated one keeps its last value, and a field of another
+	// type is npm's to ignore, so only the document's syntax and its
+	// top-level object can fail the decode.
+	var pkg map[string]json.RawMessage
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
 		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())
 	}
-	if pkg.Version == "" {
+	raw, present := pkg["version"]
+	version, isString := jsonString(raw)
+	switch {
+	case !present || string(raw) == "null" || isString && version == "":
 		return unread("carries no version")
-	}
-	if !validVersion(SourceNpm+":", pkg.Version) {
+	case !isString || !validVersion(SourceNpm+":", version):
 		return unread("carries an invalid version")
 	}
-	if declaresBin(pkg.Bin) || pkg.Directories.Bin != "" {
+	if declaresBin(pkg) {
 		return probeVerdict{}, false
 	}
-	if want != "" && strings.TrimPrefix(pkg.Version, "v") != strings.TrimPrefix(want, "v") {
+	if want != "" && strings.TrimPrefix(version, "v") != strings.TrimPrefix(want, "v") {
 		return probeVerdict{
 			OK: false, Mode: probeModePackage,
-			Reason: "package.json reports " + pkg.Version + ", recorded version is " + want,
+			Reason: "package.json reports " + version + ", recorded version is " + want,
 		}, true
 	}
 	return probeVerdict{OK: true, Mode: probeModePackage}, true
@@ -471,36 +466,63 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
-// declaresBin reports whether npm links a bin from package.json's "bin": a
-// path, a list of paths or a map of names to paths, counting an entry whose
-// name and path survive npm's clean-up, as npm-normalize-package-bin does:
-// https://github.com/npm/npm-normalize-package-bin/blob/main/lib/index.js
-func declaresBin(bin json.RawMessage) bool {
-	if target, ok := jsonString(bin); ok {
-		return npmBinTarget(target)
+// declaresBin reports whether package.json declares a bin entry by the rules
+// of npm-normalize-package-bin 5.0.0
+// (https://github.com/npm/npm-normalize-package-bin/blob/v5.0.0/lib/index.js),
+// with "directories.bin" counted only under a falsy "bin", as
+// @npmcli/package-json 7.0.5 expands it. It reads the declaration only.
+func declaresBin(pkg map[string]json.RawMessage) bool {
+	bin := pkg["bin"]
+	if !jsTruthy(bin) {
+		var dirs map[string]json.RawMessage
+		_ = json.Unmarshal(pkg["directories"], &dirs)
+		dir, _ := jsonString(dirs["bin"])
+		return dir != ""
 	}
-	var list []json.RawMessage
-	if json.Unmarshal(bin, &list) == nil {
+	switch bin[0] {
+	case '"':
+		name, _ := jsonString(pkg["name"])
+		target, _ := jsonString(bin)
+		return npmKeeps(name, target)
+	case '[':
+		var list []json.RawMessage
+		_ = json.Unmarshal(bin, &list)
 		for _, raw := range list {
-			if target, ok := jsonString(raw); ok && npmBinName(path.Base(target)) && npmBinTarget(target) {
+			if target, ok := jsonString(raw); ok && npmKeeps(path.Base(target), target) {
 				return true
 			}
 		}
-		return false
-	}
-	var named map[string]json.RawMessage
-	if json.Unmarshal(bin, &named) != nil {
-		return false
-	}
-	for name, raw := range named {
-		if target, ok := jsonString(raw); ok && npmBinName(name) && npmBinTarget(target) {
-			return true
+	case '{':
+		var named map[string]json.RawMessage
+		_ = json.Unmarshal(bin, &named)
+		for name, raw := range named {
+			if target, ok := jsonString(raw); ok && npmKeeps(name, target) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// jsonString decodes raw when it is a JSON string, null excluded.
+// jsTruthy reports whether JavaScript reads raw, a value encoding/json has
+// already checked, as true, as npm's checks of a field do; an absent field
+// is false. The first byte names the kind, and only "" is an empty string.
+func jsTruthy(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	switch raw[0] {
+	case 'n', 'f':
+		return false
+	case '"':
+		return len(raw) > 2
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		f, _ := strconv.ParseFloat(string(raw), 64)
+		return f != 0
+	}
+	return true
+}
+
 func jsonString(raw json.RawMessage) (string, bool) {
 	var s *string
 	if json.Unmarshal(raw, &s) != nil || s == nil {
@@ -509,12 +531,12 @@ func jsonString(raw json.RawMessage) (string, bool) {
 	return *s, true
 }
 
-func npmBinName(name string) bool {
-	return path.Clean("/"+path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name))) != "/"
-}
-
-func npmBinTarget(target string) bool {
-	return path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
+// npmKeeps reports whether npm keeps the bin entry name -> target. npm
+// stores each kept entry on a plain object, where a "__proto__" key sets
+// the prototype, which a string cannot be, so that entry is lost.
+func npmKeeps(name, target string) bool {
+	base := path.Clean("/" + path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name)))
+	return base != "/" && base != "/__proto__" && path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
 }
 
 // logVerdict reports a FRESH verdict (cache hits stay quiet, so a stable

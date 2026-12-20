@@ -88,16 +88,40 @@ func TestNpmPackageVersionIsValidatedBeforeDisplay(t *testing.T) {
 }
 
 // TestPackageJSONDecodeErrorIsFixed pins that a package.json the decoder
-// refuses is reported by its field path and byte, never by the value it held.
+// refuses is reported by its byte, never by the value it held, and leaves
+// the verdict to the bin probe.
 func TestPackageJSONDecodeErrorIsFixed(t *testing.T) {
 	for doc, want := range map[string]string{
-		`{"name":"lib","version":1e400}`:             "the package.json of lib does not decode: value does not fit its Go type at byte 29 in version: want string, got number",
+		`["lib"]`: "the package.json of lib does not decode: value does not fit its Go type at byte 1: want object, got array",
 		`{"name":"lib","version":"1.0.0",secretish}`: "the package.json of lib does not decode: malformed JSON at byte 33",
 	} {
 		e := newTestEngine(t, nil)
 		writeNpmPackage(t, e, "lib", doc)
-		if v, _ := e.probeNpmPackage("lib", "1.0.0"); v.Reason != want {
-			t.Errorf("package.json %s: reason = %q, want %q", doc, v.Reason, want)
+		if v, decided := e.probeNpmPackage("lib", "1.0.0"); v.Reason != want || v.OK || decided {
+			t.Errorf("package.json %s: verdict = %+v, decided %v, want not OK and undecided with reason %q", doc, v, decided, want)
+		}
+	}
+}
+
+// TestPackageJSONVersionMustBeAString pins that only a JSON string named
+// exactly "version" is read as the version: an absent, null or empty one is
+// no version and any other type an invalid one, and either leaves the
+// verdict to the bin probe.
+func TestPackageJSONVersionMustBeAString(t *testing.T) {
+	for doc, want := range map[string]string{
+		`null`:                               "the package.json of lib carries no version",
+		`{"name":"lib"}`:                     "the package.json of lib carries no version",
+		`{"name":"lib","version":null}`:      "the package.json of lib carries no version",
+		`{"name":"lib","version":""}`:        "the package.json of lib carries no version",
+		`{"name":"lib","Version":"1.0.0"}`:   "the package.json of lib carries no version",
+		`{"name":"lib","version":1e400}`:     "the package.json of lib carries an invalid version",
+		`{"name":"lib","version":true}`:      "the package.json of lib carries an invalid version",
+		`{"name":"lib","version":["1.0.0"]}`: "the package.json of lib carries an invalid version",
+	} {
+		e := newTestEngine(t, nil)
+		writeNpmPackage(t, e, "lib", doc)
+		if v, decided := e.probeNpmPackage("lib", "1.0.0"); v.Reason != want || v.OK || decided {
+			t.Errorf("package.json %s: verdict = %+v, decided %v, want not OK and undecided with reason %q", doc, v, decided, want)
 		}
 	}
 }
