@@ -6,8 +6,9 @@ This page lists each change that needs something from your code or your operator
 
 pin now reads or changes a directory under `Root` only once the custody check passed it, and keeps no file of its own directly in `Root`.
 
-- Before it reads or changes anything in `LinkDir` or a directory in `FormerLinkDirs`, pin checks that directory and every directory above it. A directory another account can write is refused, unless it is sticky, and so is any directory below one: its links are neither published nor removed, and a warning names it. Readiness is unaffected. Before, the links were published and removed wherever the directory's name led.
-- A missing `LinkDir` is created one directory at a time from the nearest existing directory above it, once that passes the check, and a name planted on the way is refused, never followed. The links are then staged, renamed and removed through the checked directory itself, never through its name again.
+- Before it reads or changes anything in `LinkDir` or a directory in `FormerLinkDirs`, pin checks that directory and every directory above it as it checks the versions directory. The link directory itself must not be writable by another account, even when it is sticky, and a directory above it only when it is sticky. A refused directory gets no link published and none removed, and a warning names it. Readiness is unaffected. Before, the links were published and removed in whatever directory under `Root` the name reached at each step.
+- A missing `LinkDir` is created inside `Root` only, one directory at a time from the nearest existing directory above it, once that passes the check, and a name planted on the way is refused, never followed. The links are then staged, renamed and removed through the checked directory itself, never through its name again.
+- A directory in `<Root>/<Name>-versions` whose name is not a valid version, such as one holding `:`, is never a version: it is not probed, activated or removed. Before, its binary was probed with the directory on `PATH`.
 - The state record moved from `<Root>/<Name>-state.json` to `<Root>/<Name>-versions/.state.json`, and the sweep of its stale temps, `.atomicfile-<digits>.tmp` files older than an hour, runs there. A failure to write it warns with the path `<Name>-versions/.state.json`. pin never read the record back, so nothing else depends on where it is.
 - pin no longer writes, sweeps or removes anything directly in `Root`. An existing `<Root>/<Name>-state.json`, and a temp of that shape left in `Root`, stay where they are and are never updated again. pin no longer creates `Root` to write the record either: when the versions directory is gone at that point, the record is not written and pin warns.
 - `New` refuses a `Root` or a `Name` that contains `:`, the PATH list separator, because the version directory built from them leads the `PATH` of every command pin runs.
@@ -15,8 +16,9 @@ pin now reads or changes a directory under `Root` only once the custody check pa
 Steps:
 
 1. An operator deletes `<Root>/<Name>-state.json`, and any `.atomicfile-<digits>.tmp` file pin left in `Root`, and reads the record at `<Root>/<Name>-versions/.state.json` from now on.
-2. When a warning says the link dir could not be created, judged or opened, the operator reads the depth and the reason it gives and removes that writer's access to the directory, as for the versions directory, or declares the user in `TrustedUIDs` when it is already as privileged as the server.
-3. Move a `Root` or rename a `Name` that contains `:`.
+2. When a warning says the link dir could not be created, judged or opened, the operator reads its reason. A reason that names a depth and a writer is the custody check's: remove that writer's access to the directory at that depth, even when it is a sticky link directory, or declare the user in `TrustedUIDs` when it is already as privileged as the server. Any other reason is the system's: fix the directory, such as a link directory reached through a symlink that leaves `Root`.
+3. Move a `Root` that contains `:`. `Name` is also the binary's file name in the archive, so a release whose binary name contains `:` cannot be pinned.
+4. Rename a directory in the versions directory whose name is not a valid version, if it holds a version you want pin to use, or remove it.
 
 ## A staged pin binary runs only from the checked version directory
 

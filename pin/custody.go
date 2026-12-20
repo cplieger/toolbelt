@@ -18,7 +18,7 @@ import (
 // directory was not judged. On a first start [Manager.makeDir] creates it, and a
 // failure to create it is the verdict.
 func (m *Manager) checkCustody() {
-	err := m.makeDir(m.versionsDir)
+	err := m.makeDir(m.versionsDir, os.OpenRoot)
 	if err == nil {
 		err = m.trust.CheckCustody(m.versionsDir, true)
 	}
@@ -43,13 +43,13 @@ func (m *Manager) refuseCustody(err error) {
 }
 
 // makeDir creates dir when it does not exist, once its nearest existing
-// ancestor passes the custody check, whose refusal it returns. Every missing
-// directory is created one at a time from that ancestor and entered only once
-// this call made it, so a name another principal plants on the way fails with
-// fs.ErrExist, never followed; dir itself is only made, since the caller judges
-// it next. It requests dirMode and does not read the result back: what the
-// filesystem stored is the custody check's question.
-func (m *Manager) makeDir(dir string) error {
+// ancestor passes the custody check, whose refusal it returns, and open opens
+// that ancestor. Every missing directory is created one at a time from there and
+// entered only once this call made it, so a name another principal plants on
+// the way fails with fs.ErrExist, never followed; dir itself is only made, since
+// the caller judges it next. It requests dirMode and does not read the result
+// back: what the filesystem stored is the custody check's question.
+func (m *Manager) makeDir(dir string, open func(ancestor string) (*os.Root, error)) error {
 	ancestor := m.nearestExisting(dir)
 	if ancestor == dir {
 		return nil
@@ -57,7 +57,7 @@ func (m *Manager) makeDir(dir string) error {
 	if err := m.trust.CheckCustody(ancestor, false); err != nil {
 		return err
 	}
-	parent, err := os.OpenRoot(ancestor)
+	parent, err := open(ancestor)
 	if err != nil {
 		return err
 	}

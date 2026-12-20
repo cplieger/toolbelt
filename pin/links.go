@@ -46,18 +46,20 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 }
 
 // openLinkDir opens the link directory dir under root once the custody check
-// passes it, judged as an ancestor is: no other principal can change what its
-// name reaches. Every later step goes through the returned handle, so no step
-// lands anywhere but the directory judged. With create set, a missing dir is
-// created first ([Manager.makeDir]).
+// passes it as it passes the versions directory: no other principal can change
+// what its name reaches or plant a name in it an operator's shell resolves.
+// Every later step goes through the returned handle, so no step lands anywhere
+// but the directory judged. With create set, a missing dir is created first,
+// from a handle opened through root ([Manager.makeDir]).
 func (m *Manager) openLinkDir(root *os.Root, dir string, create bool) (*os.Root, error) {
 	path := filepath.Join(m.cfg.Root, dir)
 	if create {
-		if err := m.makeDir(path); err != nil {
+		within := func(ancestor string) (*os.Root, error) { return root.OpenRoot(m.rootRel(ancestor)) }
+		if err := m.makeDir(path, within); err != nil {
 			return nil, err
 		}
 	}
-	if err := m.trust.CheckCustody(path, false); err != nil {
+	if err := m.trust.CheckCustody(path, true); err != nil {
 		return nil, err
 	}
 	return root.OpenRoot(dir)
@@ -95,14 +97,18 @@ func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
 
 // retractFormerLinks retracts every link this manager owns in the former link
 // dir name, the primary's included, and every staged link a crash left there.
-// A missing dir has nothing to retract, and one that resolves to the link dir
-// linkDir describes is skipped.
+// A dir absent under root has nothing to retract, and one that resolves to the
+// link dir linkDir describes is skipped.
 func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.FileInfo) {
-	dir, err := m.openLinkDir(root, name, false)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	_, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
 		return
-	case err != nil:
+	}
+	var dir *os.Root
+	if err == nil {
+		dir, err = m.openLinkDir(root, name, false)
+	}
+	if err != nil {
 		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be judged or opened, so it may resolve to the link dir",
 			"package", m.cfg.Name, "path", name, "reason", osReason(err))
 		return
@@ -151,7 +157,7 @@ func (m *Manager) publishLink(dir *os.Root, name, target string) bool {
 	}
 	if err := m.rename(dir, staged, name); err != nil {
 		_ = dir.Remove(staged)
-		m.log.Warn("failed to publish a convenience symlink; the bare name will not resolve, the primary path is unaffected",
+		m.log.Warn("failed to publish a convenience symlink; the link keeps its previous target or stays absent, the primary path is unaffected",
 			"package", m.cfg.Name, "path", link, "reason", osReason(err))
 		return false
 	}

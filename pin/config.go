@@ -223,9 +223,9 @@ func (c *Config) validateDeployment() error {
 }
 
 // validateLinkDir refuses a link directory that is absolute, escapes Root or
-// holds a ".." component. root.MkdirAll and the listing resolve ".." after a
-// symlink, while every link, fsync and log path is Join-cleaned, so the two
-// would reach different directories.
+// holds a ".." component. The custody check and the opens resolve ".." after a
+// symlink, while every fsync and log path is Join-cleaned, so the two would
+// reach different directories.
 func validateLinkDir(field, value string) error {
 	if err := validateRelPath(field, value); err != nil {
 		return err

@@ -264,8 +264,9 @@ func (m *Manager) completeVersions() (inventory, error) {
 		case strings.HasPrefix(name, stagePrefix):
 			inv.partial = append(inv.partial, name)
 			continue
-		case !e.IsDir(), strings.HasPrefix(name, "."):
-			// Dot-prefixed entries are never versions.
+		case !e.IsDir(), validateVersion(name) != nil:
+			// A dot-prefixed entry or a name no pin could carry is never a version:
+			// its path would reach PATH unchecked, so it is not even probed.
 			continue
 		}
 		activated, complete, err := m.scanEntry(e)

@@ -97,9 +97,8 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 // TestEnsureDigestMismatchPlacesNothing pins the refusal: a body that does not
 // match the pinned digest yields the SHA-256 mismatch error, and NOTHING is placed
 // under the installation root -- no version directory, no staging tree, only the
-// state record.
-// Verification happens before anything reaches the persistent volume, so a mismatch
-// cannot leave a candidate behind for a later start to trust.
+// state record. Verification happens before any candidate reaches the persistent
+// volume, so a mismatch cannot leave one behind for a later start to trust.
 func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	env := newFakeEnv(t)
 	env.onFetch = func(dst io.Writer) error {
