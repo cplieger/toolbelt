@@ -8,8 +8,9 @@ A custody refusal that names a user, while `TrustedUIDs` is empty, ends with fil
 
 Steps:
 
-1. If your app shows a custody refusal and wants to name the setting, name your own: with `errors.As` on a `*filesafe.CustodyError`, check `Principal == filesafe.PrincipalNamedUser` while your trusted list is empty, and add your setting's name to your own text.
-2. Code that matched the text ` in TrustedUIDs` no longer matches. Decide with `errors.Is(err, filesafe.ErrNoCustody)`, never on the text.
+1. If your app shows a pin custody refusal and wants to name the setting, name your own: with `errors.As` on the error pin returns, find the `*filesafe.CustodyError`, check `Principal == filesafe.PrincipalNamedUser` while your trusted list is empty, and add your setting's name to your own text.
+2. The engine's `RootIntegrityFinding.Reason` and pin's `LastError` are display text: an app that names its setting there words its own hint beside them. On engine startup, decide with `errors.Is(err, toolbelt.ErrRootIntegrity)` and the `*toolbelt.RootIntegrityError`'s `Findings`.
+3. Code that matched the text ` in TrustedUIDs` no longer matches. Decide on a pin refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on the text.
 
 ## Custody refusals name a depth, not a path
 

@@ -250,9 +250,7 @@ func widenStaged(env *fakeEnv, widen func(path string) error) {
 
 // TestMoveArtifactRefusesToPublishAWritableArtifact pins the artifact rule at the
 // move, the last point at which what the archive or the filesystem made of the
-// artifact can be refused: publish renames this inode into place. The refusal
-// points at TrustedUIDs only for an owner, never for a group, which no
-// declaration covers.
+// artifact can be refused: publish renames this inode into place.
 func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 	const refusal = "this package will not publish an artifact it executes that it cannot prove is private"
 	t.Run("writable by its group", func(t *testing.T) {
