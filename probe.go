@@ -321,8 +321,8 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	case len(data) > npmPackageCap:
 		return unread("exceeds " + strconv.Itoa(npmPackageCap) + " bytes")
 	}
-	// npm links a bin from "bin" (a path or a name-to-path map) or from
-	// every file in "directories.bin":
+	// npm links a bin from "bin" (a path, a list of paths or a name-to-path
+	// map) or from every file in "directories.bin":
 	// https://docs.npmjs.com/cli/v11/configuring-npm/package-json#bin
 	// npm ignores a "bin" of any other type, so it stays raw and never fails
 	// the read.
@@ -471,20 +471,18 @@ func pyvenvHome(cfg string) string {
 	return ""
 }
 
-// declaresBin reports whether npm links a bin from package.json's "bin", by
-// npm's own normalization (npm-normalize-package-bin): a path, linked under
-// the package's name; a list of paths, each under its base name; or a map of
-// names to paths whose entry counts when npm keeps both its name and its
-// path. Any other value links nothing.
+// declaresBin reports whether npm links a bin from package.json's "bin": a
+// path, a list of paths or a map of names to paths, counting an entry whose
+// name and path survive npm's clean-up, as npm-normalize-package-bin does:
+// https://github.com/npm/npm-normalize-package-bin/blob/main/lib/index.js
 func declaresBin(bin json.RawMessage) bool {
-	var target string
-	if json.Unmarshal(bin, &target) == nil {
+	if target, ok := jsonString(bin); ok {
 		return npmBinTarget(target)
 	}
 	var list []json.RawMessage
 	if json.Unmarshal(bin, &list) == nil {
 		for _, raw := range list {
-			if json.Unmarshal(raw, &target) == nil && npmBinName(path.Base(target)) && npmBinTarget(target) {
+			if target, ok := jsonString(raw); ok && npmBinName(path.Base(target)) && npmBinTarget(target) {
 				return true
 			}
 		}
@@ -495,21 +493,26 @@ func declaresBin(bin json.RawMessage) bool {
 		return false
 	}
 	for name, raw := range named {
-		if json.Unmarshal(raw, &target) == nil && npmBinName(name) && npmBinTarget(target) {
+		if target, ok := jsonString(raw); ok && npmBinName(name) && npmBinTarget(target) {
 			return true
 		}
 	}
 	return false
 }
 
-// npmBinName reports whether npm keeps a bin name: its base, with a
-// backslash or a colon read as a slash, cleans to more than the root.
+// jsonString decodes raw when it is a JSON string, null excluded.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var s *string
+	if json.Unmarshal(raw, &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
+}
+
 func npmBinName(name string) bool {
 	return path.Clean("/"+path.Base(strings.NewReplacer(`\`, "/", ":", "/").Replace(name))) != "/"
 }
 
-// npmBinTarget reports whether npm keeps a bin path: with a backslash read
-// as a slash, it cleans as a rooted path to more than the root.
 func npmBinTarget(target string) bool {
 	return path.Clean("/"+strings.ReplaceAll(target, `\`, "/")) != "/"
 }
