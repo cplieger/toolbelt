@@ -32,8 +32,8 @@ type wantFinding struct {
 func quietLogger() *slog.Logger { return slog.New(&logCapture{}) }
 
 // absolutePath finds an absolute path in a reason: a "/" that starts it or
-// follows a space or an opening parenthesis.
-var absolutePath = regexp.MustCompile(`(^|[\s(])/`)
+// follows a space, an opening parenthesis or a quote.
+var absolutePath = regexp.MustCompile(`(^|[\s("'])/`)
 
 // assertFindings checks every expectation against err: the class
 // (errors.Is), the detail (errors.AsType), that each wanted path appears
@@ -90,6 +90,18 @@ func TestNew_VerifyRootIntegrityRefusesUnfitRoots(t *testing.T) {
 		// report. configDir and toolsDir do not exist yet.
 		setup func(t *testing.T, configDir, toolsDir string) []wantFinding
 	}{
+		"a managed dir is a file": {
+			// npm/bin and the rest below a file cannot be inspected: lstat answers
+			// ENOTDIR, which the reason carries as the system's words only.
+			setup: func(t *testing.T, configDir, toolsDir string) []wantFinding {
+				mkdirs(t, configDir, toolsDir)
+				writeFile(t, filepath.Join(toolsDir, "npm"), "")
+				return []wantFinding{
+					{filepath.Join(toolsDir, "npm"), "is not a directory"},
+					{filepath.Join(toolsDir, "npm", "bin"), "cannot be inspected: " + syscall.ENOTDIR.Error()},
+				}
+			},
+		},
 		"tools dir is a symlink": {
 			setup: func(t *testing.T, configDir, toolsDir string) []wantFinding {
 				mkdirs(t, configDir, filepath.Join(filepath.Dir(toolsDir), "elsewhere"))

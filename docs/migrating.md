@@ -19,7 +19,7 @@ The root integrity check's other reasons name no path either: `cannot be inspect
 Steps:
 
 1. Decide on a pin custody refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on its text. `errors.As` gives the `*filesafe.CustodyError` with its `Kind`, `Depth`, `ID`, `Mode` and `Principal`.
-2. If you show the refused directory, treat the depth as a pointer, not a name: walk your configured path component by component, following each symlink as the check does (`namei -l <path>` lists that walk), to find the directory it reached at that depth. The error no longer names it.
+2. If you show the refused directory, treat the depth as a pointer, not a name: walk your configured path as an absolute path, component by component, following each symlink as the check does (`namei -l <absolute path>` lists that walk), to find the directory it reached at that depth, and use the writer and mode the refusal names to confirm it. The error no longer names it.
 3. A `LastError` that pin recorded before the upgrade stays in its state file until pin writes the record again, at the next `Ensure` or `Rescan` that may write it.
 
 ## An install's filesystem failure names no server path
