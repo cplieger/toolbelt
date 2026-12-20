@@ -20,7 +20,6 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/systembin"
 	"github.com/cplieger/toolbelt/v3/internal/trusted"
@@ -537,12 +536,12 @@ func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 }
 
 // assemble moves the artifact out of the extracted ArtifactDir into the staged
-// version directory and
-// makes the result durable: the file synced, then the ".complete" sentinel
-// written and synced last, then the directory synced; only then may publish
-// rename it. Any sync failure fails the install and leaves every complete
-// version untouched. The move goes through an [os.Root] on the staging tree, so an
-// archive symlink at ArtifactDir cannot pull a file from outside it.
+// version directory and makes the result durable: the file synced, then the
+// ".complete" sentinel written and synced last, then the directory synced;
+// only then may publish rename it. Any sync failure fails the install and
+// leaves every complete version untouched. The move goes through an [os.Root]
+// on the staging tree, so an archive symlink at ArtifactDir cannot pull a
+// file from outside it.
 func (m *Manager) assemble(stage *stageTree) error {
 	root, err := os.OpenRoot(stage.root)
 	if err != nil {
@@ -672,9 +671,13 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 	// Each write stages under a fresh temp name, so a crash orphan accumulates
 	// unless a later write sweeps it.
 	swept, err := filesafe.CleanupStaleTempsInRoot(context.Background(), root, staleTempAge)
-	if err != nil || swept.Failed > 0 {
+	switch {
+	case err != nil:
 		m.log.Warn("failed to sweep stale temps beside the state record",
-			"package", m.cfg.Name, "failed", swept.Failed, "reason", slogx.Reason(err))
+			"package", m.cfg.Name, "failed", swept.Failed, "reason", osReason(err))
+	case swept.Failed > 0:
+		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
+			"package", m.cfg.Name, "failed", swept.Failed)
 	}
 	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
 	if err != nil {

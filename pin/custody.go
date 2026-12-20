@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
@@ -20,7 +19,7 @@ func (m *Manager) checkCustody() {
 	if err != nil {
 		err = trusted.Refusal("the installation root fails the custody check", err, m.trust)
 		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; only versions installed by this process will be activated",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", slogx.Reason(err))
+			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 	}
 	m.setCustody(err)
 }
