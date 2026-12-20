@@ -146,7 +146,8 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", host, verb, se.Kind), err)
 		}
 		if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
-			return fetchFailure("fetching the archive failed: "+pe.Error(), err)
+			// The reason alone: LastError can reach the app's own clients.
+			return fetchFailure("fetching the archive failed at the outbound proxy: "+pe.Reason.String(), err)
 		}
 		return transferError("fetching the archive", err)
 	}

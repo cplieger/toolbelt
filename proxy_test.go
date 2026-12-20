@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -14,10 +15,6 @@ import (
 	"github.com/cplieger/go/ssrf/v2"
 )
 
-// TestConfigProxy_ReachesTheEngineClient pins that Config.Proxy is what the
-// engine's own fetches ask: a catalog refresh consults it for the refresh
-// host before any dial, its refusal fails the fetch with ssrf's proxy text,
-// and ssrf's own line goes to Config.Logger.
 func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
@@ -42,9 +39,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
-	// ssrf's ProxyError renders a failing func as "ssrf proxy: func_failed",
-	// never the func's own text.
-	const want = "fetch catalog failed: ssrf proxy: func_failed"
+	const want = "fetch catalog failed at the outbound proxy: func_failed"
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
@@ -156,6 +151,36 @@ func TestEngineClient_RedirectKeepsTheTokenOnTheAPIHost(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
+		Logger:  slog.New(slog.DiscardHandler),
+		Refresh: &CatalogRefresh{URL: "https://1.1.1.1/tool-catalog.json"},
+		Proxy:   func(*http.Request) (*url.URL, error) { return proxyURL, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	jv, err := e.RefreshCatalog()
+	if err != nil {
+		t.Fatalf("RefreshCatalog: %v", err)
+	}
+	want := "fetch catalog failed at the outbound proxy: " + ssrf.ProxyRefused.String()
+	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
+		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
 }
 

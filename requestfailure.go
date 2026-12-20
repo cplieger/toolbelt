@@ -65,7 +65,9 @@ func requestError(op string, err error) error {
 	} else if errors.Is(cause, context.Canceled) {
 		msg = op + " canceled"
 	} else if pe, ok := errors.AsType[*ssrf.ProxyError](cause); ok {
-		msg = op + " failed: " + pe.Error()
+		// The reason alone: the proxy's address is the operator's
+		// configuration, which a caller of the REST handler must not learn.
+		msg = op + " failed at the outbound proxy: " + pe.Reason.String()
 	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
 		msg = fmt.Sprintf("%s failed: %s", op, c)
 	}
