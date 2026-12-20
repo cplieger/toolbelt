@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/jsonx"
+	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
@@ -433,9 +433,9 @@ const (
 // volume, which a test running as root cannot stage.
 var probeWritable = filesafe.ProbeWritable
 
-// verifyConfigWritable proves configDir can stage a private file and publish
-// it by rename, the steps every store write takes. New writes nothing over an
-// existing manifest, so without it a read-only or mode-widening volume first
+// verifyConfigWritable proves configDir can stage a file the way every store
+// write does: create it, write and sync a byte, set its mode. New writes
+// nothing over an existing manifest, so without it a read-only volume first
 // fails at an install's state commit, after the tool is on disk with no
 // recorded owner. A teardown-only failure is a Warn: the store's writes
 // rename the temp away and never unlink it.
@@ -451,10 +451,6 @@ func verifyConfigWritable(log *slog.Logger, configDir string) error {
 		log.Warn("toolbelt: config dir accepted a probe write but its teardown failed",
 			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", slogx.Reason(res.Err))
 		return nil
-	}
-	if errors.Is(res.Err, filesafe.ErrModeNotStored) {
-		return fmt.Errorf("config dir %s cannot keep an owner-only staging file, typically because an inherited ACL widens new files: %w",
-			res.Dir, res.Err)
 	}
 	return fmt.Errorf("config dir %s is not writable (%s failed): %w", res.Dir, res.Phase, res.Err)
 }

@@ -3,7 +3,6 @@ package toolbelt
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -49,7 +48,6 @@ func seededConfigDir(t *testing.T) string {
 }
 
 func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
-	modeErr := fmt.Errorf("%w: probe: asked for 0600, filesystem stored 0670", filesafe.ErrModeNotStored)
 	cases := []struct {
 		name     string
 		res      filesafe.ProbeResult
@@ -61,12 +59,6 @@ func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
 			res:      filesafe.ProbeResult{Phase: filesafe.ProbePhaseCreate, Err: syscall.EROFS},
 			wantIs:   syscall.EROFS,
 			wantText: "is not writable (create probe file failed)",
-		},
-		{
-			name:     "mode_widening_acl",
-			res:      filesafe.ProbeResult{Phase: filesafe.ProbePhaseCreate, Err: modeErr},
-			wantIs:   filesafe.ErrModeNotStored,
-			wantText: "cannot keep an owner-only staging file, typically because an inherited ACL",
 		},
 	}
 	for _, tc := range cases {
@@ -115,8 +107,8 @@ func TestNew_WarnsOnProbeTeardownFailure(t *testing.T) {
 }
 
 // TestNew_ProbesConfigDirWithEngineFileMode replays the probe's options
-// through a real write over a 0o600 baseline, so options that drop
-// WithMode(engineFileMode) leave the replayed file at 0o600.
+// through a real write over a 0o640 baseline, so options that drop
+// WithMode(engineFileMode) leave the replayed file at 0o640.
 func TestNew_ProbesConfigDirWithEngineFileMode(t *testing.T) {
 	dir := seededConfigDir(t)
 	calls := stubProbe(t, filesafe.ProbeResult{})
@@ -129,7 +121,7 @@ func TestNew_ProbesConfigDirWithEngineFileMode(t *testing.T) {
 		t.Fatalf("probe calls = %d, want 1", len(*calls))
 	}
 	replay := filepath.Join(t.TempDir(), "replay")
-	opts := append([]filesafe.WriteOption{filesafe.WithMode(0o600)}, (*calls)[0].opts...)
+	opts := append([]filesafe.WriteOption{filesafe.WithMode(0o640)}, (*calls)[0].opts...)
 	if _, err := filesafe.WriteFile(t.Context(), replay, []byte("x"), opts...); err != nil {
 		t.Fatalf("Setup: replay write: %v", err)
 	}

@@ -2,6 +2,30 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## toolbelt decodes with jsonx/v2, and a request body's trailing data has its own text
+
+toolbelt now decodes JSON with `github.com/cplieger/go/jsonx/v2` and requires `github.com/cplieger/go/httpserver/v3` at `v3.0.0-dev.59`, which names every refusal of a request body with a `*httpserver.DecodeRefusalError`.
+
+- An error toolbelt returns from a decode, such as `ParseManifest`'s, an overlay's from `ApplyOverlay` or that of an unreadable `tools-state.json`, now wraps jsonx/v2's values. A check such as `errors.Is(err, jsonx.ErrDuplicateKey)` written against `github.com/cplieger/go/jsonx` still compiles and no longer matches. The error texts are unchanged.
+- A request body with data after its JSON value, such as `{} {}` or `{}x`, answers `400 bad_request` with `the request body has data after its JSON value; send one JSON value and nothing after it`, where it answered `httpserver: unexpected data after JSON value`. Every other body refusal keeps its code and its text.
+- Behind httpserver's `Logging`, the access line of a refused JSON body now carries its class as `reason`: `malformed`, `invalid_text`, `repeated_member`, `unknown_member`, `trailing_data`, `over_limit` or `value_refused`. An empty, blank or `null` body, a body over 64 KiB and a body the client cut short carry none, and so does a line that already holds eight added attributes.
+- The module also requires filesafe `v1.3.0-dev.16`, httpclient/v2 `v2.0.0-dev.19` and apptest `v1.0.0-dev.19`. Minimal version selection raises an app that pins anything older to these versions. With httpclient `v2.0.0-dev.19`, the retry and exhaustion lines of the engine's requests (`httpclient: request failed, retrying`, `httpclient: retries exhausted`, `http request failed, will retry` and `http retries exhausted`) name a failure by `cause` and `status`, where they carried `error`, and a timeout a transport wraps is retried as a timeout.
+
+Steps:
+
+1. If your code checks a toolbelt error against a jsonx value, import `github.com/cplieger/go/jsonx/v2` for that check, as jsonx's "Upgrading to v2" says.
+2. httpserver/v3 `v3.0.0-dev.59` comes with this release by minimal version selection, even if your code never calls it. Take the steps in httpserver's docs/migrating.md between your pin and `v3.0.0-dev.59` for the parts your host uses, such as its listener, certificates and logging. If your own code calls `httpserver.DecodeJSONInto` or checks its errors, the section "DecodeJSONInto names each refusal with DecodeRefusalError" applies too: `httpserver.ErrTrailingData` and `httpserver.ErrUnknownField` are gone, so a build that names them fails.
+3. If you match the trailing-data text, match the new text.
+4. If an alert, a query or a test reads the `error` attribute of a request's retry or exhaustion line, read `cause` and `status` instead.
+
+## New starts on a config directory whose new files others can reach
+
+`New` no longer refuses a `ConfigDir` whose new files get a wider mode than the engine asks for, for example through an inherited ACL. toolbelt requires filesafe `v1.3.0-dev.11` or later since `v3.16.0-dev.156`, and from that filesafe on, the write test `New` runs reports who else can reach the file in one warning and passes. A `ConfigDir` where that test cannot write the file or set its mode still fails `New`, naming the directory.
+
+Steps:
+
+1. If you relied on `New` to refuse such a directory, watch for that warning in your log and narrow the directory's ACL yourself.
+
 ## An aqua definition's repository names are checked
 
 An aqua tool's GitHub lookup and download now refuse a `repo_owner` or `repo_name` that is not one GitHub name: ASCII letters, digits, `.`, `-` or `_`, not `.` or `..`, and not starting with `-`. The engine put such a value into its api.github.com, github.com and raw.githubusercontent.com URLs as it was.
