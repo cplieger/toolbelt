@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/textsafe"
 )
 
@@ -256,9 +257,10 @@ type streamError struct{ err error }
 func (e *streamError) Error() string { return "unpack: reading the archive: " + e.err.Error() }
 func (e *streamError) Unwrap() error { return e.err }
 
-// tagRead marks err, returned by a read of the archive, as a streamError,
-// leaving the end of input, this package's own decisions and an error already
-// marked as they are.
+// tagRead marks err, returned by a read of the archive, as a streamError
+// holding its operating-system reason alone, since a read of the archive's
+// file names its path. The end of input, this package's own decisions and an
+// error already marked stay as they are.
 func tagRead(err error) error {
 	switch {
 	case err == nil, errors.Is(err, io.EOF), own(err):
@@ -267,7 +269,7 @@ func tagRead(err error) error {
 	if _, ok := errors.AsType[*streamError](err); ok {
 		return err
 	}
-	return &streamError{err}
+	return &streamError{filesafe.ReduceOSError(err)}
 }
 
 // own reports whether err is a decision this package made while reading: a

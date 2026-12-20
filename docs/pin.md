@@ -50,6 +50,8 @@ A host that resolves to a private address, as split-horizon DNS can answer, or a
 
 The archive download dials direct unless `Config.Proxy` names a proxy. It takes the `http.Transport.Proxy` shape that `httpclient.ProxyFunc` returns, so pass the function your app builds from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. pin asks it once per new connection with only `scheme://host:port/`, so a function of your own must decide on that alone. pin resolves and checks the archive host itself and asks the proxy for a tunnel to the checked IP address, so the proxy must accept a `CONNECT` to an address, and the same private answer is refused through it. A failed proxy reads as a fixed reason only, such as `fetching the archive failed at the outbound proxy: dial_failed`, never the proxy's address, since `LastError` can reach your app's clients.
 
+A failure of your server's own filesystem during an install, such as a full volume while the archive downloads, reads as the step and the system's reason, for example `writing the archive file: no space left on device`, and `errors.Is` matches the system error, such as `syscall.ENOSPC`. An install error names a file by its path under `Root`, never by the server path the system's own error holds, for the same reason. The custody check's refusals are the exception: they name the directory and the writer, as [Who may write the tree](#who-may-write-the-tree) says.
+
 ## Unsupported by design
 
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.

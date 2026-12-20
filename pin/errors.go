@@ -4,7 +4,9 @@ package pin
 
 import (
 	"errors"
+	"fmt"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx"
 )
 
@@ -23,6 +25,14 @@ func withOSReason(class string, err error) string {
 		return class + ": " + r
 	}
 	return class
+}
+
+// osFailure is op followed by err's operating-system reason
+// (filesafe.ReduceOSError): the failure's own text names the file it was
+// about, a path in the server's tree, and a returned error becomes LastError,
+// which can reach an app's clients. errors.Is still matches the errno.
+func osFailure(op string, err error) error {
+	return fmt.Errorf("%s: %w", op, filesafe.ReduceOSError(err))
 }
 
 // withCause is class followed by err's text, when err is non-nil: the form a

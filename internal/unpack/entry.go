@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // maxLinkTarget bounds a zip symlink entry's content, its target text.
@@ -326,8 +328,9 @@ func (x *extractor) parent(name, p string) error {
 	return nil
 }
 
-// named names the entry on a destination error, leaving a limit, a
-// cancellation and a stream error as they are.
+// named names the entry on a destination error, reduced to its
+// operating-system reason, since a write to a file dst opened names its
+// absolute path. A limit, a cancellation and a stream error stay as they are.
 func named(name string, err error) error {
 	if err == nil || own(err) {
 		return err
@@ -335,7 +338,7 @@ func named(name string, err error) error {
 	if _, ok := errors.AsType[*streamError](err); ok {
 		return err
 	}
-	return fmt.Errorf("unpack: %s: %w", name, err)
+	return fmt.Errorf("unpack: %s: %w", name, filesafe.ReduceOSError(err))
 }
 
 // checkLinkTarget refuses a symlink target that is not a relative path,

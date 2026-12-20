@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An install's filesystem failure names no server path
+
+A filesystem failure during a pin install, and the engine's failure to unpack an archive, now reads as the step and the system's reason, where its text could quote the server path the system's own error named. For example, a full volume while pin downloads its archive reads `writing the archive file: no space left on device`, where it read `reading the archive body failed`, and a failed sync of the staged binary reads `syncing <name>: input/output error`, where it read `syncing <name>: fsync /srv/tools/<Name>-versions/.stage-1/v/<name>: input/output error`. A staged binary pin refuses is named by its path under `Root`. `errors.Is` still matches the system error, such as `syscall.ENOSPC`, and `errors.As` no longer reaches an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError` under these errors. The custody check's refusals still name the directory and the writer.
+
+Steps:
+
+1. If you match one of these errors by its text, match the new text.
+2. If your code reads a path out of one of these errors with `errors.As`, it finds none now: match the system error with `errors.Is`, and take the path from your own configuration.
+3. pin's `LastError` keeps a text recorded before the upgrade until the next install result.
+
 ## OnJobChanged runs outside the job-queue lock
 
 The job queue now runs on the `admit` queue of `github.com/cplieger/go/scheduler/v3`. `Config.OnJobChanged` is called outside the job queue's lock, one call at a time, in the order the changes happened, on the goroutine of the engine call or the worker step that delivers them. A slow callback delays that call and every later change.

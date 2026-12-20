@@ -238,12 +238,12 @@ func (s *store) readManifestLocked() manifestRead {
 		if info, serr := os.Stat(s.manifestPath); serr == nil && !info.Mode().IsRegular() {
 			return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
 		}
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, withoutPath(err))}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ReduceOSError(err))}
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, withoutPath(err))}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ReduceOSError(err))}
 	}
 	if !info.Mode().IsRegular() {
 		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
@@ -253,7 +253,7 @@ func (s *store) readManifestLocked() manifestRead {
 		return manifestRead{kind: SeenUnreadable, oversize: true, err: fmt.Errorf("%s: %w", manifestFile, invalidManifest(fmt.Errorf("read: %w", err)))}
 	}
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", manifestFile, withoutPath(err))}
+		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", manifestFile, filesafe.ReduceOSError(err))}
 	}
 	m, err := ParseManifest(data)
 	if err != nil {
@@ -529,23 +529,23 @@ func (s *store) readStateLocked() (State, error) {
 		return State{Tools: map[string]ToolStatus{}}, nil
 	}
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
 	}
 	if !info.Mode().IsRegular() {
 		return State{}, storefault.Wrap(fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, stateFile))
 	}
 	data, err := filesafe.ReadBoundedFile(context.Background(), f, maxStoreFileBytes)
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
 	}
 	st, err := decodeState(data)
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, withoutPath(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, err))
 	}
 	return st, nil
 }
@@ -623,13 +623,4 @@ func (s *store) dropToolStatus(name string) error {
 	return s.MutateState(func(st *State) {
 		delete(st.Tools, name)
 	})
-}
-
-// withoutPath drops the host path an *fs.PathError renders, keeping its
-// operation's cause, so errors.Is against the errno still matches.
-func withoutPath(err error) error {
-	if pe, ok := errors.AsType[*fs.PathError](err); ok {
-		return pe.Err
-	}
-	return err
 }
