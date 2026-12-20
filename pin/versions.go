@@ -68,13 +68,12 @@ func (m *Manager) probeVersion(ctx context.Context, bin string) (string, error) 
 	return version, nil
 }
 
-// probeUnstarted reports whether a probe failed before the artifact ran: an
-// operating-system error from starting it, which runArtifact reduces to its
-// errno and which says nothing about the artifact. ENOEXEC is the kernel's
-// verdict on the file itself, so it is an answer.
+// probeUnstarted reports whether a probe failed before the artifact ran (a
+// [startError]), which says nothing about the artifact. ENOEXEC is the
+// kernel's verdict on the file itself, so it is an answer.
 func probeUnstarted(err error) bool {
-	var errno syscall.Errno
-	return errors.As(err, &errno) && errno != syscall.ENOEXEC
+	_, unstarted := errors.AsType[*startError](err)
+	return unstarted && !errors.Is(err, syscall.ENOEXEC)
 }
 
 // errNotSentinel is readSentinel's answer for a sentinel name that holds
@@ -325,8 +324,9 @@ func (m *Manager) trusted(version string) bool {
 // when every entry is. Every top-level entry counts, not only the primary:
 // PathEntry puts the whole directory on PATH, where an entry beside the primary
 // resolves by bare name. A refusal is a finding about the entry. A listing that
-// failed, an entry that could not be examined and an access list that could not
-// be judged are not, and come back as err instead. Neither names a path.
+// failed, an entry that could not be examined, an access list that could not
+// be judged and a listing without the primary are not, and come back as err
+// instead: the primary is run only once it was judged. Neither names a path.
 func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
 	refusal, unjudged := m.entryCustody(dir)
 	switch {
@@ -339,6 +339,7 @@ func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
 	if err != nil {
 		return "", nil, osFailure("the directory could not be listed", err)
 	}
+	judgedPrimary := false
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -350,9 +351,17 @@ func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
 		case refusal != nil:
 			return e.Name(), refusal, nil
 		}
+		judgedPrimary = judgedPrimary || e.Name() == m.primary
+	}
+	if !judgedPrimary {
+		return "", nil, errPrimaryUnlisted
 	}
 	return "", nil, nil
 }
+
+// errPrimaryUnlisted is wideArtifact's answer for a directory whose listing
+// does not hold the primary as a file, although an earlier read found it.
+var errPrimaryUnlisted = errors.New("its listing does not hold the primary artifact")
 
 // entryCustody is filesafe's CheckCustodyEntry verdict on path, split in two: a
 // refusal, which is a finding about the entry, and unjudged, filesafe's own

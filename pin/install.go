@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -79,8 +81,18 @@ var fetchTLSConfig *tls.Config
 // address and port through it.
 var fetchTestOptions []ssrf.TransportOption
 
+// startError is a command that never started: the system refused to run it,
+// or its deadline passed first. Nothing ran, so it says nothing about the
+// program, except ENOEXEC, the kernel's verdict on the file itself.
+type startError struct{ err error }
+
+func (e *startError) Error() string { return e.err.Error() }
+
+func (e *startError) Unwrap() error { return e.err }
+
 // execRunner is the production runner: one bounded, context-cancellable
-// subprocess with no shell in the path.
+// subprocess with no shell in the path. A failure to start it is a
+// [startError]; stdout is returned whatever the outcome.
 func execRunner(ctx context.Context, c *command) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
@@ -92,7 +104,13 @@ func execRunner(ctx context.Context, c *command) ([]byte, error) {
 	if len(c.Env) > 0 {
 		cmd.Env = append(os.Environ(), c.Env...)
 	}
-	return cmd.Output()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return nil, &startError{err: err}
+	}
+	err := cmd.Wait()
+	return stdout.Bytes(), err
 }
 
 // httpFetch is the production archive fetcher: https redirects to hosts the
@@ -329,20 +347,16 @@ type stageTree struct {
 	versionDir string
 }
 
-// install performs one complete installation attempt; on every failure path
-// nothing outside the staging tree is left and the versions on the volume keep
-// serving. Custody of the installation root is proved before a byte is fetched,
-// and the archive's bytes go from one unlinked descriptor through the digest
-// check into the extraction.
+// install performs one complete installation attempt. Custody of the
+// installation root is proved before a byte is fetched and again before the
+// first staging write, and the archive's bytes go from one unlinked descriptor
+// through the digest check into the extraction.
 func (m *Manager) install(ctx context.Context) error {
 	m.log.Info("installing", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
 	if m.cfg.Notice != "" {
 		m.log.Info(m.cfg.Notice, "package", m.cfg.Name, "version", m.cfg.Version)
 	}
 
-	if err := m.ensureVersionsDir(); err != nil {
-		return err
-	}
 	if err := m.requireCustody(); err != nil {
 		return err
 	}
@@ -371,10 +385,14 @@ func (m *Manager) install(ctx context.Context) error {
 	if err := archive.close(); err != nil {
 		return osFailure("closing the archive", err)
 	}
-	if err := m.gateStaged(ctx, filepath.Join(stage.extract, m.cfg.ArtifactDir, m.primary)); err != nil {
+	staged, err := m.stageArtifact(stage)
+	if err != nil {
 		return err
 	}
-	if err := m.assemble(stage); err != nil {
+	if err := m.gateStaged(ctx, staged); err != nil {
+		return err
+	}
+	if err := m.assemble(stage, staged); err != nil {
 		return err
 	}
 	if err := m.publish(stage); err != nil {
@@ -478,13 +496,15 @@ func (a *verifiedArchive) reader() *io.SectionReader {
 // space: the file is already unlinked, so this is its last reference.
 func (a *verifiedArchive) close() error { return a.file.Close() }
 
-// newStage creates the staging tree under the installation root.
-//
-// No mode is verified here and none is repaired. The staging tree sits inside a
-// root whose custody install() proved before anything was created, so the modes of
-// the directories under it are not a boundary anybody can be on the wrong side of.
-// That is the point of proving custody once instead of per-directory.
+// newStage creates the staging tree under the installation root: the
+// extraction directory and the staged version directory. It judges the
+// installation root again first, since a download takes long enough for the
+// volume to change under it. No mode is repaired; [Manager.stageArtifact]
+// judges what runs.
 func (m *Manager) newStage() (*stageTree, error) {
+	if err := m.requireCustody(); err != nil {
+		return nil, err
+	}
 	root, err := os.MkdirTemp(m.versionsDir, stagePrefix+"*")
 	if err != nil {
 		return nil, osFailure("creating the staging tree", err)
@@ -495,34 +515,19 @@ func (m *Manager) newStage() (*stageTree, error) {
 		extract:    filepath.Join(root, stageExtractDir),
 		versionDir: filepath.Join(root, stageVersionDir),
 	}
-	if err := os.MkdirAll(stage.extract, dirMode); err != nil {
+	if err := os.Mkdir(stage.extract, dirMode); err != nil {
 		return nil, osFailure("creating the staging tree's extraction directory", err)
+	}
+	if err := os.Mkdir(stage.versionDir, dirMode); err != nil {
+		return nil, osFailure("creating the staged version directory", err)
 	}
 	return stage, nil
 }
 
-// ensureVersionsDir creates the installation root, so custody can be judged on the
-// directory that will actually hold the tree rather than on the deepest ancestor
-// that happened to exist. It requests dirMode and does not read the result back:
-// what the filesystem stored is the custody check's question, and its answer is a
-// verdict rather than a repair.
-func (m *Manager) ensureVersionsDir() error {
-	if err := os.MkdirAll(m.versionsDir, dirMode); err != nil {
-		return osFailure("creating the installation root", err)
-	}
-	return nil
-}
-
-// gateStaged refuses a staged candidate that is not the pinned, self-contained
-// primary artifact, and refuses one whose required assertions do not hold.
+// gateStaged refuses a staged artifact that does not answer the pinned version,
+// and refuses one whose required assertions do not hold. staged is the
+// artifact [Manager.stageArtifact] moved and judged.
 func (m *Manager) gateStaged(ctx context.Context, staged string) error {
-	ok, err := m.selfContained(staged)
-	switch {
-	case err != nil:
-		return fmt.Errorf("the staged artifact at %s could not be examined: %w", m.rootRel(staged), err)
-	case !ok:
-		return fmt.Errorf("no self-contained executable at %s. It is absent, not executable, or a symlink whose target is removed during staging cleanup", m.rootRel(staged))
-	}
 	got, err := m.probeVersion(ctx, staged)
 	if err != nil {
 		return fmt.Errorf("probing the staged artifact: %w", err)
@@ -538,26 +543,33 @@ func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 	return m.applyRequiredAssertions(ctx, staged)
 }
 
-// assemble moves the artifact out of the extracted ArtifactDir into the staged
-// version directory and makes the result durable: the file synced, then the
-// ".complete" sentinel written and synced last, then the directory synced;
-// only then may publish rename it. Any sync failure fails the install and
-// leaves every complete version untouched. The move goes through an [os.Root]
-// on the staging tree, so an archive symlink at ArtifactDir cannot pull a
-// file from outside it.
-func (m *Manager) assemble(stage *stageTree) error {
+// stageArtifact moves the primary artifact into the staged version directory
+// and returns its path there, which is what the staged gate runs. That
+// directory and every directory above it pass the custody check first, so no
+// other principal can replace the moved artifact. A refusal of the installation
+// root itself ends the operation ([Manager.requireCustody]); one below it
+// refuses this install. The move goes through an [os.Root] on the staging tree,
+// so an archive symlink at ArtifactDir cannot pull a file from outside it.
+func (m *Manager) stageArtifact(stage *stageTree) (string, error) {
+	if err := m.trust.CheckCustody(stage.versionDir, true); err != nil {
+		if rootErr := m.requireCustody(); rootErr != nil {
+			return "", rootErr
+		}
+		return "", fmt.Errorf("refusing to run the staged artifact, because the staged version directory fails the custody check: %w", err)
+	}
 	root, err := os.OpenRoot(stage.root)
 	if err != nil {
-		return osFailure("opening the staging tree", err)
+		return "", osFailure("opening the staging tree", err)
 	}
 	defer root.Close()
-	if mkErr := root.MkdirAll(stageVersionDir, dirMode); mkErr != nil {
-		return osFailure("creating the staged version directory", mkErr)
-	}
-	moved, err := m.moveArtifact(root, filepath.Join(stageExtractDir, m.cfg.ArtifactDir))
-	if err != nil {
-		return fmt.Errorf("artifact %s: %w", m.primary, err)
-	}
+	return m.moveArtifact(root, filepath.Join(stageExtractDir, m.cfg.ArtifactDir))
+}
+
+// assemble makes the staged version directory durable: the moved artifact
+// synced, then the ".complete" sentinel written and synced last, then the
+// directory synced; only then may publish rename it. Any sync failure fails the
+// install and leaves every complete version untouched.
+func (m *Manager) assemble(stage *stageTree, moved string) error {
 	if err := m.syncFile(moved); err != nil {
 		return osFailure("syncing "+m.primary, err)
 	}
@@ -590,32 +602,46 @@ func (m *Manager) assemble(stage *stageTree) error {
 }
 
 // moveArtifact moves the primary artifact out of srcRel into the staged version
-// directory, both inside root, refusing anything but a self-contained
-// executable, and returns its absolute path. Containment and the type are proved
-// by one root.Lstat, because the ownership and access-list checks below read an
-// absolute path and would otherwise judge a file outside the staging tree.
+// directory, both inside root, and returns its absolute path. What the
+// extraction directory holds proves nothing until it is moved, so the type and
+// the custody that count are the moved entry's: its type read through root, its
+// custody judged at its absolute path, which stageArtifact's verdict on the
+// directory keeps from being redirected. The read before the move only names a
+// missing or wrong artifact.
 func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	fromRel := filepath.Join(srcRel, m.primary)
 	fi, err := root.Lstat(fromRel)
-	if err != nil {
-		return "", osFailure("is not reachable inside the staging tree", err)
-	}
-	if !executableFile(fi) {
-		return "", errors.New("not executable, or a symlink into the staging tree")
-	}
-	from := filepath.Join(root.Name(), fromRel)
-	// This rename is the last point at which the archive's chosen modes can be
-	// refused: a writable artifact in a published version directory is a binary
-	// another principal can rewrite. It is refused, not repaired, with the
-	// predicate's own diagnosis.
-	if err := m.trust.CheckCustodyEntry(from); err != nil {
-		return "", fmt.Errorf("this package will not publish an artifact it executes that it cannot prove is private: %w", err)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), err == nil && !executableFile(fi):
+		return "", fmt.Errorf("no self-contained executable at %s. It is absent, not executable, or a symlink whose target is removed during staging cleanup",
+			m.rootRel(filepath.Join(root.Name(), fromRel)))
+	case err != nil:
+		return "", m.artifactFailure(osFailure("is not reachable inside the staging tree", err))
 	}
 	toRel := filepath.Join(stageVersionDir, m.primary)
-	if err := m.rename(root, fromRel, toRel); err != nil {
-		return "", osFailure("moving it into the staged version directory", err)
+	if err = m.rename(root, fromRel, toRel); err != nil {
+		return "", m.artifactFailure(osFailure("moving it into the staged version directory", err))
 	}
-	return filepath.Join(root.Name(), toRel), nil
+	moved, err := root.Lstat(toRel)
+	switch {
+	case err != nil:
+		return "", m.artifactFailure(osFailure("could not be examined in the staged version directory", err))
+	case !executableFile(moved):
+		return "", m.artifactFailure(errors.New("not executable, or a symlink into the staging tree"))
+	}
+	to := filepath.Join(root.Name(), toRel)
+	// The last point at which the archive's chosen modes can be refused: a
+	// writable artifact is a binary another principal can rewrite. It is
+	// refused, not repaired, with the predicate's own diagnosis.
+	if err = m.trust.CheckCustodyEntry(to); err != nil {
+		return "", m.artifactFailure(fmt.Errorf("this package will not publish an artifact it executes that it cannot prove is private: %w", err))
+	}
+	return to, nil
+}
+
+// artifactFailure names the primary artifact in a failure to stage it.
+func (m *Manager) artifactFailure(err error) error {
+	return fmt.Errorf("artifact %s: %w", m.primary, err)
 }
 
 // writeSentinel writes the ".complete" marker LAST, holding the version of the
