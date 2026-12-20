@@ -34,8 +34,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/ssrf/v2"
-	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -125,7 +125,8 @@ type Config struct {
 	// TrustedUIDs lists users, beside root and this process's uid, whose
 	// ownership of, or write access to, a managed root or a directory above
 	// it VerifyRootIntegrity accepts: an account the operator knows is
-	// already privileged on the host. New rejects a negative entry.
+	// already privileged on the host. They are the users filesafe's
+	// Trust.UIDs declares. New rejects a negative entry.
 	TrustedUIDs []int
 	// KeepVersions is how many SUPERSEDED versions of a tool to retain
 	// under <ToolsDir>/opt/<name>/ (the current version is always kept),
@@ -281,7 +282,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	trust := custody.Trust{UIDs: slices.Clone(cfg.TrustedUIDs)}
+	trust := filesafe.Trust{UIDs: slices.Clone(cfg.TrustedUIDs)}
 	log := cmp.Or(cfg.Logger, slog.Default())
 	// Before newStore and the managed-tree creation, so an unfit root that
 	// already exists is refused before anything is written through it (only a

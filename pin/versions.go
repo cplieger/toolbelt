@@ -12,6 +12,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // lastFieldOfFirstLine reads a version probe's answer: the last
@@ -97,8 +98,7 @@ type activation struct {
 	dir      string // the version directory, once trust let it be computed
 	bin      string // the primary artifact inside it, once the probe was reached
 	entry    string // wideArtifact's offender: an entry name, or "." for the directory itself
-	reason   string // why that entry is not provably private, naming no path
-	cause    error  // what stopped that entry's check, whose text can name a path
+	refusal  error  // why that entry is not provably private, naming no path
 	reported string // the version the probe answered
 	stage    activationStage
 }
@@ -115,8 +115,8 @@ func (m *Manager) activatable(ctx context.Context, version string) activation {
 		return activation{stage: stageUntrusted, verdict: verdict}
 	}
 	dir := m.versionDir(version)
-	if entry, why, cause := m.wideArtifact(dir); entry != "" {
-		return activation{stage: stageWideEntry, verdict: verdict, dir: dir, entry: entry, reason: why, cause: cause}
+	if entry, refusal := m.wideArtifact(dir); entry != "" {
+		return activation{stage: stageWideEntry, verdict: verdict, dir: dir, entry: entry, refusal: refusal}
 	}
 	bin := filepath.Join(dir, m.primary)
 	got, err := m.probeVersion(ctx, bin)
@@ -154,8 +154,8 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 			"package", m.cfg.Name, "version", version, "verdict", slogx.Reason(a.verdict))
 		return retain.Immune
 	case stageWideEntry:
-		m.log.Warn("not counting a version directory towards retention: selection would refuse it because an entry is not provably private to this process",
-			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", withOSReason(a.reason, a.cause))
+		m.log.Warn("not counting a version directory towards retention: selection would refuse it because it, or an entry in it, is not provably private to this process",
+			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", a.refusal.Error())
 		return retain.Immune
 	case stageProbeFailed:
 		m.log.Warn("not counting a version directory towards retention: it would not survive selection's version probe",
@@ -226,31 +226,29 @@ func (m *Manager) trusted(version string) (mayActivate bool, verdict error) {
 }
 
 // wideArtifact returns the first entry in dir that is not provably private to
-// this process and why, or "" when everything is; "." is the directory itself.
-// Every top-level entry counts, not only the primary: PathEntry puts the whole
-// directory on PATH, where an entry beside the primary resolves by bare name.
-// The reason travels with the name because an entry somebody can
-// write and one whose access list could not be read are fixed differently;
-// reason names no path, and cause is the failure behind a reason that is not
-// a verdict, whose text can.
-func (m *Manager) wideArtifact(dir string) (name, reason string, cause error) {
-	euid := os.Geteuid()
-	if why, private, cause := m.trust.EntryPrivate(dir, euid); !private {
-		return ".", why, cause
+// this process and why, or "" and nil when everything is; "." is the directory
+// itself. Every top-level entry counts, not only the primary: PathEntry puts the
+// whole directory on PATH, where an entry beside the primary resolves by bare
+// name. The refusal travels with the name because an entry somebody can write
+// and one whose access list could not be read are fixed differently. It names no
+// path: filesafe's custody refusal, or the listing failure's errno.
+func (m *Manager) wideArtifact(dir string) (name string, refusal error) {
+	if err := m.trust.CheckCustodyEntry(dir); err != nil {
+		return ".", trusted.Refusal("fails the custody check", err, m.trust)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return ".", "could not be listed", filesafe.ReduceOSError(err)
+		return ".", osFailure("could not be listed", err)
 	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
-		if why, private, cause := m.trust.EntryPrivate(filepath.Join(dir, e.Name()), euid); !private {
-			return e.Name(), why, cause
+		if err := m.trust.CheckCustodyEntry(filepath.Join(dir, e.Name())); err != nil {
+			return e.Name(), trusted.Refusal("fails the custody check", err, m.trust)
 		}
 	}
-	return "", "", nil
+	return "", nil
 }
 
 // selectActive picks the version to run: the pin when it is activatable, else the
@@ -275,10 +273,10 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 		case stageWideEntry:
 			if a.entry == "." {
 				m.log.Error("excluding a version directory: the directory itself is not provably private to this process, so any entry in it can be replaced whatever its own mode says",
-					"package", m.cfg.Name, "version", version, "dir", m.rootRel(a.dir), "reason", withOSReason(a.reason, a.cause))
+					"package", m.cfg.Name, "version", version, "dir", m.rootRel(a.dir), "reason", a.refusal.Error())
 			} else {
 				m.log.Error("excluding a version directory: an entry in it is not provably private to this process, so it is a file this process may execute and cannot vouch for",
-					"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", withOSReason(a.reason, a.cause))
+					"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", a.refusal.Error())
 			}
 		case stageProbeFailed:
 			m.log.Warn("excluding a version directory: its artifact did not answer the version probe",

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,7 +17,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/toolbelt/v3/internal/custody"
 )
 
 // wantFinding is one expected root-integrity finding: the exact path the
@@ -31,10 +31,15 @@ type wantFinding struct {
 // TestNew_VerifyRootIntegrityLogsRefusal.
 func quietLogger() *slog.Logger { return slog.New(&logCapture{}) }
 
+// absolutePath finds an absolute path in a reason: a "/" that starts it or
+// follows a space, an opening parenthesis or a quote.
+var absolutePath = regexp.MustCompile(`(^|[\s("'])/`)
+
 // assertFindings checks every expectation against err: the class
-// (errors.Is), the detail (errors.AsType), and that each wanted path
-// appears with the wanted reason. Reported, not fatal, so one bad
-// fixture does not hide the rest of the table.
+// (errors.Is), the detail (errors.AsType), that each wanted path appears
+// with the wanted reason, and that no reason names a path, which only Path
+// does. Reported, not fatal, so one bad fixture does not hide the rest of
+// the table.
 func assertFindings(t *testing.T, err error, want []wantFinding) {
 	t.Helper()
 	if err == nil {
@@ -49,6 +54,11 @@ func assertFindings(t *testing.T, err error, want []wantFinding) {
 	}
 	if !strings.HasPrefix(err.Error(), "toolbelt: ") {
 		t.Errorf("error %q is not prefixed at the New boundary", err)
+	}
+	for _, got := range detail.Findings {
+		if absolutePath.MatchString(got.Reason) {
+			t.Errorf("the reason for %s names a path: %q", got.Path, got.Reason)
+		}
 	}
 	for _, w := range want {
 		hit := false
@@ -80,6 +90,18 @@ func TestNew_VerifyRootIntegrityRefusesUnfitRoots(t *testing.T) {
 		// report. configDir and toolsDir do not exist yet.
 		setup func(t *testing.T, configDir, toolsDir string) []wantFinding
 	}{
+		"a managed dir is a file": {
+			// npm/bin and the rest below a file cannot be inspected: lstat answers
+			// ENOTDIR, which the reason carries as the system's words only.
+			setup: func(t *testing.T, configDir, toolsDir string) []wantFinding {
+				mkdirs(t, configDir, toolsDir)
+				writeFile(t, filepath.Join(toolsDir, "npm"), "")
+				return []wantFinding{
+					{filepath.Join(toolsDir, "npm"), "is not a directory"},
+					{filepath.Join(toolsDir, "npm", "bin"), "cannot be inspected: " + syscall.ENOTDIR.Error()},
+				}
+			},
+		},
 		"tools dir is a symlink": {
 			setup: func(t *testing.T, configDir, toolsDir string) []wantFinding {
 				mkdirs(t, configDir, filepath.Join(filepath.Dir(toolsDir), "elsewhere"))
@@ -388,7 +410,7 @@ func TestNew_VerifyRootIntegrityLogsRefusal(t *testing.T) {
 	if err == nil {
 		t.Fatal("New accepted a world-writable tools dir")
 	}
-	if !logs.has("ERROR", "REFUSING to start", "finding_count=1", "findings=ToolsDir is not under this process's exclusive control") {
+	if !logs.has("ERROR", "REFUSING to start", "finding_count=1", "findings=ToolsDir fails the custody check: filesafe: not under this process's exclusive control: the directory at depth") {
 		t.Errorf("refusal does not name the offending root and reason in a field; lines=%v", logs.all())
 	}
 	for _, line := range logs.all() {
@@ -500,7 +522,7 @@ func TestInspectRoots_ReportsOnly(t *testing.T) {
 	mkdirs(t, configDir, toolsDir)
 	chmod(t, toolsDir, 0o777)
 
-	if findings := inspectRoots(configDir, toolsDir, custody.Trust{}); len(findings) != 1 {
+	if findings := inspectRoots(configDir, toolsDir, filesafe.Trust{}); len(findings) != 1 {
 		t.Fatalf("findings = %+v, want the one writable root", findings)
 	}
 	fi, err := os.Lstat(toolsDir)
@@ -534,7 +556,7 @@ func TestInspectRoots_ToleratesSymlinkedAncestor(t *testing.T) {
 	configDir := filepath.Join(root, "link", "config")
 	mkdirs(t, configDir)
 	toolsDir := filepath.Join(root, "link", "tools")
-	if findings := inspectRoots(configDir, toolsDir, custody.Trust{}); len(findings) != 0 {
+	if findings := inspectRoots(configDir, toolsDir, filesafe.Trust{}); len(findings) != 0 {
 		t.Errorf("a volume behind a symlinked ancestor was refused: %+v", findings)
 	}
 }
@@ -596,8 +618,25 @@ func TestNew_VerifyRootIntegrityHonoursTrustedUIDs(t *testing.T) {
 		t.Fatalf("INVALID: the list left mode %04o, want the mask in the group bits (0775)", perm)
 	}
 
-	_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
-	assertFindings(t, err, []wantFinding{{toolsDir, fmt.Sprintf("can be modified by uid %d", strangerID)}})
+	resolved, err := filepath.EvalSymlinks(toolsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := fmt.Sprintf("fails the custody check: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0775, can be modified by uid %d",
+		len(strings.FieldsFunc(resolved, func(r rune) bool { return r == '/' })), strangerID)
+	for _, tc := range []struct {
+		trusted []int
+		reason  string
+	}{
+		{nil, refused + ". If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"},
+		{[]int{strangerID + 1}, refused},
+	} {
+		_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, TrustedUIDs: tc.trusted, Logger: quietLogger()})
+		detail, ok := errors.AsType[*RootIntegrityError](err)
+		if !ok || len(detail.Findings) != 1 || detail.Findings[0].Path != toolsDir || detail.Findings[0].Reason != tc.reason {
+			t.Errorf("New with TrustedUIDs %v = %v, want one finding for %s reading %q", tc.trusted, err, toolsDir, tc.reason)
+		}
+	}
 
 	e, err := New(&Config{
 		ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true,
