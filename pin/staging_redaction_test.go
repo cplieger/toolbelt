@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,9 +34,10 @@ func recordedLastError(t *testing.T, env *fakeEnv) string {
 }
 
 // TestEnsureStagingFailureNamesNoServerPath: a staging step's
-// operating-system failure reaches Ensure's error and LastError as the step
-// and its reason, never the server path the failure's own text names, and
-// errors.Is still matches the errno. LastError can reach an app's clients.
+// operating-system failure reaches Ensure's error, LastError and the install
+// warning's reason as the step and its reason, never the server path the
+// failure's own text names, and errors.Is still matches the errno. LastError
+// can reach an app's clients.
 func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 	syncFails := func(match func(env *fakeEnv, path string) bool) func(*fakeEnv) {
 		return func(env *fakeEnv) {
@@ -86,6 +88,7 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
 			env := newFakeEnv(t)
 			tc.inject(env)
 			m := env.manager()
@@ -93,6 +96,10 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 			err := m.Ensure(t.Context())
 			if !errors.Is(err, syscall.EIO) {
 				t.Fatalf("Ensure() = %v, want the injected EIO", err)
+			}
+			warned := logs.at(slog.LevelWarn, "pinned")
+			if len(warned) != 1 || warned[0].attrs["reason"] != err.Error() {
+				t.Errorf("install warnings = %v, want one whose reason is Ensure's error %q", warned, err)
 			}
 			for what, text := range map[string]string{"Ensure's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
 				if !strings.Contains(text, tc.want) || !strings.Contains(text, syscall.EIO.Error()) || strings.Contains(text, env.root) {

@@ -24,3 +24,11 @@ var errNotDurable = errors.New("commit not durable: directory fsync failed")
 func osFailure(op string, err error) error {
 	return fmt.Errorf("%s: %w", op, filesafe.ReduceOSError(err))
 }
+
+// osReason is the reason a log line gives an operating-system failure pin
+// does not return, whose own text names the file it was about: its system
+// reason alone (filesafe.ReduceOSError). Every other failure pin logs is one
+// it composed itself, naming no server path, and is logged by its own text.
+func osReason(err error) string {
+	return filesafe.ReduceOSError(err).Error()
+}

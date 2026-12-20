@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
@@ -151,7 +150,7 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 			return retain.Prunable
 		}
 		m.log.Warn("not counting a version directory towards retention, and not deleting it: custody refused the tree, so this directory may be another principal's install",
-			"package", m.cfg.Name, "version", version, "verdict", slogx.Reason(a.verdict))
+			"package", m.cfg.Name, "version", version, "reason", a.verdict.Error())
 		return retain.Immune
 	case stageWideEntry:
 		m.log.Warn("not counting a version directory towards retention: selection would refuse it because it, or an entry in it, is not provably private to this process",
@@ -159,7 +158,7 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 		return retain.Immune
 	case stageProbeFailed:
 		m.log.Warn("not counting a version directory towards retention: it would not survive selection's version probe",
-			"package", m.cfg.Name, "version", version, "reason", slogx.Reason(a.err))
+			"package", m.cfg.Name, "version", version, "reason", a.err.Error())
 		return retain.Immune
 	case stageVersionMismatch:
 		m.log.Error("pruning a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
@@ -264,12 +263,17 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 		case stageActivatable:
 			if m.cfg.Untrusted {
 				m.log.Error("activating a version on degraded evidence: Config.Untrusted declares this tree shared, so all that is known is that this process published this version from a verified archive earlier, not that its artifact is unchanged since",
-					"package", m.cfg.Name, "version", version, "reason", slogx.Reason(a.verdict))
+					"package", m.cfg.Name, "version", version)
 			}
 			return a.sel, true
 		case stageUntrusted:
-			m.log.Warn("ignoring an existing version directory because this process does not exclusively control the installation tree; only a freshly verified install may be activated",
-				"package", m.cfg.Name, "version", version, "reason", slogx.Reason(a.verdict), "untrusted", m.cfg.Untrusted)
+			// A nil verdict is Config.Untrusted's refusal, which the untrusted
+			// attribute names.
+			attrs := []any{"package", m.cfg.Name, "version", version, "untrusted", m.cfg.Untrusted}
+			if a.verdict != nil {
+				attrs = append(attrs, "reason", a.verdict.Error())
+			}
+			m.log.Warn("ignoring an existing version directory because this process does not exclusively control the installation tree; only a freshly verified install may be activated", attrs...)
 		case stageWideEntry:
 			if a.entry == "." {
 				m.log.Error("excluding a version directory: the directory itself is not provably private to this process, so any entry in it can be replaced whatever its own mode says",
@@ -280,7 +284,7 @@ func (m *Manager) selectActive(ctx context.Context) (selection, bool) {
 			}
 		case stageProbeFailed:
 			m.log.Warn("excluding a version directory: its artifact did not answer the version probe",
-				"package", m.cfg.Name, "version", version, "path", m.rootRel(a.bin), "reason", slogx.Reason(a.err))
+				"package", m.cfg.Name, "version", version, "path", m.rootRel(a.bin), "reason", a.err.Error())
 		case stageVersionMismatch:
 			m.log.Error("removing a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
 				"package", m.cfg.Name, "version", version, "reported", a.reported,
@@ -331,7 +335,7 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string) {
 		"package", m.cfg.Name, "removed", removed, "active", active, "retain", retainPredecessors)
 	if err := m.syncDir(m.versionsDir); err != nil {
 		m.log.Warn("failed to sync the installation root after pruning",
-			"package", m.cfg.Name, "reason", slogx.Reason(err))
+			"package", m.cfg.Name, "reason", osReason(err))
 	}
 }
 
@@ -374,7 +378,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root for pruning",
-			"package", m.cfg.Name, "reason", slogx.Reason(err))
+			"package", m.cfg.Name, "reason", osReason(err))
 		return 0
 	}
 	defer root.Close()
@@ -382,7 +386,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	for _, name := range names {
 		if err := root.RemoveAll(name); err != nil {
 			m.log.Warn("failed to remove an install directory",
-				"package", m.cfg.Name, "entry", name, "reason", slogx.Reason(err))
+				"package", m.cfg.Name, "entry", name, "reason", osReason(err))
 			continue
 		}
 		removed++

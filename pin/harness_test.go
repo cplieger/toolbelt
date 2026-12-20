@@ -46,8 +46,10 @@ const (
 	sixtyFourHexChars = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 )
 
-// TestMain silences the manager's slog output for the whole package: every
-// install path logs, and the volume drowns real failures in test output.
+// TestMain sends the manager's slog output to a recorder that keeps only the
+// records logViolation refuses, so every log line any test makes is held to
+// the log rule, not only the ones a test captures; every install path logs,
+// and the volume would drown real failures in test output.
 func TestMain(m *testing.M) {
 	// The umask is pinned for the whole test binary, and it is not cosmetic. t.TempDir
 	// creates its numbered subdirectory with a plain mkdir(0777), so a developer whose
@@ -58,8 +60,35 @@ func TestMain(m *testing.M) {
 	// the container this suite was written in, which is how three review rounds missed
 	// it. Fixing the harness is the answer; softening the check would not be.
 	syscall.Umask(0o022)
-	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-	os.Exit(m.Run())
+	strict := &logRecorder{drop: true}
+	slog.SetDefault(slog.New(strict))
+	code := m.Run()
+	if bad := strict.violations(); len(bad) > 0 {
+		fmt.Fprintln(os.Stderr, "log records outside a captureLogs test that break the log rule:")
+		for _, b := range bad {
+			fmt.Fprintln(os.Stderr, "  "+b)
+		}
+		code = 1
+	}
+	os.Exit(code)
+}
+
+// fixtureTemp is the directory every fixture tree lives under (t.TempDir).
+var fixtureTemp = filepath.Clean(os.TempDir()) + string(filepath.Separator)
+
+// logViolation reports how r breaks the log rule, or "": a log line names a
+// file by its path under Root or by its base name, never a server path, and
+// its reason is the failure's own text, never empty.
+func logViolation(r logRecord) string {
+	if v, ok := r.attrs["reason"]; ok && v == "" {
+		return fmt.Sprintf("%q carries an empty reason", r.msg)
+	}
+	for k, v := range r.attrs {
+		if strings.Contains(v, fixtureTemp) {
+			return fmt.Sprintf("%q names a server path: %s=%q", r.msg, k, v)
+		}
+	}
+	return ""
 }
 
 // logRecord is one captured log line, flattened to what a test asserts on.
@@ -69,10 +98,13 @@ type logRecord struct {
 	level slog.Level
 }
 
-// logRecorder collects every record the manager logs, at every level.
+// logRecorder collects every record the manager logs, at every level, unless
+// drop is set, and always what logViolation finds in them.
 type logRecorder struct {
 	mu   sync.Mutex
 	seen []logRecord
+	bad  []string
+	drop bool
 }
 
 func (*logRecorder) Enabled(context.Context, slog.Level) bool { return true }
@@ -85,8 +117,20 @@ func (h *logRecorder) Handle(_ context.Context, r slog.Record) error {
 	})
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.seen = append(h.seen, rec)
+	if v := logViolation(rec); v != "" {
+		h.bad = append(h.bad, v)
+	}
+	if !h.drop {
+		h.seen = append(h.seen, rec)
+	}
 	return nil
+}
+
+// violations returns what logViolation found in the records so far.
+func (h *logRecorder) violations() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.bad)
 }
 
 func (h *logRecorder) WithAttrs([]slog.Attr) slog.Handler { return h }
@@ -139,12 +183,18 @@ func (h *logRecorder) messages(level slog.Level) []string {
 
 // captureLogs sends this package's log output to a recorder for the rest of the
 // test, which is how a warn-only path is asserted on: the log line is the
-// observable half of a deliberately non-fatal failure. slog's default is
-// process-global, so a test holding this must not run in parallel.
+// observable half of a deliberately non-fatal failure. The test fails on any
+// record logViolation refuses. slog's default is process-global, so a test
+// holding this must not run in parallel.
 func captureLogs(t *testing.T) *logRecorder {
 	t.Helper()
 	rec := &logRecorder{}
 	capture.SwapDefault(t, slog.New(rec))
+	t.Cleanup(func() {
+		for _, v := range rec.violations() {
+			t.Errorf("log record: %s", v)
+		}
+	})
 	return rec
 }
 
