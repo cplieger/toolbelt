@@ -429,7 +429,11 @@ func TestGitHubAPITransport_RateLimitRefusalIsTyped(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, requests := rateLimitedServer(t, tc.status, tc.hdr, tc.body)
-			v := newTestVersionResolver(githubTestClient(srv, staticToken(tc.token)))
+			var asked atomic.Int32
+			v := newTestVersionResolver(githubTestClient(srv, func(ctx context.Context) (string, error) {
+				asked.Add(1)
+				return staticToken(tc.token)(ctx)
+			}))
 
 			before := time.Now()
 			_, err := v.Latest(t.Context(), &Tool{Source: "aqua:owner/repo"}, nil)
@@ -453,6 +457,9 @@ func TestGitHubAPITransport_RateLimitRefusalIsTyped(t *testing.T) {
 			}
 			if n := requests.Load(); n != 1 {
 				t.Errorf("server saw %d requests, want 1: a rate limit is not retried", n)
+			}
+			if n := asked.Load(); n != 1 {
+				t.Errorf("token provider asked %d times, want 1: a rate limit is not retried", n)
 			}
 		})
 	}
