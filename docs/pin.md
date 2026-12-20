@@ -30,7 +30,7 @@ The check passes when only root, the user the process runs as and the users in `
 
 No group can be trusted, because a group grant reaches every current and future member. Each entry in `TrustedUIDs` states that the user is already as privileged as your server. `ParseIdentities` reads such a list from an environment variable and returns how many entries it refused, never their text.
 
-When the check refuses the tree, no version on it is activated. The sweep, the links, the pruning and the state file are all skipped, and the error names the directory and the writer. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
+When the check refuses the tree, no version on it is activated. The sweep, the links, the pruning and the state file are all skipped. The error locates the refused directory by its depth on the resolved path, for example `the directory at depth 3`, and names the writer, never the path. It wraps `filesafe.ErrNoCustody`, and `errors.As` gives the `*filesafe.CustodyError` with the depth, the writer and its mode. When the writer is a user and `TrustedUIDs` is empty, the error ends `declare the user as trusted in TrustedUIDs`. Each file in a version directory must also be private to the process, so an archive or a filesystem that leaves a file writable by others fails the install.
 
 `Untrusted` is for a volume you know another host user can write. Only a version this process installed from a verified archive is activated, so every start downloads the archive again.
 

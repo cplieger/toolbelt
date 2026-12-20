@@ -88,7 +88,8 @@ type Config struct {
 	// TrustedUIDs are users, beside root and this process's uid, whose write
 	// access to the tree does not invalidate custody. Each entry claims that
 	// user is already at least as privileged as this process. No group can be
-	// declared: a group grant reaches every current and future member.
+	// declared: a group grant reaches every current and future member. They are
+	// the users filesafe's Trust.UIDs declares.
 	TrustedUIDs []int
 	// MaxAttempts bounds [Manager.EnsureWithRetry]. Zero or less uses 4.
 	MaxAttempts int

@@ -5,6 +5,7 @@ package pin
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -447,34 +448,32 @@ func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
 	env := newFakeEnv(t)
 	dir := env.placeVersion(pinnedVersion)
 	m := env.manager()
-	if entry, reason, _ := m.wideArtifact(dir); entry != "" {
-		t.Fatalf("wideArtifact = (%q, %q) on a clean directory, want no offender", entry, reason)
+	if entry, refusal := m.wideArtifact(dir); entry != "" || refusal != nil {
+		t.Fatalf("wideArtifact = (%q, %v) on a clean directory, want no offender", entry, refusal)
 	}
 
 	if err := os.Symlink(filepath.Join(dir, toolName), filepath.Join(dir, "planted")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	entry, reason, _ := m.wideArtifact(dir)
+	entry, refusal := m.wideArtifact(dir)
 	if entry != "planted" {
 		t.Errorf("wideArtifact = %q, want the planted link: it sits on PATH like every other entry there", entry)
 	}
-	if !strings.Contains(reason, "symlink") {
-		t.Errorf("wideArtifact reason = %q, want one naming the symlink", reason)
+	if want := "fails the custody check: filesafe: not under this process's exclusive control: the entry is a symlink, which will not be executed"; refusal == nil || refusal.Error() != want {
+		t.Errorf("wideArtifact refusal = %v, want %q", refusal, want)
 	}
 }
 
-// TestWideArtifactKeepsThePathOutOfItsReason pins the split a log line relies on:
-// a check that failed on the operating system answers a reason naming no path and
-// the failure as its cause, which is what carries the path.
-func TestWideArtifactKeepsThePathOutOfItsReason(t *testing.T) {
+// TestWideArtifactKeepsThePathOutOfItsRefusal pins what the log lines and the
+// install's error rely on: a check that failed on the operating system answers a
+// refusal naming no path that still matches the system error.
+func TestWideArtifactKeepsThePathOutOfItsRefusal(t *testing.T) {
 	env := newFakeEnv(t)
 	missing := filepath.Join(env.root, "absent")
-	entry, reason, cause := env.manager().wideArtifact(missing)
-	if entry != "." || strings.Contains(reason, env.root) || !errors.Is(cause, fs.ErrNotExist) {
-		t.Fatalf("wideArtifact = (%q, %q, %v), want the directory refused with a path-free reason and the lstat failure as cause", entry, reason, cause)
-	}
-	if got, want := withOSReason(reason, cause), "could not be examined: "+syscall.ENOENT.Error(); got != want {
-		t.Errorf("log reason = %q, want %q", got, want)
+	entry, refusal := env.manager().wideArtifact(missing)
+	want := "fails the custody check: filesafe: not under this process's exclusive control: the entry could not be examined: " + syscall.ENOENT.Error()
+	if entry != "." || refusal == nil || refusal.Error() != want || !errors.Is(refusal, fs.ErrNotExist) {
+		t.Fatalf("wideArtifact = (%q, %v), want the directory refused as %q, matching fs.ErrNotExist", entry, refusal, want)
 	}
 }
 
@@ -571,11 +570,32 @@ func TestSelectActiveNamesTheWideVersionDirectoryItExcludes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := logs.at(slog.LevelError, "dir"); len(got) != 1 || got[0].attrs["dir"] != want {
-		t.Errorf("Error records naming a directory = %v, want one naming %s", got, want)
+	reason := fmt.Sprintf("fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by gid %d", groupOf(t, dir))
+	if got := logs.at(slog.LevelError, "dir"); len(got) != 1 || got[0].attrs["dir"] != want || got[0].attrs["reason"] != reason {
+		t.Errorf("Error records naming a directory = %v, want one naming %s with the reason %q", got, want, reason)
 	}
 	if got := logs.at(slog.LevelError, "entry"); len(got) != 0 {
 		t.Errorf("Error records naming an entry = %v, want none: the directory itself is what was refused", got)
+	}
+}
+
+// TestWideArtifactListingFailureKeepsItsErrno pins the listing leg: a directory
+// that passes the entry check but cannot be listed is refused with the system's
+// reason, which errors.Is still matches, and no path. A private regular file
+// stands in for it: the entry check accepts it, and listing it fails.
+func TestWideArtifactListingFailureKeepsItsErrno(t *testing.T) {
+	env := newFakeEnv(t)
+	file := filepath.Join(env.root, "not-a-directory")
+	if err := os.MkdirAll(env.root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entry, refusal := env.manager().wideArtifact(file)
+	want := "could not be listed: " + syscall.ENOTDIR.Error()
+	if entry != "." || refusal == nil || refusal.Error() != want || !errors.Is(refusal, syscall.ENOTDIR) {
+		t.Fatalf("wideArtifact = (%q, %v), want the directory refused as %q, matching ENOTDIR", entry, refusal, want)
 	}
 }
 

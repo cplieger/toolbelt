@@ -23,7 +23,6 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/toolbelt/v3/internal/custody"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -178,7 +177,7 @@ type Manager struct {
 	// maps or slices afterwards cannot change what this manager installs.
 	// trust is the caller's declared writer set, copied at construction so a later
 	// mutation of the Config's slices cannot change what this manager accepts.
-	trust custody.Trust
+	trust filesafe.Trust
 	log   *slog.Logger
 
 	// archiveURL is the pinned archive's absolute URL, both placeholders
@@ -204,7 +203,7 @@ type Manager struct {
 	active selection
 	state  stateRecord
 
-	// custodyErr is the last custody.Trust.Verify verdict on the installation tree,
+	// custodyErr is the last filesafe.Trust.CheckCustody verdict on the installation tree,
 	// re-evaluated at the start of every operation because a volume can be
 	// remounted or re-permissioned under a running process. nil means this
 	// process has exclusive control, which is what makes a sentinel in that tree
@@ -274,7 +273,7 @@ func New(cfg *Config) (*Manager, error) {
 		sleep:       httpclient.SleepCtx,
 		installed:   map[string]bool{},
 		cfg:         c,
-		trust:       custody.Trust{UIDs: c.TrustedUIDs},
+		trust:       filesafe.Trust{UIDs: c.TrustedUIDs},
 		log:         cmp.Or(c.Logger, slog.Default()),
 		format:      format,
 		digest:      digest,

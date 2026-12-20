@@ -2,6 +2,26 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Custody refusals name a depth, not a path
+
+The custody check is now filesafe's (`github.com/cplieger/go/filesafe`), and its refusals name no path: they locate the refused directory or link by its depth on the resolved path, the number of components below `/`, so `/srv/tools/kiro-cli-versions` is depth 3. `TrustedUIDs` keeps its meaning: it is filesafe's `Trust.UIDs`. The texts change:
+
+| Where | Before | After |
+|---|---|---|
+| pin, the installation root (`Ensure`, `EnsureWithRetry` and `Rescan` errors, `LastError`) | `the installation root is not under this process's exclusive control: /srv/tools/kiro-cli-versions, mode 0707, can be modified by everyone` | `the installation root fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 3, mode 0707, can be modified by everyone` |
+| pin, an artifact the install will not publish | `this package will not publish an artifact it executes that it cannot prove is private: it is writable by gid 1000` | `this package will not publish an artifact it executes that it cannot prove is private: filesafe: not under this process's exclusive control: the entry is writable by gid 1000` |
+| pin, a staged version directory the install will not publish | `the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because the directory itself is writable by gid 1000` | `refusing to publish the staged version directory, which selection would never activate, because the directory itself fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by gid 1000` |
+| The engine's root integrity check (`RootIntegrityFinding.Reason`) | `is not under this process's exclusive control: /tools, mode 0775, can be modified by gid 1001` | `fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 1, mode 0775, can be modified by gid 1001` |
+| The hint after a refused user, while `TrustedUIDs` is empty | `If that user is already privileged on this host, declare it in TrustedUIDs` | `If that user is already privileged on this host, declare the user as trusted in TrustedUIDs` |
+
+pin's log lines for a version directory that selection or retention excludes carry the refusal's text as `reason`.
+
+Steps:
+
+1. Decide on a pin custody refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on its text. `errors.As` gives the `*filesafe.CustodyError` with its `Kind`, `Depth`, `ID`, `Mode` and `Principal`.
+2. If you show the refused directory, find it from the depth on your own configured path, resolved: the error no longer names it.
+3. A `LastError` that pin recorded before the upgrade stays in its state file until pin writes the record again, at the next `Ensure` or `Rescan` that may write it.
+
 ## An install's filesystem failure names no server path
 
 A filesystem failure during a pin install, and the engine's failure to unpack an archive, now reads as the step and the system's reason, where its text could quote the server path the system's own error named. For example, a full volume while pin downloads its archive reads `writing the archive file: no space left on device`, where it read `reading the archive body failed`, and a failed sync of the staged binary reads `syncing <name>: input/output error`, where it read `syncing <name>: fsync /srv/tools/<Name>-versions/.stage-1/v/<name>: input/output error`. A staged binary pin refuses is named by its path under `Root`. A probe answer that is not a version, such as a warning ending in a path, now counts as no answer: pin skips that version directory and keeps it, as for an empty answer, where it removed it as a replaced install. `errors.Is` still matches the system error, such as `syscall.ENOSPC`, and `errors.As` no longer reaches an `*fs.PathError`, `*os.LinkError` or `*os.SyscallError` under these errors. The custody check's refusals still name the directory and the writer.

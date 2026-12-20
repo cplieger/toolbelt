@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/toolbelt/v3/internal/custody"
 )
 
 // wantFinding is one expected root-integrity finding: the exact path the
@@ -500,7 +499,7 @@ func TestInspectRoots_ReportsOnly(t *testing.T) {
 	mkdirs(t, configDir, toolsDir)
 	chmod(t, toolsDir, 0o777)
 
-	if findings := inspectRoots(configDir, toolsDir, custody.Trust{}); len(findings) != 1 {
+	if findings := inspectRoots(configDir, toolsDir, filesafe.Trust{}); len(findings) != 1 {
 		t.Fatalf("findings = %+v, want the one writable root", findings)
 	}
 	fi, err := os.Lstat(toolsDir)
@@ -534,7 +533,7 @@ func TestInspectRoots_ToleratesSymlinkedAncestor(t *testing.T) {
 	configDir := filepath.Join(root, "link", "config")
 	mkdirs(t, configDir)
 	toolsDir := filepath.Join(root, "link", "tools")
-	if findings := inspectRoots(configDir, toolsDir, custody.Trust{}); len(findings) != 0 {
+	if findings := inspectRoots(configDir, toolsDir, filesafe.Trust{}); len(findings) != 0 {
 		t.Errorf("a volume behind a symlinked ancestor was refused: %+v", findings)
 	}
 }
@@ -596,8 +595,25 @@ func TestNew_VerifyRootIntegrityHonoursTrustedUIDs(t *testing.T) {
 		t.Fatalf("INVALID: the list left mode %04o, want the mask in the group bits (0775)", perm)
 	}
 
-	_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
-	assertFindings(t, err, []wantFinding{{toolsDir, fmt.Sprintf("can be modified by uid %d", strangerID)}})
+	resolved, err := filepath.EvalSymlinks(toolsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := fmt.Sprintf("fails the custody check: filesafe: not under this process's exclusive control: the directory at depth %d, mode 0775, can be modified by uid %d",
+		len(strings.FieldsFunc(resolved, func(r rune) bool { return r == '/' })), strangerID)
+	for _, tc := range []struct {
+		trusted []int
+		reason  string
+	}{
+		{nil, refused + ". If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"},
+		{[]int{strangerID + 1}, refused},
+	} {
+		_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, TrustedUIDs: tc.trusted, Logger: quietLogger()})
+		detail, ok := errors.AsType[*RootIntegrityError](err)
+		if !ok || len(detail.Findings) != 1 || detail.Findings[0].Path != toolsDir || detail.Findings[0].Reason != tc.reason {
+			t.Errorf("New with TrustedUIDs %v = %v, want one finding for %s reading %q", tc.trusted, err, toolsDir, tc.reason)
+		}
+	}
 
 	e, err := New(&Config{
 		ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true,

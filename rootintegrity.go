@@ -9,8 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/toolbelt/v3/internal/custody"
+	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // Root integrity: an opt-in prerequisite check (Config.VerifyRootIntegrity).
@@ -29,8 +30,10 @@ type RootIntegrityFinding struct {
 	// ConfigDir, ToolsDir, or one of the directories beneath ToolsDir.
 	Path string
 	// Reason states the first thing that disqualified it, in operator
-	// terms ("is a symlink", "is not under this process's exclusive
-	// control: /tools, mode 0775, can be modified by gid 1001").
+	// terms ("is a symlink", "fails the custody check: filesafe: not under
+	// this process's exclusive control: the directory at depth 1, mode
+	// 0775, can be modified by gid 1001"). A custody refusal locates the
+	// refused directory by its depth on the resolved path, never by name.
 	Reason string
 }
 
@@ -73,8 +76,8 @@ type rootFinding struct {
 // is unfit, logs the refusal where an operator will see it and returns
 // the *RootIntegrityError naming every one. Nil means every root that
 // exists is a real directory under the exclusive control of this process
-// (custody.Trust.Verify) that still resolves inside the tool tree.
-func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust custody.Trust) error {
+// (filesafe.Trust.CheckCustody) that still resolves inside the tool tree.
+func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust filesafe.Trust) error {
 	found := inspectRoots(configDir, toolsDir, trust)
 	if len(found) == 0 {
 		return nil
@@ -94,7 +97,7 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust cus
 // managedDirs beneath it, and reports at most one finding per root: the first
 // leg it fails. ConfigDir is exempt from the containment leg alone (it is
 // legitimately outside ToolsDir).
-func inspectRoots(configDir, toolsDir string, trust custody.Trust) []rootFinding {
+func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFinding {
 	var out []rootFinding
 	add := func(path, logPath, reason, logReason string) {
 		if reason != "" {
@@ -143,7 +146,7 @@ func inspectRoots(configDir, toolsDir string, trust custody.Trust) []rootFinding
 // is not assumed clean. Writers are judged by principal, not mode bits:
 // under a POSIX.1e list the group bits are its mask, so a mode test would
 // refuse a writer TrustedUIDs declares.
-func inspectRootDir(path string, trust custody.Trust) (reason, logReason string, isDir bool) {
+func inspectRootDir(path string, trust filesafe.Trust) (reason, logReason string, isDir bool) {
 	fi, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -156,8 +159,8 @@ func inspectRootDir(path string, trust custody.Trust) (reason, logReason string,
 	case !fi.IsDir():
 		return "is not a directory", "is not a directory", false
 	}
-	if err := trust.Verify(path, true); err != nil {
-		return "is " + err.Error(), withOSReason("is not under this process's exclusive control", err), true
+	if err := trust.CheckCustody(path, true); err != nil {
+		return trusted.Refusal("fails the custody check", err, trust).Error(), withOSReason("is not under this process's exclusive control", err), true
 	}
 	return "", "", true
 }

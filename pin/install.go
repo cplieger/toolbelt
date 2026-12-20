@@ -23,6 +23,7 @@ import (
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/systembin"
+	"github.com/cplieger/toolbelt/v3/internal/trusted"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -505,7 +506,7 @@ func (m *Manager) newStage() (*stageTree, error) {
 // ensureVersionsDir creates the installation root, so custody can be judged on the
 // directory that will actually hold the tree rather than on the deepest ancestor
 // that happened to exist. It requests dirMode and does not read the result back:
-// what the filesystem stored is custody.Trust.Verify's question, and its answer is a
+// what the filesystem stored is the custody check's question, and its answer is a
 // verdict rather than a repair.
 func (m *Manager) ensureVersionsDir() error {
 	if err := os.MkdirAll(m.versionsDir, dirMode); err != nil {
@@ -566,18 +567,15 @@ func (m *Manager) assemble(stage *stageTree) error {
 	// filesystem may store a wider mode than requested (an inherited NFSv4 ACE on
 	// OpenZFS), and publishing it would install a version selection refuses forever,
 	// each attempt reporting success.
-	if wide, reason, cause := m.wideArtifact(stage.versionDir); wide != "" {
+	if wide, refusal := m.wideArtifact(stage.versionDir); wide != "" {
 		// Same wording discipline as selectActive's refusal in versions.go, because
 		// this is the same verdict reached one step earlier: name what is wrong in terms
-		// the operator can act on rather than echoing wideArtifact's "." marker. The
-		// reason travels with the name so the operator is not told an entry is writable
-		// when what actually happened is that its access-control list could not be read.
+		// the operator can act on rather than echoing wideArtifact's "." marker.
 		what := fmt.Sprintf("an entry in it (%s)", wide)
 		if wide == "." {
 			what = "the directory itself"
 		}
-		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s",
-			what, withCause(reason, cause))
+		return fmt.Errorf("refusing to publish the staged version directory, which selection would never activate, because %s %w", what, refusal)
 	}
 	if err := m.syncDir(stage.versionDir); err != nil {
 		return osFailure("syncing the staged version directory", err)
@@ -603,8 +601,8 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	// refused: a writable artifact in a published version directory is a binary
 	// another principal can rewrite. It is refused, not repaired, with the
 	// predicate's own diagnosis.
-	if reason, private, cause := m.trust.EntryPrivate(from, os.Geteuid()); !private {
-		return "", errors.New("this package will not publish an artifact it executes that it cannot prove is private: it " + withCause(reason, cause))
+	if err := m.trust.CheckCustodyEntry(from); err != nil {
+		return "", trusted.Refusal("this package will not publish an artifact it executes that it cannot prove is private", err, m.trust)
 	}
 	toRel := filepath.Join(stageVersionDir, m.primary)
 	if err := m.rename(root, fromRel, toRel); err != nil {
@@ -618,8 +616,8 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 // so it cannot drift from that artifact.
 //
 // It is a plain file and therefore forgeable by anyone who can write into the
-// tree, which is exactly what custody excludes; see custody.Trust.Verify for why that
-// is the defence rather than the sentinel's own mode.
+// tree, which is exactly what the custody check excludes ([Manager.checkCustody]):
+// that check, not the sentinel's own mode, is the defence.
 func (m *Manager) writeSentinel(dir string) error {
 	path := filepath.Join(dir, sentinelName)
 	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), fileMode); err != nil {

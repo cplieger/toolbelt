@@ -39,7 +39,7 @@ With `VerifyRootIntegrity` set, `New` refuses to start when `ConfigDir`, `ToolsD
 
 The second check runs after `New` has created `ConfigDir`, `ToolsDir` and the managed directories, so a root it created and the filesystem stored as writable by another account refuses to start as well, leaving what it created in place.
 
-The check only reports. It changes no mode, owner or list, and creates or repairs nothing. It judges those directories, not the files beneath them. The error matches `ErrRootIntegrity` with `errors.Is`, and `errors.As` gives a `*RootIntegrityError` naming each path that failed and the first reason it failed. A failure in a directory above the tree is reported on every path beneath it. Turn it on when the tools tree lives on a volume someone else controls and your server runs privileged.
+The check only reports. It changes no mode, owner or list, and creates or repairs nothing. It judges those directories, not the files beneath them. The error matches `ErrRootIntegrity` with `errors.Is`, and `errors.As` gives a `*RootIntegrityError` naming each path that failed and the first reason it failed. A custody reason locates the refused directory by its depth on the resolved path, for example `fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 2, mode 0775, can be modified by gid 1001`, and ends `declare the user as trusted in TrustedUIDs` when the writer is a user and `TrustedUIDs` is empty. A failure in a directory above the tree is reported on every path beneath it. Turn it on when the tools tree lives on a volume someone else controls and your server runs privileged.
 
 ## Catalog refresh helpers
 

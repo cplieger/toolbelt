@@ -3,20 +3,20 @@
 package pin
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // checkCustody judges the versions directory, or its nearest existing
 // ancestor before the first install, and records the verdict.
 func (m *Manager) checkCustody() {
 	dir := nearestExisting(m.versionsDir)
-	err := m.trust.Verify(dir, dir == m.versionsDir)
+	err := m.trust.CheckCustody(dir, dir == m.versionsDir)
 	if err != nil {
-		err = fmt.Errorf("the installation root is %w", err)
+		err = trusted.Refusal("the installation root fails the custody check", err, m.trust)
 		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; only versions installed by this process will be activated",
 			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", slogx.Reason(err))
 	}
@@ -26,9 +26,9 @@ func (m *Manager) checkCustody() {
 // requireCustody judges the versions directory itself, which install has
 // just created, and refuses the install when another principal can write it.
 func (m *Manager) requireCustody() error {
-	err := m.trust.Verify(m.versionsDir, true)
+	err := m.trust.CheckCustody(m.versionsDir, true)
 	if err != nil {
-		err = fmt.Errorf("the installation root is %w", err)
+		err = trusted.Refusal("the installation root fails the custody check", err, m.trust)
 	}
 	m.setCustody(err)
 	return err
