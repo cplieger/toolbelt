@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
@@ -330,20 +331,21 @@ func TestForgeRateLimitOf_ResetAt(t *testing.T) {
 // engine error sees the limit as it stood at the failure: a RetryAfter counted
 // again at each read would move reset_at on every view of one failed job.
 func TestForgeRateLimit_IsReadWhenTheReadFails(t *testing.T) {
-	f := newForge(forgeapi.FamilyGitHub, failingForge(t, &forgeapi.Error{
-		Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitHub, Remaining: 7, RetryAfter: time.Hour, Secondary: true,
-	}), nil, slog.Default())
-	_, err := f.latestRelease(t.Context(), "o/r")
-	first, ok := ForgeRateLimitOf(err)
-	if !ok {
-		t.Fatalf("latestRelease = %v, want a rate limit", err)
-	}
-	if !first.Secondary || !first.Authenticated || first.ResetAt == 0 {
-		t.Errorf("limit = %+v, want a secondary limit of a credentialed client with a reset", first)
-	}
-	if again, _ := ForgeRateLimitOf(err); again != first {
-		t.Errorf("ForgeRateLimitOf read twice = %+v then %+v, want the limit read at the failure both times", first, again)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newForge(forgeapi.FamilyGitHub, failingForge(t, &forgeapi.Error{
+			Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitHub, Remaining: 7, RetryAfter: time.Hour, Secondary: true,
+		}), nil, slog.Default())
+		_, err := f.latestRelease(t.Context(), "o/r")
+		first, ok := ForgeRateLimitOf(err)
+		want := ForgeRateLimit{Family: "github", ResetAt: UnixMillis(time.Now().Add(time.Hour).UnixMilli()), Authenticated: true, Secondary: true}
+		if !ok || first != want {
+			t.Fatalf("ForgeRateLimitOf(latestRelease's error %v) = %+v, %v; want %+v", err, first, ok, want)
+		}
+		time.Sleep(time.Minute)
+		if again, _ := ForgeRateLimitOf(err); again != first {
+			t.Errorf("ForgeRateLimitOf a minute later = %+v, want %+v, the limit read at the failure", again, first)
+		}
+	})
 }
 
 func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
