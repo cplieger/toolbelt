@@ -347,11 +347,10 @@ type stageTree struct {
 	versionDir string
 }
 
-// install performs one complete installation attempt; on every failure path
-// nothing outside the staging tree is left. Custody of the installation root is
-// proved before a byte is fetched and again before the first staging write, and
-// the archive's bytes go from one unlinked descriptor through the digest check
-// into the extraction.
+// install performs one complete installation attempt. Custody of the
+// installation root is proved before a byte is fetched and again before the
+// first staging write, and the archive's bytes go from one unlinked descriptor
+// through the digest check into the extraction.
 func (m *Manager) install(ctx context.Context) error {
 	m.log.Info("installing", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
 	if m.cfg.Notice != "" {

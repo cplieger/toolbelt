@@ -218,40 +218,55 @@ func TestAFirstStartJudgesTheVersionsDirectoryBeforeActingOnIt(t *testing.T) {
 	}
 }
 
-// TestAFirstStartCreatesNothingOutsideTheJudgedAncestor pins where a first
-// start creates the versions directory: through the nearest existing ancestor
-// it judged, so a missing component another account plants as a symlink on the
-// way cannot carry the creation elsewhere. The fixture plants it right after the
-// first look found nothing at Root.
-func TestAFirstStartCreatesNothingOutsideTheJudgedAncestor(t *testing.T) {
-	env := newFakeEnv(t)
-	outside := t.TempDir()
-	root := filepath.Join(env.root, "tools")
-	m := env.manager(func(c *Config) { c.Root = root })
-	planted := false
-	m.lstat = func(path string) (fs.FileInfo, error) {
-		if path == root && !planted {
-			planted = true
-			if err := os.Symlink(outside, root); err != nil {
-				return nil, err
+// TestAFirstStartCreatesNothingThroughAPlantedName pins how a first start
+// creates the versions directory: each missing directory is made by pin and
+// entered only then, from the nearest existing ancestor it judged, so a missing
+// component another account plants as a symlink on the way is refused, never
+// followed, whether it points outside that ancestor or at a directory inside it
+// only the server can write. The fixture plants it right after the first look
+// found nothing at Root.
+func TestAFirstStartCreatesNothingThroughAPlantedName(t *testing.T) {
+	for name, target := range map[string]func(env *fakeEnv) string{
+		"outside the ancestor": func(*fakeEnv) string { return t.TempDir() },
+		"inside the ancestor": func(env *fakeEnv) string {
+			dir := filepath.Join(env.root, "server-only")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
 			}
-			return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
-		}
-		return os.Lstat(path)
-	}
+			return dir
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newFakeEnv(t)
+			dest := target(env)
+			root := filepath.Join(env.root, "tools")
+			m := env.manager(func(c *Config) { c.Root = root })
+			planted := false
+			m.lstat = func(path string) (fs.FileInfo, error) {
+				if path == root && !planted {
+					planted = true
+					if err := os.Symlink(dest, root); err != nil {
+						return nil, err
+					}
+					return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
+				}
+				return os.Lstat(path)
+			}
 
-	err := m.Ensure(t.Context())
-	if err == nil || !strings.HasPrefix(err.Error(), "creating the installation root: ") || strings.Contains(err.Error(), env.root) {
-		t.Fatalf("Ensure error = %v, want the creation's refusal, naming no path", err)
-	}
-	if !planted {
-		t.Fatal("the fixture never planted the symlink")
-	}
-	if names := dirNames(t, outside); len(names) != 0 {
-		t.Errorf("the planted symlink's target holds %v, want nothing created through it", names)
-	}
-	if env.fetchCount() != 0 {
-		t.Errorf("fetches = %d, want none", env.fetchCount())
+			err := m.Ensure(t.Context())
+			if !errors.Is(err, fs.ErrExist) || !strings.HasPrefix(err.Error(), "creating the installation root: ") || strings.Contains(err.Error(), env.root) {
+				t.Fatalf("Ensure error = %v, want the creation's refusal of the planted name, matching fs.ErrExist and naming no path", err)
+			}
+			if !planted {
+				t.Fatal("the fixture never planted the symlink")
+			}
+			if names := dirNames(t, dest); len(names) != 0 {
+				t.Errorf("the planted symlink's target holds %v, want nothing created through it", names)
+			}
+			if env.fetchCount() != 0 {
+				t.Errorf("fetches = %d, want none", env.fetchCount())
+			}
+		})
 	}
 }
 

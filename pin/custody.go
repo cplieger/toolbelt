@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // checkCustody judges the versions directory itself and records the verdict,
@@ -45,21 +46,35 @@ func (m *Manager) refuseCustody(err error) {
 }
 
 // createVersionsDir creates the versions directory, and every missing directory
-// above it, through an [os.Root] on ancestor, the nearest existing directory,
-// which custody judged: a name another principal plants on the way cannot carry
-// the creation outside it. It requests dirMode and does not read the result
-// back: what the filesystem stored is the custody check's question.
+// above it, one at a time from ancestor, the nearest existing directory, which
+// custody judged. Each is entered only once this call made it, so a name another
+// principal plants on the way is refused, never followed. It requests dirMode
+// and does not read the result back: what the filesystem stored is the custody
+// check's question.
 func (m *Manager) createVersionsDir(ancestor string) error {
-	root, err := os.OpenRoot(ancestor)
+	dir, err := os.OpenRoot(ancestor)
 	if err != nil {
 		return osFailure("creating the installation root", err)
 	}
-	defer root.Close()
 	rel, _ := filepath.Rel(ancestor, m.versionsDir)
-	if err := root.MkdirAll(rel, dirMode); err != nil {
-		return osFailure("creating the installation root", err)
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		next, err := makeDir(dir, name)
+		_ = dir.Close()
+		if err != nil {
+			return osFailure("creating the installation root", err)
+		}
+		dir = next
 	}
-	return nil
+	return dir.Close()
+}
+
+// makeDir creates name in dir and opens it. An entry already there is refused
+// with fs.ErrExist.
+func makeDir(dir *os.Root, name string) (*os.Root, error) {
+	if err := dir.Mkdir(name, dirMode); err != nil {
+		return nil, err
+	}
+	return dir.OpenRoot(name)
 }
 
 // requireCustody judges the versions directory again during an install, before
