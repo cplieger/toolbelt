@@ -24,8 +24,9 @@ import (
 //nolint:govet // fieldalignment: the field order is a reading order (the release, then the deployment), and a Config is allocated once per manager.
 type Config struct {
 	// Name is the package identity and its primary artifact's file name. It
-	// fixes the versions root (<Root>/<Name>-versions), the state file
-	// (<Root>/<Name>-state.json) and the completion sentinel's claim.
+	// fixes the versions root (<Root>/<Name>-versions), which holds the state
+	// file (.state.json), and the completion sentinel's claim. It must not hold
+	// the PATH list separator, since its directory leads each command's PATH.
 	Name string
 	// URLTemplate is the archive URL, carrying the {version} and {arch}
 	// placeholders. The extension of the resolved URL's last path segment
@@ -57,7 +58,7 @@ type Config struct {
 	// Root is the persistent installation root: the only tree this package
 	// reads, writes or deletes. It must be absolute and hold no ".." component,
 	// so the directory the custody check judges is the one every later open
-	// reaches.
+	// reaches, and no PATH list separator, as Name.
 	Root string
 	// LinkDir is a directory under Root holding a convenience symlink to the
 	// active version's primary artifact, for an operator shelling into the
@@ -183,6 +184,9 @@ func (c *Config) validateRelease() error {
 	if err := validateIdentifier("Name", c.Name); err != nil {
 		return err
 	}
+	if err := validatePathEntry("Name", c.Name); err != nil {
+		return err
+	}
 	if err := validateURLTemplate("URLTemplate", c.URLTemplate); err != nil {
 		return err
 	}
@@ -294,6 +298,16 @@ func validateRoot(root string) error {
 		return fmt.Errorf("pin: Root %q must be absolute, because its paths are handed to a subprocess", root)
 	case slices.Contains(strings.Split(root, "/"), ".."):
 		return fmt.Errorf("pin: Root %q must not contain a \"..\" component", root)
+	}
+	return validatePathEntry("Root", root)
+}
+
+// validatePathEntry refuses the PATH list separator in a value a version
+// directory's path is built from: that directory leads each command's PATH, and
+// the separator would split it into entries this package never checked.
+func validatePathEntry(field, value string) error {
+	if strings.ContainsRune(value, filepath.ListSeparator) {
+		return fmt.Errorf("pin: %s %q must not contain %q, the PATH list separator", field, value, filepath.ListSeparator)
 	}
 	return nil
 }

@@ -617,7 +617,7 @@ func (e *fakeEnv) versionDir(version string) string {
 }
 
 func (e *fakeEnv) statePath() string {
-	return filepath.Join(e.root, e.release.Name+stateSuffix)
+	return filepath.Join(e.versionsRoot(), stateFile)
 }
 
 // versionDirs lists the non-staging entries under the installation root.

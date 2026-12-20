@@ -146,6 +146,9 @@ func TestFirstStartOnAStickySharedParentIsTrusted(t *testing.T) {
 	if err := m.custodyVerdict(); err != nil {
 		t.Fatalf("custodyVerdict after Rescan = %v, want nil: the sticky parent is judged as an ancestor", err)
 	}
+	if !exists(env.versionsRoot()) || env.fetchCount() != 0 {
+		t.Fatalf("after Rescan: versions directory exists %v, fetches %d, want it created with no fetch", exists(env.versionsRoot()), env.fetchCount())
+	}
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}

@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +14,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // A release that ships five binaries at one version and only its primary at the
@@ -469,39 +473,57 @@ func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
 	}
 }
 
-// TestStateWriteStaysUnderRoot pins the durable write inside Root. Root reaches
-// the custody walk only as an ancestor, so a sticky Root passes while letting
-// another principal create entries in it, the record's own name included. An
-// unconfined os.WriteFile follows a symlink planted there and truncates the file
-// outside Root it names.
-func TestStateWriteStaysUnderRoot(t *testing.T) {
+// TestTheStateRecordStaysInTheJudgedVersionsDirectory pins where the record
+// lives. Root reaches the custody check only as an ancestor, so a sticky Root
+// passes while letting another principal create entries in it, the record's
+// former name included. The record and its temp sweep live in the versions
+// directory, which the check judges itself, and nothing at Root is written,
+// followed or removed: not the name the record had before, not a stale temp.
+func TestTheStateRecordStaysInTheJudgedVersionsDirectory(t *testing.T) {
 	env := newFakeEnv(t)
 	outside := filepath.Join(filepath.Dir(env.root), "outside")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatalf("MkdirAll the directory outside Root: %v", err)
 	}
-	if err := os.MkdirAll(env.root, 0o755); err != nil {
-		t.Fatalf("MkdirAll Root: %v", err)
+	if err := os.Chmod(env.root, os.ModeSticky|0o777); err != nil {
+		t.Fatalf("chmod Root sticky and shared: %v", err)
 	}
 	victim := filepath.Join(outside, "victim")
 	const want = "ORIGINAL\n"
 	if err := os.WriteFile(victim, []byte(want), 0o600); err != nil {
 		t.Fatalf("seed the file outside Root: %v", err)
 	}
-	if err := os.Symlink(victim, env.statePath()); err != nil {
-		t.Fatalf("Symlink at the record name: %v", err)
+	former := filepath.Join(env.root, toolName+"-state.json")
+	symlinkAt(t, victim, former)
+	staleAtRoot := filepath.Join(env.root, filesafe.TempName())
+	if err := os.WriteFile(staleAtRoot, []byte("x"), fileMode); err != nil {
+		t.Fatalf("plant a stale temp at Root: %v", err)
+	}
+	old := time.Now().Add(-2 * staleTempAge)
+	if err := os.Chtimes(staleAtRoot, old, old); err != nil {
+		t.Fatalf("age the stale temp: %v", err)
 	}
 
 	if err := env.manager().Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
 
-	got, err := os.ReadFile(victim)
-	switch {
-	case err != nil:
-		t.Fatalf("the file outside Root is gone: %v", err)
-	case string(got) != want:
-		t.Errorf("the file outside Root now holds %q, want it untouched at %q", string(got), want)
+	if got, err := os.ReadFile(victim); err != nil || string(got) != want {
+		t.Errorf("the file outside Root = %q, %v, want it untouched at %q", got, err, want)
+	}
+	if got := readLink(t, former); got != victim {
+		t.Errorf("%s -> %q, want the entry at the former name untouched", former, got)
+	}
+	if !exists(staleAtRoot) {
+		t.Errorf("a temp at Root was swept, want Root's entries left alone")
+	}
+	blob, err := os.ReadFile(env.statePath())
+	if err != nil {
+		t.Fatalf("the state record in the versions directory: %v", err)
+	}
+	var rec stateRecord
+	if err := json.Unmarshal(blob, &rec); err != nil || rec.ActiveVersion != pinnedVersion {
+		t.Errorf("state record = %+v, %v, want the active version %s", rec, err, pinnedVersion)
 	}
 }
 

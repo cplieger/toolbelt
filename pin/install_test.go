@@ -96,7 +96,8 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 
 // TestEnsureDigestMismatchPlacesNothing pins the refusal: a body that does not
 // match the pinned digest yields the SHA-256 mismatch error, and NOTHING is placed
-// under the installation root -- no version directory, no staging tree.
+// under the installation root -- no version directory, no staging tree, only the
+// state record.
 // Verification happens before anything reaches the persistent volume, so a mismatch
 // cannot leave a candidate behind for a later start to trust.
 func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
@@ -111,8 +112,8 @@ func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "archive SHA-256 mismatch") {
 		t.Fatalf("Ensure error = %v, want the digest mismatch", err)
 	}
-	if entries, rerr := os.ReadDir(env.versionsRoot()); rerr == nil && len(entries) != 0 {
-		t.Errorf("installation root holds %v, want nothing placed on a digest mismatch", entries)
+	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
+		t.Errorf("installation root holds %q, want nothing placed on a digest mismatch", got)
 	}
 	if ready, why := m.Ready(); ready || why != ReasonInstalling {
 		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
@@ -732,38 +733,41 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 	}
 }
 
-// TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite pins the
-// durable-write helper: the record lands at the requested owner-only mode
-// whatever the umask allows, with no staged temp left beside it, and a write
-// whose directory flush failed is refused rather than reported as written.
-func TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
-	const target = "record.json"
-	t.Run("published", func(t *testing.T) {
+// TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite pins the
+// state-record write: the record lands in the versions directory at the
+// requested owner-only mode whatever the umask allows, with no staged temp left
+// beside it; a write whose directory flush failed is refused rather than
+// reported as written; and nothing is created when the versions directory is
+// missing, since only the custody check's creation may make it.
+func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
+	judged := func(t *testing.T) *fakeEnv {
+		t.Helper()
 		env := newFakeEnv(t)
-		if err := env.manager().writeFileDurably(target, []byte("x")); err != nil {
-			t.Fatalf("writeFileDurably: %v", err)
+		if err := os.MkdirAll(env.versionsRoot(), 0o755); err != nil {
+			t.Fatalf("MkdirAll the versions directory: %v", err)
 		}
-		fi, err := os.Stat(filepath.Join(env.root, target))
+		return env
+	}
+	t.Run("published", func(t *testing.T) {
+		env := judged(t)
+		if err := env.manager().writeState([]byte("x")); err != nil {
+			t.Fatalf("writeState: %v", err)
+		}
+		fi, err := os.Stat(env.statePath())
 		if err != nil {
 			t.Fatalf("Stat the record: %v", err)
 		}
 		if got := fi.Mode().Perm(); got != fileMode {
 			t.Errorf("record mode = %#o, want %#o", got, fileMode)
 		}
-		entries, err := os.ReadDir(env.root)
-		if err != nil {
-			t.Fatalf("ReadDir Root: %v", err)
-		}
-		for _, e := range entries {
-			if e.Name() != target {
-				t.Errorf("Root holds %s beside the record, want no staged temp left", e.Name())
-			}
+		if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
+			t.Errorf("the versions directory holds %q, want only the record and no staged temp", got)
 		}
 	})
 	t.Run("sweeps a stale temp", func(t *testing.T) {
-		env := newFakeEnv(t)
-		stale := filepath.Join(env.root, filesafe.TempName())
-		fresh := filepath.Join(env.root, filesafe.TempName())
+		env := judged(t)
+		stale := filepath.Join(env.versionsRoot(), filesafe.TempName())
+		fresh := filepath.Join(env.versionsRoot(), filesafe.TempName())
 		for _, p := range []string{stale, fresh} {
 			if err := os.WriteFile(p, []byte("x"), fileMode); err != nil {
 				t.Fatalf("plant %s: %v", p, err)
@@ -773,8 +777,8 @@ func TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testi
 		if err := os.Chtimes(stale, old, old); err != nil {
 			t.Fatalf("age the stale temp: %v", err)
 		}
-		if err := env.manager().writeFileDurably(target, []byte("x")); err != nil {
-			t.Fatalf("writeFileDurably: %v", err)
+		if err := env.manager().writeState([]byte("x")); err != nil {
+			t.Fatalf("writeState: %v", err)
 		}
 		if _, err := os.Lstat(stale); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Lstat(stale temp) = %v, want it swept", err)
@@ -784,13 +788,24 @@ func TestWriteFileDurablyPublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testi
 		}
 	})
 	t.Run("not durable", func(t *testing.T) {
-		env := newFakeEnv(t)
+		env := judged(t)
 		env.onWrite = func(path string) (filesafe.Result, error) {
 			return filesafe.Result{Path: path}, nil
 		}
-		err := env.manager().writeFileDurably(target, []byte("x"))
+		err := env.manager().writeState([]byte("x"))
 		if !errors.Is(err, errNotDurable) {
-			t.Errorf("writeFileDurably over an unflushed directory = %v, want errNotDurable", err)
+			t.Errorf("writeState over an unflushed directory = %v, want errNotDurable", err)
+		}
+	})
+	t.Run("no installation tree", func(t *testing.T) {
+		env := newFakeEnv(t)
+		gone := filepath.Join(env.root, "gone")
+		err := env.manager(func(c *Config) { c.Root = gone }).writeState([]byte("x"))
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("writeState with no versions directory = %v, want fs.ErrNotExist", err)
+		}
+		if exists(gone) {
+			t.Errorf("writeState created %s, want nothing created outside the custody check", gone)
 		}
 	})
 }

@@ -321,12 +321,12 @@ func (m *Manager) trusted(version string) bool {
 
 // wideArtifact returns the first entry in dir that is not provably private to
 // this process and filesafe's refusal of it ("." is the directory itself), or ""
-// when every entry is. Every top-level entry counts, not only the primary:
-// PathEntry puts the whole directory on PATH, where an entry beside the primary
-// resolves by bare name. A refusal is a finding about the entry. A listing that
-// failed, an entry that could not be examined, an access list that could not
-// be judged and a listing without the primary are not, and come back as err
-// instead: the primary is run only once it was judged. Neither names a path.
+// when every one is. It judges the directory and each non-directory entry in it,
+// not only the primary: PathEntry puts the whole directory on PATH, where an
+// entry beside the primary resolves by bare name. A failed listing, an entry or
+// access list it could not judge, and a listing without the primary are no
+// finding and come back as err: the primary runs only once judged. Neither
+// names a path.
 func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
 	refusal, unjudged := m.entryCustody(dir)
 	switch {

@@ -123,8 +123,8 @@ func TestWidgetProfileInstallsEndToEnd(t *testing.T) {
 	if got := m.PathEntry(); got != dir {
 		t.Errorf("PathEntry() = %q, want %q", got, dir)
 	}
-	if !exists(filepath.Join(env.root, widgetName+stateSuffix)) {
-		t.Errorf("the state record was not written at %s", widgetName+stateSuffix)
+	if !exists(filepath.Join(filepath.Dir(dir), stateFile)) {
+		t.Errorf("the state record was not written in %s", filepath.Dir(dir))
 	}
 	if got, want := m.Path(), filepath.Join(dir, widgetName); got != want {
 		t.Errorf("Path() = %q, want %q", got, want)
@@ -397,8 +397,8 @@ func TestTwoProfilesShareOneRootWithoutColliding(t *testing.T) {
 		t.Errorf("both managers activated %q; the version trees must not collide", first.PathEntry())
 	}
 	for _, name := range []string{
-		toolName + versionsSuffix, toolName + stateSuffix,
-		widgetName + versionsSuffix, widgetName + stateSuffix,
+		filepath.Join(toolName+versionsSuffix, stateFile),
+		filepath.Join(widgetName+versionsSuffix, stateFile),
 	} {
 		if !exists(filepath.Join(primary.root, name)) {
 			t.Errorf("%s is missing from the shared root", name)

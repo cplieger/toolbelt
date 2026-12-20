@@ -9,30 +9,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // checkCustody judges the versions directory itself and records the verdict,
 // so no scan, sweep, probe or write under Root acts on a tree whose own
-// directory was not judged. On a first start, when the directory does not exist
-// yet, its nearest existing ancestor is judged first: a refusal there ends the
-// check with nothing created. Under a clean one the directory is created, then
-// judged, and a failure to create it is the verdict.
+// directory was not judged. On a first start [Manager.makeDir] creates it, and a
+// failure to create it is the verdict.
 func (m *Manager) checkCustody() {
-	if dir := m.nearestExisting(m.versionsDir); dir != m.versionsDir {
-		if err := m.trust.CheckCustody(dir, false); err != nil {
-			m.refuseCustody(err)
-			return
-		}
-		if err := m.createVersionsDir(dir); err != nil {
-			m.setCustody(err)
-			return
-		}
+	err := m.makeDir(m.versionsDir)
+	if err == nil {
+		err = m.trust.CheckCustody(m.versionsDir, true)
 	}
-	if err := m.trust.CheckCustody(m.versionsDir, true); err != nil {
+	switch {
+	case errors.Is(err, filesafe.ErrNoCustody):
 		m.refuseCustody(err)
-		return
+	case err != nil:
+		m.setCustody(osFailure("creating the installation root", err))
+	default:
+		m.setCustody(nil)
 	}
-	m.setCustody(nil)
 }
 
 // refuseCustody records a custody refusal of the installation tree and warns.
@@ -45,32 +42,43 @@ func (m *Manager) refuseCustody(err error) {
 		"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 }
 
-// createVersionsDir creates the versions directory, and every missing directory
-// above it, one at a time from ancestor, the nearest existing directory, which
-// custody judged. Each is entered only once this call made it, so a name another
-// principal plants on the way is refused, never followed. It requests dirMode
-// and does not read the result back: what the filesystem stored is the custody
-// check's question.
-func (m *Manager) createVersionsDir(ancestor string) error {
-	dir, err := os.OpenRoot(ancestor)
+// makeDir creates dir when it does not exist, once its nearest existing
+// ancestor passes the custody check, whose refusal it returns. Every missing
+// directory is created one at a time from that ancestor and entered only once
+// this call made it, so a name another principal plants on the way fails with
+// fs.ErrExist, never followed; dir itself is only made, since the caller judges
+// it next. It requests dirMode and does not read the result back: what the
+// filesystem stored is the custody check's question.
+func (m *Manager) makeDir(dir string) error {
+	ancestor := m.nearestExisting(dir)
+	if ancestor == dir {
+		return nil
+	}
+	if err := m.trust.CheckCustody(ancestor, false); err != nil {
+		return err
+	}
+	parent, err := os.OpenRoot(ancestor)
 	if err != nil {
-		return osFailure("creating the installation root", err)
+		return err
 	}
-	rel, _ := filepath.Rel(ancestor, m.versionsDir)
-	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		next, err := makeDir(dir, name)
-		_ = dir.Close()
+	rel, _ := filepath.Rel(ancestor, dir)
+	names := strings.Split(rel, string(filepath.Separator))
+	last := len(names) - 1
+	for _, name := range names[:last] {
+		next, err := enterNewDir(parent, name)
+		_ = parent.Close()
 		if err != nil {
-			return osFailure("creating the installation root", err)
+			return err
 		}
-		dir = next
+		parent = next
 	}
-	return dir.Close()
+	defer parent.Close()
+	return parent.Mkdir(names[last], dirMode)
 }
 
-// makeDir creates name in dir and opens it. An entry already there is refused
+// enterNewDir creates name in dir and opens it. An entry already there fails
 // with fs.ErrExist.
-func makeDir(dir *os.Root, name string) (*os.Root, error) {
+func enterNewDir(dir *os.Root, name string) (*os.Root, error) {
 	if err := dir.Mkdir(name, dirMode); err != nil {
 		return nil, err
 	}
