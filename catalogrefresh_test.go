@@ -912,7 +912,7 @@ func TestCatalogScheduleTicks(t *testing.T) {
 	// not queue one: this line is the operator's only signal that the
 	// background schedule has stopped working.
 	if logs.has("WARN", "refresh not enqueued") {
-		t.Errorf("a successful tick reported a failure to enqueue: %v", logs.lines)
+		t.Errorf("a successful tick reported a failure to enqueue: %v", logs.all())
 	}
 }
 
@@ -1188,9 +1188,9 @@ func TestOverlayPatchWithInvalidKeyIsNotEchoed(t *testing.T) {
 		Logger:          slog.New(logs),
 	})
 	if !logs.has("WARN", "not a valid tool name, skipping") {
-		t.Fatalf("no skip warning: %v", logs.lines)
+		t.Fatalf("no skip warning: %v", logs.all())
 	}
-	for _, line := range logs.lines {
+	for _, line := range logs.all() {
 		if strings.ContainsRune(line, 0x1b) || strings.Contains(line, "MARKER") {
 			t.Errorf("warning carries the key: %q", line)
 		}

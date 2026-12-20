@@ -45,8 +45,8 @@ var (
 	// or a directory above it), cannot be inspected, or resolves outside
 	// the tool tree. *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("managed root failed the integrity check")
-	// ErrQueueFull marks a job refused because the queue already holds its
-	// cap of waiting jobs. Transient: the request may be retried, and a
+	// ErrQueueFull marks a job refused because 8 jobs other than a queued
+	// reconcile already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
 	ErrQueueFull = errors.New("too many queued tool jobs")
 	// ErrShuttingDown marks a job refused, or a probe cut short, because
@@ -473,7 +473,8 @@ func (e *Engine) Jobs() (active *Job, recent []*Job) { return e.queue.Snapshot()
 // CancelJob aborts a queued or running job. The cancellation is
 // attributed to the caller: the job's CancelCause reports CancelCaller,
 // distinguishing a deliberate cancel (this call, including the httpapi
-// cancel route) from the CancelShutdown cancellations Shutdown produces.
+// cancel route) from the CancelShutdown cancellations Shutdown produces,
+// unless Shutdown or the timeout reached the running job first.
 func (e *Engine) CancelJob(id string) bool { return e.queue.Cancel(id) }
 
 // Wait blocks until the job reaches a terminal state and returns its
@@ -535,7 +536,7 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 		return nil, err
 	}
 	defer done()
-	var res *job
+	var res reservation
 	err = e.store.MutateManifest(func(m *Manifest) error {
 		if _, exists := m.Tools[name]; exists {
 			return fmt.Errorf("%w: %s", ErrExists, name)
@@ -555,12 +556,12 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 // reserved inside the manifest mutation, so a refusal aborts the write and
 // no rollback can clobber a concurrent edit, and it is published only after
 // the write, so the worker never runs it against the old manifest.
-func (e *Engine) commitJob(res *job, err error) (*Job, error) {
+func (e *Engine) commitJob(res reservation, err error) (*Job, error) {
 	if err != nil {
 		e.queue.release(res)
 		return nil, err
 	}
-	if res == nil {
+	if res == "" {
 		return nil, nil
 	}
 	return e.queue.publish(res), nil
@@ -737,7 +738,7 @@ type patchOutcome struct {
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 	var (
 		out patchOutcome
-		res *job
+		res reservation
 	)
 	done, aerr := e.admit()
 	if aerr != nil {
@@ -1016,7 +1017,7 @@ func (e *Engine) RemoveWithDependents(name string) (*Job, []string, error) {
 func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
 	var (
 		dependents []string
-		res        *job
+		res        reservation
 	)
 	removed := map[string]Tool{}
 	done, aerr := e.admit()

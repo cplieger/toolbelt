@@ -83,7 +83,7 @@ func captureDefaultLog(t *testing.T) *logCapture {
 // when a wanted log line, every part on one line, is missing.
 func assertNoRequestMarker(t *testing.T, logs *logCapture, wantLines [][]string, surfaces map[string]string) {
 	t.Helper()
-	surfaces["default logger"] = strings.Join(logs.lines, "\n")
+	surfaces["default logger"] = strings.Join(logs.all(), "\n")
 	for _, m := range requestMarkers {
 		assertNoMarker(t, m, surfaces)
 	}
@@ -131,6 +131,7 @@ func TestCatalogRefreshRendersOnlyTheOrigin(t *testing.T) {
 				})}
 
 				final := refreshAndWait(t, e)
+				deliverEveryView(e)
 				if tc.wantErr == "" && final.State != JobDone {
 					t.Errorf("job = %+v, want done", final)
 				}
@@ -198,6 +199,7 @@ func TestArtifactDownloadRendersOnlyTheOrigin(t *testing.T) {
 					t.Fatal(err)
 				}
 				final := waitJob(t, e, job.ID)
+				deliverEveryView(e)
 				if tc.wantErr == "" && final.State != JobDone {
 					t.Errorf("job = %+v, want done", final)
 				}
@@ -277,10 +279,10 @@ func TestRequestLinesGoToTheEngineLogger(t *testing.T) {
 				engine := &logCapture{}
 				tc.run(t, slog.New(engine))
 				if !engine.has("retries exhausted", "operation="+tc.operation) {
-					t.Errorf("engine logger has no exhaustion line:\n%s", strings.Join(engine.lines, "\n"))
+					t.Errorf("engine logger has no exhaustion line:\n%s", strings.Join(engine.all(), "\n"))
 				}
 				if defaults.has("retries exhausted") {
-					t.Errorf("default logger has the exhaustion line:\n%s", strings.Join(defaults.lines, "\n"))
+					t.Errorf("default logger has the exhaustion line:\n%s", strings.Join(defaults.all(), "\n"))
 				}
 			})
 		})

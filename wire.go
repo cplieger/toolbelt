@@ -4,11 +4,7 @@ package toolbelt
 // and, unchanged, the JSON wire shapes of the httpapi projection —
 // consumers that generate client types (wiregen) alias them.
 
-import (
-	"slices"
-
-	"github.com/cplieger/go/jsonx/v2"
-)
+import "github.com/cplieger/go/jsonx/v2"
 
 // Job states.
 const (
@@ -120,9 +116,8 @@ type Job struct {
 	// before — JobCancelled keeps its meaning and value.
 	CancelCause CancelCause `json:"cancel_cause,omitempty"`
 	// OutputTail carries the job's most recent output lines (at most 500
-	// lines and 256 KiB, each line at most 4 KiB); populated
-	// by Jobs() snapshots only (live output streams via the
-	// Config.OnJobOutput callback).
+	// lines and 256 KiB, each line at most 4 KiB); populated by Jobs() and
+	// Wait only (live output streams via the Config.OnJobOutput callback).
 	OutputTail []string `json:"output_tail,omitempty"`
 	// Timestamps are Unix milliseconds.
 	CreatedAt UnixMillis `json:"created_at"`
@@ -136,18 +131,6 @@ type Job struct {
 // [ErrAptUnavailable]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }
-
-// clone deep-copies j, so a caller editing its copy changes no other.
-func (j *Job) clone() *Job {
-	c := *j
-	c.Names = slices.Clone(j.Names)
-	c.OutputTail = slices.Clone(j.OutputTail)
-	if j.RateLimit != nil {
-		rl := *j.RateLimit
-		c.RateLimit = &rl
-	}
-	return &c
-}
 
 // ToolInfo is one tool row in Inventory: the manifest entry joined with
 // the engine's install state.

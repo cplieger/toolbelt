@@ -53,6 +53,7 @@ func TestRefusedSourceIsNeverEchoed(t *testing.T) {
 			t.Fatal(err)
 		}
 		final := waitJob(t, e, job.ID)
+		deliverEveryView(e)
 		m, _ := e.store.LoadManifest()
 		if got := m.Tools["tool"].Source; got != "" {
 			t.Errorf("hydrated source = %q, want the row left sparse", got)
@@ -63,7 +64,7 @@ func TestRefusedSourceIsNeverEchoed(t *testing.T) {
 		assertNoMarker(t, marker, map[string]string{
 			"job error":  final.Error,
 			"job output": strings.Join(final.OutputTail, "\n"),
-			"logger":     strings.Join(logs.lines, "\n"),
+			"logger":     strings.Join(logs.all(), "\n"),
 		})
 	})
 }

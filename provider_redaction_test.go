@@ -28,6 +28,7 @@ func TestGitHubTokenProviderErrorIsNotEchoed(t *testing.T) {
 		t.Fatalf("Add(s, release:github/o/r@v1.0.0) = %v", err)
 	}
 	final := waitJob(t, e, jv.ID)
+	deliverEveryView(e)
 	if final.State != JobFailed {
 		t.Fatalf("install job state = %q, want %q", final.State, JobFailed)
 	}
