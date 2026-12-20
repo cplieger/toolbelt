@@ -44,8 +44,10 @@ func (m *Manager) probeVersion(ctx context.Context, bin string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	// A last field that is not a version, such as the path a warning ends in,
+	// is no answer: it would reach the error and the log lines as one.
 	version := lastFieldOfFirstLine(string(out))
-	if version == "" {
+	if version == "" || validateVersion(version) != nil {
 		return "", fmt.Errorf("the version probe produced no parseable version at %s", m.rootRel(bin))
 	}
 	return version, nil

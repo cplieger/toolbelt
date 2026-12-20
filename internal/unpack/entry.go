@@ -328,9 +328,10 @@ func (x *extractor) parent(name, p string) error {
 	return nil
 }
 
-// named names the entry on a destination error, reduced to its
-// operating-system reason, since a write to a file dst opened names its
-// absolute path. A limit, a cancellation and a stream error stay as they are.
+// named names the entry or the filter on a failure, reduced to the failed
+// operation and its operating-system reason: a file dst opened and a filter's
+// binary each name an absolute path. A limit, a cancellation and a stream
+// error stay as they are.
 func named(name string, err error) error {
 	if err == nil || own(err) {
 		return err
@@ -338,7 +339,21 @@ func named(name string, err error) error {
 	if _, ok := errors.AsType[*streamError](err); ok {
 		return err
 	}
+	if op := failedOp(err); op != "" {
+		name += ": " + op
+	}
 	return fmt.Errorf("unpack: %s: %w", name, filesafe.ReduceOSError(err))
+}
+
+// failedOp is the operation the first path error in err's tree names, or "".
+func failedOp(err error) string {
+	if pe, ok := errors.AsType[*fs.PathError](err); ok {
+		return pe.Op
+	}
+	if le, ok := errors.AsType[*os.LinkError](err); ok {
+		return le.Op
+	}
+	return ""
 }
 
 // checkLinkTarget refuses a symlink target that is not a relative path,
@@ -381,14 +396,14 @@ func withoutDots(p string) string {
 func checkTree(dst *os.Root) error {
 	return fs.WalkDir(dst.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return fmt.Errorf("unpack: %s: %w", name, err)
+			return named(name, err)
 		}
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		target, err := dst.Readlink(name)
 		if err != nil {
-			return fmt.Errorf("unpack: %s: %w", name, err)
+			return named(name, err)
 		}
 		if err := checkLinkTarget(name, target); err != nil {
 			return err

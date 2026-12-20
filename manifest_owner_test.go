@@ -552,6 +552,11 @@ func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 				return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EACCES}
 			}
 		},
+		"system call error": func(_ *testing.T, st *store) {
+			st.open = func(string) (*os.File, error) {
+				return nil, &os.SyscallError{Syscall: "openat2", Err: syscall.EIO}
+			}
+		},
 		"stat error": func(_ *testing.T, st *store) {
 			st.open = func(path string) (*os.File, error) {
 				f, err := readOnly(path)
@@ -598,6 +603,9 @@ func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 			}
 			if _, ok := errors.AsType[*fs.PathError](err); ok {
 				t.Errorf("errors.As reaches an *fs.PathError in initFiles() = %v", err)
+			}
+			if _, ok := errors.AsType[*os.SyscallError](err); ok {
+				t.Errorf("errors.As reaches an *os.SyscallError in initFiles() = %v", err)
 			}
 			if err := st.MutateManifest(func(*Manifest) error { return nil }); err == nil || strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), manifestFile) {
 				t.Errorf("MutateManifest() = %v, want an error naming %s and no host path", err, manifestFile)

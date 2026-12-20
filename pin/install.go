@@ -248,14 +248,8 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 		}
 	}()
 
-	var writeErr error
-	written, err := io.Copy(writerFunc(func(p []byte) (int, error) {
-		n, werr := dst.Write(p)
-		if werr != nil {
-			writeErr = werr
-		}
-		return n, werr
-	}), readerFunc(func(p []byte) (int, error) {
+	out := &destination{w: dst}
+	written, err := io.Copy(out, readerFunc(func(p []byte) (int, error) {
 		n, rerr := src.Read(p)
 		if n > 0 {
 			select {
@@ -272,8 +266,8 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 		return fmt.Errorf("archive transfer made no progress for %s and was aborted", window)
 	default:
 	}
-	if writeErr != nil {
-		return osFailure("writing the archive file", writeErr)
+	if out.err != nil {
+		return osFailure("writing the archive file", out.err)
 	}
 	if err != nil {
 		return transferError("reading the archive body", err)
@@ -290,11 +284,23 @@ type readerFunc func(p []byte) (int, error)
 
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-// writerFunc adapts a function to io.Writer so the copy can tell its
-// destination's failure from its source's.
-type writerFunc func(p []byte) (int, error)
+// destination keeps the first failure of w, a short write included, so the
+// copy can tell its destination's failure from its source's.
+type destination struct {
+	w   io.Writer
+	err error
+}
 
-func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+func (d *destination) Write(p []byte) (int, error) {
+	n, err := d.w.Write(p)
+	if err == nil && n < len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil && d.err == nil {
+		d.err = err
+	}
+	return n, err
+}
 
 // The staging tree's fixed layout under its own root. Named so the absolute paths
 // below and the root-relative names [Manager.assemble] and [Manager.publish] hand
@@ -570,8 +576,11 @@ func (m *Manager) assemble(stage *stageTree) error {
 		if wide == "." {
 			what = "the directory itself"
 		}
-		return fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s",
-			what, withCause(reason, cause))
+		refusal := fmt.Errorf("the installation root is not under this process's exclusive control: refusing to publish the staged version directory, which selection would never activate, because %s %s", what, reason)
+		if cause != nil {
+			refusal = fmt.Errorf("%w: %w", refusal, cause)
+		}
+		return refusal
 	}
 	if err := m.syncDir(stage.versionDir); err != nil {
 		return osFailure("syncing the staged version directory", err)

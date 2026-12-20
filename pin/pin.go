@@ -594,9 +594,8 @@ func (m *Manager) commandEnv(bin string) []string {
 	return append(slices.Clone(m.cfg.Env), binPathEnv(bin)...)
 }
 
-// runArtifact runs bin with args under [Manager.commandEnv], bounded by
-// timeout. A failed start names bin's absolute path, so the failure is reduced
-// to its operating-system reason (filesafe.ReduceOSError).
+// runArtifact runs bin with args. A failed start names bin's absolute path,
+// so its error is reduced (filesafe.ReduceOSError).
 func (m *Manager) runArtifact(ctx context.Context, bin string, args []string, timeout time.Duration) ([]byte, error) {
 	out, err := m.run(ctx, &command{Path: bin, Env: m.commandEnv(bin), Args: args, Timeout: timeout})
 	return out, filesafe.ReduceOSError(err)

@@ -8,9 +8,9 @@ A filesystem failure during a pin install, and the engine's failure to unpack an
 
 Steps:
 
-1. If you match one of these errors by its text, match the new text.
-2. If your code reads a path out of one of these errors with `errors.As`, it finds none now: match the system error with `errors.Is`, and take the path from your own configuration.
-3. pin's `LastError` keeps a text recorded before the upgrade until the next install result.
+1. Decide on one of these errors with `errors.Is` against the system error, such as `syscall.ENOSPC`, never on its text.
+2. If your code reads a path out of one of these errors with `errors.As`, it finds none now: take the path from your own configuration.
+3. A `LastError` that pin recorded before the upgrade stays in its state file until pin writes the record again, at the next `Ensure` or `Rescan` that may write it.
 
 ## OnJobChanged runs outside the job-queue lock
 

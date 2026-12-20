@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -12,6 +13,22 @@ import (
 	"testing"
 	"time"
 )
+
+// recordedLastError reads last_error from the state file pin wrote.
+func recordedLastError(t *testing.T, env *fakeEnv) string {
+	t.Helper()
+	data, err := os.ReadFile(env.statePath())
+	if err != nil {
+		t.Fatalf("reading the state record: %v", err)
+	}
+	var rec struct {
+		LastError string `json:"last_error"`
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatalf("decoding the state record %q: %v", data, err)
+	}
+	return rec.LastError
+}
 
 // TestEnsureStagingFailureNamesNoServerPath: a staging step's
 // operating-system failure reaches Ensure's error and LastError as the step
@@ -39,41 +56,45 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 		}
 	}
 	startFails := func(bin string) error { return &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO} }
-	tests := map[string]func(*fakeEnv){
-		"syncing the artifact": syncFails(func(_ *fakeEnv, path string) bool {
+	// want is the step the error names; every case also names EIO's reason.
+	tests := map[string]struct {
+		inject func(*fakeEnv)
+		want   string
+	}{
+		"syncing the artifact": {syncFails(func(_ *fakeEnv, path string) bool {
 			return filepath.Base(path) == toolName && strings.Contains(path, stagePrefix)
-		}),
-		"syncing the completion sentinel": syncFails(func(_ *fakeEnv, path string) bool {
+		}), "syncing " + toolName},
+		"syncing the completion sentinel": {syncFails(func(_ *fakeEnv, path string) bool {
 			return filepath.Base(path) == sentinelName
-		}),
-		"syncing the staged version directory": syncFails(func(_ *fakeEnv, path string) bool {
+		}), "syncing the completion sentinel"},
+		"syncing the staged version directory": {syncFails(func(_ *fakeEnv, path string) bool {
 			return filepath.Base(path) == stageVersionDir && strings.Contains(path, stagePrefix)
-		}),
-		"syncing the installation root": syncFails(func(env *fakeEnv, path string) bool {
+		}), "syncing the staged version directory"},
+		"syncing the installation root": {syncFails(func(env *fakeEnv, path string) bool {
 			return path == env.versionsRoot()
-		}),
-		"moving the artifact":              renameFails(toolName),
-		"publishing the version directory": renameFails(pinnedVersion),
-		"probing the staged artifact": func(env *fakeEnv) {
+		}), "syncing the installation root"},
+		"moving the artifact":              {renameFails(toolName), "moving it into the staged version directory"},
+		"publishing the version directory": {renameFails(pinnedVersion), "publishing the version directory"},
+		"probing the staged artifact": {func(env *fakeEnv) {
 			env.onProbe = func(bin string) ([]byte, error) { return nil, startFails(bin) }
-		},
-		"a required assertion at the staged gate": func(env *fakeEnv) {
+		}, "probing the staged artifact"},
+		"a required assertion at the staged gate": {func(env *fakeEnv) {
 			env.onAssert = func(bin string, _ []string) error { return startFails(bin) }
-		},
+		}, "refusing to publish a version whose required assertion"},
 	}
-	for name, inject := range tests {
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
-			inject(env)
+			tc.inject(env)
 			m := env.manager()
 
 			err := m.Ensure(t.Context())
 			if !errors.Is(err, syscall.EIO) {
 				t.Fatalf("Ensure() = %v, want the injected EIO", err)
 			}
-			for what, text := range map[string]string{"Ensure's error": err.Error(), "LastError": m.state.LastError} {
-				if text == "" || strings.Contains(text, env.root) {
-					t.Errorf("%s = %q, want the failure named with no path under %s", what, text, env.root)
+			for what, text := range map[string]string{"Ensure's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
+				if !strings.Contains(text, tc.want) || !strings.Contains(text, syscall.EIO.Error()) || strings.Contains(text, env.root) {
+					t.Errorf("%s = %q, want %q and %q with no path under %s", what, text, tc.want, syscall.EIO.Error(), env.root)
 				}
 			}
 			if _, ok := errors.AsType[*fs.PathError](err); ok {
@@ -87,28 +108,67 @@ func TestEnsureStagingFailureNamesNoServerPath(t *testing.T) {
 }
 
 // TestEnsureStagedRefusalNamesNoServerPath: a staged artifact the gate
-// refuses is named by its path under Root.
+// refuses is named by its path under Root, and an answer that is not a
+// version, such as a warning ending in a path, is no version.
 func TestEnsureStagedRefusalNamesNoServerPath(t *testing.T) {
-	tests := map[string]func(*fakeEnv){
-		"no executable":     func(env *fakeEnv) { env.archiveLacksArtifacts = true },
-		"no version answer": func(env *fakeEnv) { env.onProbe = func(string) ([]byte, error) { return []byte("\n"), nil } },
+	answer := func(text func(env *fakeEnv) string) func(*fakeEnv) {
+		return func(env *fakeEnv) {
+			env.onProbe = func(string) ([]byte, error) { return []byte(text(env)), nil }
+		}
 	}
-	for name, inject := range tests {
+	tests := map[string]struct {
+		inject func(*fakeEnv)
+		want   string
+	}{
+		"no executable":     {func(env *fakeEnv) { env.archiveLacksArtifacts = true }, "no self-contained executable at "},
+		"no version answer": {answer(func(*fakeEnv) string { return "\n" }), "produced no parseable version at "},
+		"a path as the answer": {answer(func(env *fakeEnv) string {
+			return "warning: no settings at " + filepath.Join(env.root, "settings.json") + "\n"
+		}), "produced no parseable version at "},
+	}
+	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
-			inject(env)
+			tc.inject(env)
 			m := env.manager()
 
 			err := m.Ensure(t.Context())
 			if err == nil {
 				t.Fatal("Ensure() = nil, want the staged gate's refusal")
 			}
-			for what, text := range map[string]string{"Ensure's error": err.Error(), "LastError": m.state.LastError} {
-				if !strings.Contains(text, stagePrefix) || strings.Contains(text, env.root) {
-					t.Errorf("%s = %q, want the staged artifact named under Root, with no path under %s", what, text, env.root)
+			// The staged binary's path under Root: <Name>-versions/.stage-*/x/<ArtifactDir>/<primary>.
+			under := filepath.Join(filepath.Base(env.versionsRoot()), stagePrefix)
+			tail := filepath.Join(stageExtractDir, env.release.ArtifactDir, toolName)
+			for what, text := range map[string]string{"Ensure's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
+				if !strings.Contains(text, tc.want+under) || !strings.Contains(text, tail) || strings.Contains(text, env.root) {
+					t.Errorf("%s = %q, want %q naming %s...%s, with no path under %s", what, text, tc.want, under, tail, env.root)
 				}
 			}
 		})
+	}
+}
+
+// TestRescanAssertionFailureNamesNoServerPath: an installed binary's required
+// assertion that cannot start is recorded with its reason, not its path.
+func TestRescanAssertionFailureNamesNoServerPath(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Setup: Ensure() = %v", err)
+	}
+	env.onAssert = func(bin string, _ []string) error { return &fs.PathError{Op: "fork/exec", Path: bin, Err: syscall.EIO} }
+
+	_, err := m.Rescan(t.Context())
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Rescan() = %v, want the assertion's EIO", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		t.Errorf("errors.As reaches an *fs.PathError in %v", err)
+	}
+	for what, text := range map[string]string{"Rescan's error": err.Error(), "the recorded LastError": recordedLastError(t, env)} {
+		if !strings.Contains(text, "required assertion") || !strings.Contains(text, syscall.EIO.Error()) || strings.Contains(text, env.root) {
+			t.Errorf("%s = %q, want the required assertion and its EIO with no path under %s", what, text, env.root)
+		}
 	}
 }
 
@@ -129,4 +189,13 @@ func TestCopyWithStallGuardNamesAFailedDestination(t *testing.T) {
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		t.Errorf("errors.As reaches the write's *fs.PathError in %v", err)
 	}
+	short := shortWriter{}
+	if err := copyWithStallGuard(func() {}, short, strings.NewReader("archive"), time.Minute); err == nil || err.Error() != "writing the archive file: short write" {
+		t.Errorf("copyWithStallGuard() over a short write = %v, want the archive file's short write", err)
+	}
 }
+
+// shortWriter accepts one byte of each write and reports no error.
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return min(len(p), 1), nil }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,13 +190,14 @@ func TestArchive_FilterCancelled(t *testing.T) {
 func TestArchive_FilterThatCannotStart(t *testing.T) {
 	t.Parallel()
 	called := false
+	dir := t.TempDir()
 	missing := func(ctx context.Context, _ string, _ ...string) (*exec.Cmd, error) {
 		called = true
-		return exec.CommandContext(ctx, filepath.Join(t.TempDir(), "xz")), nil
+		return exec.CommandContext(ctx, filepath.Join(dir, "xz")), nil
 	}
 	_, err := filterArchive(t, missing, oneMiB)
-	if !called || err == nil || !strings.HasPrefix(err.Error(), "unpack: xz: ") {
-		t.Errorf("Archive = %v, want the start failure as unpack: xz: ...", err)
+	if !called || err == nil || !strings.HasPrefix(err.Error(), "unpack: xz: ") || strings.Contains(err.Error(), dir) || !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Archive = %v, want the start failure as unpack: xz: and its reason, with no path under %s", err, dir)
 	}
 }
 

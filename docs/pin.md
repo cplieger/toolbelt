@@ -20,7 +20,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 ## Assertions
 
-An `Assertion` is a command run against the binary with a 10-second limit, such as `settings app.disableAutoupdates true`. A failing `Required` assertion withholds readiness, and before publication it refuses the install. Any other assertion only logs a warning. `New` refuses a config with no `Required` assertion. Declare the setting that stops the program updating itself, or the cheapest command that must succeed against a working install.
+An `Assertion` is a command run against the binary with a 10-second limit, such as `settings app.disableAutoupdates true`. A failing `Required` assertion withholds readiness, and before publication it refuses the install. Any other assertion only logs a warning. `New` refuses a config with no `Required` assertion. Declare the setting that stops the program updating itself, or the cheapest command that must succeed against a working install. An assertion's `Name` appears in errors, `LastError` and log lines, so make it a label, never a path or a secret.
 
 `Env` adds `NAME=value` variables to every command `pin` runs against the binary: the version probe and the assertions, on the staged and the installed binary alike. Put a variable there that the binary must see in every process that runs it, such as one that stops it updating itself, and set the same variable on the commands your server runs. `New` refuses an entry that sets `PATH`, because `pin` leads each command's `PATH` with the binary's own directory.
 
