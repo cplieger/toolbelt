@@ -51,7 +51,9 @@ func requestError(op string, err error) error {
 	}
 	msg := op + " failed"
 	if rl, ok := errors.AsType[*GitHubRateLimitError](cause); ok {
-		msg = rl.Error()
+		// rl itself, not the reduced tree, which asks no Is method of rl:
+		// errors.Is(err, ErrGitHubRateLimited) must hold.
+		cause, msg = rl, rl.Error()
 	} else if fe, ok := errors.AsType[*weburl.Error](cause); ok {
 		msg = op + ": " + fe.Error()
 	} else if se, ok := errors.AsType[*httpclient.StatusError](cause); ok {
