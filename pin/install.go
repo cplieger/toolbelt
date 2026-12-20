@@ -690,16 +690,14 @@ func (m *Manager) publish(stage *stageTree) error {
 	return nil
 }
 
-// writeFileDurably writes data to the single path component name directly under
-// [Config.Root] at fileMode, through an [os.Root] on Root so neither the temp nor the
-// record can be redirected out of the tree, and refuses a write it cannot commit.
-func (m *Manager) writeFileDurably(name string, data []byte) error {
-	if err := os.MkdirAll(m.cfg.Root, dirMode); err != nil {
-		return osFailure("creating the root directory", err)
-	}
-	root, err := os.OpenRoot(m.cfg.Root)
+// writeState writes data as the state record in the versions directory at
+// fileMode, through an [os.Root] on that directory, which the custody check
+// passed, so neither the temp nor the record can be redirected out of it, and
+// refuses a write it cannot commit.
+func (m *Manager) writeState(data []byte) error {
+	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
-		return osFailure("opening the root directory to write "+name, err)
+		return osFailure("opening the installation root to write "+stateFile, err)
 	}
 	defer root.Close()
 	// Each write stages under a fresh temp name, so a crash orphan accumulates
@@ -713,24 +711,21 @@ func (m *Manager) writeFileDurably(name string, data []byte) error {
 		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
 			"package", m.cfg.Name, "failed", swept.Failed)
 	}
-	res, err := m.writeInRoot(context.Background(), root, name, data, filesafe.WithMode(fileMode))
+	res, err := m.writeInRoot(context.Background(), root, stateFile, data, filesafe.WithMode(fileMode))
 	if err != nil {
-		return osFailure("writing "+name, err)
+		return osFailure("writing "+stateFile, err)
 	}
 	if !res.Durable {
-		return fmt.Errorf("writing %s: %w", name, errNotDurable)
+		return fmt.Errorf("writing %s: %w", stateFile, errNotDurable)
 	}
 	return nil
 }
 
 // renameIn is the production rename: root-relative, so the kernel resolves both
-// names inside root and refuses either one that leaves it.
-//
-// The seam is root-relative rather than [os.Rename] over two absolute paths
-// because three of this package's four renames land in territory something else
-// wrote (the convenience links' directory, the state record's directory and the
-// extracted archive), where a symlink at any component would move the rename
-// outside Root.
+// names inside root and refuses either one that leaves it. Every rename this
+// package makes lands beside entries something else may have written (the
+// extracted archive, the version directory it replaces, the co-owned link
+// directory), where a symlink in either pathname would move the rename.
 func renameIn(root *os.Root, oldname, newname string) error {
 	return root.Rename(oldname, newname)
 }

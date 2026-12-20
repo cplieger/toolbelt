@@ -39,10 +39,11 @@ const (
 	// versionsSuffix names the version-addressed installation root, appended to
 	// the release name under Root.
 	versionsSuffix = "-versions"
-	// stateSuffix names the diagnostic state record under Root.
-	stateSuffix = "-state.json"
-	// staleTempAge is the age past which a state-record temp under Root is a
-	// crash orphan; one write holds its temp for milliseconds.
+	// stateFile names the diagnostic state record in the versions directory.
+	// Dot-prefixed, so no version can share its name.
+	stateFile = ".state.json"
+	// staleTempAge is the age past which a state-record temp in the versions
+	// directory is a crash orphan; one write holds its temp for milliseconds.
 	staleTempAge = time.Hour
 	// stagePrefix prefixes every in-progress staging tree under the
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
@@ -128,7 +129,7 @@ const (
 	phaseFailed
 )
 
-// stateRecord is the diagnostic record written to <Root>/<Name>-state.json for
+// stateRecord is the diagnostic record written to <Root>/<Name>-versions/.state.json for
 // an operator reading the volume. None of it is an input to [Manager.Ready]:
 // an assertion's effect lives in the package's mutable configuration, so only
 // the assertion THIS process performed gates readiness.
@@ -162,7 +163,7 @@ type Manager struct {
 	syncDir  func(path string) error
 	// rename is root-RELATIVE, so every rename this package performs is confined
 	// by the kernel rather than by the caller having built the two paths
-	// correctly. See [Manager.renameIn] for why that is the seam's shape.
+	// correctly. See [renameIn] for why that is the seam's shape.
 	rename      func(root *os.Root, oldname, newname string) error
 	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
 	now         func() time.Time
@@ -194,9 +195,6 @@ type Manager struct {
 	digest      string
 	primary     string
 	versionsDir string
-	// stateName is the state record's single path component under Root, which is
-	// what [Manager.writeFileDurably] takes.
-	stateName string
 
 	// opSem serialises Ensure and Rescan and is held across I/O, so readers never
 	// take it. A buffered channel rather than a mutex because the wait must be
@@ -290,7 +288,6 @@ func New(cfg *Config) (*Manager, error) {
 		archiveURL:   weburl.New(resolved),
 		primary:      c.Name,
 		versionsDir:  filepath.Join(c.Root, c.Name+versionsSuffix),
-		stateName:    c.Name + stateSuffix,
 		phase:        phaseIdle,
 		state:        stateRecord{Pinned: c.Version},
 	}, nil
@@ -775,7 +772,7 @@ func (m *Manager) settlePhase() {
 // install.
 //
 // It is skipped entirely in a tree this process does not control, because the
-// record is a file written under Root and the refusal has to mean what it says.
+// record is a file written in that tree and the refusal has to mean what it says.
 // Nothing is lost: the same facts are already in the returned error and the log
 // line.
 func (m *Manager) saveState(s *stateRecord) {
@@ -788,9 +785,9 @@ func (m *Manager) saveState(s *stateRecord) {
 		return
 	}
 
-	if err := m.writeFileDurably(m.stateName, append(blob, '\n')); err != nil {
+	if err := m.writeState(append(blob, '\n')); err != nil {
 		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
-			"package", m.cfg.Name, "path", m.stateName, "reason", err.Error())
+			"package", m.cfg.Name, "path", m.rootRel(filepath.Join(m.versionsDir, stateFile)), "reason", err.Error())
 	}
 }
 

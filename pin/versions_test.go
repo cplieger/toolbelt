@@ -957,3 +957,26 @@ func TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates(t *testing.T) {
 		})
 	}
 }
+
+// TestADirectoryNamedNoVersionIsNeverProbed pins that the scan reads only names a
+// pin could carry as versions. A complete-looking directory whose name holds the
+// PATH list separator would put an unchecked entry on the probe's PATH, so it is
+// neither probed, selected nor removed.
+func TestADirectoryNamedNoVersionIsNeverProbed(t *testing.T) {
+	env := newFakeEnv(t)
+	odd := env.placeVersion("9.9.9:x")
+	env.placeVersion(pinnedVersion)
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if n := env.countCalls("probe " + odd); n != 0 {
+		t.Errorf("probes of %s = %d, want none", odd, n)
+	}
+	if !exists(odd) {
+		t.Errorf("%s was removed, want it left alone", odd)
+	}
+	if got := m.Version(); got != pinnedVersion {
+		t.Errorf("Version() = %q, want %q", got, pinnedVersion)
+	}
+}
