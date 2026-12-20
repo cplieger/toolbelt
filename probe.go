@@ -327,11 +327,11 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	// npm ignores a "bin" of any other type, so it stays raw and never fails
 	// the read.
 	var pkg struct {
-		Bin         json.RawMessage `json:"bin"`
-		Version     string          `json:"version"`
+		Version     string `json:"version"`
 		Directories struct {
 			Bin string `json:"bin"`
 		} `json:"directories"`
+		Bin json.RawMessage `json:"bin"`
 	}
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
 		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())

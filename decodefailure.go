@@ -57,22 +57,26 @@ func jsonTimeFields(t reflect.Type, prefix string) []string {
 	case t.Kind() == reflect.Map:
 		return jsonTimeFields(t.Elem(), prefix+"[*]")
 	case t.Kind() == reflect.Struct:
-		var out []string
-		for f := range t.Fields() {
-			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-			if name == "" {
-				name = f.Name
-			}
-			if f.IsExported() && name != "-" {
-				path := name
-				if prefix != "" {
-					path = prefix + "." + name
-				}
-				out = append(out, jsonTimeFields(f.Type, path)...)
-			}
-		}
-		return out
+		return jsonTimeStructFields(t, prefix)
 	default:
 		return nil
 	}
+}
+
+func jsonTimeStructFields(t reflect.Type, prefix string) []string {
+	var out []string
+	for f := range t.Fields() {
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "" {
+			name = f.Name
+		}
+		if !f.IsExported() || name == "-" {
+			continue
+		}
+		if prefix != "" {
+			name = prefix + "." + name
+		}
+		out = append(out, jsonTimeFields(f.Type, name)...)
+	}
+	return out
 }
