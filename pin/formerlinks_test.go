@@ -188,8 +188,8 @@ func TestFormerLinkDirsRespectTheCustodyVerdict(t *testing.T) {
 		if err := m.Ensure(t.Context()); !refusedForCustody(err) {
 			t.Fatalf("Ensure error = %v, want the install's custody refusal", err)
 		}
-		if m.Version() != "1.0.0" {
-			t.Fatalf("Version() = %q, want the selection made before the flip", m.Version())
+		if m.Version() != "" {
+			t.Fatalf("Version() = %q, want none: the refusal ends the operation before activation", m.Version())
 		}
 		if !exists(link) {
 			t.Errorf("finish retracted %s in a tree the operation refused to change", link)

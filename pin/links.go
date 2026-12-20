@@ -30,32 +30,63 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 		return
 	}
 	defer root.Close()
-	var linkDirInfo fs.FileInfo
 	if m.cfg.LinkDir != "" {
 		m.publishInLinkDir(root, sel)
-		if fi, err := root.Stat(m.cfg.LinkDir); err == nil {
-			linkDirInfo = fi
-		}
+	}
+	if len(m.cfg.FormerLinkDirs) == 0 {
+		return
+	}
+	linkDirInfo, err := statLinkDir(root, m.cfg.LinkDir)
+	if err != nil {
+		m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir could not be examined, so a former link dir that resolves to it cannot be told apart",
+			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", osReason(err))
+		return
 	}
 	for _, dir := range m.cfg.FormerLinkDirs {
-		if aliasesDir(root, dir, linkDirInfo) {
+		alias, err := aliasesDir(root, dir, linkDirInfo)
+		switch {
+		case err != nil:
+			m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be examined, so it may resolve to the link dir",
+				"package", m.cfg.Name, "path", dir, "reason", osReason(err))
+		case alias:
 			m.log.Debug("not retracting the convenience symlinks in a former link dir that resolves to LinkDir",
 				"package", m.cfg.Name, "path", dir)
-			continue
+		default:
+			m.retractFormerLinks(root, dir)
 		}
-		m.retractFormerLinks(root, dir)
 	}
+}
+
+// statLinkDir is the link dir's FileInfo through root, nil when there is no link
+// dir or it does not exist, since then no former link dir resolves to it.
+func statLinkDir(root *os.Root, linkDir string) (fs.FileInfo, error) {
+	if linkDir == "" {
+		return nil, nil
+	}
+	fi, err := root.Stat(linkDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return fi, err
 }
 
 // aliasesDir reports whether dir resolves through root to the directory info
 // describes. It catches the symlink spellings New's lexical check cannot see,
 // where retracting dir would remove the primary's link just published in LinkDir.
-func aliasesDir(root *os.Root, dir string, info fs.FileInfo) bool {
+// A dir that does not exist aliases nothing; one that cannot be examined is an
+// error, never "not an alias".
+func aliasesDir(root *os.Root, dir string, info fs.FileInfo) (bool, error) {
 	if info == nil {
-		return false
+		return false, nil
 	}
 	fi, err := root.Stat(dir)
-	return err == nil && os.SameFile(fi, info)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return os.SameFile(fi, info), nil
 }
 
 // publishInLinkDir points the primary's link in LinkDir at sel and retracts the
@@ -103,16 +134,18 @@ func (m *Manager) retractFormerLinks(root *os.Root, dir string) {
 }
 
 // publishLink points <LinkDir>/<name> at target and reports whether it changed the
-// link directory. An entry this manager does not own is left as it is.
+// link directory. An entry this manager does not own, at the link's name or at
+// its staging name, is left as it is, and so is one that could not be examined.
 func (m *Manager) publishLink(root *os.Root, name, target string) bool {
 	link := filepath.Join(m.cfg.LinkDir, name)
-	if free, own := m.linkSlot(root, m.cfg.LinkDir, name, name); !free && !own {
-		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
-			"package", m.cfg.Name, "path", link)
+	if !m.slotWritable(root, name, name, false) {
 		return false
 	}
-	tmp := filepath.Join(m.cfg.LinkDir, stagedLinkName(name))
-	_ = root.Remove(tmp)
+	staged := stagedLinkName(name)
+	tmp := filepath.Join(m.cfg.LinkDir, staged)
+	if !m.slotWritable(root, staged, name, true) {
+		return false
+	}
 	// The TARGET is deliberately not root-relative. os.Root resolves the name being
 	// created, never the text a symlink is given, and the text has to stay the
 	// absolute version-directory path an operator's shell will resolve.
@@ -129,6 +162,32 @@ func (m *Manager) publishLink(root *os.Root, name, target string) bool {
 	}
 	m.log.Debug("published a convenience symlink",
 		"package", m.cfg.Name, "path", link, "target", m.rootRel(target))
+	return true
+}
+
+// slotWritable reports whether this manager may write its link for artifact at
+// <LinkDir>/<entry>: the slot is free, or holds this manager's own link, which
+// clear removes first (the staging name, where a symlink cannot be created over
+// an entry). It warns when it may not.
+func (m *Manager) slotWritable(root *os.Root, entry, artifact string, clear bool) bool {
+	path := filepath.Join(m.cfg.LinkDir, entry)
+	free, own, err := m.linkSlot(root, m.cfg.LinkDir, entry, artifact)
+	switch {
+	case err != nil:
+		m.log.Warn("not publishing a convenience symlink: an entry at its name could not be examined",
+			"package", m.cfg.Name, "path", path, "reason", osReason(err))
+		return false
+	case !free && !own:
+		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
+			"package", m.cfg.Name, "path", path)
+		return false
+	case own && clear:
+		if err := root.Remove(path); err != nil {
+			m.log.Warn("not publishing a convenience symlink: its stale staged link could not be removed",
+				"package", m.cfg.Name, "path", path, "reason", osReason(err))
+			return false
+		}
+	}
 	return true
 }
 
@@ -203,10 +262,16 @@ func stagedLinkArtifact(entry string) (artifact string, staged bool) {
 // retractLink removes this manager's own link for artifact at <dir>/<entry> and
 // reports whether it changed dir. Anything else at that name is left alone.
 func (m *Manager) retractLink(root *os.Root, dir, entry, artifact string) bool {
-	if _, own := m.linkSlot(root, dir, entry, artifact); !own {
+	link := filepath.Join(dir, entry)
+	_, own, err := m.linkSlot(root, dir, entry, artifact)
+	if err != nil {
+		m.log.Warn("not retracting a convenience symlink: it could not be examined; it may dangle",
+			"package", m.cfg.Name, "path", link, "reason", osReason(err))
 		return false
 	}
-	link := filepath.Join(dir, entry)
+	if !own {
+		return false
+	}
 	if err := root.Remove(link); err != nil {
 		m.log.Warn("failed to retract a convenience symlink; it may dangle",
 			"package", m.cfg.Name, "path", link, "reason", osReason(err))
@@ -220,18 +285,23 @@ func (m *Manager) retractLink(root *os.Root, dir, entry, artifact string) bool {
 // linkSlot reports whether <dir>/<entry> is free, and whether what is there is this
 // manager's own link for artifact. Lstat, never Stat: a foreign symlink must be
 // judged as itself, not as whatever it points at. A slot that cannot be read is
-// neither.
-func (m *Manager) linkSlot(root *os.Root, dir, entry, artifact string) (free, own bool) {
+// an error, so a caller neither replaces nor retracts what it could not see.
+func (m *Manager) linkSlot(root *os.Root, dir, entry, artifact string) (free, own bool, err error) {
 	link := filepath.Join(dir, entry)
 	fi, err := root.Lstat(link)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return true, false
-	case err != nil, fi.Mode()&fs.ModeSymlink == 0:
-		return false, false
+		return true, false, nil
+	case err != nil:
+		return false, false, err
+	case fi.Mode()&fs.ModeSymlink == 0:
+		return false, false, nil
 	}
 	text, err := root.Readlink(link)
-	return false, err == nil && m.ownsLink(artifact, text)
+	if err != nil {
+		return false, false, err
+	}
+	return false, m.ownsLink(artifact, text), nil
 }
 
 // ownsLink reports whether a symlink for artifact name with this text has the shape

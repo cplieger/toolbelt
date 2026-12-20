@@ -42,23 +42,31 @@ func groupOf(t *testing.T, path string) uint32 {
 }
 
 // TestEnsureDeletesNothingInATreeItRefuses pins that a refused tree is read-only
-// for the whole operation: the partial sweep and the state
-// record are writes under Root, and running any of them in a tree the manager
-// refuses would claim the authority the refusal disclaims. Both shapes are
-// covered: the versions directory exists, and it does not yet, where the verdict
-// judges its nearest existing ancestor.
+// for the whole operation: the partial sweep, the retention prune, the
+// installation root and the state record are writes under Root, and running any
+// of them in a tree the manager refuses would claim the authority the refusal
+// disclaims. Both shapes are covered: the versions directory exists, and it does
+// not yet, where the verdict judges its nearest existing ancestor.
 func TestEnsureDeletesNothingInATreeItRefuses(t *testing.T) {
 	t.Run("the versions directory exists", func(t *testing.T) {
 		env := newFakeEnv(t)
 		partial := env.placePartial("1.0.0")
+		older := env.placeVersion("0.8.0")
+		env.placeVersion(prevVersion)
 		if err := os.Chmod(env.root, 0o777); err != nil {
 			t.Fatalf("chmod the install root: %v", err)
 		}
-		if err := env.manager().Ensure(t.Context()); !refusedForCustody(err) {
+		m := env.manager()
+		if err := m.Ensure(t.Context()); !refusedForCustody(err) {
 			t.Fatalf("Ensure error = %v, want the custody refusal", err)
 		}
-		if !exists(partial) {
-			t.Errorf("Ensure deleted %s inside a tree it refused", partial)
+		if _, err := m.Rescan(t.Context()); !refusedForCustody(err) {
+			t.Fatalf("Rescan error = %v, want the custody refusal", err)
+		}
+		for _, dir := range []string{partial, older} {
+			if !exists(dir) {
+				t.Errorf("deleted %s inside a tree it refused", dir)
+			}
 		}
 		if exists(env.statePath()) {
 			t.Errorf("Ensure wrote %s inside a tree it refused", env.statePath())
@@ -75,6 +83,9 @@ func TestEnsureDeletesNothingInATreeItRefuses(t *testing.T) {
 		}
 		if err := env.manager().Ensure(t.Context()); !refusedForCustody(err) {
 			t.Fatalf("Ensure error = %v, want the custody refusal", err)
+		}
+		if exists(env.versionsRoot()) {
+			t.Errorf("Ensure created %s inside a tree it refused", env.versionsRoot())
 		}
 		if exists(env.statePath()) {
 			t.Errorf("Ensure wrote %s inside a tree it refused", env.statePath())
@@ -373,11 +384,12 @@ func TestARefusedTreeExecutesNoPlacedVersion(t *testing.T) {
 	}
 }
 
-// TestFinishDoesNotMutateATreeWhoseVerdictFlippedMidOperation pins the writes
-// finish makes, the links and their stray sweep, against a verdict that flips
-// during the operation: clean at the start, so selection succeeds, then refused
-// by the install's own check, so finish runs with a selection in a tree it may
-// not change.
+// TestFinishDoesNotMutateATreeWhoseVerdictFlippedMidOperation pins that a refusal
+// found during an operation ends it: the verdict is clean at the start, so
+// selection picks the placed predecessor, then refused by the install's own
+// check. Nothing selected before the flip runs or serves: no assertion executes
+// against it, no version is active, and finish writes nothing, neither the
+// links, their stray sweep nor the state record.
 func TestFinishDoesNotMutateATreeWhoseVerdictFlippedMidOperation(t *testing.T) {
 	env := newFakeEnv(t)
 	env.placeVersion("1.0.0")
@@ -406,8 +418,14 @@ func TestFinishDoesNotMutateATreeWhoseVerdictFlippedMidOperation(t *testing.T) {
 	if m.custodyVerdict() == nil {
 		t.Fatal("the fixture did not flip the verdict")
 	}
-	if got := m.Version(); got != "1.0.0" {
-		t.Fatalf("Version() = %q, want the selection made before the flip", got)
+	if got := m.Version(); got != "" {
+		t.Errorf("Version() = %q, want none: a refusal ends the operation before activation", got)
+	}
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
+	}
+	if got := env.countCalls("assert "); got != 0 {
+		t.Errorf("%d assertions ran after the install's custody refusal, want none", got)
 	}
 	if exists(filepath.Join(env.root, testLinkDir, toolName)) {
 		t.Error("the convenience link was published in a tree the operation refused to change")

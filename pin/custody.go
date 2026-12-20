@@ -17,7 +17,7 @@ func (m *Manager) checkCustody() {
 	err := m.trust.CheckCustody(dir, dir == m.versionsDir)
 	if err != nil {
 		err = fmt.Errorf("the installation root fails the custody check: %w", err)
-		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; only versions installed by this process will be activated",
+		m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; nothing there is activated, executed or changed until the custody check passes",
 			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())
 	}
 	m.setCustody(err)
@@ -50,11 +50,20 @@ func nearestExisting(dir string) string {
 	}
 }
 
-// setCustody records the verdict under the state lock.
+// setCustody records the verdict under the state lock. A refusal withdraws the
+// active version and marks the phase failed in the same acquisition, so no
+// reader is handed an artifact from a tree this operation has just refused, or
+// told it is still installing; the operation then ends at
+// [Manager.recordUnavailable].
 func (m *Manager) setCustody(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.custodyErr = err
+	if err != nil {
+		m.active = selection{}
+		m.assertionsOK = false
+		m.phase = phaseFailed
+	}
 }
 
 // custodyVerdict returns the last recorded verdict.

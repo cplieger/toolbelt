@@ -279,7 +279,7 @@ func TestWidgetProfileExcludesAVersionTheProbeDenies(t *testing.T) {
 	env.placeVersion(pinnedVersion)
 	env.onProbe = func(string) ([]byte, error) { return []byte("widget version 0.0.1\n"), nil }
 	m := widgetManager(env)
-	if _, ok := m.selectActive(t.Context()); ok {
+	if m.selectActive(t.Context()).ok {
 		t.Error("selectActive accepted an artifact reporting a version its directory does not claim")
 	}
 }

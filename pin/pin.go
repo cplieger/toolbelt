@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -165,6 +166,11 @@ type Manager struct {
 	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
+	// The reads that decide whether a version directory is complete, which the
+	// tests fail to prove that a failure to look is never read as absence.
+	lstat        func(path string) (fs.FileInfo, error)
+	readDir      func(path string) ([]fs.DirEntry, error)
+	readSentinel func(path string) ([]byte, error)
 
 	// installed records the versions this process published from a verified
 	// archive, so an untrusted tree can still become ready after a reinstall.
@@ -263,25 +269,28 @@ func New(cfg *Config) (*Manager, error) {
 		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
 			return httpFetch(ctx, u, dst, c.Proxy, c.Logger)
 		},
-		run:         execRunner,
-		syncFile:    syncFile,
-		syncDir:     syncDir,
-		rename:      renameIn,
-		writeInRoot: filesafe.WriteFileInRoot,
-		now:         time.Now,
-		sleep:       httpclient.SleepCtx,
-		installed:   map[string]bool{},
-		cfg:         c,
-		trust:       filesafe.Trust{UIDs: c.TrustedUIDs},
-		log:         cmp.Or(c.Logger, slog.Default()),
-		format:      format,
-		digest:      digest,
-		archiveURL:  weburl.New(resolved),
-		primary:     c.Name,
-		versionsDir: filepath.Join(c.Root, c.Name+versionsSuffix),
-		stateName:   c.Name + stateSuffix,
-		phase:       phaseIdle,
-		state:       stateRecord{Pinned: c.Version},
+		run:          execRunner,
+		syncFile:     syncFile,
+		syncDir:      syncDir,
+		rename:       renameIn,
+		writeInRoot:  filesafe.WriteFileInRoot,
+		now:          time.Now,
+		sleep:        httpclient.SleepCtx,
+		lstat:        os.Lstat,
+		readDir:      os.ReadDir,
+		readSentinel: readSentinel,
+		installed:    map[string]bool{},
+		cfg:          c,
+		trust:        filesafe.Trust{UIDs: c.TrustedUIDs},
+		log:          cmp.Or(c.Logger, slog.Default()),
+		format:       format,
+		digest:       digest,
+		archiveURL:   weburl.New(resolved),
+		primary:      c.Name,
+		versionsDir:  filepath.Join(c.Root, c.Name+versionsSuffix),
+		stateName:    c.Name + stateSuffix,
+		phase:        phaseIdle,
+		state:        stateRecord{Pinned: c.Version},
 	}, nil
 }
 
@@ -309,10 +318,10 @@ func (m *Manager) releaseOp() { <-m.opSem }
 
 // Ensure brings the pinned version online and is idempotent: a start that
 // already has the pin activatable downloads nothing and still re-asserts every
-// assertion. The order is the design: the partial sweep, a selection
-// that probes each candidate, the install only when the pin is not
-// activatable, the assertions against what was selected, the links, and only
-// then pruning.
+// assertion. The order is the design: custody, the partial sweep, a selection
+// that probes each candidate, the install only when the pin is not activatable
+// and was inspected, the assertions against what was selected, the links, and
+// only then pruning.
 func (m *Manager) Ensure(ctx context.Context) error {
 	// Cancellable wait, then the work keeps the caller's context: Ensure is
 	// driven by boot and shutdown, where cancelling a long download is exactly
@@ -322,62 +331,60 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	}
 	defer m.releaseOp()
 
-	// Custody first, and NOTHING mutates the tree before it. The partial sweep is a
-	// delete, and deleting inside a tree this library is about to refuse would
-	// assert exactly the authority the refusal exists to disclaim.
+	// Custody first, and NOTHING touches the tree before it. A refusal ends the
+	// operation: deleting, creating or executing inside a tree this library
+	// refuses would assert exactly the authority the refusal exists to disclaim.
 	m.checkCustody()
-	if verdict := m.custodyVerdict(); verdict == nil {
-		m.prunePartials()
-	} else {
-		m.log.Warn("skipping the partial sweep: it deletes, and this process does not exclusively control the installation tree",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", verdict.Error())
+	if m.custodyVerdict() != nil {
+		return m.recordUnavailable(nil)
 	}
+	m.prunePartials()
 
-	sel, ok := m.selectActive(ctx)
+	c := m.selectActive(ctx)
 	var installErr error
-	if !ok || sel.version != m.cfg.Version {
+	switch {
+	case c.ok && c.sel.version == m.cfg.Version:
+	case c.pinErr != nil:
+		// An install replaces the pin's directory, which needs a verdict on it: one
+		// that could not be inspected is kept, and why is the answer.
+		installErr = c.pinErr
+		m.log.Warn("not reinstalling the pinned version: its directory could not be inspected, and an install replaces it",
+			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
+	default:
 		installErr = m.install(ctx)
 		if installErr == nil {
-			sel, ok = m.selectActive(ctx)
+			c = m.selectActive(ctx)
 		} else {
 			m.log.Warn("install failed; keeping any previously complete version",
 				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
 		}
 	}
-	if !ok {
+	if !c.ok {
+		return m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
+	}
+	return m.finish(ctx, &c, installErr)
+}
+
+// finish activates c's selection: it re-asserts the assertions against the
+// SELECTED artifact (their effect lives in the package's mutable configuration,
+// not in the immutable version directory, so a remembered success proves
+// nothing), commits the state, republishes the convenience links, and prunes. A
+// custody refusal the operation recorded since it selected, the install's own
+// check, ends it first, before the selected artifact runs.
+func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error {
+	if m.custodyVerdict() != nil {
 		return m.recordUnavailable(installErr)
 	}
-	return m.finish(ctx, sel, installErr)
-}
-
-// mayMutateTree reports whether this process may delete inside the
-// installation tree or write its state record there: only under a clean
-// custody verdict.
-func (m *Manager) mayMutateTree() bool {
-	return m.custodyVerdict() == nil
-}
-
-// finish activates sel: it re-asserts the assertions against the SELECTED
-// artifact (their effect lives in the package's mutable configuration, not in
-// the immutable version directory, so a remembered success proves nothing),
-// commits the state, republishes the convenience links, and prunes.
-func (m *Manager) finish(ctx context.Context, sel selection, installErr error) error {
+	sel := c.sel
 	assertErr := m.applyAssertions(ctx, sel.bin)
 	m.commit(sel, installErr, assertErr)
-	// The last mutations of the tree go through the same gate as the sweeps: a run
-	// that has just logged that it will not touch the tree must not then write in it.
-	if verdict := m.custodyVerdict(); verdict == nil {
-		m.markActivated(sel.version)
-		m.publishConvenienceLinks(sel)
-		// A failed install prunes nothing: the versions on the volume are the
-		// fallback set that makes the failure survivable. Every other run prunes,
-		// a rescan and a start that found the pin installed included.
-		if installErr == nil {
-			m.pruneSuperseded(ctx, sel.version)
-		}
-	} else {
-		m.log.Warn("skipping the convenience links and the retention prune: both write inside a tree this process does not exclusively control",
-			"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", verdict.Error())
+	m.markActivated(sel.version)
+	m.publishConvenienceLinks(sel)
+	// A failed install prunes nothing: the versions on the volume are the
+	// fallback set that makes the failure survivable. Every other run prunes, a
+	// rescan and a start that found the pin installed included.
+	if installErr == nil {
+		m.pruneSuperseded(ctx, sel.version, c.unknown)
 	}
 	switch {
 	case assertErr != nil:
@@ -472,13 +479,16 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 	ctx = context.WithoutCancel(ctx)
 
 	m.checkCustody()
-	sel, ok := m.selectActive(ctx)
-	if !ok {
-		err := m.recordUnavailable(nil)
+	var c choice
+	if m.custodyVerdict() == nil {
+		c = m.selectActive(ctx)
+	}
+	if !c.ok {
+		err := m.recordUnavailable(c.inspectErr())
 		m.settlePhase()
 		return false, err
 	}
-	err := m.finish(ctx, sel, nil)
+	err := m.finish(ctx, &c, nil)
 	m.settlePhase()
 	return err == nil, err
 }
@@ -658,7 +668,7 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 	m.mu.Unlock()
 
 	if installErr != nil {
-		m.log.Warn("serving a previously installed version; the pinned version could not be installed",
+		m.log.Warn("serving a previously installed version; the pinned version could not be installed or inspected",
 			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", m.rootRel(sel.bin), "reason", installErr.Error())
 	} else {
 		m.log.Info("version active", "package", m.cfg.Name, "version", sel.version, "path", m.rootRel(sel.bin))
@@ -666,21 +676,13 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 	m.saveState(&snapshot)
 }
 
-// recordUnavailable clears the active version and records why. It returns the
-// install error when there was one, so a caller can distinguish "the install
-// failed" from "nothing was ever installed".
-func (m *Manager) recordUnavailable(installErr error) error {
-	err := installErr
-	// A custody refusal is the more useful answer than "no complete version is
-	// installed": it names the volume and the thing to change, where ErrNoVersion
-	// points the operator at an install that is present and simply not trusted. This is
-	// the path a mid-process verdict flip takes, where no install was even tried.
-	if err == nil {
-		err = m.custodyVerdict()
-	}
-	if err == nil {
-		err = ErrNoVersion
-	}
+// recordUnavailable clears the active version and records and returns why: the
+// custody refusal when there is one, since it names the volume and the thing to
+// change where any other cause points at an install that is present and not
+// trusted; else cause, so a caller can tell "the install failed" or "it could not
+// be inspected" from "nothing was ever installed"; else ErrNoVersion.
+func (m *Manager) recordUnavailable(cause error) error {
+	err := cmp.Or(m.custodyVerdict(), cause, ErrNoVersion)
 	m.mu.Lock()
 	m.active = selection{}
 	m.assertionsOK = false
@@ -741,7 +743,7 @@ func (m *Manager) settlePhase() {
 // Nothing is lost: the same facts are already in the returned error and the log
 // line.
 func (m *Manager) saveState(s *stateRecord) {
-	if !m.mayMutateTree() {
+	if m.custodyVerdict() != nil {
 		return
 	}
 	blob, err := json.Marshal(s)

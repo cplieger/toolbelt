@@ -1,0 +1,301 @@
+//go:build linux
+
+package pin
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// failingInfo is a directory entry whose Info fails, as a racing remount or a
+// failing disk makes it.
+type failingInfo struct{ fs.DirEntry }
+
+func (failingInfo) Info() (fs.FileInfo, error) {
+	return nil, &fs.PathError{Op: "lstat", Path: "entry", Err: syscall.EIO}
+}
+
+// TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete pins the
+// could-not-look rule at its most destructive sites. A read about the pin's
+// directory that fails for a reason other than absence says nothing about it:
+// the partial sweep keeps it, selection neither activates nor reinstalls it, the
+// verified predecessor serves, and Ensure answers with the reason, which names no
+// path. Rescan then serves the predecessor and its prune spares the pin.
+func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
+	faults := map[string]func(t *testing.T, env *fakeEnv, m *Manager){
+		"its sentinel read fails": func(_ *testing.T, env *fakeEnv, m *Manager) {
+			sentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
+			m.readSentinel = func(path string) ([]byte, error) {
+				if path == sentinel {
+					return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+				}
+				return readSentinel(path)
+			}
+		},
+		"its directory entry cannot be described": func(_ *testing.T, env *fakeEnv, m *Manager) {
+			m.readDir = func(path string) ([]fs.DirEntry, error) {
+				entries, err := os.ReadDir(path)
+				if path != env.versionsRoot() {
+					return entries, err
+				}
+				for i, e := range entries {
+					if e.Name() == pinnedVersion {
+						entries[i] = failingInfo{e}
+					}
+				}
+				return entries, err
+			}
+		},
+	}
+	for name, fault := range faults {
+		t.Run(name, func(t *testing.T) {
+			env := newFakeEnv(t)
+			pinDir := env.placeVersion(pinnedVersion)
+			env.placeVersion(prevVersion)
+			m := env.manager()
+			fault(t, env, m)
+
+			err := m.Ensure(t.Context())
+			if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be inspected") || strings.Contains(err.Error(), env.root) {
+				t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching EIO and naming no path", err)
+			}
+			if !exists(pinDir) {
+				t.Fatalf("Ensure deleted %s, which it could not inspect", pinDir)
+			}
+			if env.fetchCount() != 0 {
+				t.Errorf("fetches = %d, want 0: an install replaces the pin's directory, which it could not inspect", env.fetchCount())
+			}
+			if got := m.Version(); got != prevVersion {
+				t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
+			}
+			if ok, err := m.Rescan(t.Context()); !ok || err != nil {
+				t.Fatalf("Rescan = (%v, %v), want (true, nil) with the predecessor serving", ok, err)
+			}
+			if !exists(pinDir) {
+				t.Errorf("Rescan deleted %s, which it could not inspect", pinDir)
+			}
+		})
+	}
+}
+
+// TestAnUnlistableInstallationRootIsNotAnEmptyOne pins the inventory's listing: a
+// versions directory that exists and cannot be listed is not an empty one. Ensure
+// installs nothing over what it could not see, Rescan answers the listing's
+// reason rather than ErrNoVersion, and neither deletes anything.
+func TestAnUnlistableInstallationRootIsNotAnEmptyOne(t *testing.T) {
+	for _, op := range []string{"Ensure", "Rescan"} {
+		t.Run(op, func(t *testing.T) {
+			env := newFakeEnv(t)
+			pinDir := env.placeVersion(pinnedVersion)
+			m := env.manager()
+			m.readDir = func(path string) ([]fs.DirEntry, error) {
+				if path == env.versionsRoot() {
+					return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
+				}
+				return os.ReadDir(path)
+			}
+			var err error
+			if op == "Ensure" {
+				err = m.Ensure(t.Context())
+			} else {
+				_, err = m.Rescan(t.Context())
+			}
+			if !errors.Is(err, syscall.EIO) || errors.Is(err, ErrNoVersion) || strings.Contains(err.Error(), env.root) {
+				t.Errorf("%s error = %v, want the listing's EIO naming no path, never ErrNoVersion", op, err)
+			}
+			if env.fetchCount() != 0 {
+				t.Errorf("fetches = %d, want 0: nothing is installed over a root that could not be listed", env.fetchCount())
+			}
+			if !exists(pinDir) {
+				t.Errorf("%s deleted %s", op, pinDir)
+			}
+			if ready, _ := m.Ready(); ready {
+				t.Errorf("Ready() = true after a listing that failed")
+			}
+		})
+	}
+}
+
+// TestAPinItCouldNotInspectIsNeverPruned pins the retention filter. The pin's
+// probe cannot start, so selection learns nothing about it and serves the newest
+// predecessor. Retention keeps one fallback and, past it, prunes every older
+// directory without asking its role: the pin, activated before both, would go on
+// the fresh scan's word that it is complete, unless what selection could not
+// inspect is left out.
+func TestAPinItCouldNotInspectIsNeverPruned(t *testing.T) {
+	env := newFakeEnv(t)
+	pinDir := env.placeVersion(pinnedVersion)
+	env.placeVersion("1.0.0")
+	env.placeVersion(prevVersion)
+	for version, at := range map[string]time.Time{
+		pinnedVersion: placedAt,
+		"1.0.0":       placedAt.Add(time.Hour),
+		prevVersion:   placedAt.Add(2 * time.Hour),
+	} {
+		if err := os.Chtimes(env.versionDir(version), at, at); err != nil {
+			t.Fatalf("Chtimes(%s): %v", version, err)
+		}
+	}
+	pinBin := filepath.Join(pinDir, toolName)
+	env.onProbe = func(bin string) ([]byte, error) {
+		if bin == pinBin {
+			return nil, syscall.EMFILE
+		}
+		return env.probeAnswer(bin)
+	}
+	m := env.manager()
+
+	if ok, err := m.Rescan(t.Context()); !ok || err != nil {
+		t.Fatalf("Rescan = (%v, %v), want (true, nil) with the newest predecessor serving", ok, err)
+	}
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want %q", got, prevVersion)
+	}
+	if dirs := env.versionDirs(); !slices.Equal(dirs, []string{"1.0.0", prevVersion, pinnedVersion}) {
+		t.Errorf("version directories after the prune = %v, want the pin, the active version and one fallback", dirs)
+	}
+
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, syscall.EMFILE) || !strings.Contains(err.Error(), "could not be inspected") {
+		t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching EMFILE", err)
+	}
+	if env.fetchCount() != 0 {
+		t.Errorf("fetches = %d, want 0: an install replaces the pin's directory, which could not be inspected", env.fetchCount())
+	}
+	if !exists(pinDir) {
+		t.Errorf("Ensure deleted %s, which it could not inspect", pinDir)
+	}
+}
+
+// TestProbeUnstartedIsOnlyAnOperatingSystemRefusalToRun pins which probe failures
+// say nothing about the artifact: an errno from starting it. ENOEXEC is the
+// kernel's verdict on the file itself, and an artifact that ran and failed
+// answered.
+func TestProbeUnstartedIsOnlyAnOperatingSystemRefusalToRun(t *testing.T) {
+	for err, want := range map[error]bool{
+		syscall.EMFILE: true,
+		syscall.EIO:    true,
+		fmt.Errorf("starting it: %w", syscall.EACCES): true,
+		syscall.ENOEXEC:              false,
+		errors.New("exit status 1"):  false,
+		errors.New("signal: killed"): false,
+	} {
+		if got := probeUnstarted(err); got != want {
+			t.Errorf("probeUnstarted(%v) = %v, want %v", err, got, want)
+		}
+	}
+	if probeUnstarted(nil) {
+		t.Error("probeUnstarted(nil) = true")
+	}
+}
+
+// TestARecordedRefusalWithdrawsTheActiveVersionAtOnce pins the refusal's
+// visibility: the operation that records it withdraws the active version in the
+// same lock acquisition, so a reader during the rest of the operation is never
+// handed an artifact from the refused tree.
+func TestARecordedRefusalWithdrawsTheActiveVersionAtOnce(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if m.Path() == "" {
+		t.Fatal("no version is active after a clean Ensure")
+	}
+	m.setCustody(errors.New("the installation root is writable by group 1000"))
+	if got := m.Path(); got != "" {
+		t.Errorf("Path() = %q right after a refusal was recorded, want none", got)
+	}
+	if ready, _ := m.Ready(); ready {
+		t.Error("Ready() = true right after a refusal was recorded")
+	}
+}
+
+// TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason pins the staged gate's
+// could-not-look leg: an install whose staged artifact cannot be examined fails
+// saying so, with the system's reason and no server path, never "no
+// self-contained executable", and publishes nothing.
+func TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager()
+	m.lstat = func(path string) (fs.FileInfo, error) {
+		if strings.Contains(path, string(filepath.Separator)+stagePrefix) {
+			return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.EIO}
+		}
+		return os.Lstat(path)
+	}
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be examined") || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the staged artifact's EIO, naming no server path", err)
+	}
+	if dirs := env.versionDirs(); len(dirs) != 0 {
+		t.Errorf("published %v from a staged artifact that could not be examined", dirs)
+	}
+}
+
+// TestAnUnexaminableLinkDirRetractsNoFormerLink pins the alias guard's
+// could-not-look leg: when the link dir cannot be examined, a former link dir
+// cannot be told apart from it, so its links stay, this manager's own included,
+// and a warning says why. A link dir under a regular file fails with ENOTDIR.
+func TestAnUnexaminableLinkDirRetractsNoFormerLink(t *testing.T) {
+	logs := captureLogs(t)
+	var owned string
+	env, _ := newFormerEnv(t, func(env *fakeEnv, dir string) {
+		owned = filepath.Join(dir, toolName)
+		symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), owned)
+	})
+	if err := os.WriteFile(filepath.Join(env.root, "file"), nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	m := env.manager(withFormer, func(c *Config) { c.LinkDir = "file/bin" })
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if _, err := os.Lstat(owned); err != nil {
+		t.Errorf("the owned former link was retracted although the link dir could not be examined: %v", err)
+	}
+	warned := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
+		return strings.HasPrefix(msg, "not retracting the convenience symlinks in the former link dirs")
+	})
+	if !warned {
+		t.Errorf("warnings = %q, want one saying the former link dirs are not retracted", logs.messages(slog.LevelWarn))
+	}
+}
+
+// TestAForeignEntryAtTheStagingNameIsLeftAlone pins the staging slot's ownership
+// rule. publishLink stages its link under a dot name beside the primary's, in a
+// directory other installers share: an entry there that is not this manager's
+// own link is not removed, and nothing is published over it.
+func TestAForeignEntryAtTheStagingNameIsLeftAlone(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	linkDir := filepath.Join(env.root, testLinkDir)
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	foreign := filepath.Join(linkDir, stagedLinkName(toolName))
+	if err := os.WriteFile(foreign, []byte("not ours"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if raw, err := os.ReadFile(foreign); err != nil || string(raw) != "not ours" {
+		t.Errorf("the foreign entry at the staging name = %q, %v, want it untouched", raw, err)
+	}
+	if _, err := os.Lstat(filepath.Join(linkDir, toolName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Lstat(primary link) = %v, want nothing published over a foreign staging entry", err)
+	}
+	if !warnedAbout(logs, filepath.Join(testLinkDir, stagedLinkName(toolName))) {
+		t.Errorf("no warning names the staging entry, want one")
+	}
+}
