@@ -90,6 +90,11 @@ func closeQueue(q *jobQueue) {
 	q.wait()
 }
 
+// deliverEveryView stops e's queue and returns once every job view has
+// been delivered, and with it each job's end line logged, so a test can
+// read the logs whole.
+func deliverEveryView(e *Engine) { closeQueue(e.queue) }
+
 // waitJob polls until the job reaches a terminal state.
 func waitJob(t *testing.T, e *Engine, id string) *Job {
 	t.Helper()
@@ -260,7 +265,7 @@ func TestAdd_ManualProbeMissingFails(t *testing.T) {
 	// could not record it: an operator greps the logs for the failure and
 	// the two statements contradict each other.
 	if logs.has("not recorded") {
-		t.Errorf("the recorded failure was reported as unrecordable: %v", logs.lines)
+		t.Errorf("the recorded failure was reported as unrecordable: %v", logs.all())
 	}
 }
 
@@ -304,7 +309,7 @@ func TestInstall_UnrunnableBinaryFailsTheInstall(t *testing.T) {
 	// The verdict WAS recorded on the row above, so the engine must not
 	// also report that it could not record it.
 	if logs.has("not recorded") {
-		t.Errorf("the recorded verdict was reported as unrecordable: %v", logs.lines)
+		t.Errorf("the recorded verdict was reported as unrecordable: %v", logs.all())
 	}
 }
 
@@ -764,7 +769,7 @@ func TestInstall_DoomedDependentIsBlockedNotBlamed(t *testing.T) {
 	// Every blocked reason above landed on its row, so the engine must not
 	// also report that it could not record one.
 	if logs.has("not recorded") {
-		t.Errorf("a recorded blocked reason was reported as unrecordable: %v", logs.lines)
+		t.Errorf("a recorded blocked reason was reported as unrecordable: %v", logs.all())
 	}
 }
 
@@ -2393,6 +2398,13 @@ func (c *logCapture) Handle(_ context.Context, r slog.Record) error {
 func (c *logCapture) WithAttrs([]slog.Attr) slog.Handler { return c }
 func (c *logCapture) WithGroup(string) slog.Handler      { return c }
 
+// all returns a copy of the captured lines.
+func (c *logCapture) all() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.lines)
+}
+
 // has reports whether any captured line carries every substring.
 func (c *logCapture) has(parts ...string) bool {
 	c.mu.Lock()
@@ -3235,7 +3247,7 @@ func TestReconcileFull_UpdatePassRefusedByAFullQueue(t *testing.T) {
 		t.Fatalf("full reconcile with a full queue: job=%v enqueued=%v err=%v", jv, enqueued, err)
 	}
 	if !logs.has("update pass not enqueued") {
-		t.Errorf("the dropped update pass was not logged: %v", logs.lines)
+		t.Errorf("the dropped update pass was not logged: %v", logs.all())
 	}
 	rec, upd, err := e.ReconcileAndUpdate()
 	if rec == nil || rec.ID != jv.ID || upd != nil || !errors.Is(err, ErrQueueFull) {
@@ -3281,6 +3293,26 @@ func TestReconcile_AFullQueueCoalescesRatherThanRefuses(t *testing.T) {
 	}
 	if _, queued, _ := e.queue.adm.Snapshot(); len(queued) != jobQueueCap+1 {
 		t.Errorf("queued jobs = %d, want the %d updates plus one reconcile", len(queued), jobQueueCap)
+	}
+}
+
+// TestReconcile_AQueuedReconcileTakesNoPlaceOfTheCap pins how the cap
+// counts: a job that arrives while a reconcile is queued is refused once 8
+// other jobs wait, not 7, since the cap neither counts nor refuses the
+// reconcile.
+func TestReconcile_AQueuedReconcileTakesNoPlaceOfTheCap(t *testing.T) {
+	e := newTestEngine(t, nil)
+	busyQueue(t, e) // a running job, and one update waiting behind it
+	if _, enqueued, err := e.Reconcile(ReconcileMissing); err != nil || !enqueued {
+		t.Fatalf("Setup: Reconcile = %v, %v; want a queued reconcile", enqueued, err)
+	}
+	for i := range jobQueueCap - 1 {
+		if _, err := e.Update(); err != nil {
+			t.Fatalf("update %d of %d beside the queued reconcile: %v", i+2, jobQueueCap, err)
+		}
+	}
+	if _, err := e.Update(); !errors.Is(err, ErrQueueFull) {
+		t.Errorf("update past %d jobs beside a queued reconcile = %v, want ErrQueueFull", jobQueueCap, err)
 	}
 }
 

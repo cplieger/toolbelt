@@ -45,8 +45,8 @@ var (
 	// or a directory above it), cannot be inspected, or resolves outside
 	// the tool tree. *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("managed root failed the integrity check")
-	// ErrQueueFull marks a job refused because the queue already holds its
-	// cap of waiting jobs. Transient: the request may be retried, and a
+	// ErrQueueFull marks a job refused because 8 jobs other than a queued
+	// reconcile already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
 	ErrQueueFull = errors.New("too many queued tool jobs")
 	// ErrShuttingDown marks a job refused, or a probe cut short, because
@@ -473,7 +473,8 @@ func (e *Engine) Jobs() (active *Job, recent []*Job) { return e.queue.Snapshot()
 // CancelJob aborts a queued or running job. The cancellation is
 // attributed to the caller: the job's CancelCause reports CancelCaller,
 // distinguishing a deliberate cancel (this call, including the httpapi
-// cancel route) from the CancelShutdown cancellations Shutdown produces.
+// cancel route) from the CancelShutdown cancellations Shutdown produces,
+// unless Shutdown or the timeout reached the running job first.
 func (e *Engine) CancelJob(id string) bool { return e.queue.Cancel(id) }
 
 // Wait blocks until the job reaches a terminal state and returns its

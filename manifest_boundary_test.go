@@ -138,13 +138,14 @@ func TestStoredRowWithBadSourceIsReportedNotEchoed(t *testing.T) {
 			t.Fatal(err)
 		}
 		final := waitJob(t, e, job.ID)
+		deliverEveryView(e)
 		if final.State != JobFailed || !strings.Contains(final.Error, want) {
 			t.Errorf("Update job = %+v, want it failed naming %q", final, want)
 		}
 		assertNoMarker(t, marker, map[string]string{
 			"update error":  final.Error,
 			"update output": strings.Join(final.OutputTail, "\n"),
-			"logger":        strings.Join(logs.lines, "\n"),
+			"logger":        strings.Join(logs.all(), "\n"),
 		})
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, bad) {
 			t.Errorf("tools.json = %q, %v, want the hand edit left as written", got, err)

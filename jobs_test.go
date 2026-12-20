@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -310,8 +309,7 @@ func TestJobQueue_TerminalViewsSurviveTheRecentWindow(t *testing.T) {
 func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	ran := make(chan string, jobQueueCap+3)
 	unblock := make(chan struct{})
-	var q *jobQueue
-	q = newLineQueue(t, func(j *job, _ func(string)) error {
+	q := newLineQueue(t, func(j *job, _ func(string)) error {
 		if j.names[0] == "busy" {
 			<-unblock
 		}
@@ -608,123 +606,142 @@ func TestJobQueue_StopReleasesAWaiterOnAQueuedJob(t *testing.T) {
 // CancelJob answer from inside it instead of deadlocking the queue.
 func TestOnJobChanged_MayReadTheEngineAndCancel(t *testing.T) {
 	e := newTestEngine(t, nil)
-	var mu sync.Mutex
-	var states []string
 	closeQueue(e.queue)
 	e.queue = newJobQueue(func(j *Job) {
-		inv, err := e.Inventory()
-		if err != nil || inv == nil {
+		if inv, err := e.Inventory(); err != nil || inv == nil {
 			t.Errorf("Inventory from the callback = %v, %v", inv, err)
 		}
 		e.Jobs()
-		if e.CancelJob("tj-0-0") {
-			t.Error("CancelJob of an unknown id from the callback = true")
+		if j.Kind == JobKindUpdate && j.State == JobQueued && !e.CancelJob(j.ID) {
+			t.Errorf("CancelJob(%s) from its queued view = false", j.ID)
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		states = append(states, j.State)
 	}, nil, slog.Default(), e.executeJob)
 
-	jv, err := e.Add(t.Context(), &AddRequest{
-		Name: "tool", Source: SourceManual, Version: "1", Install: binStub("tool"),
-	})
-	if err != nil {
-		t.Fatal(err)
+	running, queued := busyQueue(t, e)
+	if v := waitJob(t, e, queued.ID); v.State != JobCancelled || v.CancelCause != CancelCaller {
+		t.Errorf("update cancelled from the callback = %s cause %q, want cancelled by the caller", v.State, v.CancelCause)
 	}
-	if final := waitJob(t, e, jv.ID); final.State != JobDone {
-		t.Fatalf("job = %s (%s), want done", final.State, final.Error)
+	if !e.CancelJob(running.ID) {
+		t.Fatal("Setup: cancel the running job")
 	}
-	closeQueue(e.queue) // returns once every view has been delivered
-	mu.Lock()
-	got := slices.Clone(states)
-	mu.Unlock()
-	if len(got) < 3 || got[0] != JobQueued || got[len(got)-1] != JobDone {
-		t.Errorf("states the callback saw = %v, want queued first and done last", got)
-	}
+	waitJob(t, e, running.ID)
+	closeQueue(e.queue) // every view delivered before Shutdown refuses Inventory
 }
 
 // TestOnJobChanged_CallsAreOrderedOneAtATime pins the order a consumer
-// keeps state by without a lock of its own: one call at a time, and each
-// job's views in transition order, while several goroutines enqueue.
+// keeps state by without a lock of its own: one call at a time, every
+// view in transition order, and no output of a job before its running
+// view. The first call is held open while a second job arrives.
 func TestOnJobChanged_CallsAreOrderedOneAtATime(t *testing.T) {
-	var inFlight atomic.Int32
-	var overlapped atomic.Bool
-	var mu sync.Mutex
-	seen := map[string][]string{}
-	q := newJobQueue(func(v *Job) {
-		if inFlight.Add(1) > 1 {
-			overlapped.Store(true)
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var seq []string
+		record := func(s string) {
+			mu.Lock()
+			defer mu.Unlock()
+			seq = append(seq, s)
 		}
-		runtime.Gosched() // gives an overlapping call the chance to show
-		mu.Lock()
-		seen[v.ID] = append(seen[v.ID], v.State)
-		mu.Unlock()
-		inFlight.Add(-1)
-	}, nil, slog.New(&logCapture{}), func(context.Context, *job, func(string)) error { return nil })
-	t.Cleanup(func() { closeQueue(q) })
-
-	ids := make(chan string, jobQueueCap)
-	var wg sync.WaitGroup
-	for range jobQueueCap {
-		wg.Go(func() {
-			jv, err := q.Enqueue(JobKindInstall, []string{"tool"})
-			if err != nil {
-				t.Errorf("Enqueue: %v", err)
-				return
+		var inFlight atomic.Int32
+		var first sync.Once
+		gate := make(chan struct{})
+		q := newJobQueue(func(v *Job) {
+			if inFlight.Add(1) > 1 {
+				t.Error("two OnJobChanged calls ran at once")
 			}
-			ids <- jv.ID
+			first.Do(func() { <-gate })
+			record(v.Names[0] + " " + v.State)
+			inFlight.Add(-1)
+		}, func(_ string, lines []string) {
+			record("output " + strings.Join(lines, ","))
+		}, slog.New(&logCapture{}), func(_ context.Context, j *job, output func(string)) error {
+			output(j.names[0])
+			return nil
 		})
-	}
-	wg.Wait()
-	close(ids)
-	var all []string
-	for id := range ids {
-		if _, err := q.Wait(t.Context(), id); err != nil {
-			t.Fatalf("Wait(%s): %v", id, err)
-		}
-		all = append(all, id)
-	}
-	closeQueue(q) // returns once every view has been delivered
+		defer closeQueue(q)
 
-	if overlapped.Load() {
-		t.Error("two OnJobChanged calls ran at once")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	for _, id := range all {
-		if got := seen[id]; !slices.Equal(got, []string{JobQueued, JobRunning, JobDone}) {
-			t.Errorf("views of %s = %v, want queued, running, done", id, got)
+		go func() {
+			if _, err := q.Enqueue(JobKindInstall, []string{"a"}); err != nil {
+				t.Errorf("Enqueue(a): %v", err)
+			}
+		}()
+		synctest.Wait() // a's queued view is held; a ran and waits to flush
+		b, err := q.Enqueue(JobKindInstall, []string{"b"})
+		if err != nil {
+			t.Fatalf("Enqueue(b): %v", err)
 		}
-	}
+		synctest.Wait()
+		mu.Lock()
+		held := slices.Clone(seq)
+		mu.Unlock()
+		if len(held) != 0 {
+			t.Errorf("recorded while the first call was held = %v, want nothing", held)
+		}
+		close(gate)
+		if _, err := q.Wait(t.Context(), b.ID); err != nil {
+			t.Fatalf("Wait(b): %v", err)
+		}
+		closeQueue(q) // returns once every view has been delivered
+
+		var states []string
+		at := map[string]int{}
+		for i, s := range seq {
+			at[s] = i
+			if !strings.HasPrefix(s, "output ") {
+				states = append(states, s)
+			}
+		}
+		want := []string{"a queued", "a running", "b queued", "a done", "b running", "b done"}
+		if !slices.Equal(states, want) {
+			t.Errorf("views = %v, want %v", states, want)
+		}
+		for _, name := range []string{"a", "b"} {
+			out, ok := at["output "+name]
+			if !ok || out < at[name+" running"] || out > at[name+" done"] {
+				t.Errorf("%s's output is not between its running and done views: %v", name, seq)
+			}
+		}
+	})
 }
 
 // TestJobQueue_TheFirstStopDecidesHowARunningJobEnds pins the rule the
 // migrating note states: a cancel or the timeout that reaches a running
-// job first decides its end, even when the job's body then returns nil.
+// job first decides its end, whatever stop comes next and even when the
+// job's body then returns nil.
 func TestJobQueue_TheFirstStopDecidesHowARunningJobEnds(t *testing.T) {
+	cancel := func(q *jobQueue, id string) {
+		if !q.Cancel(id) {
+			t.Errorf("Cancel(%s) of the running job = false", id)
+		}
+	}
+	pastTheTimeout := func(*jobQueue, string) { time.Sleep(jobTimeout + time.Second) }
 	cases := map[string]struct {
-		stop  func(q *jobQueue, id string)
-		state string
-		cause CancelCause
-		err   string
+		first, second func(q *jobQueue, id string)
+		stopAfter     time.Duration
+		state         string
+		cause         CancelCause
+		err           string
 	}{
-		"a caller cancel": {
-			stop:  func(q *jobQueue, id string) { q.Cancel(id) },
+		"a caller cancel, then the timeout": {
+			first: cancel, second: pastTheTimeout,
 			state: JobCancelled, cause: CancelCaller, err: "cancelled",
 		},
-		"the timeout": {
-			stop:  func(*jobQueue, string) {},
+		"the timeout, then a caller cancel": {
+			first: pastTheTimeout, second: cancel, stopAfter: jobTimeout,
 			state: JobFailed, err: "timed out after 30m0s",
 		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				started := make(chan struct{})
+				started, release := make(chan struct{}), make(chan struct{})
+				var stopAfter time.Duration
 				q := newJobQueue(nil, nil, slog.New(&logCapture{}),
 					func(ctx context.Context, _ *job, _ func(string)) error {
+						t0 := time.Now()
 						close(started)
 						<-ctx.Done()
+						stopAfter = time.Since(t0)
+						<-release
 						return nil
 					})
 				defer closeQueue(q)
@@ -733,7 +750,9 @@ func TestJobQueue_TheFirstStopDecidesHowARunningJobEnds(t *testing.T) {
 					t.Fatalf("Enqueue: %v", err)
 				}
 				<-started
-				tc.stop(q, jv.ID)
+				tc.first(q, jv.ID)
+				tc.second(q, jv.ID)
+				close(release)
 				v, err := q.Wait(t.Context(), jv.ID)
 				if err != nil {
 					t.Fatalf("Wait: %v", err)
@@ -741,6 +760,9 @@ func TestJobQueue_TheFirstStopDecidesHowARunningJobEnds(t *testing.T) {
 				if v.State != tc.state || v.CancelCause != tc.cause || v.Error != tc.err {
 					t.Errorf("job = %s cause %q error %q, want %s cause %q error %q",
 						v.State, v.CancelCause, v.Error, tc.state, tc.cause, tc.err)
+				}
+				if stopAfter != tc.stopAfter {
+					t.Errorf("the body's context ended %v after it started, want %v", stopAfter, tc.stopAfter)
 				}
 			})
 		})

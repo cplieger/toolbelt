@@ -104,9 +104,9 @@ func TestCacheReloadRefusesAnInvalidCatalog(t *testing.T) {
 		t.Errorf("source = %s, want baked", e.CatalogInfo().Source)
 	}
 	if !logs.has("WARN", "refresh cache unreadable", "entries.filler-001.source") {
-		t.Errorf("no warning naming the field: %v", logs.lines)
+		t.Errorf("no warning naming the field: %v", logs.all())
 	}
-	for _, line := range logs.lines {
+	for _, line := range logs.all() {
 		if strings.Contains(line, boundaryMarker) {
 			t.Errorf("log echoes the refused value: %q", line)
 		}
@@ -166,10 +166,10 @@ func TestOverlayReplacementIsValidatedBeforeTheResolver(t *testing.T) {
 			}
 			for _, line := range []string{"catalog overlays not applied", "refresh cache unusable"} {
 				if !logs.has(line, "error=overlay overlay.json: ") {
-					t.Errorf("no %q line naming the refusal: %v", line, logs.lines)
+					t.Errorf("no %q line naming the refusal: %v", line, logs.all())
 				}
 			}
-			for _, line := range logs.lines {
+			for _, line := range logs.all() {
 				if strings.Contains(line, boundaryMarker) || strings.Contains(line, dir) {
 					t.Errorf("log echoes the refused value or a server path: %q", line)
 				}

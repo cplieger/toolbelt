@@ -555,7 +555,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				t.Errorf("probe took %s: not bounded", elapsed)
 			}
 			if tc.wantWarning != "" && !logs.has("WARN", tc.wantWarning, "tool=tool") {
-				t.Errorf("expected a %q warning, got %v", tc.wantWarning, logs.lines)
+				t.Errorf("expected a %q warning, got %v", tc.wantWarning, logs.all())
 			}
 		})
 	}

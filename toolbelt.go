@@ -60,13 +60,13 @@ const ManifestVersion = 2
 // Config wires an Engine. ConfigDir and ToolsDir are required, with no ".." component.
 type Config struct {
 	// OnJobChanged, when non-nil, receives every job state transition with
-	// the job as it stood then (never nil, no output tail). Calls are
-	// ordered, each happening before the next, and run outside the job
-	// queue's lock on the goroutine of the Engine call or worker step that
-	// delivers them, so a slow callback delays that call. It may call
-	// Inventory, Jobs, SearchWithCounts, CatalogInfo and CancelJob, never a
-	// method that starts or waits for a job, and a return from one does not
-	// mean the callback saw that job's view (docs/how-it-works.md).
+	// the job as it stood then (never nil, no output tail), outside the job
+	// queue's lock; calls are ordered, each happening before the next. It
+	// may call Inventory, Jobs, SearchWithCounts, CatalogInfo and CancelJob,
+	// never Add, Patch, Install, Update, Remove, RemoveWithDependents,
+	// Reconcile, ReconcileAndUpdate, RefreshCatalog, ReplaceManifest,
+	// SyncManifest, Wait, EnsureInstalled or Shutdown. docs/how-it-works.md
+	// says which goroutine calls it and what a call's return implies.
 	OnJobChanged func(*Job)
 	// OnJobOutput, when non-nil, receives coalesced batches of a running
 	// job's output lines (~150 ms cadence, each line at most 4 KiB, at most

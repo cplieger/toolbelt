@@ -63,6 +63,10 @@ type job struct {
 
 	// id is set as the job starts and read only by its own run.
 	id admit.ID
+	// shown closes, by showOnce, once the job's running view has reached
+	// OnJobChanged. runOne holds the job's output until then, so a consumer
+	// never gets the lines of a job before the view that says it runs.
+	shown chan struct{}
 
 	// ring is a circular buffer of the most recent output lines: ringLen
 	// of them from ringStart, ringBytes long in all.
@@ -70,6 +74,8 @@ type job struct {
 	ringStart int
 	ringLen   int
 	ringBytes int
+
+	showOnce sync.Once
 }
 
 // appendLine adds line, evicting the oldest lines past jobRingLines or
@@ -112,8 +118,7 @@ var (
 )
 
 // jobQueue serializes tool work on an admit queue: one job runs at a time,
-// in reservation order, and OnJobChanged receives each view outside the
-// queue's lock.
+// in reservation order.
 type jobQueue struct {
 	adm       *admit.Queue[*job]
 	onChanged func(*Job)
@@ -125,6 +130,7 @@ type jobQueue struct {
 	// under the store lock, so it must never be the call that applies the
 	// queue's shutdown: admit delivers the views a shutdown queues from
 	// that call, and an OnJobChanged that reads Inventory would deadlock.
+	// No call holds it while admit can deliver, so no callback waits on it.
 	stopMu  sync.RWMutex
 	stopped bool
 	wg      sync.WaitGroup
@@ -169,7 +175,6 @@ func (q *jobQueue) newID() admit.ID {
 	return admit.ID(fmt.Sprintf("tj-%d-%d", time.Now().UnixMilli(), q.nextID))
 }
 
-// queueErr names admit's refusals by the engine's errors.
 func queueErr(err error) error {
 	switch {
 	case errors.Is(err, admit.ErrQueueFull):
@@ -180,11 +185,23 @@ func queueErr(err error) error {
 	return err
 }
 
+func newJob(kind string, names []string, removed map[string]Tool) *job {
+	return &job{kind: kind, names: slices.Clone(names), removed: removed, shown: make(chan struct{})}
+}
+
 // Enqueue adds a runnable job. A reconcile joins a queued reconcile and
 // returns its view, so reconciles fail only on shutdown; any other kind
 // also fails on a full queue.
 func (q *jobQueue) Enqueue(kind string, names []string) (*Job, error) {
-	v, _, err := q.adm.Enqueue(&job{kind: kind, names: slices.Clone(names)})
+	// admit learns of the stop only once Run has read its context. The
+	// lock is not held across Enqueue, which can deliver views.
+	q.stopMu.RLock()
+	stopped := q.stopped
+	q.stopMu.RUnlock()
+	if stopped {
+		return nil, ErrShuttingDown
+	}
+	v, _, err := q.adm.Enqueue(newJob(kind, names, nil))
 	if err != nil {
 		return nil, queueErr(err)
 	}
@@ -207,7 +224,7 @@ func (q *jobQueue) reserve(kind string, names []string, removed map[string]Tool)
 	if q.stopped {
 		return "", ErrShuttingDown
 	}
-	id, _, _, err := q.adm.Reserve(&job{kind: kind, names: slices.Clone(names), removed: removed})
+	id, _, _, err := q.adm.Reserve(newJob(kind, names, removed))
 	if err != nil {
 		return "", queueErr(err)
 	}
@@ -222,7 +239,11 @@ func (q *jobQueue) publish(r reservation) *Job {
 
 // release abandons a reservation without trace; the zero reservation is a
 // no-op, so a caller can release whatever its failed transaction reserved.
-func (q *jobQueue) release(r reservation) { q.adm.Release(admit.ID(r)) }
+func (q *jobQueue) release(r reservation) {
+	if r != "" {
+		q.adm.Release(admit.ID(r))
+	}
+}
 
 // Cancel aborts a queued or running job by id. This is the
 // Engine.CancelJob path (the httpapi cancel route and direct callers),
@@ -291,11 +312,7 @@ func (q *jobQueue) setCovers(j *job, names []string) {
 	q.adm.Touch(j.id)
 }
 
-// Wait blocks until the job ends and returns its terminal view, a copy of
-// its own, or ctx.Err() when ctx ends first; a job that has already ended
-// wins over a cancelled ctx. An id the queue does not know (never enqueued,
-// still reserved, or ended and past the jobWaitWindow kept before this
-// call) returns ErrUnknownJob.
+// Wait backs Engine.Wait; a reserved id is ErrUnknownJob too.
 func (q *jobQueue) Wait(ctx context.Context, id string) (*Job, error) {
 	v, err := q.adm.Wait(ctx, admit.ID(id))
 	if errors.Is(err, admit.ErrUnknownJob) {
@@ -321,7 +338,6 @@ func (q *jobQueue) stop() {
 // queued so far has reached OnJobChanged. Call it after stop.
 func (q *jobQueue) wait() { q.wg.Wait() }
 
-// view renders v; withTail adds the job's retained output.
 func (q *jobQueue) view(v admit.View[*job], withTail bool) *Job {
 	j := v.Job
 	out := &Job{
@@ -350,7 +366,7 @@ func (q *jobQueue) view(v admit.View[*job], withTail bool) *Job {
 	} else if errors.Is(out.failure, ErrAptUnavailable) {
 		out.ErrorCode = ErrorCodeAptUnavailable
 	}
-	if withTail {
+	if withTail && v.State != admit.Queued { // a queued view has no output yet
 		q.mu.Lock()
 		out.OutputTail = j.tail()
 		q.mu.Unlock()
@@ -358,9 +374,10 @@ func (q *jobQueue) view(v admit.View[*job], withTail bool) *Job {
 	return out
 }
 
-// moved is admit's Moved: it logs the end of a job that ran, then hands
-// the view to OnJobChanged.
 func (q *jobQueue) moved(v admit.View[*job]) {
+	if v.State == admit.Running {
+		defer v.Job.showOnce.Do(func() { close(v.Job.shown) })
+	}
 	jv := q.view(v, false)
 	if !v.StartedAt.IsZero() {
 		switch {
@@ -390,11 +407,8 @@ func withDropNote(lines []string, size, n int) []string {
 	return append(lines, note())
 }
 
-// runOne is admit's Run: it runs a job's body, capping each output line at
-// outputLineCap before the ring or a batch keeps it, and coalescing the
-// lines into callback batches of at most outputBatchBytes. A batch that
-// dropped lines ends with a note counting them, made room for by dropping
-// its last lines.
+// runOne is admit's Run: it runs a job's body and keeps and batches its
+// output.
 func (q *jobQueue) runOne(ctx context.Context, id admit.ID, j *job) error {
 	j.id = id
 	var outMu sync.Mutex
@@ -421,6 +435,7 @@ func (q *jobQueue) runOne(ctx context.Context, id admit.ID, j *job) error {
 	flushed := make(chan struct{})
 	go func() {
 		defer close(flushed)
+		<-j.shown
 		t := time.NewTicker(outputFlushEvery)
 		defer t.Stop()
 		for {

@@ -101,6 +101,7 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 				t.Fatal(err)
 			}
 			final := waitJob(t, e, job.ID)
+			deliverEveryView(e)
 
 			if tc.wantErr != "" {
 				if final.State != JobFailed || !strings.Contains(final.Error, tc.wantErr) {
@@ -120,8 +121,8 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 			surfaces := map[string]string{
 				"job error":      final.Error,
 				"job output":     strings.Join(final.OutputTail, "\n"),
-				"engine logger":  strings.Join(engineLogs.lines, "\n"),
-				"default logger": strings.Join(defaultLogs.lines, "\n"),
+				"engine logger":  strings.Join(engineLogs.all(), "\n"),
+				"default logger": strings.Join(defaultLogs.all(), "\n"),
 			}
 			for where, text := range surfaces {
 				for _, m := range markers {

@@ -89,9 +89,9 @@ func TestLoadCatalog_LogsNoServerPath(t *testing.T) {
 	logs := &logCapture{}
 	loadCatalog(filepath.Join(dir, "missing-catalog.json"), slog.New(logs))
 	if !logs.has("WARN", "catalog unavailable", "path=missing-catalog.json", "no such file or directory") {
-		t.Errorf("logs = %q, want the base name and the OS reason", logs.lines)
+		t.Errorf("logs = %q, want the base name and the OS reason", logs.all())
 	}
-	for _, line := range logs.lines {
+	for _, line := range logs.all() {
 		if strings.Contains(line, dir) {
 			t.Errorf("log line carries a server path: %q", line)
 		}
