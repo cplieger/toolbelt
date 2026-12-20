@@ -74,9 +74,11 @@ func Keep(n int) int {
 
 // Victims returns, in [Order], the entries to delete: every one but active and
 // the first Keep(keep) predecessors role calls Fallback. role is asked in
-// order and only until those are found, because it may run the version; a
-// predecessor it calls Immune is spared, and one it calls Prunable goes. With
-// active empty nothing serves, so nothing is a victim.
+// order and only until those are found, because it may run the version; until
+// then a predecessor it calls Immune is spared, and one it calls Prunable goes.
+// Every predecessor after them goes whatever its role, so a caller leaves out
+// of entries what it must never delete. With active empty nothing serves, so
+// nothing is a victim.
 func Victims(entries []Entry, active string, keep int, role func(name string) Role) []string {
 	if active == "" {
 		return nil

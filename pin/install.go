@@ -516,7 +516,11 @@ func (m *Manager) ensureVersionsDir() error {
 // gateStaged refuses a staged candidate that is not the pinned, self-contained
 // primary artifact, and refuses one whose required assertions do not hold.
 func (m *Manager) gateStaged(ctx context.Context, staged string) error {
-	if !selfContained(staged) {
+	ok, err := m.selfContained(staged)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the staged artifact at %s could not be examined: %w", m.rootRel(staged), err)
+	case !ok:
 		return fmt.Errorf("no self-contained executable at %s. It is absent, not executable, or a symlink whose target is removed during staging cleanup", m.rootRel(staged))
 	}
 	got, err := m.probeVersion(ctx, staged)
@@ -565,7 +569,11 @@ func (m *Manager) assemble(stage *stageTree) error {
 	// filesystem may store a wider mode than requested (an inherited NFSv4 ACE on
 	// OpenZFS), and publishing it would install a version selection refuses forever,
 	// each attempt reporting success.
-	if wide, refusal := m.wideArtifact(stage.versionDir); wide != "" {
+	wide, refusal, inspectErr := m.wideArtifact(stage.versionDir)
+	if inspectErr != nil {
+		return fmt.Errorf("refusing to publish the staged version directory, which could not be inspected: %w", inspectErr)
+	}
+	if wide != "" {
 		// Same wording discipline as selectActive's refusal in versions.go, because
 		// this is the same verdict reached one step earlier: name what is wrong in terms
 		// the operator can act on rather than echoing wideArtifact's "." marker.
@@ -583,18 +591,19 @@ func (m *Manager) assemble(stage *stageTree) error {
 
 // moveArtifact moves the primary artifact out of srcRel into the staged version
 // directory, both inside root, refusing anything but a self-contained
-// executable, and returns its absolute path. Containment is proved first with
-// root.Lstat, because the ownership and access-list checks below read an
+// executable, and returns its absolute path. Containment and the type are proved
+// by one root.Lstat, because the ownership and access-list checks below read an
 // absolute path and would otherwise judge a file outside the staging tree.
 func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	fromRel := filepath.Join(srcRel, m.primary)
-	if _, err := root.Lstat(fromRel); err != nil {
+	fi, err := root.Lstat(fromRel)
+	if err != nil {
 		return "", osFailure("is not reachable inside the staging tree", err)
 	}
-	from := filepath.Join(root.Name(), fromRel)
-	if !selfContained(from) {
-		return "", errors.New("absent, not executable, or a symlink into the staging tree")
+	if !executableFile(fi) {
+		return "", errors.New("not executable, or a symlink into the staging tree")
 	}
+	from := filepath.Join(root.Name(), fromRel)
 	// This rename is the last point at which the archive's chosen modes can be
 	// refused: a writable artifact in a published version directory is a binary
 	// another principal can rewrite. It is refused, not repaired, with the
@@ -632,11 +641,11 @@ func (m *Manager) writeSentinel(dir string) error {
 // returns nil. The delete and the rename go through one [os.Root], because both
 // land at the same name in a directory another principal may write.
 func (m *Manager) publish(stage *stageTree) error {
-	// The destination exists only when selection left the refused pinned
-	// directory in place (a failed probe or a wide entry), or when its removal of
-	// a replaced artifact failed and this delete is the second attempt; the
-	// retained predecessor covers the crash window between the remove and the
-	// rename. The delete goes through an [os.Root], since this is the one entry
+	// Ensure installs only on selection's verdict on the pin's NAME: nothing there,
+	// an incomplete directory, or one refused on what was inspected (a failed
+	// probe, a wide entry, a replaced artifact), never one it could not inspect.
+	// This delete and the rename act on that name. The retained predecessor covers
+	// the crash window between the two. The delete goes through an [os.Root], since this is the one entry
 	// here another principal may have replaced.
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {

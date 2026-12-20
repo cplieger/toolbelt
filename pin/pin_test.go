@@ -1017,8 +1017,9 @@ func TestNewUsesTheConfiguredLogger(t *testing.T) {
 }
 
 // TestFinishRecordsTheActivationOnlyInATreeItMayMutate pins that finish writes
-// the activation time only under a clean custody verdict: under a refusal the
-// selected directory keeps its mtime, under a clean one it takes the clock's.
+// the activation time only under a clean custody verdict: under a refusal it
+// activates nothing and the selected directory keeps its mtime, under a clean
+// one it takes the clock's.
 func TestFinishRecordsTheActivationOnlyInATreeItMayMutate(t *testing.T) {
 	for _, refused := range []bool{true, false} {
 		t.Run(fmt.Sprintf("refused %v", refused), func(t *testing.T) {
@@ -1029,14 +1030,17 @@ func TestFinishRecordsTheActivationOnlyInATreeItMayMutate(t *testing.T) {
 				t.Fatalf("Chtimes: %v", err)
 			}
 			m := env.manager()
-			sel, ok := m.selectActive(t.Context())
-			if !ok || sel.version != prevVersion {
-				t.Fatalf("selectActive = %+v, %v, want %s", sel, ok, prevVersion)
+			c := m.selectActive(t.Context())
+			if !c.ok || c.sel.version != prevVersion {
+				t.Fatalf("selectActive = %+v, want %s", c, prevVersion)
 			}
 			if refused {
 				m.setCustody(errors.New("the installation root is writable by group 1000"))
 			}
-			_ = m.finish(t.Context(), sel, errors.New("the pin did not install"))
+			_ = m.finish(t.Context(), &c, errors.New("the pin did not install"))
+			if got, want := m.Version(), map[bool]string{true: "", false: prevVersion}[refused]; got != want {
+				t.Errorf("Version() = %q, want %q", got, want)
+			}
 			fi, err := os.Stat(dir)
 			if err != nil {
 				t.Fatalf("Stat: %v", err)

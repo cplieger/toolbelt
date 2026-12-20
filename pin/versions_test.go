@@ -98,6 +98,14 @@ func TestVersionDirCompleteRejectsEveryIncompleteShape(t *testing.T) {
 				}
 			},
 		},
+		"sentinel is a FIFO with no writer": {
+			setup: func(t *testing.T, dir string) {
+				writeSet(t, dir, pinnedVersion, toolName)
+				if err := syscall.Mkfifo(filepath.Join(dir, sentinelName), 0o600); err != nil {
+					t.Fatalf("Mkfifo: %v", err)
+				}
+			},
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -108,8 +116,8 @@ func TestVersionDirCompleteRejectsEveryIncompleteShape(t *testing.T) {
 				t.Fatalf("MkdirAll: %v", err)
 			}
 			tc.setup(t, dir)
-			if got := m.versionDirComplete(pinnedVersion); got != tc.want {
-				t.Errorf("versionDirComplete = %v, want %v", got, tc.want)
+			if got, err := m.versionDirComplete(pinnedVersion); err != nil || got != tc.want {
+				t.Errorf("versionDirComplete = (%v, %v), want (%v, nil): each of these shapes is seen, not unknown", got, err, tc.want)
 			}
 		})
 	}
@@ -124,12 +132,12 @@ func TestSelectActiveIgnoresPartialDirectories(t *testing.T) {
 	env.placeVersion(prevVersion)
 	m := env.manager()
 
-	sel, ok := m.selectActive(t.Context())
-	if !ok {
+	c := m.selectActive(t.Context())
+	if !c.ok {
 		t.Fatal("selectActive found nothing, want the complete predecessor")
 	}
-	if sel.version != prevVersion {
-		t.Errorf("selected %q, want %q -- a directory with no sentinel must not be selected", sel.version, prevVersion)
+	if c.sel.version != prevVersion {
+		t.Errorf("selected %q, want %q -- a directory with no sentinel must not be selected", c.sel.version, prevVersion)
 	}
 }
 
@@ -226,8 +234,8 @@ func TestEnsureRefusesATreeWithoutCustody(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "not under this process's exclusive control") {
 		t.Fatalf("Ensure error = %v, want the custody refusal", err)
 	}
-	if _, ok := m.selectActive(t.Context()); ok {
-		t.Fatal("selectActive accepted a pre-existing directory in a tree without custody")
+	if got := m.Version(); got != "" {
+		t.Fatalf("Version() = %q, want none: a pre-existing directory in a tree without custody is never activated", got)
 	}
 	if env.fetchCount() != 0 {
 		t.Errorf("fetches = %d, want 0: nothing is downloaded into a tree without custody", env.fetchCount())
@@ -361,8 +369,8 @@ func TestSelectActiveExcludesAnUnparseableVersionAnswer(t *testing.T) {
 			env.onProbe = func(string) ([]byte, error) { return []byte(tc.out), tc.err }
 			m := env.manager()
 
-			if sel, ok := m.selectActive(t.Context()); ok {
-				t.Errorf("selectActive accepted %q (selected %q)", tc.out, sel.version)
+			if c := m.selectActive(t.Context()); c.ok {
+				t.Errorf("selectActive accepted %q (selected %q)", tc.out, c.sel.version)
 			}
 			// A probe that yields no version is spared as evidence, unlike a
 			// replaced artifact, which selection removes.
@@ -376,6 +384,7 @@ func TestSelectActiveExcludesAnUnparseableVersionAnswer(t *testing.T) {
 // TestSelfContainedRejectsEverythingButARegularExecutable pins the one predicate
 // that decides whether an artifact survives the staging cleanup.
 func TestSelfContainedRejectsEverythingButARegularExecutable(t *testing.T) {
+	m := newFakeEnv(t).manager()
 	dir := t.TempDir()
 	regularExec := filepath.Join(dir, "ok")
 	if err := writeFakeBinary(regularExec, pinnedVersion); err != nil {
@@ -405,10 +414,14 @@ func TestSelfContainedRejectsEverythingButARegularExecutable(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got := selfContained(tc.path); got != tc.want {
-				t.Errorf("selfContained(%s) = %v, want %v", name, got, tc.want)
+			if got, err := m.selfContained(tc.path); err != nil || got != tc.want {
+				t.Errorf("selfContained(%s) = (%v, %v), want (%v, nil)", name, got, err, tc.want)
 			}
 		})
+	}
+	// A path that could not be looked at is not an answer about the file.
+	if got, err := m.selfContained(filepath.Join(notExec, "under-a-file")); got || !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), dir) {
+		t.Errorf("selfContained under a regular file = (%v, %v), want (false, ENOTDIR naming no path)", got, err)
 	}
 }
 
@@ -447,14 +460,17 @@ func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
 	env := newFakeEnv(t)
 	dir := env.placeVersion(pinnedVersion)
 	m := env.manager()
-	if entry, refusal := m.wideArtifact(dir); entry != "" || refusal != nil {
-		t.Fatalf("wideArtifact = (%q, %v) on a clean directory, want no offender", entry, refusal)
+	if entry, refusal, err := m.wideArtifact(dir); entry != "" || refusal != nil || err != nil {
+		t.Fatalf("wideArtifact = (%q, %v, %v) on a clean directory, want no offender", entry, refusal, err)
 	}
 
 	if err := os.Symlink(filepath.Join(dir, toolName), filepath.Join(dir, "planted")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	entry, refusal := m.wideArtifact(dir)
+	entry, refusal, err := m.wideArtifact(dir)
+	if err != nil {
+		t.Fatalf("wideArtifact error = %v, want a refusal of the planted link", err)
+	}
 	if entry != "planted" {
 		t.Errorf("wideArtifact = %q, want the planted link: it sits on PATH like every other entry there", entry)
 	}
@@ -463,16 +479,17 @@ func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
 	}
 }
 
-// TestWideArtifactKeepsThePathOutOfItsRefusal pins what the log lines and the
-// install's error rely on: a check that failed on the operating system answers a
-// refusal naming no path that still matches the system error.
-func TestWideArtifactKeepsThePathOutOfItsRefusal(t *testing.T) {
+// TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath pins what the log lines and the
+// install's error rely on: a check that failed on the operating system is no
+// refusal but a failure to look, naming no path and still matching the system
+// error.
+func TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath(t *testing.T) {
 	env := newFakeEnv(t)
 	missing := filepath.Join(env.root, "absent")
-	entry, refusal := env.manager().wideArtifact(missing)
-	want := "fails the custody check: filesafe: not under this process's exclusive control: the entry could not be examined: " + syscall.ENOENT.Error()
-	if entry != "." || refusal == nil || refusal.Error() != want || !errors.Is(refusal, fs.ErrNotExist) {
-		t.Fatalf("wideArtifact = (%q, %v), want the directory refused as %q, matching fs.ErrNotExist", entry, refusal, want)
+	entry, refusal, err := env.manager().wideArtifact(missing)
+	want := "the directory's custody could not be judged: filesafe: not under this process's exclusive control: the entry could not be examined: " + syscall.ENOENT.Error()
+	if entry != "" || refusal != nil || err == nil || err.Error() != want || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("wideArtifact = (%q, %v, %v), want no refusal and the error %q, matching fs.ErrNotExist", entry, refusal, err, want)
 	}
 }
 
@@ -535,7 +552,8 @@ func TestSelectionAndRetentionAgreeOnEveryRefusal(t *testing.T) {
 
 			// Retention first: selection removes a replaced artifact's directory.
 			retained := m.predecessorRole(t.Context(), pinnedVersion) == retain.Fallback
-			sel, selected := m.selectActive(t.Context())
+			c := m.selectActive(t.Context())
+			sel, selected := c.sel, c.ok
 			if selected != retained {
 				t.Errorf("selectActive = %v but predecessorRole-is-fallback = %v for the same directory; retention promises the answers agree, and a retained version selection refuses is not a fallback",
 					selected, retained)
@@ -562,7 +580,7 @@ func TestSelectActiveNamesTheWideVersionDirectoryItExcludes(t *testing.T) {
 	m := env.manager()
 	m.checkCustody()
 
-	if _, ok := m.selectActive(t.Context()); ok {
+	if m.selectActive(t.Context()).ok {
 		t.Fatal("selectActive accepted a version directory another principal can write")
 	}
 	want, err := filepath.Rel(env.root, dir)
@@ -579,9 +597,10 @@ func TestSelectActiveNamesTheWideVersionDirectoryItExcludes(t *testing.T) {
 }
 
 // TestWideArtifactListingFailureKeepsItsErrno pins the listing leg: a directory
-// that passes the entry check but cannot be listed is refused with the system's
-// reason, which errors.Is still matches, and no path. A private regular file
-// stands in for it: the entry check accepts it, and listing it fails.
+// that passes the entry check but cannot be listed is no refusal but a failure to
+// look, with the system's reason, which errors.Is still matches, and no path. A
+// private regular file stands in for it: the entry check accepts it, and listing
+// it fails.
 func TestWideArtifactListingFailureKeepsItsErrno(t *testing.T) {
 	env := newFakeEnv(t)
 	file := filepath.Join(env.root, "not-a-directory")
@@ -591,10 +610,10 @@ func TestWideArtifactListingFailureKeepsItsErrno(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	entry, refusal := env.manager().wideArtifact(file)
-	want := "could not be listed: " + syscall.ENOTDIR.Error()
-	if entry != "." || refusal == nil || refusal.Error() != want || !errors.Is(refusal, syscall.ENOTDIR) {
-		t.Fatalf("wideArtifact = (%q, %v), want the directory refused as %q, matching ENOTDIR", entry, refusal, want)
+	entry, refusal, err := env.manager().wideArtifact(file)
+	want := "the directory could not be listed: " + syscall.ENOTDIR.Error()
+	if entry != "" || refusal != nil || err == nil || err.Error() != want || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("wideArtifact = (%q, %v, %v), want no refusal and the error %q, matching ENOTDIR", entry, refusal, err, want)
 	}
 }
 
@@ -668,40 +687,6 @@ func TestPruneSyncFailureWarns(t *testing.T) {
 	}
 }
 
-// TestTrustedAnswersWithTheVerdictThatProducedIt pins that the decision and the reason for
-// it come from ONE acquisition of the state lock.
-//
-// selectActive reports both in a single log record. Asking twice — the predicate, then the
-// verdict — meant a verdict that changed between the two acquisitions produced a record
-// whose reason belonged to a decision nothing had made, which is the worst kind of
-// diagnostic: authoritative and wrong.
-func TestTrustedAnswersWithTheVerdictThatProducedIt(t *testing.T) {
-	env := newFakeEnv(t)
-	env.placeVersion(pinnedVersion)
-	clean := env.manager()
-	clean.checkCustody()
-	if mayActivate, verdict := clean.trusted(pinnedVersion); !mayActivate || verdict != nil {
-		t.Errorf("trusted on a private tree = (%v, %v), want (true, nil)", mayActivate, verdict)
-	}
-
-	if err := os.Chmod(env.root, 0o777); err != nil {
-		t.Fatalf("chmod the install root: %v", err)
-	}
-	m := env.manager()
-	m.checkCustody()
-
-	mayActivate, verdict := m.trusted(pinnedVersion)
-	if mayActivate {
-		t.Fatal("trusted accepted a planted version in a tree this process does not control")
-	}
-	if verdict == nil || !strings.Contains(verdict.Error(), "not under this process's exclusive control") {
-		t.Errorf("trusted verdict = %v, want the custody verdict that refused it", verdict)
-	}
-	if verdict != m.custodyVerdict() {
-		t.Errorf("trusted verdict = %v, custodyVerdict = %v: the answer and its reason must be the same read", verdict, m.custodyVerdict())
-	}
-}
-
 func writeSet(t *testing.T, dir, version string, names ...string) {
 	t.Helper()
 	for _, n := range names {
@@ -737,7 +722,11 @@ func TestRetentionBoundsAnUntrustedTree(t *testing.T) {
 		t.Fatalf("the fixture needs a CLEAN custody verdict so Untrusted is the sole reason, got %v", verdict)
 	}
 
-	victims := retain.Victims(m.completeVersions(), pinnedVersion, retainPredecessors, func(name string) retain.Role {
+	inv, err := m.completeVersions()
+	if err != nil || len(inv.unknown) != 0 {
+		t.Fatalf("completeVersions = (%+v, %v), want every directory inspected", inv, err)
+	}
+	victims := retain.Victims(inv.complete, pinnedVersion, retainPredecessors, func(name string) retain.Role {
 		return m.predecessorRole(t.Context(), name)
 	})
 	for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
@@ -747,30 +736,6 @@ func TestRetentionBoundsAnUntrustedTree(t *testing.T) {
 	}
 	if slices.Contains(victims, pinnedVersion) {
 		t.Errorf("the active version %s was pruned", pinnedVersion)
-	}
-}
-
-// TestRetentionSparesAStrangersInstallWhenCustodyRefused is the other half of
-// the same split, and why it turns on the verdict rather than the flag: a tree
-// custody refused provably has a writer this library cannot account for, so a
-// complete directory in it may be another principal's, and it is immune.
-func TestRetentionSparesAStrangersInstallWhenCustodyRefused(t *testing.T) {
-	env := newFakeEnv(t)
-	env.placeVersion("1.0.0")
-	env.placeVersion(pinnedVersion)
-	if err := os.Chmod(env.root, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	m := env.manager()
-	m.checkCustody()
-	if m.custodyVerdict() == nil {
-		t.Skip("this filesystem did not make the widened tree fail custody; the split cannot be exercised")
-	}
-	if got := m.predecessorRole(t.Context(), "1.0.0"); got != retain.Immune {
-		t.Errorf("predecessorRole(1.0.0) = %v, want Immune: a stranger's install must not be deleted", got)
-	}
-	if m.mayMutateTree() {
-		t.Error("mayMutateTree() = true under a refused verdict, so a prune could run")
 	}
 }
 
@@ -981,7 +946,7 @@ func TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates(t *testing.T) {
 			logs := captureLogs(t)
 			m := env.manager(func(c *Config) { c.Untrusted = true })
 			m.installed[pinnedVersion] = true
-			if _, ok := m.selectActive(t.Context()); ok != tc.selected {
+			if ok := m.selectActive(t.Context()).ok; ok != tc.selected {
 				t.Errorf("selectActive selected = %v, want %v", ok, tc.selected)
 			}
 			errs := logs.messages(slog.LevelError)
