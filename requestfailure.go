@@ -36,9 +36,8 @@ func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
 // requestError renders a failed outbound request as op and the failure's
 // most specific safe detail: any other part of the error can quote the URL or
-// a server's free text. The cause is reduced first, so a *url.Error neither
-// drops this text from httpclient's retry line nor hands the raw URL to a
-// caller that unwraps.
+// a server's free text. The returned error has fixed text, and the request's
+// *url.Error is reduced away, so a caller that unwraps it never gets the URL.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)
 	// Read from err, since the reduction drops the *url.Error: a request
