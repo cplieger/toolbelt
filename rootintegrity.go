@@ -11,7 +11,6 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/toolbelt/v3/internal/trusted"
 )
 
 // Root integrity: an opt-in prerequisite check (Config.VerifyRootIntegrity).
@@ -159,7 +158,7 @@ func inspectRootDir(path string, trust filesafe.Trust) (reason string, isDir boo
 		return "is not a directory", false
 	}
 	if err := trust.CheckCustody(path, true); err != nil {
-		return trusted.Refusal("fails the custody check", err, trust).Error(), true
+		return "fails the custody check: " + err.Error(), true
 	}
 	return "", true
 }

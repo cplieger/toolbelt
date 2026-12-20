@@ -628,7 +628,7 @@ func TestNew_VerifyRootIntegrityHonoursTrustedUIDs(t *testing.T) {
 		trusted []int
 		reason  string
 	}{
-		{nil, refused + ". If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"},
+		{nil, refused + ". If that user is already privileged on this host, declare the user as trusted"},
 		{[]int{strangerID + 1}, refused},
 	} {
 		_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, TrustedUIDs: tc.trusted, Logger: quietLogger()})

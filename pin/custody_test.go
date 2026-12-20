@@ -197,7 +197,7 @@ func TestDeclaringTheOwnerKeepsCustodyAndAvoidsAReinstall(t *testing.T) {
 		env := setup(t)
 		m := env.manager()
 		err := m.Ensure(t.Context())
-		want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the component at depth %d is owned by uid %d rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted in TrustedUIDs",
+		want := fmt.Sprintf("the installation root fails the custody check: filesafe: not under this process's exclusive control: the component at depth %d is owned by uid %d rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted",
 			depthOf(t, env.root), owner)
 		if !refusedForCustody(err) || err.Error() != want {
 			t.Fatalf("Ensure error = %v, want the refusal %q", err, want)
@@ -278,7 +278,7 @@ func TestMoveArtifactRefusesToPublishAWritableArtifact(t *testing.T) {
 		env := newFakeEnv(t)
 		widenStaged(env, func(path string) error { return os.Chown(path, 4242, -1) })
 		err := env.manager().Ensure(t.Context())
-		want := "artifact " + toolName + ": " + refusal + ": filesafe: not under this process's exclusive control: the entry is owned by uid 4242 rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted in TrustedUIDs"
+		want := "artifact " + toolName + ": " + refusal + ": filesafe: not under this process's exclusive control: the entry is owned by uid 4242 rather than the effective uid or root, so its permissions are that user's to change. If that user is already privileged on this host, declare the user as trusted"
 		if !refusedForCustody(err) || err.Error() != want {
 			t.Fatalf("Ensure error = %v, want the move's refusal %q", err, want)
 		}
