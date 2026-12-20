@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -15,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // failingInfo is a directory entry whose Info fails, as a racing remount or a
@@ -378,11 +381,20 @@ func TestAWidePinIsReinstalled(t *testing.T) {
 		t.Fatalf("chmod the artifact: %v", err)
 	}
 	m := env.manager()
+	probesBefore := -1
+	env.onFetch = func(dst io.Writer) error {
+		probesBefore = env.countCalls("probe " + bin)
+		_, err := dst.Write(env.archive)
+		return err
+	}
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
 	if env.fetchCount() != 1 {
 		t.Errorf("fetches = %d, want 1: a wide pin is reinstalled", env.fetchCount())
+	}
+	if probesBefore != 0 {
+		t.Errorf("the refused copy was probed %d times before the reinstall, want none", probesBefore)
 	}
 	if ready, why := m.Ready(); !ready || m.Version() != pinnedVersion {
 		t.Errorf("Ready() = (%v, %v), Version() = %q, want the reinstalled pin ready", ready, why, m.Version())
@@ -468,5 +480,98 @@ func TestAReadThatFailsOnceIsTheAnswer(t *testing.T) {
 	}
 	if got := m.Version(); got != prevVersion {
 		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
+	}
+}
+
+// TestAVanishedEntryIsNeitherSweptNorSelected pins the scan's third answer for a
+// complete directory whose entry is gone by the time its activation time is
+// read: it is no partial install, so the sweep leaves it, and no candidate.
+func TestAVanishedEntryIsNeitherSweptNorSelected(t *testing.T) {
+	env := newFakeEnv(t)
+	prev := env.placeVersion(prevVersion)
+	m := env.manager()
+	m.readDir = func(path string) ([]fs.DirEntry, error) {
+		entries, err := os.ReadDir(path)
+		if path != env.versionsRoot() {
+			return entries, err
+		}
+		for i, e := range entries {
+			if e.Name() == prevVersion {
+				entries[i] = vanishedInfo{e}
+			}
+		}
+		return entries, err
+	}
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if !exists(prev) {
+		t.Errorf("the sweep deleted %s, whose entry the scan saw vanish", prev)
+	}
+	if got := m.Version(); got != pinnedVersion {
+		t.Errorf("Version() = %q, want the installed pin", got)
+	}
+}
+
+// vanishedInfo is a directory entry whose Info finds it gone.
+type vanishedInfo struct{ fs.DirEntry }
+
+func (vanishedInfo) Info() (fs.FileInfo, error) {
+	return nil, &fs.PathError{Op: "lstat", Path: "entry", Err: syscall.ENOENT}
+}
+
+// TestAFailureBeforeTheInstallKeepsThatVersionUnrunAfterIt pins that a version
+// directory the operation could not inspect before its install stays out of the
+// selection after it: when the published pin then cannot be inspected either,
+// the older directory is neither run nor removed, though its second read works.
+func TestAFailureBeforeTheInstallKeepsThatVersionUnrunAfterIt(t *testing.T) {
+	env := newFakeEnv(t)
+	prev := env.placeVersion(prevVersion)
+	m := env.manager()
+	prevSentinel := filepath.Join(prev, sentinelName)
+	pinSentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
+	m.readSentinel = func(path string) ([]byte, error) {
+		installed := env.fetchCount() > 0
+		if (path == prevSentinel && !installed) || (path == pinSentinel && installed) {
+			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		}
+		return readSentinel(path)
+	}
+	if err := m.Ensure(t.Context()); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Ensure error = %v, want the published pin's EIO", err)
+	}
+	if got := env.countCalls("probe " + filepath.Join(prev, toolName)); got != 0 {
+		t.Errorf("the predecessor was probed %d times after a read of it failed in the same operation, want none", got)
+	}
+	if !exists(prev) {
+		t.Errorf("%s was removed", prev)
+	}
+	if ready, _ := m.Ready(); ready {
+		t.Error("Ready() = true with nothing inspected to serve")
+	}
+}
+
+// TestARacedSentinelIsNoAbsence pins filesafe's race verdict: a sentinel that
+// changed between the check and the open is no answer, whatever the open met,
+// absence included. The pin is kept, nothing is installed over it, and Ensure
+// answers the race.
+func TestARacedSentinelIsNoAbsence(t *testing.T) {
+	env := newFakeEnv(t)
+	pinDir := env.placeVersion(pinnedVersion)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	sentinel := filepath.Join(pinDir, sentinelName)
+	m.readSentinel = func(path string) ([]byte, error) {
+		if path == sentinel {
+			return nil, fmt.Errorf("%w: %w", filesafe.ErrRaced, &fs.PathError{Op: "open", Path: path, Err: syscall.ENOENT})
+		}
+		return readSentinel(path)
+	}
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, filesafe.ErrRaced) || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the race, naming no path", err)
+	}
+	if env.fetchCount() != 0 || !exists(pinDir) {
+		t.Errorf("fetches = %d, pin kept = %v, want no install and the pin kept", env.fetchCount(), exists(pinDir))
 	}
 }

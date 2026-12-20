@@ -23,6 +23,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -373,20 +374,24 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	return m.finish(ctx, &c, installErr)
 }
 
-// reselect selects again after an install, keeping every version directory the
-// operation's first selection could not inspect among those never deleted, since
-// a later read that succeeds says nothing about the first one's failure.
+// reselect selects again after an install. Every version directory the
+// operation's first selection could not inspect stays uninspected for the rest
+// of the operation, so it is neither activated, removed nor pruned: a later read
+// that succeeds says nothing about the first one's failure.
 func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice {
-	c := m.selectActive(ctx)
-	if c.unknown == nil {
-		return c
-	}
-	for name, err := range unknown {
-		if _, seen := c.unknown[name]; !seen {
-			c.unknown[name] = err
+	inv, err := m.completeVersions()
+	if err == nil {
+		for name, cause := range unknown {
+			if _, seen := inv.unknown[name]; !seen {
+				inv.unknown[name] = cause
+			}
 		}
+		inv.complete = slices.DeleteFunc(inv.complete, func(e retain.Entry) bool {
+			_, skip := unknown[e.Name]
+			return skip
+		})
 	}
-	return c
+	return m.selectFrom(ctx, &inv, err)
 }
 
 // finish activates c's selection: it re-asserts the assertions against the

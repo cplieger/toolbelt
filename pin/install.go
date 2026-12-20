@@ -641,11 +641,11 @@ func (m *Manager) writeSentinel(dir string) error {
 // returns nil. The delete and the rename go through one [os.Root], because both
 // land at the same name in a directory another principal may write.
 func (m *Manager) publish(stage *stageTree) error {
-	// Ensure installs only when selection found the pin absent, incomplete or
-	// refused on what it inspected (a failed probe, a wide entry, a replaced
-	// artifact), never when it could not inspect it, so this delete replaces a
-	// directory selection judged. The retained predecessor covers the crash window
-	// between the remove and the rename. The delete goes through an [os.Root], since this is the one entry
+	// Ensure installs only on selection's verdict on the pin's NAME: nothing there,
+	// an incomplete directory, or one refused on what was inspected (a failed
+	// probe, a wide entry, a replaced artifact), never one it could not inspect.
+	// This delete and the rename act on that name. The retained predecessor covers
+	// the crash window between the two. The delete goes through an [os.Root], since this is the one entry
 	// here another principal may have replaced.
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {

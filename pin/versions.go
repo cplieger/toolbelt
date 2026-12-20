@@ -114,6 +114,10 @@ func (m *Manager) versionDirComplete(version string) (bool, error) {
 	dir := m.versionDir(version)
 	raw, err := m.readSentinel(filepath.Join(dir, sentinelName))
 	switch {
+	case errors.Is(err, filesafe.ErrRaced):
+		// The sentinel changed between filesafe's check and its open: whatever the
+		// open then met, absence included, is no answer.
+		return false, fmt.Errorf("its completion sentinel could not be read: %w: %w", filesafe.ErrRaced, filesafe.ReduceOSError(err))
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNotSentinel):
 		return false, nil
 	case err != nil:
@@ -267,6 +271,7 @@ func (m *Manager) completeVersions() (inventory, error) {
 		}
 		activated, complete, err := m.scanEntry(e)
 		switch {
+		case errors.Is(err, errVanished):
 		case err != nil:
 			inv.unknown[name] = err
 		case complete:
@@ -279,9 +284,13 @@ func (m *Manager) completeVersions() (inventory, error) {
 	return inv, nil
 }
 
+// errVanished is scanEntry's answer for a complete directory whose entry is gone
+// by the time its activation time is read: neither complete nor incomplete, so
+// the scan neither selects nor sweeps it.
+var errVanished = errors.New("vanished during the scan")
+
 // scanEntry is one listed version directory: whether it is complete, and when it
-// was last activated, which is its mtime. One that vanished since the listing is
-// not complete.
+// was last activated, which is its mtime.
 func (m *Manager) scanEntry(e fs.DirEntry) (activated time.Time, complete bool, err error) {
 	complete, err = m.versionDirComplete(e.Name())
 	if err != nil || !complete {
@@ -290,7 +299,7 @@ func (m *Manager) scanEntry(e fs.DirEntry) (activated time.Time, complete bool, 
 	fi, err := e.Info()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return time.Time{}, false, nil
+		return time.Time{}, false, errVanished
 	case err != nil:
 		return time.Time{}, false, osFailure("its activation time could not be read", err)
 	}
