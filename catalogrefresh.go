@@ -383,7 +383,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	if err != nil {
 		return fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
 	}
-	if _, err := atomicWrite(e.log, e.cachedCatalogPath(), body); err != nil {
+	if _, err := atomicWrite(ctx, e.log, e.cachedCatalogPath(), body); err != nil {
 		// The prepared catalog is good; a cache-write failure only costs
 		// restart persistence, and the next refresh repairs it (the
 		// content short-circuit above misses on a divergent cache).

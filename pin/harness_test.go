@@ -258,10 +258,6 @@ type fakeEnv struct {
 	calls   []string
 	fetches int
 	slept   []time.Duration
-	// writeOpts and sweepOpts are the options of each whole-file write and
-	// each temp sweep under Root, in call order.
-	writeOpts [][]filesafe.WriteOption
-	sweepOpts [][]filesafe.SweepOption
 }
 
 // newEnv wires an env to one profile and one archive.
@@ -425,7 +421,6 @@ func (e *fakeEnv) wire(m *Manager) {
 	m.syncDir = e.sync(syncDir)
 	m.rename = e.rename
 	m.writeInRoot = e.writeInRoot
-	m.sweep = e.sweep
 	m.now = func() time.Time { return time.Unix(1700000000, 0).UTC() }
 	m.sleep = e.sleep
 }
@@ -523,20 +518,10 @@ func (e *fakeEnv) rename(root *os.Root, oldname, newname string) error {
 func (e *fakeEnv) writeInRoot(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 	path := filepath.Join(root.Name(), name)
 	e.record("write %s", path)
-	e.mu.Lock()
-	e.writeOpts = append(e.writeOpts, opts)
-	e.mu.Unlock()
 	if e.onWrite != nil {
 		return e.onWrite(path)
 	}
 	return filesafe.WriteFileInRoot(ctx, root, name, data, opts...)
-}
-
-func (e *fakeEnv) sweep(ctx context.Context, root *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error) {
-	e.mu.Lock()
-	e.sweepOpts = append(e.sweepOpts, opts)
-	e.mu.Unlock()
-	return filesafe.CleanupStaleTempsInRoot(ctx, root, maxAge, opts...)
 }
 
 func (e *fakeEnv) sleep(_ context.Context, d time.Duration) error {

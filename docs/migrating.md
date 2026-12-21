@@ -6,8 +6,8 @@ This page lists each change that needs something from your code or your operator
 
 The lines filesafe logs while toolbelt writes its own files, whose messages start with `filesafe`, now go to the logger you configured.
 
-- The engine's writes of `tools.json`, the state file and the catalog cache, and its check that the config directory is writable, log to `Config.Logger`. pin's write of its state record and its sweep of stale temps beside it log to `pin.Config.Logger`. They logged to `slog.Default()` whatever the logger held. `WriteManifest` has no logger and still logs to `slog.Default()`.
-- With `pin.Config.Logger` nil, the lines the archive download's address, redirect and proxy checks log go to `slog.Default()` as it was when `pin.New` ran, like every other pin line. Before, they went to the default at the time of the download.
+- The engine's writes of `tools.json`, the state file and the catalog cache, and its check that the config directory is writable, log to `Config.Logger`. pin's write of its state record and its sweep of stale temps beside it log to `pin.Config.Logger`. They logged to `slog.Default()` whatever the logger held.
+- With a nil logger, these lines and the lines of pin's archive download checks go to `slog.Default()` as it was when `New` ran, like every other line of the engine or pin. Before, they went to the default at the time of the write or the download. `WriteManifest` has no logger and logs to `slog.Default()` as it is when called.
 
 Steps:
 

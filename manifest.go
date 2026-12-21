@@ -389,7 +389,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 // commitManifestLocked writes data as tools.json and makes it the applied
 // read. It is every engine write of the manifest.
 func (s *store) commitManifestLocked(data []byte) error {
-	durable, err := atomicWrite(s.log, s.manifestPath, data)
+	durable, err := atomicWrite(context.Background(), s.log, s.manifestPath, data)
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
@@ -409,13 +409,11 @@ func (s *store) commitManifestLocked(data []byte) error {
 // state-write barrier.
 var publishFile = filesafe.WriteFile
 
-// atomicWrite publishes one engine-owned file and reports whether the commit
-// reached stable storage: filesafe runs the full protocol (write temp, fsync
-// it, rename, fsync the parent directory), and durable is false when the
-// parent-directory barrier failed after the rename. filesafe's warnings go to
-// log.
-func atomicWrite(log *slog.Logger, path string, data []byte) (durable bool, err error) {
-	res, err := publishFile(context.Background(), path, data,
+// atomicWrite publishes one engine-owned file, logging filesafe's warnings to
+// log. A write that landed returns durable false with no error when its
+// parent directory could not be flushed after the rename.
+func atomicWrite(ctx context.Context, log *slog.Logger, path string, data []byte) (durable bool, err error) {
+	res, err := publishFile(ctx, path, data,
 		filesafe.WithMode(engineFileMode), filesafe.WithMkdirMode(engineDirMode), filesafe.WithLogger(log))
 	return res.Durable, err
 }
@@ -598,7 +596,7 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	durable, err := atomicWrite(s.log, s.statePath, append(data, '\n'))
+	durable, err := atomicWrite(context.Background(), s.log, s.statePath, append(data, '\n'))
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}

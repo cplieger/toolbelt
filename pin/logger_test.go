@@ -3,24 +3,25 @@
 package pin
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// privateFileWarning is what filesafe logs, on the logger its options carry,
-// for a WithMode write that leaves the file readable by others.
 const privateFileWarning = "filesafe: private file is not shown owner-only"
 
-// warnings counts privateFileWarning in logs.
 func warnings(logs *logRecorder) int {
 	n := 0
 	for _, msg := range logs.messages(slog.LevelWarn) {
@@ -31,9 +32,9 @@ func warnings(logs *logRecorder) int {
 	return n
 }
 
-// replayWarns replays opts, recorded from a filesafe call, through a real write
-// at a group-readable mode and reports whether that write logged
-// privateFileWarning on logs: only the options' logger can receive it.
+// replayWarns replays opts, recorded from a filesafe call, through a real
+// write: the appended group-readable mode makes filesafe warn on the logger
+// the options carry, and only there.
 func replayWarns(t *testing.T, opts []filesafe.WriteOption, logs *logRecorder) bool {
 	t.Helper()
 	before := warnings(logs)
@@ -44,30 +45,24 @@ func replayWarns(t *testing.T, opts []filesafe.WriteOption, logs *logRecorder) b
 	return warnings(logs) > before
 }
 
-// TestStateRecordLogsOnTheConfiguredLogger: the state record's write and the
-// sweep of stale temps beside it carry Config.Logger, so filesafe's warnings
-// land where pin's own lines do. Each call's options, replayed, warn on that
-// logger and never on slog.Default.
+// TestStateRecordLogsOnTheConfiguredLogger: the options of the state record's
+// write and of the sweep of stale temps beside it, replayed, warn on
+// Config.Logger and never on slog.Default. It wraps the seams New installs.
 func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 	defaultLogs := captureLogs(t)
 	configured := &logRecorder{}
 	env := newFakeEnv(t)
 	m := env.manager(func(c *Config) { c.Logger = slog.New(configured) })
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
+	var mu sync.Mutex
+	var writes [][]filesafe.WriteOption
+	write, sweep := m.writeInRoot, m.sweep
+	m.writeInRoot = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+		mu.Lock()
+		writes = append(writes, opts)
+		mu.Unlock()
+		return write(ctx, root, name, data, opts...)
 	}
-	env.mu.Lock()
-	writes, sweeps := slices.Clone(env.writeOpts), slices.Clone(env.sweepOpts)
-	env.mu.Unlock()
-	if len(writes) == 0 || len(sweeps) == 0 {
-		t.Fatalf("writes = %d, sweeps = %d; want the state record's write and sweep", len(writes), len(sweeps))
-	}
-	for i, opts := range writes {
-		if !replayWarns(t, opts, configured) {
-			t.Errorf("write %d's options did not warn on Config.Logger", i)
-		}
-	}
-	for i, opts := range sweeps {
+	m.sweep = func(ctx context.Context, root *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error) {
 		// WithLogger is an Option, so a sweep's logger replays as a write's.
 		var asWrite []filesafe.WriteOption
 		for _, o := range opts {
@@ -75,8 +70,22 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 				asWrite = append(asWrite, w)
 			}
 		}
-		if !replayWarns(t, asWrite, configured) {
-			t.Errorf("sweep %d's options did not warn on Config.Logger", i)
+		mu.Lock()
+		writes = append(writes, asWrite)
+		mu.Unlock()
+		return sweep(ctx, root, maxAge, opts...)
+	}
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(writes) < 2 {
+		t.Fatalf("recorded %d calls, want the state record's sweep and write", len(writes))
+	}
+	for i, opts := range writes {
+		if !replayWarns(t, opts, configured) {
+			t.Errorf("call %d's options did not warn on Config.Logger", i)
 		}
 	}
 	if warnings(defaultLogs) > 0 {

@@ -20,7 +20,6 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// publishFileFunc is the shape of the publishFile seam.
 type publishFileFunc = func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
 
 // swapBarriers installs sync/write seams for one test and restores them
@@ -539,8 +538,9 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 		},
 		{
 			name: "landed but not durable",
-			write: func(context.Context, string, []byte, ...filesafe.WriteOption) (filesafe.Result, error) {
-				return filesafe.Result{}, nil
+			write: func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+				_, err := filesafe.WriteFile(ctx, path, data, opts...)
+				return filesafe.Result{}, err
 			},
 			wantWarn: true,
 		},
@@ -570,6 +570,12 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 			}
 			if got := logs.has("WARN", "manifest write not durable"); got != tc.wantWarn {
 				t.Errorf("durability warning logged = %v, want %v (lines %v)", got, tc.wantWarn, logs.all())
+			}
+			if tc.wantErr == "" {
+				onDisk, err := os.ReadFile(st.manifestPath)
+				if err != nil || !strings.Contains(string(onDisk), `"tool"`) {
+					t.Errorf("tools.json after the write = %q, %v; want the edited row", onDisk, err)
+				}
 			}
 		})
 	}
