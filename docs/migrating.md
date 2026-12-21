@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## File writes log on the configured logger
+
+The lines filesafe logs while toolbelt writes its own files, whose messages start with `filesafe`, now go to the logger you configured.
+
+- The engine's writes of `tools.json`, the state file and the catalog cache, and its check that the config directory is writable, log to `Config.Logger`. pin's write of its state record and its sweep of stale temps beside it log to `pin.Config.Logger`. They logged to `slog.Default()` whatever the logger held.
+- With a nil logger, these lines and the lines of pin's archive download checks go to `slog.Default()` as it was when `New` ran, like every other line of the engine or pin. Before, they went to the default at the time of the write or the download. `WriteManifest` has no logger and logs to `slog.Default()` as it is when called.
+
+Steps:
+
+1. With a logger set, read the `filesafe` lines from that logger. Update a log query or an alert that read them from `slog.Default()`.
+
 ## Release sources take GitLab subgroups
 
 A `release:` source names the repository's full path on its forge, and a release read at a moved repository's new home downloads from there.

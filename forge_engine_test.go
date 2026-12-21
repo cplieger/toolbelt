@@ -22,6 +22,7 @@ import (
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/githubtest"
 	"github.com/cplieger/forgeapi/v3/gitlab/gitlabtest"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/scheduler/v3/admit"
 	"github.com/cplieger/go/slogx/capture"
 )
@@ -168,11 +169,11 @@ func TestUpdateJob_AWriteFailureKeepsTheFailedChecks(t *testing.T) {
 		"b": {Source: "npm:b", Version: "1.0.0"},
 	}})
 	e.versions.forges.github = newForge(forgeapi.FamilyGitHub, failingForge(t, primaryLimit(reset)), nil, slog.Default())
-	swapBarriers(t, nil, nil, func(path string, data []byte) (bool, error) {
+	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if filepath.Base(path) == "tools.json" {
-			return false, enospc(path)
+			return filesafe.Result{}, enospc(path)
 		}
-		return realAtomicWrite(path, data)
+		return filesafe.WriteFile(ctx, path, data, opts...)
 	})
 	jv, err := e.Update()
 	if err != nil {

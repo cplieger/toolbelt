@@ -1,8 +1,10 @@
 package toolbelt
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,13 +21,15 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
+type publishFileFunc = func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
+
 // swapBarriers installs sync/write seams for one test and restores them
 // afterwards. The seams are package vars, so these tests never run in
 // parallel.
-func swapBarriers(t *testing.T, file, dir func(string) error, write func(string, []byte) (bool, error)) {
+func swapBarriers(t *testing.T, file, dir func(string) error, write publishFileFunc) {
 	t.Helper()
-	origFile, origDir, origWrite := fsyncFile, fsyncDir, atomicWrite
-	t.Cleanup(func() { fsyncFile, fsyncDir, atomicWrite = origFile, origDir, origWrite })
+	origFile, origDir, origWrite := fsyncFile, fsyncDir, publishFile
+	t.Cleanup(func() { fsyncFile, fsyncDir, publishFile = origFile, origDir, origWrite })
 	if file != nil {
 		fsyncFile = file
 	}
@@ -33,7 +37,7 @@ func swapBarriers(t *testing.T, file, dir func(string) error, write func(string,
 		fsyncDir = dir
 	}
 	if write != nil {
-		atomicWrite = write
+		publishFile = write
 	}
 }
 
@@ -310,7 +314,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 		file func(string) error
 		dir  func(string) error
 		// write nil = the real writer.
-		write func(string, []byte) (bool, error)
+		write publishFileFunc
 		// wantErr is a substring of the failed job's error.
 		wantErr string
 		// wantState is the version tools-state.json must report after
@@ -360,11 +364,11 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 		},
 		{
 			name: "state write fails",
-			write: func(path string, data []byte) (bool, error) {
+			write: func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 				if strings.HasSuffix(path, "tools-state.json") {
-					return false, &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
+					return filesafe.Result{}, &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
 				}
-				return realAtomicWrite(path, data)
+				return filesafe.WriteFile(ctx, path, data, opts...)
 			},
 			wantErr:   "record install state",
 			wantState: "v1.0.0",
@@ -375,14 +379,14 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 			// failure (so the job retries and rewrites), and still no
 			// prune of the previous tree.
 			name: "state write lands but is not durable",
-			write: func(path string, data []byte) (bool, error) {
+			write: func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 				if strings.HasSuffix(path, "tools-state.json") {
-					if _, err := realAtomicWrite(path, data); err != nil {
-						return false, err
+					if _, err := filesafe.WriteFile(ctx, path, data, opts...); err != nil {
+						return filesafe.Result{}, err
 					}
-					return false, nil
+					return filesafe.Result{}, nil
 				}
-				return realAtomicWrite(path, data)
+				return filesafe.WriteFile(ctx, path, data, opts...)
 			},
 			wantErr:   "record install state",
 			wantState: "v2.0.0",
@@ -436,11 +440,11 @@ func TestInstall_AlreadyInstalledStateWriteFailureFailsTheJob(t *testing.T) {
 	if err := e.store.setToolStatus("tt", func(s *ToolStatus) { s.LastError = reason }); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-	swapBarriers(t, nil, nil, func(path string, data []byte) (bool, error) {
+	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if strings.HasSuffix(path, "tools-state.json") {
-			return false, &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
+			return filesafe.Result{}, &os.PathError{Op: "write", Path: path, Err: syscall.ENOSPC}
 		}
-		return realAtomicWrite(path, data)
+		return filesafe.WriteFile(ctx, path, data, opts...)
 	})
 
 	job, err := e.Install("tt")
@@ -464,22 +468,26 @@ func TestInstall_AlreadyInstalledStateWriteFailureFailsTheJob(t *testing.T) {
 func TestMutateState_ReportsWriteFailures(t *testing.T) {
 	cases := []struct {
 		name    string
-		write   func(string, []byte) (bool, error)
+		write   publishFileFunc
 		wantErr string
 	}{
 		{
-			name:    "write error",
-			write:   func(path string, _ []byte) (bool, error) { return false, enospc(path) },
+			name: "write error",
+			write: func(_ context.Context, path string, _ []byte, _ ...filesafe.WriteOption) (filesafe.Result, error) {
+				return filesafe.Result{}, enospc(path)
+			},
 			wantErr: "no space left",
 		},
 		{
-			name:    "not durable",
-			write:   func(string, []byte) (bool, error) { return false, nil },
+			name: "not durable",
+			write: func(context.Context, string, []byte, ...filesafe.WriteOption) (filesafe.Result, error) {
+				return filesafe.Result{}, nil
+			},
 			wantErr: "not durable",
 		},
 		{
 			name:  "durable write succeeds",
-			write: realAtomicWrite,
+			write: filesafe.WriteFile,
 		},
 	}
 	for _, tc := range cases {
@@ -518,23 +526,29 @@ func TestMutateState_ReportsWriteFailures(t *testing.T) {
 func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 	cases := []struct {
 		name     string
-		write    func(string, []byte) (bool, error)
+		write    publishFileFunc
 		wantErr  string
 		wantWarn bool
 	}{
 		{
-			name:    "write error",
-			write:   func(path string, _ []byte) (bool, error) { return false, enospc(path) },
+			name: "write error",
+			write: func(_ context.Context, path string, _ []byte, _ ...filesafe.WriteOption) (filesafe.Result, error) {
+				return filesafe.Result{}, enospc(path)
+			},
 			wantErr: "no space left",
 		},
 		{
-			name:     "landed but not durable",
-			write:    func(string, []byte) (bool, error) { return false, nil },
+			name: "landed but not durable",
+			write: func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+				res, err := filesafe.WriteFile(ctx, path, data, opts...)
+				res.Durable = false
+				return res, err
+			},
 			wantWarn: true,
 		},
 		{
 			name:  "durable write succeeds",
-			write: realAtomicWrite,
+			write: filesafe.WriteFile,
 		},
 	}
 	for _, tc := range cases {
@@ -559,6 +573,19 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 			if got := logs.has("WARN", "manifest write not durable"); got != tc.wantWarn {
 				t.Errorf("durability warning logged = %v, want %v (lines %v)", got, tc.wantWarn, logs.all())
 			}
+			if tc.wantErr == "" {
+				onDisk, err := os.ReadFile(st.manifestPath)
+				if err != nil {
+					t.Fatalf("read tools.json: %v", err)
+				}
+				var m Manifest
+				if err := json.Unmarshal(onDisk, &m); err != nil {
+					t.Fatalf("parse tools.json: %v", err)
+				}
+				if got := m.Tools["tool"]; got.Source != SourceManual || got.Install != "true" {
+					t.Errorf("tools.json row tool = %+v, want the edited manual row", got)
+				}
+			}
 		})
 	}
 }
@@ -567,7 +594,9 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 // file that failed, by base name: an operator reading the log has to know
 // which one, and the text reaches job records and the engine's log lines.
 func TestStoreWriteErrors_NameTheFile(t *testing.T) {
-	failing := func(string, []byte) (bool, error) { return false, syscall.ENOSPC }
+	failing := func(context.Context, string, []byte, ...filesafe.WriteOption) (filesafe.Result, error) {
+		return filesafe.Result{}, syscall.ENOSPC
+	}
 	swapBarriers(t, nil, nil, failing)
 	dir := t.TempDir()
 	s := newStore(dir, nil, slog.New(slog.DiscardHandler))

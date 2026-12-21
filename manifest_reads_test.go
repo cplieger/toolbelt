@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -30,10 +31,12 @@ func manifestStates() []manifestState {
 		}},
 		{name: "held absence, failed seed write", put: func(t *testing.T, e *Engine) {
 			removeManifestFile(t, e)
-			write := atomicWrite
-			atomicWrite = func(string, []byte) (bool, error) { return false, errors.New("disk full") }
+			write := publishFile
+			publishFile = func(context.Context, string, []byte, ...filesafe.WriteOption) (filesafe.Result, error) {
+				return filesafe.Result{}, errors.New("disk full")
+			}
 			_, err := e.SyncManifest(nil, SeenAbsent)
-			atomicWrite = write
+			publishFile = write
 			if err == nil {
 				t.Fatal("Setup: SyncManifest wrote the seed through a failing write")
 			}

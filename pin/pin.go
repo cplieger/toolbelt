@@ -166,6 +166,7 @@ type Manager struct {
 	// correctly. See [renameIn] for why that is the seam's shape.
 	rename      func(root *os.Root, oldname, newname string) error
 	writeInRoot func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)
+	sweep       func(ctx context.Context, root *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error)
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
 	// The reads that decide where the custody verdict starts on a first start
@@ -266,16 +267,18 @@ func New(cfg *Config) (*Manager, error) {
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = defaultMaxAttempts
 	}
+	log := cmp.Or(c.Logger, slog.Default())
 	return &Manager{
 		opSem: make(chan struct{}, 1),
 		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
-			return httpFetch(ctx, u, dst, c.Proxy, c.Logger)
+			return httpFetch(ctx, u, dst, c.Proxy, log)
 		},
 		run:          execRunner,
 		syncFile:     syncFile,
 		syncDir:      syncDir,
 		rename:       renameIn,
 		writeInRoot:  filesafe.WriteFileInRoot,
+		sweep:        filesafe.CleanupStaleTempsInRoot,
 		now:          time.Now,
 		sleep:        httpclient.SleepCtx,
 		lstat:        os.Lstat,
@@ -286,7 +289,7 @@ func New(cfg *Config) (*Manager, error) {
 		installed:    map[string]bool{},
 		cfg:          c,
 		trust:        filesafe.Trust{UIDs: c.TrustedUIDs},
-		log:          cmp.Or(c.Logger, slog.Default()),
+		log:          log,
 		format:       format,
 		digest:       digest,
 		archiveURL:   weburl.New(resolved),
