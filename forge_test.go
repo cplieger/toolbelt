@@ -50,8 +50,10 @@ func (f *restForge) repoURL(repo forgeapi.RepoRef) string {
 	return "https://api.github.com/repos/" + repo.Selector
 }
 
-// get reads u into out, answering a status other than 200 as forgeapi
-// classes it: 404 is not found, a 5xx is retryable where httpclient retries it.
+// get reads u into out, answering 404 as not found and any other failure as an
+// upstream one, retryable where httpclient retries its status. These are not
+// all the codes forgeapi's clients give, so a test of the engine's failure
+// classes reads through forgeapi's own fakes instead.
 func (f *restForge) get(ctx context.Context, op, u string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
@@ -352,13 +354,13 @@ func TestForgeRateLimitOf_ResetAt(t *testing.T) {
 		"a hold naming no end follows the budget rule": {
 			err: forgeapi.Error{Code: forgeapi.CodeReserveHeld, Kind: forgeapi.KindDeferred, Remaining: 30}, want: ms(now.Add(time.Minute)),
 		},
-		// Its UnixMilli wraps past int64 to 384, a value the wire would carry.
 		"a hold ending within the epoch's first millisecond names no end": {
 			err: forgeapi.Error{Code: forgeapi.CodeReserveHeld, Kind: forgeapi.KindDeferred, Remaining: 30, Reset: time.UnixMilli(0).Add(500 * time.Microsecond)}, want: ms(now.Add(time.Minute)),
 		},
 		"a reset inside the wire's last millisecond is kept": {
 			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.UnixMilli(9007199254740991).Add(time.Nanosecond)}, want: 9007199254740991,
 		},
+		// Its UnixMilli wraps past int64 to 384, a value the wire would carry.
 		"a reset UnixMilli cannot convert counts as none": {
 			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.Unix(18446744073709552, 0)},
 		},
@@ -415,6 +417,18 @@ func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
 			err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeValidation, Status: http.StatusOK, Kind: forgeapi.KindUpstream}, mark: ErrUpstream,
 			text: "GitHub read: LatestRelease: " + forgeapi.CodeValidation + " (status 200)",
 		},
+		"a credential source's refusal of an unreadable 2xx": {
+			err:  &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeValidation, Status: http.StatusOK, Kind: forgeapi.KindUpstream, Source: true},
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeValidation + " (status 200)",
+		},
+		"a credential source's answer naming another resource": {
+			err:  &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeAnswerMismatch, Status: http.StatusOK, Kind: forgeapi.KindUpstream, Source: true},
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeAnswerMismatch + " (status 200)",
+		},
+		"a credential source's own cancellation": {
+			err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeSourceFailed, Kind: forgeapi.KindTransient, Retryable: true, Source: true, Refusal: context.Canceled}, mark: ErrUpstream,
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeSourceFailed,
+		},
 		"an answer over forgeapi's bound": {
 			err:  &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeResponseTooLarge, Status: http.StatusOK, Kind: forgeapi.KindUpstream},
 			text: "GitHub read: LatestRelease: " + forgeapi.CodeResponseTooLarge + " (status 200)",
@@ -443,6 +457,21 @@ func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
 				t.Errorf("errors.Is(%v, the adapter's error) = false, want the reader's error reachable", err)
 			}
 		})
+	}
+}
+
+// TestForgeFailure_ACancelledReadReadsAsCanceled pins that a read whose own
+// context ended reads as cancelled, even through an error an adapter shaped as
+// a credential source's.
+func TestForgeFailure_ACancelledReadReadsAsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f := newForge(forgeapi.FamilyGitHub, failingForge(t, &forgeapi.Error{
+		Op: "LatestRelease", Code: forgeapi.CodeSourceFailed, Kind: forgeapi.KindTransient, Retryable: true, Source: true, Refusal: context.Canceled,
+	}), nil, slog.Default())
+	_, err := f.latestRelease(ctx, "o/r")
+	if err == nil || err.Error() != "GitHub read canceled" || errors.Is(err, ErrUpstream) {
+		t.Errorf("a cancelled read = %v, want %q and no upstream mark", err, "GitHub read canceled")
 	}
 }
 
@@ -554,20 +583,79 @@ func TestAMovedRepositoryIsReadOnceAtItsNewHome(t *testing.T) {
 	}
 }
 
-func TestWalk_StopsAtTheCapAndAtAPartialPage(t *testing.T) {
+// TestWalk_GoesOnPastTheReadersPageBudget pins which marked pages a walk reads
+// past: only one forgeapi's page budget stopped, which keeps its rows and
+// names a Next other than the cursor it was read at.
+func TestWalk_GoesOnPastTheReadersPageBudget(t *testing.T) {
+	page := func(next forgeapi.Cursor, reason forgeapi.PartialReason) forgeapi.Page[forgeapi.Tag] {
+		p := forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Next: next}
+		if reason != forgeapi.PartialUnknown {
+			p.Partial = &forgeapi.Partial{Reason: reason}
+		}
+		return p
+	}
+	const (
+		noPage  = "the reader's list page budget lets no further page of the version list be read: allow it at least one list page"
+		sso     = "GitHub withheld the rows of an organization whose single sign-on the credential is not authorized for: authorize the credential for it"
+		window  = "the forge answered only part of the version list (result_window)"
+		pastCap = "the version list runs past the page cap"
+	)
+	budget := forgeapi.PartialPaginationCap
+	for name, tc := range map[string]struct {
+		want  string
+		pages []forgeapi.Page[forgeapi.Tag]
+		rows  int
+	}{
+		"a page the budget stopped goes on from its Next": {pages: []forgeapi.Page[forgeapi.Tag]{page("p2", budget), page("p3", budget), page("", forgeapi.PartialUnknown)}, rows: 3},
+		"a capped page naming the cursor it was read at":  {pages: []forgeapi.Page[forgeapi.Tag]{page("p2", forgeapi.PartialUnknown), page("p2", budget)}, want: noPage},
+		"a capped page with no Next":                      {pages: []forgeapi.Page[forgeapi.Tag]{page("", budget)}, want: noPage},
+		"rows GitHub withheld under single sign-on":       {pages: []forgeapi.Page[forgeapi.Tag]{page("p2", forgeapi.PartialSSOWithheld)}, want: sso},
+		"rows no continuation reaches":                    {pages: []forgeapi.Page[forgeapi.Tag]{page("", forgeapi.PartialResultWindow)}, want: window},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			list := func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
+				calls++
+				if calls > len(tc.pages) {
+					t.Fatalf("read %d, past the %d pages served", calls, len(tc.pages))
+				}
+				return tc.pages[calls-1], nil
+			}
+			rows, _, err := walk(t.Context(), list)
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tc.want || len(rows) != tc.rows || calls != len(tc.pages) {
+				t.Errorf("walk = %d rows, %q after %d reads; want %d rows, %q after %d", len(rows), got, calls, tc.rows, tc.want, len(tc.pages))
+			}
+		})
+	}
 	calls := 0
-	full := func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
+	endless := func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
 		calls++
-		return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Next: "more"}, nil
+		return page(forgeapi.Cursor(fmt.Sprintf("p%d", calls+1)), budget), nil
 	}
-	if _, _, err := walk(t.Context(), full); !errors.Is(err, errIncompleteWalk) || calls != listPageCap {
-		t.Errorf("walk of an endless list = %v after %d pages, want errIncompleteWalk after %d", err, calls, listPageCap)
+	if _, _, err := walk(t.Context(), endless); err == nil || err.Error() != pastCap || calls != 20 {
+		t.Errorf("walk of an endless list = %v after %d pages, want %q after the 20 the docs state", err, calls, pastCap)
 	}
-	partial := func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
-		return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Partial: &forgeapi.Partial{Reason: forgeapi.PartialResultWindow}}, nil
-	}
-	if rows, _, err := walk(t.Context(), partial); !errors.Is(err, errIncompleteWalk) {
-		t.Errorf("walk of a page that left rows out = %v, %v; want errIncompleteWalk", rows, err)
+}
+
+// TestWalk_AnIncompleteListNamesWhy pins the text each incomplete walk fails
+// its read with, a fixed reason per cause.
+func TestWalk_AnIncompleteListNamesWhy(t *testing.T) {
+	for reason, want := range map[forgeapi.PartialReason]string{
+		forgeapi.PartialPaginationCap: "GitHub read: the reader's list page budget lets no further page of the version list be read: allow it at least one list page",
+		forgeapi.PartialSSOWithheld:   "GitHub read: GitHub withheld the rows of an organization whose single sign-on the credential is not authorized for: authorize the credential for it",
+		forgeapi.PartialResultWindow:  "GitHub read: the forge answered only part of the version list (result_window)",
+	} {
+		f := newForge(forgeapi.FamilyGitHub, &fakeForge{t: t, tags: func(forgeapi.RepoRef) (forgeapi.Page[forgeapi.Tag], error) {
+			return forgeapi.Page[forgeapi.Tag]{Partial: &forgeapi.Partial{Reason: reason}}, nil
+		}}, nil, slog.Default())
+		_, err := f.tags(t.Context(), "o/r")
+		if err == nil || err.Error() != want || errors.Is(err, ErrUpstream) || errors.Is(err, ErrUpstreamRefused) {
+			t.Errorf("tags with a %s page = %v, want %q and no upstream mark", reason, err, want)
+		}
 	}
 }
 
@@ -687,6 +775,18 @@ func TestAnonymousForge_AProxyLoginFailsTheReadsUndialled(t *testing.T) {
 	}
 	if n := p.conns.Load(); n != 0 {
 		t.Errorf("proxy saw %d connections, want none: the client is refused before it dials", n)
+	}
+}
+
+func TestAnonymousForge_AProxyURLForgeapiRefusesNamesItsReason(t *testing.T) {
+	proxyURL := &url.URL{Scheme: "socks5h", Host: "127.0.0.1:1080"}
+	f := newForge(forgeapi.FamilyGitLab, nil, func(*http.Request) (*url.URL, error) { return proxyURL, nil }, slog.New(slog.DiscardHandler))
+	_, err := f.latestRelease(t.Context(), "o/r")
+	if err == nil || !strings.HasPrefix(err.Error(), "GitLab read: ") || !strings.Contains(err.Error(), "socks5h") {
+		t.Errorf("read through a socks5h proxy = %v, want forgeapi's reason for refusing it", err)
+	}
+	if errors.Is(err, ErrUpstream) || errors.Is(err, ErrUpstreamRefused) {
+		t.Errorf("errors.Is(%v, an upstream mark) = true, want a setting refusal", err)
 	}
 }
 

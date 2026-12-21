@@ -127,10 +127,10 @@ func TestArtifactBodyErrorIsClassified(t *testing.T) {
 	})
 }
 
-// TestNestedReaderURLErrorStaysOutOfLogsAndChain keeps a forge reader's own
-// *url.Error out of the default logger and the engine's logger, while
-// errors.As still reaches it and the DNS error under it.
-func TestNestedReaderURLErrorStaysOutOfLogsAndChain(t *testing.T) {
+// TestNestedReaderURLErrorStaysOutOfTextAndLogs keeps a forge reader's own
+// *url.Error out of the engine error's text, the default logger and the
+// engine's logger, while errors.As still reaches it and the DNS error under it.
+func TestNestedReaderURLErrorStaysOutOfTextAndLogs(t *testing.T) {
 	const marker = "MARKER-vault.invalid"
 	readErr := &url.Error{Op: "Get", URL: "https://" + marker + "/token", Err: &net.DNSError{Name: marker, Err: "no such host", IsNotFound: true}}
 	defaultLogs, engineLogs := &lockedBuffer{}, &lockedBuffer{}

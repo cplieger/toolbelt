@@ -38,7 +38,6 @@ const minRateLimitWait = time.Minute
 // forges are the forges a source can name.
 type forges struct{ github, gitlab *forge }
 
-// of is the forge a release source's host names.
 func (f forges) of(host string) *forge {
 	if host == releaseHostGitLab {
 		return f.gitlab
@@ -97,29 +96,26 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 		u, err := f.proxy(req)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return nil, f.failure(ctx.Err())
+			return nil, f.failure(ctx, ctx.Err())
 		case err != nil:
 			return nil, weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
+		case u != nil && u.User != nil:
+			return nil, weburl.Fixed(f.name+" read: the outbound proxy needs a login, which the anonymous client never sends", nil)
 		case u != nil:
 			// Only nil dials direct: a URL that renders empty names no proxy.
 			if conn.Proxy = u.String(); conn.Proxy == "" {
-				return nil, weburl.Fixed(f.name+" read: the outbound proxy setting answered an empty URL", errEmptyProxy)
+				return nil, weburl.Fixed(f.name+" read: the outbound proxy setting answered an empty URL", nil)
 			}
 		}
 	}
 	c, err := forgeapi.Open(ctx, conn, forgeapi.WithLogger(f.log))
 	if err != nil {
-		return nil, weburl.Fixed(f.name+" read: the outbound proxy cannot serve the anonymous client: it needs a login, or its URL is one forgeapi refuses", err)
+		return nil, f.failure(ctx, err)
 	}
 	f.anon = c
 	return c, nil
 }
 
-// errEmptyProxy is a Config.Proxy answer that is a URL naming nothing.
-var errEmptyProxy = errors.New("the proxy URL is empty")
-
-// latestRelease is the release the forge names the latest of the repository
-// at path.
 func (f *forge) latestRelease(ctx context.Context, path string) (forgeapi.Release, error) {
 	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.LatestRelease(ctx, repo)
@@ -127,7 +123,6 @@ func (f *forge) latestRelease(ctx context.Context, path string) (forgeapi.Releas
 	})
 }
 
-// releaseByTag is the release of tag in the repository at path.
 func (f *forge) releaseByTag(ctx context.Context, path, tag string) (forgeapi.Release, error) {
 	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.ReleaseByTag(ctx, repo, tag)
@@ -165,7 +160,7 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
 	if err != nil {
-		return zero, f.failure(err)
+		return zero, f.failure(ctx, err)
 	}
 	r, err := f.reader(ctx)
 	if err != nil {
@@ -179,7 +174,7 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 	}
 	switch {
 	case err != nil:
-		return zero, f.failure(err)
+		return zero, f.failure(ctx, err)
 	case moved != nil:
 		return zero, weburl.Fixed(f.name+" read: "+errRepoMoved.Error(), errRepoMoved)
 	}
@@ -205,11 +200,11 @@ func staleMove(err error) *forgeapi.Move {
 	return nil
 }
 
-// walk reads list's pages from the first, listPageSize rows each, until a page
-// names no next one, and stops at a page that names a move: forgeapi answers a
-// moved repository's list from its new home. A walk still going after
-// listPageCap pages is errIncompleteWalk, since neither forge orders these
-// lists by version, and so is a page that left rows out.
+// walk reads list's pages, listPageSize rows each, and stops at a page that
+// names a move: forgeapi answers a moved repository's list from its new home.
+// It reads on past a page the reader's own page budget stopped, up to
+// listPageCap pages, since neither forge orders these lists by version and the
+// highest may sit on a later page.
 func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[T], error)) ([]T, *forgeapi.Move, error) {
 	var rows []T
 	var after forgeapi.Cursor
@@ -220,8 +215,8 @@ func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.Lis
 			return nil, nil, err
 		case page.Moved != nil:
 			return nil, page.Moved, nil
-		case page.Partial != nil:
-			return nil, nil, errIncompleteWalk
+		case page.Partial != nil && (page.Partial.Reason != forgeapi.PartialPaginationCap || page.Next == "" || page.Next == after):
+			return nil, nil, partialList(page.Partial.Reason)
 		}
 		rows = append(rows, page.Items...)
 		if page.Next == "" {
@@ -229,16 +224,36 @@ func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.Lis
 		}
 		after = page.Next
 	}
-	return nil, nil, errIncompleteWalk
+	return nil, nil, errListPastCap
 }
 
-// failure is err, a failed read of f, as the engine returns it: the forge
-// named, then a *forgeapi.Error's own text or fixed text for any other error,
-// with the first rate limit on err's tree read once, now, and its text the
-// limit's own. A failure forgeapi marks retryable, an answer it could not read
-// or that names another resource, and a timeout match ErrUpstream; a 5xx not
-// marked retryable matches ErrUpstreamRefused.
-func (f *forge) failure(err error) error {
+// incompleteListError is a version list walk that cannot see every row, with
+// why: an unread row may hold the highest version.
+type incompleteListError string
+
+func (e incompleteListError) Error() string { return string(e) }
+
+// errListPastCap is a list still going after listPageCap pages.
+const errListPastCap incompleteListError = "the version list runs past the page cap"
+
+func partialList(reason forgeapi.PartialReason) incompleteListError {
+	switch reason {
+	case forgeapi.PartialPaginationCap:
+		return "the reader's list page budget lets no further page of the version list be read: allow it at least one list page"
+	case forgeapi.PartialSSOWithheld:
+		return "GitHub withheld the rows of an organization whose single sign-on the credential is not authorized for: authorize the credential for it"
+	}
+	return incompleteListError("the forge answered only part of the version list (" + reason.String() + ")")
+}
+
+// failure is err, a failed read of f under ctx, as the engine returns it: the
+// forge named, then the text of the error that decides its class, so a rate
+// limit's message and its ForgeRateLimit come from one limit, read once, now.
+// A forge answer forgeapi could not read or that named another resource is
+// ErrUpstream. A credential source's refusal keeps forgeapi's Retryable, a
+// cancellation of the source's own included, while ctx is live: nothing
+// reached the forge.
+func (f *forge) failure(ctx context.Context, err error) error {
 	op := f.name + " read"
 	switch held, limit := firstLimit(err); {
 	case held != nil:
@@ -246,28 +261,33 @@ func (f *forge) failure(err error) error {
 	case limit != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
-	if errors.Is(err, context.Canceled) {
+	fe, ok := errors.AsType[*forgeapi.Error](err)
+	if errors.Is(err, context.Canceled) && (!ok || !fe.Source || ctx.Err() != nil) {
 		return weburl.Fixed(op+" canceled", err)
 	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, err})
-		}
-		if errors.Is(err, errIncompleteWalk) {
-			return weburl.Fixed(op+": "+errIncompleteWalk.Error(), err)
-		}
-		return weburl.Fixed(op+" failed", err)
+		return plainFailure(op, err)
 	}
 	msg := op + ": " + fe.Error()
 	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {
-	case fe.Retryable, unread, fe.Code == forgeapi.CodeAnswerMismatch:
+	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
 		return weburl.Fixed(msg, upstreamError{ErrUpstream, err})
 	case fe.Status >= http.StatusInternalServerError:
 		return weburl.Fixed(msg, upstreamError{ErrUpstreamRefused, err})
 	}
 	return weburl.Fixed(msg, err)
+}
+
+// plainFailure is failure's answer for an error that holds no *forgeapi.Error.
+func plainFailure(op string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, err})
+	}
+	if il, ok := errors.AsType[incompleteListError](err); ok {
+		return weburl.Fixed(op+": "+string(il), err)
+	}
+	return weburl.Fixed(op+" failed", err)
 }
 
 // rateLimitedError is a forge read refused or held under a rate limit, with the

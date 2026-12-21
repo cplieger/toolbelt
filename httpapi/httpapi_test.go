@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
@@ -1306,6 +1307,40 @@ func TestAddRoute_RateLimitIsCoded(t *testing.T) {
 	}
 }
 
+// TestWriteEngineError_RateLimitStatesRetryAfter pins the 503's Retry-After,
+// on a fake clock: the wait until a future reset_at, and none when the limit
+// names no time.
+func TestWriteEngineError_RateLimitStatesRetryAfter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wait time.Duration
+		want string
+	}{
+		"a reset 90 seconds away": {wait: 90 * time.Second, want: "90"},
+		"a spent budget, no time": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				limit := &forgeapi.Error{Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitHub, Remaining: 0}
+				if tc.wait > 0 {
+					limit.Reset = time.Now().Add(tc.wait)
+				}
+				rec := httptest.NewRecorder()
+				newRouteServer(nil, nil).writeEngineError(rec, httptest.NewRequest(http.MethodPost, "/api/tools", http.NoBody), limit)
+				var body struct {
+					RateLimit map[string]json.RawMessage `json:"rate_limit"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("writeEngineError = %d %s, want a 503", rec.Code, rec.Body.String())
+				}
+				_, resetAt := body.RateLimit["reset_at"]
+				if got := rec.Header().Get("Retry-After"); got != tc.want || resetAt != (tc.wait > 0) {
+					t.Errorf("Retry-After = %q with reset_at present %v, want %q with %v", got, resetAt, tc.want, tc.wait > 0)
+				}
+			})
+		})
+	}
+}
+
 func TestPatchRoute_VersionArgs(t *testing.T) {
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
@@ -1527,7 +1562,8 @@ func TestStoreFaultLogsTheReasonNotThePath(t *testing.T) {
 
 // TestAddRoute_UpstreamFailureIs502 pins that an engine error carrying
 // ErrUpstream answers 502 tool_upstream_failed, and that an add whose own
-// token or proxy function fails stays a 400. Neither case reaches the network.
+// forge reader or proxy function fails stays a 400. Neither case reaches the
+// network.
 func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
 	t.Run("an upstream failure", func(t *testing.T) {
 		rec := httptest.NewRecorder()
