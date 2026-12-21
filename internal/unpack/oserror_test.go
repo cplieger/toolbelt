@@ -12,12 +12,12 @@ import (
 )
 
 // TestNamedReducesADestinationFailure: a write to a file dst opened names its
-// absolute path in its own text, so the entry's error keeps the entry's name
-// and the reason alone, and errors.Is still matches the errno.
+// absolute path in its own text, so the entry's error keeps the label and the
+// reason alone, and errors.Is still matches the errno.
 func TestNamedReducesADestinationFailure(t *testing.T) {
-	err := named("bin/tool", &fs.PathError{Op: "write", Path: "/srv/tools/app/x/bin/tool", Err: syscall.ENOSPC})
-	if err.Error() != "unpack: bin/tool: write: no space left on device" || !errors.Is(err, syscall.ENOSPC) {
-		t.Errorf("named() = %v, want the entry and its ENOSPC", err)
+	err := named("entry 3", &fs.PathError{Op: "write", Path: "/srv/tools/app/x/bin/tool", Err: syscall.ENOSPC})
+	if err.Error() != "unpack: entry 3: write: no space left on device" || !errors.Is(err, syscall.ENOSPC) {
+		t.Errorf("named() = %v, want the label and its ENOSPC", err)
 	}
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		t.Errorf("errors.As reaches the write's *fs.PathError in %v", err)
@@ -25,8 +25,8 @@ func TestNamedReducesADestinationFailure(t *testing.T) {
 }
 
 // TestArchiveDestinationFailureNamesTheEntryAndOperation: an entry whose
-// create fails names the entry, the operation and the reason, and errors.As
-// reaches no path error under it.
+// create fails names the entry's position, the operation and the reason, and
+// errors.As reaches no path error under it.
 func TestArchiveDestinationFailureNamesTheEntryAndOperation(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(dir+"/tool", nil, 0o600); err != nil {
@@ -39,7 +39,7 @@ func TestArchiveDestinationFailureNamesTheEntryAndOperation(t *testing.T) {
 	defer root.Close()
 	data := tarOf(t, reg("tool", "x", 0o755))
 	err = Archive(t.Context(), io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))), formatTar, root, generous, nil)
-	if err == nil || err.Error() != "unpack: tool: openat: file exists" || !errors.Is(err, fs.ErrExist) {
+	if err == nil || err.Error() != "unpack: entry 1: openat: file exists" || !errors.Is(err, fs.ErrExist) {
 		t.Errorf("Archive() = %v, want the entry's create failure with its operation", err)
 	}
 	if _, ok := errors.AsType[*fs.PathError](err); ok {

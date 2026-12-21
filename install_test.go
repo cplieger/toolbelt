@@ -827,14 +827,14 @@ func TestInstallFromSpec_ExtractsADeclaredShortFormat(t *testing.T) {
 	}
 }
 
-// TestResolveSpec_RefusesAnUnextractableFormatByItsDeclaredName pins that a
-// definition declaring tlz4, which the extractor has no lz4 for, is refused
-// when the spec is built, naming the declared spelling.
-func TestResolveSpec_RefusesAnUnextractableFormatByItsDeclaredName(t *testing.T) {
+// TestResolveSpec_RefusesAnUnextractableFormat pins that a definition
+// declaring tlz4, which the extractor has no lz4 for, is refused when the
+// spec is built, naming the field and not the definition's value.
+func TestResolveSpec_RefusesAnUnextractableFormat(t *testing.T) {
 	_, aq := shortFormatPackage(t, "tlz4", nil)
 	_, err := aq.ResolveSpec("v1.0.0")
-	if err == nil || !strings.Contains(err.Error(), `format "tlz4" is not supported`) {
-		t.Fatalf("ResolveSpec with a declared tlz4 = %v, want the refusal to name tlz4", err)
+	if err == nil || err.Error() != "aqua: format is not supported" {
+		t.Fatalf("ResolveSpec with a declared tlz4 = %v, want the format refused", err)
 	}
 }
 
@@ -946,7 +946,7 @@ func TestExtractAndSwap_RefusesADeclaredNameThatIsNotAPathComponent(t *testing.T
 			spec := &InstallSpec{Format: formatRaw, Files: []AquaFile{{Name: name}}}
 
 			_, _, err := in.extractAndSwap(t.Context(), "tool", "1.0.0", spec, openArtifact(t, artifact))
-			if err == nil || !strings.Contains(err.Error(), "not a path component") {
+			if err == nil || err.Error() != "declared file files[0] is not named by one path component" {
 				t.Fatalf("extractAndSwap(name %q) = %v, want the name refused", name, err)
 			}
 			if _, serr := os.Stat(in.optDir()); !errors.Is(serr, os.ErrNotExist) {

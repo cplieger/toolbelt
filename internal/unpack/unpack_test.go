@@ -236,7 +236,7 @@ func TestArchive_EntryRules(t *testing.T) {
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "null")) },
 		},
 		{
-			name: "FIFO refused", formats: tarFmts, wantErr: "FIFO entries are refused",
+			name: "FIFO refused", formats: tarFmts, wantErr: "unpack: entry 1: FIFO entries are refused",
 			ents:  []ent{{typ: tar.TypeFifo, name: "pipe", mode: 0o666}},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "pipe")) },
 		},
@@ -268,45 +268,45 @@ func TestArchive_EntryRules(t *testing.T) {
 			},
 		},
 		{
-			name: "write through a link to the root refused", formats: allFmts, wantErr: "parent a is a symlink",
+			name: "write through a link to the root refused", formats: allFmts, wantErr: "unpack: entry 2: a parent directory is a symlink",
 			ents:  []ent{sym("a", "."), reg("a/x", "x", 0o644)},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "x")) },
 		},
 		{
-			name: "link climbing out through a link to the root refused", formats: allFmts, wantErr: "is not a canonical relative path",
+			name: "link climbing out through a link to the root refused", formats: allFmts, wantErr: "unpack: entry 2: the symlink target is not a canonical relative path",
 			ents:  []ent{sym("a", "."), sym("e", "a/a/a/a/../../../../etc/cron.d/evil")},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "e")) },
 		},
 		{
-			name: "dangling escape refused before its missing directory exists", formats: allFmts, wantErr: "is not a canonical relative path",
+			name: "dangling escape refused before its missing directory exists", formats: allFmts, wantErr: "unpack: entry 2: the symlink target is not a canonical relative path",
 			ents:  []ent{sym("a", "."), sym("e", escapeC21), dir("missing/")},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "e")) },
 		},
 		{
-			name: "dangling escape refused after its missing directory exists", formats: allFmts, wantErr: "is not a canonical relative path",
+			name: "dangling escape refused after its missing directory exists", formats: allFmts, wantErr: "unpack: entry 3: the symlink target is not a canonical relative path",
 			ents:  []ent{sym("a", "."), dir("missing/"), sym("e", escapeC21)},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "e")) },
 		},
 		{
 			// Only the post-pass sees a loop: the target text alone is canonical.
-			name: "symlink loop refused", formats: allFmts, wantErr: "unpack: a: symlink target does not resolve inside the destination",
+			name: "symlink loop refused", formats: allFmts, wantErr: "unpack: a symlink in the unpacked tree does not resolve inside the destination",
 			ents: []ent{sym("a", "b"), sym("b", "a")},
 		},
 		{
-			name: "write through an in-tree link to a sibling refused", formats: allFmts, wantErr: "parent lnk is a symlink",
+			name: "write through an in-tree link to a sibling refused", formats: allFmts, wantErr: "unpack: entry 3: a parent directory is a symlink",
 			ents:  []ent{dir("sub/"), sym("lnk", "sub"), reg("lnk/file", "x", 0o644)},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "sub", "file")) },
 		},
 		{
-			name: "absolute name refused", formats: allFmts, wantErr: "the name leaves the destination",
+			name: "absolute name refused", formats: allFmts, wantErr: "unpack: entry 1: the name leaves the destination",
 			ents: []ent{reg("/outside.txt", "pwned", 0o644)},
 		},
 		{
-			name: "dot-dot name refused", formats: allFmts, wantErr: "the name leaves the destination",
+			name: "dot-dot name refused", formats: allFmts, wantErr: "unpack: entry 1: the name leaves the destination",
 			ents: []ent{reg("../outside.txt", "pwned", 0o644)},
 		},
 		{
-			name: "name climbing out past a directory refused", formats: allFmts, wantErr: "the name leaves the destination",
+			name: "name climbing out past a directory refused", formats: allFmts, wantErr: "unpack: entry 1: the name leaves the destination",
 			ents: []ent{reg("a/../../outside.txt", "pwned", 0o644)},
 		},
 		{
@@ -327,7 +327,7 @@ func TestArchive_EntryRules(t *testing.T) {
 			ents: []ent{reg("x", "first", 0o644), sym("x", "y")},
 		},
 		{
-			name: "directory over a file refused", formats: allFmts, wantErr: "the name is already taken",
+			name: "directory over a file refused", formats: allFmts, wantErr: "unpack: entry 2: the name is already taken",
 			ents: []ent{reg("d", "x", 0o644), dir("d/")},
 		},
 		{
@@ -335,20 +335,20 @@ func TestArchive_EntryRules(t *testing.T) {
 			ents: []ent{dir("d/"), reg("d/f", "x", 0o644), dir("d/")},
 		},
 		{
-			name: "hard link to a symlink refused", formats: tarFmts, wantErr: "hard link target a/b/l is not a regular file",
+			name: "hard link to a symlink refused", formats: tarFmts, wantErr: "unpack: entry 3: the hard link target is not a regular file",
 			ents:  []ent{sym("a/b/l", "../../x"), reg("x", "x", 0o644), hard("l2", "a/b/l")},
 			check: func(t *testing.T, dst string) { assertAbsent(t, filepath.Join(dst, "l2")) },
 		},
 		{
-			name: "hard link to a directory refused", formats: tarFmts, wantErr: "hard link target d is not a regular file",
+			name: "hard link to a directory refused", formats: tarFmts, wantErr: "unpack: entry 2: the hard link target is not a regular file",
 			ents: []ent{dir("d/"), hard("h", "d")},
 		},
 		{
-			name: "hard link to a missing name refused", formats: tarFmts, wantErr: "hard link target nope is not a regular file",
+			name: "hard link to a missing name refused", formats: tarFmts, wantErr: "unpack: entry 1: the hard link target is not a regular file",
 			ents: []ent{hard("h", "nope")},
 		},
 		{
-			name: "hard link through a symlinked parent refused", formats: tarFmts, wantErr: "hard link target lnk/f is not a regular file",
+			name: "hard link through a symlinked parent refused", formats: tarFmts, wantErr: "unpack: entry 3: the hard link target is not a regular file",
 			ents: []ent{reg("sub/f", "x", 0o644), sym("lnk", "sub"), hard("h", "lnk/f")},
 		},
 		{
@@ -536,7 +536,7 @@ func TestArchive_Limits(t *testing.T) {
 func TestArchive_RefusesWhatItCannotRead(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ format, want string }{
-		"unknown format":     {"tar.lz4", `unpack: unsupported archive format "tar.lz4"`},
+		"unknown format":     {"tar.lz4", "unpack: the archive format is not supported"},
 		"xz without filter":  {formatTarXz, "unpack: xz: no decompression filter is configured"},
 		"zst without filter": {formatTarZst, "unpack: zstd: no decompression filter is configured"},
 		"corrupt gzip":       {formatTarGz, "unpack: reading the archive: gzip: invalid header"},
@@ -555,22 +555,22 @@ func TestArchive_RefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-func TestArchive_EntryNamesAreSanitizedInErrors(t *testing.T) {
+// TestSingle_ErrorsAreBounded: each invalid byte of a filter's kept stderr
+// is replaced by a three-byte rune, so the error is cut to errorKeep.
+func TestSingle_ErrorsAreBounded(t *testing.T) {
 	t.Parallel()
-	_, err := extract(t, formatTar, tarOf(t, ent{typ: tar.TypeChar, name: "evil\x1b[31m\nname"}), generous)
-	if err == nil || strings.ContainsAny(err.Error(), "\x1b\n") {
-		t.Errorf("Archive = %q, want a refusal with no escape or newline", err)
+	f := newFakeFilter(t, `head -c 8192 /dev/zero | tr '\0' '\377' >&2; exit 1`, nil)
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestArchive_ErrorsAreBounded(t *testing.T) {
-	t.Parallel()
-	_, err := extract(t, formatTar, tarOf(t, ent{typ: tar.TypeChar, name: strings.Repeat("n", 64<<10)}), generous)
+	defer root.Close()
+	err = Single(t.Context(), io.NewSectionReader(strings.NewReader("x"), 0, 1), formatXz, root, "tool", oneMiB, f.run)
 	if err == nil {
-		t.Fatal("Archive accepted a character device")
+		t.Fatal("Single accepted a filter that exited 1")
 	}
 	if msg := err.Error(); len(msg) > errorKeep+len("...") || !strings.HasSuffix(msg, "...") {
-		t.Errorf("Archive = %d bytes, want a refusal cut to %d bytes and marked", len(msg), errorKeep)
+		t.Errorf("Single = %d bytes, want a refusal cut to %d bytes and marked", len(msg), errorKeep)
 	}
 }
 
@@ -622,15 +622,15 @@ func TestSingle(t *testing.T) {
 		defer root.Close()
 		src := io.NewSectionReader(strings.NewReader("x"), 0, 1)
 		for _, name := range []string{"", ".", "..", "a/b", "/abs"} {
-			if err := Single(t.Context(), src, formatRaw, root, name, generous, nil); err == nil || !strings.Contains(err.Error(), "is not a file name") {
+			if err := Single(t.Context(), src, formatRaw, root, name, generous, nil); err == nil || err.Error() != "unpack: the file name is not one path component" {
 				t.Errorf("Single(name %q) = %v, want the name refused", name, err)
 			}
 		}
 	})
 }
 
-// TestCheckLinkTarget is the creation rule's table (5.5).
-func TestCheckLinkTarget(t *testing.T) {
+// TestLinkTargetInside is the creation rule's table (5.5).
+func TestLinkTargetInside(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, target string
@@ -657,9 +657,8 @@ func TestCheckLinkTarget(t *testing.T) {
 		{"x", "", false},
 		{"e", "a/a/a/a/../../../../etc/cron.d/evil", false},
 	} {
-		err := checkLinkTarget(tc.name, tc.target)
-		if (err == nil) != tc.ok {
-			t.Errorf("checkLinkTarget(%q, %q) = %v, want ok=%v", tc.name, tc.target, err, tc.ok)
+		if got := linkTargetInside(tc.name, tc.target); got != tc.ok {
+			t.Errorf("linkTargetInside(%q, %q) = %v, want %v", tc.name, tc.target, got, tc.ok)
 		}
 	}
 }
@@ -675,21 +674,21 @@ func TestCheckTree(t *testing.T) {
 	}{
 		{
 			name:    "hard link to a symlink at another depth",
-			wantErr: "unpack: l2: symlink target ../../x is not a canonical relative path inside the destination",
+			wantErr: "unpack: a symlink in the unpacked tree has a target that is not a canonical relative path inside the destination",
 			build: func(r *os.Root) error {
 				return errors.Join(r.MkdirAll("a/b", 0o755), r.Symlink("../../x", "a/b/l"), r.Link("a/b/l", "l2"))
 			},
 		},
 		{
 			name:    "escape through a link to the root",
-			wantErr: "is not a canonical relative path",
+			wantErr: "unpack: a symlink in the unpacked tree has a target that is not a canonical relative path inside the destination",
 			build: func(r *os.Root) error {
 				return errors.Join(r.Symlink(".", "a"), r.Symlink("a/a/a/a/../../../../etc/cron.d/evil", "e"))
 			},
 		},
 		{
 			name:    "link that never resolves",
-			wantErr: "unpack: loop: symlink target does not resolve inside the destination",
+			wantErr: "unpack: a symlink in the unpacked tree does not resolve inside the destination",
 			build:   func(r *os.Root) error { return r.Symlink("loop", "loop") },
 		},
 		{
@@ -822,7 +821,7 @@ func TestArchive_DirectoryModeIgnoresTheUmask(t *testing.T) {
 func TestArchive_RefusesAnOverlongZipSymlinkTarget(t *testing.T) {
 	t.Parallel()
 	_, err := extract(t, formatZip, zipOf(t, sym("l", strings.Repeat("a", maxLinkTarget+1))), generous)
-	if err == nil || !strings.Contains(err.Error(), "symlink target is over 4096 bytes") {
+	if err == nil || err.Error() != "unpack: entry 1: the symlink target is over 4096 bytes" {
 		t.Errorf("Archive = %.120v, want the target length refused", err)
 	}
 }

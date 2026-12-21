@@ -18,15 +18,16 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-// TestURLDerivedMemberPathIsNotEchoed keeps a member path rendered from the
-// artifact URL's file name out of the error: it names the file's index and
-// the operation.
-func TestURLDerivedMemberPathIsNotEchoed(t *testing.T) {
+// TestDeclaredFilePathIsNamedByIndex: a declared file's path is registry
+// text, rendered from the artifact URL's file name or not, so an error names
+// the file by its index and the operation, and keeps the cause.
+func TestDeclaredFilePathIsNamedByIndex(t *testing.T) {
 	const marker = "MARKER-sig"
 	for name, src := range map[string]string{
 		"whole name":     "{{.AssetWithoutExt}}/tool",
 		"truncated name": `{{printf "%.6s" .Asset}}/bin/x`,
 		"whole struct":   `{{printf "%v" .}}/tool`,
+		"plain path":     "a\u202e" + marker + "/tool",
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &AquaPackage{
@@ -40,35 +41,18 @@ func TestURLDerivedMemberPathIsNotEchoed(t *testing.T) {
 			}
 			in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
 			_, err = in.resolveDeclaredFiles(t.TempDir(), spec)
-			if err == nil || strings.Contains(err.Error(), "MARKER") || err.Error() != "declared file files[0] missing after extract" {
-				t.Errorf("resolveDeclaredFiles = %v, want files[0] and the operation only", err)
+			if err == nil || err.Error() != "declared file files[0] missing after extract: no such file or directory" {
+				t.Errorf("resolveDeclaredFiles = %v, want files[0], the operation and the reason only", err)
 			}
 			if !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("resolveDeclaredFiles = %v, want the cause kept for errors.Is", err)
 			}
 		})
 	}
-}
-
-// TestCatalogMemberPathIsSanitizedWithCauseKept shows an ordinary catalog
-// member path through textsafe, on a resolve failure and a link failure, with
-// the cause kept for errors.Is.
-func TestCatalogMemberPathIsSanitizedWithCauseKept(t *testing.T) {
-	const bidi = "\u202e"
-	t.Run("missing", func(t *testing.T) {
-		in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
-		_, err := in.resolveDeclaredFiles(t.TempDir(), &InstallSpec{Files: []AquaFile{{Name: "tool", Src: "a" + bidi + "b/tool"}}})
-		if err == nil || strings.Contains(err.Error(), bidi) || !strings.Contains(err.Error(), "missing after extract") {
-			t.Errorf("resolveDeclaredFiles = %v, want the path sanitized and the operation named", err)
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("resolveDeclaredFiles = %v, want the cause kept for errors.Is", err)
-		}
-	})
 	t.Run("link", func(t *testing.T) {
 		in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
 		tree := t.TempDir()
-		src := "a" + bidi + "b"
+		src := "a\u202e" + marker
 		if err := os.WriteFile(filepath.Join(tree, src), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -80,8 +64,8 @@ func TestCatalogMemberPathIsSanitizedWithCauseKept(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = in.linkDeclaredBins(tree, bins)
-		if err == nil || strings.Contains(err.Error(), bidi) || !strings.Contains(err.Error(), "could not be linked") {
-			t.Errorf("linkDeclaredBins = %v, want the path sanitized and the operation named", err)
+		if err == nil || !strings.HasPrefix(err.Error(), "declared file files[0] could not be linked") || strings.Contains(err.Error(), "MARKER") {
+			t.Errorf("linkDeclaredBins = %v, want files[0] and the operation, and no path", err)
 		}
 		if errors.Unwrap(err) == nil {
 			t.Errorf("linkDeclaredBins = %v, want the cause kept", err)

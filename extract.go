@@ -11,7 +11,6 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
@@ -77,7 +76,7 @@ func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, de
 			return unpack.Single(ctx, artifact, format, root, name, lim, systemCommand)
 		})
 	default:
-		return fmt.Errorf("unsupported archive format %q", textsafe.SanitizeSingleLine(format))
+		return errors.New("unsupported archive format")
 	}
 }
 
@@ -158,11 +157,11 @@ func safeJoin(root pathinside.Root, rel string) (string, error) {
 		return "", errors.New("empty path")
 	}
 	if filepath.IsAbs(rel) {
-		return "", fmt.Errorf("absolute path %q not allowed", textsafe.SanitizeSingleLine(rel))
+		return "", errors.New("absolute path not allowed")
 	}
 	joined := filepath.Join(string(root), rel)
 	if !insideStrictly(root, joined) {
-		return "", fmt.Errorf("path %q escapes install dir", textsafe.SanitizeSingleLine(rel))
+		return "", errors.New("path escapes install dir")
 	}
 	return joined, nil
 }

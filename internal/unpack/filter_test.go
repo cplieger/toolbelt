@@ -106,7 +106,7 @@ func TestArchive_FilterLifecycle(t *testing.T) {
 		{name: "complete archive and exit 0 succeeds", data: valid, script: `cat "$1"`, reaped: true},
 		{
 			name: "refused entry", data: tarOf(t, ent{typ: tar.TypeChar, name: "null"}),
-			script: `cat "$1"; exec cat /dev/zero`, want: "unpack: null: character device entries are refused", reaped: true,
+			script: `cat "$1"; exec cat /dev/zero`, want: "unpack: entry 1: character device entries are refused", reaped: true,
 		},
 		{name: "exit 1 after a valid stream", data: valid, script: `cat "$1"; exit 1`, want: "unpack: xz: exit status 1", reaped: true},
 		{

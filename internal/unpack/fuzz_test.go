@@ -72,8 +72,8 @@ func FuzzArchive_confined(f *testing.F) {
 			if err != nil {
 				return err
 			}
-			if err := checkLinkTarget(name, target); err != nil {
-				t.Errorf("kept %s -> %s: %v", name, target, err)
+			if !linkTargetInside(name, target) {
+				t.Errorf("kept %s -> %s, a target the creation rule refuses", name, target)
 			}
 			if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("kept %s -> %s, which leaves dst: %v", name, target, err)

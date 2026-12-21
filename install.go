@@ -368,7 +368,7 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 	// the encoding misses reaching the join.
 	dir := versionDirName(version)
 	if !pathComponent(dir) {
-		return "", nil, fmt.Errorf("refusing to install %s: version %q is not a path component", name, textsafe.SanitizeSingleLine(version))
+		return "", nil, fmt.Errorf("refusing to install %s: the version does not encode as one path component", name)
 	}
 	versDir := filepath.Join(in.optDir(), name, dir)
 	staging := residue(versDir, stagingSuffix)
@@ -378,7 +378,7 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 			break
 		}
 		if cerr := in.claimBin(b.name); cerr != nil {
-			err = b.file.fail("could not be linked", cerr)
+			err = cerr
 		}
 	}
 	if err == nil {
@@ -397,9 +397,9 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 func (in *installer) stageArtifact(ctx context.Context, name, version string, spec *InstallSpec, artifact *io.SectionReader, staging string) ([]declaredBin, error) {
 	// Declared names come from a registry and are published as bin/<name>,
 	// which the publish clears before linking.
-	for _, f := range spec.Files {
+	for i, f := range spec.Files {
 		if !pathComponent(f.Name) {
-			return nil, fmt.Errorf("declared file name %q is not a path component", textsafe.SanitizeSingleLine(f.Name))
+			return nil, fmt.Errorf("declared file files[%d] is not named by one path component", i)
 		}
 	}
 	if err := os.RemoveAll(staging); err != nil {
@@ -492,33 +492,15 @@ type declaredBin struct {
 	file fileRef
 }
 
-// fileRef names one declared file in an error.
-type fileRef struct {
-	// label is the file's path, or "files[i]" when the path was rendered
-	// from the artifact's file name, which comes from the artifact URL.
-	label   string
-	fromURL bool
-}
+// fileRef names one declared file in an error by its index in the
+// definition's files, never by its path: the path is registry text, and
+// err's text can quote it or a server path.
+type fileRef int
 
-func newFileRef(i int, src string, fromURL bool) fileRef {
-	if fromURL {
-		return fileRef{label: fmt.Sprintf("files[%d]", i), fromURL: true}
-	}
-	return fileRef{label: src}
-}
-
-// fail reports op failing for the file, with err kept for errors.Is and
-// errors.As. A URL-derived file shows only its index and op, since err's
-// text quotes the path; any other shows err's text through textsafe.
+// fail reports op failing for the file with err's operating-system reason,
+// and keeps err for errors.Is and errors.As.
 func (r fileRef) fail(op string, err error) error {
-	msg := "declared file " + r.label + " " + op
-	if r.fromURL {
-		return weburl.Fixed(msg, err)
-	}
-	if err != nil {
-		msg += ": " + err.Error()
-	}
-	return weburl.Fixed(textsafe.SanitizeSingleLine(msg), err)
+	return weburl.Fixed(withOSReason(fmt.Sprintf("declared file files[%d] %s", int(r), op), err), err)
 }
 
 // resolveDeclaredFiles locates each declared binary inside tree, proves it
@@ -533,7 +515,7 @@ func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]dec
 	var bins []declaredBin
 	for i, f := range spec.Files {
 		src := cmp.Or(f.Src, f.Name)
-		ref := newFileRef(i, src, spec.fileFromURL(i))
+		ref := fileRef(i)
 		target, err := safeJoin(installRoot, src)
 		if err != nil {
 			return nil, ref.fail("is not a path inside the install dir", err)
@@ -632,8 +614,7 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		// abstains, because guessing which of several binaries the caller
 		// meant is how the wrong tool ends up on PATH.
 		if len(executable) != 1 {
-			return "", fmt.Errorf("%[1]s is not in the artifact: no file named %[1]s was extracted, "+
-				"and it holds %[2]d executables rather than one", textsafe.SanitizeSingleLine(base), len(executable))
+			return "", fmt.Errorf("no file of that name was extracted, and the artifact holds %d executables rather than one", len(executable))
 		}
 		cands = executable
 	}
@@ -680,7 +661,7 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("search the install tree for %s: %w", textsafe.SanitizeSingleLine(base), err)
+		return nil, nil, fmt.Errorf("search the install tree: %w", err)
 	}
 	return named, executable, nil
 }
@@ -785,7 +766,7 @@ func (t *readTracker) Read(p []byte) (int, error) {
 func (in *installer) verifyChecksum(ctx context.Context, art downloaded, spec *InstallSpec) error {
 	ca, ok := checksumAlgs[spec.ChecksumAlg]
 	if !ok {
-		return fmt.Errorf("unsupported checksum algorithm %q", textsafe.SanitizeSingleLine(spec.ChecksumAlg))
+		return errors.New("checksum.algorithm is not supported")
 	}
 	sumRe, fileRe, err := checksumPattern("", spec.ChecksumFileFormat, &spec.ChecksumPattern)
 	if err != nil {
@@ -1531,9 +1512,9 @@ func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string,
 		own = append(own, in.pythonDir())
 	}
 	var keep []string
-	for _, b := range slices.Concat(st.Bins, st.PMBins) {
+	for i, b := range slices.Concat(st.Bins, st.PMBins) {
 		if !pathComponent(b) {
-			return nil, fmt.Errorf("recorded bin name %q is not a path component", textsafe.SanitizeSingleLine(b))
+			return nil, fmt.Errorf("recorded bin %d of %s is not named by one path component", i, name)
 		}
 		link := filepath.Join(in.binDir(), b)
 		info, err := os.Lstat(link)

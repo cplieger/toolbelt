@@ -557,7 +557,7 @@ func TestResolveBackend_RefusesADefinitionTheEngineCannotInstall(t *testing.T) {
 			name: "an unsupported checksum algorithm",
 			body: "  - type: github_release\n    repo_owner: o\n    repo_name: r\n    asset: r.tar.gz\n" +
 				"    checksum:\n      type: github_release\n      asset: sums\n      algorithm: crc32\n",
-			wantReason: `aqua:o/r: unsupported checksum algorithm "crc32" (root on linux/amd64)`,
+			wantReason: "aqua:o/r: checksum.algorithm is not supported (root on linux/amd64)",
 		},
 		{
 			name:       "no linux variant",

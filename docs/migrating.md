@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Errors name a refused value by where it failed
+
+An error that refuses a value from the catalog, a registry, a release or an archive no longer quotes the value. It names the field or the position the value failed at. The engine refuses and accepts the same values as before.
+
+- A definition field the engine does not implement reads `aqua: format is not supported`, `aqua: unsupported package type`, `aqua: checksum.type is not supported`, `aqua: checksum.algorithm is not supported` and `aqua: checksum.file_format is not supported`. A field an override set carries the override's path, such as `aqua: version_overrides[0].checksum.algorithm is not supported`. They read `aqua: format "dmg" is not supported`, `aqua: unsupported checksum algorithm "crc32"` and so on. The reasons `toolcatalog` writes for unavailable entries change the same way.
+- An install whose artifact format or checksum algorithm the engine cannot handle reads `unsupported archive format` or `checksum.algorithm is not supported`, without the value.
+- A declared file is named by its index in the definition's `files`, with the operating system's reason when there is one, such as `declared file files[0] missing after extract: no such file or directory`. Before, the error named the file's path from the definition and could quote the server path of the system's error. A declared name that is not one path component reads `declared file files[0] is not named by one path component`. When `bin/<name>` belongs to something else, the error is `bin/<name> is not a link into this engine's opt, npm or python tree; move it away first` alone.
+- A release that offers no asset for this system counts the files, such as `no installable asset among 5 files`, `every installable asset of the 5 files names another OS` and `no asset for linux/arm64 among the 3 candidates`, where it listed their names. The release page lists them.
+- An archive entry is named by its number in the archive, such as `unpack: entry 12: the name leaves the destination`. Before, the error named the entry, its parent or its link target. A symlink the check of the whole unpacked tree refuses reads `unpack: a symlink in the unpacked tree does not resolve inside the destination`. pin's install errors carry the same texts.
+- A recorded bin name that is not one path component reads `recorded bin 1 of <tool> is not named by one path component`, and a version that does not encode as one path component reads `refusing to install <tool>: the version does not encode as one path component`.
+
+Steps:
+
+1. If your code, a test or an alert matches one of these errors by the value it quoted, match the new text. A match on the start of the text, such as `aqua:` or `unpack:`, still holds.
+
 ## A tool name refusal says how to fix the name
 
 A refused tool name now gets the full rule, and most refusals add what to do with an npm scope. The refused name is still never quoted, and no name accepted before is refused.
