@@ -197,9 +197,10 @@ func githubFake(t *testing.T, tags int) *githubtest.Fake {
 	return fake
 }
 
-// pastTheBudget is a list longer than forgeapi's default page budget, so a walk
-// of it reads on past the page that budget marks.
-const pastTheBudget = forgeapi.DefaultListPages*listPageSize + 150
+// pastTheBudget is a list of five pages of 100, longer than forgeapi's
+// default budget of three, so a walk of it reads on past the page that budget
+// marks.
+const pastTheBudget = 450
 
 // TestAPassedForgeapiClientServesTheReads drives the forge reads through a
 // real *forgeapi.Client on forgeapi's fake github.com: the latest release,
@@ -219,8 +220,8 @@ func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
 	if want := "v1.0." + strconv.Itoa(pastTheBudget-1); err != nil || got != want {
 		t.Errorf("Latest(aqua:o/r, github_tag) = %q, %v; want %s from the last page", got, err, want)
 	}
-	if n, want := fake.Sent("GET /repos/o/r/tags"), forgeapi.DefaultListPages+2; n != want {
-		t.Errorf("tag pages read = %d, want %d at %d rows a page", n, want, listPageSize)
+	if n := fake.Sent("GET /repos/o/r/tags"); n != 5 {
+		t.Errorf("tag pages read = %d, want 5 at 100 rows a page", n)
 	}
 }
 
@@ -231,8 +232,8 @@ func TestAReaderAdmittingNoListPageFailsTheWalk(t *testing.T) {
 	fake := githubFake(t, 5)
 	e := engineReading(t, fake.Client(t, "tok", forgeapi.WithListPages(0)), nil)
 	_, err := e.versions.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, &AquaPackage{VersionSource: "github_tag"})
-	if !errors.Is(err, partialList(forgeapi.PartialPaginationCap)) {
-		t.Errorf("Latest with a reader admitting no list page = %v, want the page budget named", err)
+	if err == nil || !strings.HasSuffix(err.Error(), "GitHub read: the reader's list page budget lets no further page of the version list be read: allow it at least one list page") || errors.Is(err, ErrUpstream) {
+		t.Errorf("Latest with a reader admitting no list page = %v, want the page budget named and no upstream mark", err)
 	}
 	if n := fake.Sent("GET /repos/o/r/tags"); n != 0 {
 		t.Errorf("tag pages sent = %d, want none", n)
@@ -333,8 +334,8 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 			pages = append(pages, r.Query)
 		}
 	}
-	if len(pages) != forgeapi.DefaultListPages+2 || !strings.Contains(pages[0], "per_page="+strconv.Itoa(listPageSize)) {
-		t.Fatalf("release pages read with queries %q, want %d pages of %d rows", pages, forgeapi.DefaultListPages+2, listPageSize)
+	if len(pages) != 5 || !strings.Contains(pages[0], "per_page=100") {
+		t.Fatalf("release pages read with queries %q, want 5 pages of 100 rows", pages)
 	}
 	for i, q := range pages[1:] {
 		if !strings.Contains(q, "page="+strconv.Itoa(i+2)) {

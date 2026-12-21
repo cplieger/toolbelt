@@ -89,10 +89,9 @@ type ForgeRateLimit struct {
 	// Family is the forge whose limit stopped the read: "github" or
 	// "gitlab", as forgeapi spells it.
 	Family string `json:"family"`
-	// ResetAt is when to read again, in Unix milliseconds: the time the forge
-	// or forgeapi's hold reports, else a minute after a refusal that names
-	// none and leaves the budget unspent; absent for a spent budget that names
-	// no time.
+	// ResetAt is when to read again, in Unix milliseconds, by the rule
+	// docs/http-api.md gives for reset_at; absent for a spent budget that
+	// names no time.
 	ResetAt UnixMillis `json:"reset_at,omitempty"`
 	// Authenticated reports that the client that read sends a credential.
 	Authenticated bool `json:"authenticated"`

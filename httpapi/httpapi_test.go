@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
@@ -1306,36 +1307,36 @@ func TestAddRoute_RateLimitIsCoded(t *testing.T) {
 	}
 }
 
-// TestAddRoute_RateLimitStatesRetryAfter pins the 503's Retry-After: the
-// wait until a future reset_at, and none when the limit names no time.
-func TestAddRoute_RateLimitStatesRetryAfter(t *testing.T) {
+// TestWriteEngineError_RateLimitStatesRetryAfter pins the 503's Retry-After,
+// on a fake clock: the wait until a future reset_at, and none when the limit
+// names no time.
+func TestWriteEngineError_RateLimitStatesRetryAfter(t *testing.T) {
 	for name, tc := range map[string]struct {
-		reset time.Time
-		want  string
+		wait time.Duration
+		want string
 	}{
-		"a reset 90 seconds away": {reset: time.Now().Add(90 * time.Second), want: "90"},
+		"a reset 90 seconds away": {wait: 90 * time.Second, want: "90"},
 		"a spent budget, no time": {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := rateLimitedServer(t, tc.reset)
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/tools", strings.NewReader(`{"name":"r","source":"release:github/o/r"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
-			req.Header.Set("Content-Type", "application/json")
-			resp, err := srv.Client().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			var body map[string]json.RawMessage
-			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
-				t.Fatalf("POST /api/tools = %d, %v; want a 503", resp.StatusCode, err)
-			}
-			_, resetAt := strings.CutPrefix(string(body["rate_limit"]), `{"family":"github","reset_at":`)
-			if got := resp.Header.Get("Retry-After"); got != tc.want || resetAt != (tc.want != "") {
-				t.Errorf("Retry-After = %q with rate_limit %s, want %q with reset_at present %v", got, body["rate_limit"], tc.want, tc.want != "")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				limit := &forgeapi.Error{Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitHub, Remaining: 0}
+				if tc.wait > 0 {
+					limit.Reset = time.Now().Add(tc.wait)
+				}
+				rec := httptest.NewRecorder()
+				newRouteServer(nil, nil).writeEngineError(rec, httptest.NewRequest(http.MethodPost, "/api/tools", http.NoBody), limit)
+				var body struct {
+					RateLimit map[string]json.RawMessage `json:"rate_limit"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("writeEngineError = %d %s, want a 503", rec.Code, rec.Body.String())
+				}
+				_, resetAt := body.RateLimit["reset_at"]
+				if got := rec.Header().Get("Retry-After"); got != tc.want || resetAt != (tc.wait > 0) {
+					t.Errorf("Retry-After = %q with reset_at present %v, want %q with %v", got, resetAt, tc.want, tc.wait > 0)
+				}
+			})
 		})
 	}
 }

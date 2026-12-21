@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/BurntSushi/toml v1.6.0
-	github.com/cplieger/forgeapi/v3 v3.0.0-dev.90
+	github.com/cplieger/forgeapi/v3 v3.0.0-dev.91
 	github.com/cplieger/go/apptest v1.0.0-dev.19
 	github.com/cplieger/go/errcode v1.0.0-dev.9
 	github.com/cplieger/go/filesafe v1.3.0-dev.16

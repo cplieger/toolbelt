@@ -200,13 +200,11 @@ func staleMove(err error) *forgeapi.Move {
 	return nil
 }
 
-// walk reads list's pages from the first, listPageSize rows each, until a page
-// names no next one, and stops at a page that names a move: forgeapi answers a
-// moved repository's list from its new home. A page the reader's own page
-// budget stopped (PartialPaginationCap) is kept and the walk goes on from its
-// Next. Past listPageCap pages, on a capped page with no new Next, or on a
-// page marked for another reason, the walk is an incompleteListError, since
-// neither forge orders these lists by version.
+// walk reads list's pages, listPageSize rows each, and stops at a page that
+// names a move: forgeapi answers a moved repository's list from its new home.
+// It reads on past a page the reader's own page budget stopped, so only
+// listPageCap bounds the walk: neither forge orders these lists by version, so
+// a list not read to its end may hide the highest.
 func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[T], error)) ([]T, *forgeapi.Move, error) {
 	var rows []T
 	var after forgeapi.Cursor
@@ -238,8 +236,6 @@ func (e incompleteListError) Error() string { return string(e) }
 // errListPastCap is a list still going after listPageCap pages.
 const errListPastCap incompleteListError = "the version list runs past the page cap"
 
-// partialList is the walk's answer to a page marked for reason that it cannot
-// go past.
 func partialList(reason forgeapi.PartialReason) incompleteListError {
 	switch reason {
 	case forgeapi.PartialPaginationCap:
@@ -252,10 +248,11 @@ func partialList(reason forgeapi.PartialReason) incompleteListError {
 
 // failure is err, a failed read of f, as the engine returns it: the forge
 // named, then the text of the error that decides its class, so a rate limit's
-// message and its ForgeRateLimit come from the same limit, read once, now. A
-// forge answer forgeapi could not read or that named another resource is
-// ErrUpstream as a retryable failure is; a credential source's refusal keeps
-// forgeapi's Retryable, since its request to the forge was never sent.
+// message and its ForgeRateLimit come from one limit, read once, now. A forge
+// answer forgeapi could not read or that named another resource is
+// ErrUpstream. A credential source's refusal keeps forgeapi's Retryable, a
+// cancellation of the source's own included, since nothing reached the forge;
+// the read's own context ending is the bare sentinel.
 func (f *forge) failure(err error) error {
 	op := f.name + " read"
 	switch held, limit := firstLimit(err); {
@@ -264,10 +261,10 @@ func (f *forge) failure(err error) error {
 	case limit != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
-	if errors.Is(err, context.Canceled) {
+	fe, ok := errors.AsType[*forgeapi.Error](err)
+	if errors.Is(err, context.Canceled) && (!ok || !fe.Source) {
 		return weburl.Fixed(op+" canceled", err)
 	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, err})

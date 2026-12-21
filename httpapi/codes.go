@@ -21,7 +21,7 @@ var codeSpecs = map[errcode.Code]errcode.Spec{
 	"tool_body_too_large":              {Status: http.StatusRequestEntityTooLarge, Remediation: "Send a request body of at most 64 KiB.", NoEffect: true},
 	"tool_manifest_invalid":            {Status: http.StatusBadRequest, Remediation: "Fix the key or field the message names in tools.json on disk.", NoEffect: true},
 	"tool_has_dependents":              {Status: http.StatusConflict, Remediation: "Remove or disable the tools listed in dependents first, or resend with force=1 to remove them too.", NoEffect: true},
-	toolbelt.ErrorCodeForgeRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or later when it is absent; when authenticated is false and secondary is not set, a forge client that carries a credential raises the limit.", NoEffect: true},
+	toolbelt.ErrorCodeForgeRateLimited: {Status: http.StatusServiceUnavailable, Remediation: "Retry after rate_limit.reset_at, or later when it is absent; when an anonymous client spent its hourly quota, a forge client that carries a credential raises it.", NoEffect: true},
 	"tool_essential":                   {Status: http.StatusConflict, Remediation: "Keep the tool: the product that serves this API needs it.", NoEffect: true},
 	"tool_disabled":                    {Status: http.StatusConflict, Remediation: "Enable the tool's entry, then install it.", NoEffect: true},
 	"tool_not_configured":              {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
