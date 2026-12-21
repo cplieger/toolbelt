@@ -410,8 +410,8 @@ func (s *store) commitManifestLocked(data []byte) error {
 var publishFile = filesafe.WriteFile
 
 // atomicWrite publishes one engine-owned file, logging filesafe's warnings to
-// log. A write that landed returns durable false with no error when its
-// parent directory could not be flushed after the rename.
+// log. A published write returns durable false with no error when a directory
+// on its path could not be flushed.
 func atomicWrite(ctx context.Context, log *slog.Logger, path string, data []byte) (durable bool, err error) {
 	res, err := publishFile(ctx, path, data,
 		filesafe.WithMode(engineFileMode), filesafe.WithMkdirMode(engineDirMode), filesafe.WithLogger(log))

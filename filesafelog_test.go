@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/slogx/capture"
@@ -43,15 +44,13 @@ func replayWarns(t *testing.T, opts []filesafe.WriteOption, logs *logCapture) bo
 	return warned() > before
 }
 
-// recordWrites replaces publishFile for one test with a pass-through that
-// keeps each file's last options, by base name.
 func recordWrites(t *testing.T) func() map[string][]filesafe.WriteOption {
 	t.Helper()
 	var mu sync.Mutex
 	got := map[string][]filesafe.WriteOption{}
 	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		mu.Lock()
-		got[filepath.Base(path)] = opts
+		got[path] = opts
 		mu.Unlock()
 		return filesafe.WriteFile(ctx, path, data, opts...)
 	})
@@ -62,7 +61,6 @@ func recordWrites(t *testing.T) func() map[string][]filesafe.WriteOption {
 	}
 }
 
-// serveCatalog serves c's JSON over loopback HTTP for a refresh engine.
 func serveCatalog(t *testing.T, c *Catalog) string {
 	t.Helper()
 	body := catalogJSON(t, c)
@@ -104,14 +102,14 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 	}
 
 	got := written()
-	for _, name := range []string{manifestFile, stateFile, cachedCatalogName} {
-		opts, ok := got[name]
+	for _, path := range []string{e.store.manifestPath, e.store.statePath, filepath.Join(cacheDir, cachedCatalogName)} {
+		opts, ok := got[path]
 		if !ok {
-			t.Errorf("%s was never written", name)
+			t.Errorf("%s was never written", filepath.Base(path))
 			continue
 		}
 		if !replayWarns(t, opts, engineLogs) {
-			t.Errorf("replaying %s's write options logged no %q on the engine's logger", name, privateFileWarning)
+			t.Errorf("replaying %s's write options logged no %q on the engine's logger", filepath.Base(path), privateFileWarning)
 		}
 	}
 	if defaultLogs.has(privateFileWarning) {
@@ -124,7 +122,7 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 // leaves no cache. Not parallel: it replaces publishFile.
 func TestCatalogCacheWriteStopsWithTheRefresh(t *testing.T) {
 	at, resume := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, released sync.Once
 	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if filepath.Base(path) == cachedCatalogName {
 			once.Do(func() { close(at) })
@@ -138,15 +136,21 @@ func TestCatalogCacheWriteStopsWithTheRefresh(t *testing.T) {
 		CatalogPath: writeBaked(t, dir, bigCatalog("old-marker", "gen-old")),
 		Refresh:     &CatalogRefresh{URL: serveCatalog(t, bigCatalog("new-marker", "gen-new"))},
 	})
+	release := func() { released.Do(func() { close(resume) }) }
+	t.Cleanup(release)
 	jv, err := e.RefreshCatalog()
 	if err != nil {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
-	<-at
+	select {
+	case <-at:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Setup: the refresh never reached its cache write")
+	}
 	if !e.CancelJob(jv.ID) {
 		t.Fatal("Setup: CancelJob found no running refresh")
 	}
-	close(resume)
+	release()
 	waitJob(t, e, jv.ID)
 	if _, err := os.Stat(filepath.Join(dir, cachedCatalogName)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("cache after a refresh cancelled at its write: stat = %v, want none written", err)

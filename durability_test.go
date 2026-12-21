@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -539,8 +540,9 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 		{
 			name: "landed but not durable",
 			write: func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
-				_, err := filesafe.WriteFile(ctx, path, data, opts...)
-				return filesafe.Result{}, err
+				res, err := filesafe.WriteFile(ctx, path, data, opts...)
+				res.Durable = false
+				return res, err
 			},
 			wantWarn: true,
 		},
@@ -573,8 +575,15 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 			}
 			if tc.wantErr == "" {
 				onDisk, err := os.ReadFile(st.manifestPath)
-				if err != nil || !strings.Contains(string(onDisk), `"tool"`) {
-					t.Errorf("tools.json after the write = %q, %v; want the edited row", onDisk, err)
+				if err != nil {
+					t.Fatalf("read tools.json: %v", err)
+				}
+				var m Manifest
+				if err := json.Unmarshal(onDisk, &m); err != nil {
+					t.Fatalf("parse tools.json: %v", err)
+				}
+				if got := m.Tools["tool"]; got.Source != SourceManual || got.Install != "true" {
+					t.Errorf("tools.json row tool = %+v, want the edited manual row", got)
 				}
 			}
 		})

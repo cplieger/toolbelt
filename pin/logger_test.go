@@ -47,14 +47,14 @@ func replayWarns(t *testing.T, opts []filesafe.WriteOption, logs *logRecorder) b
 
 // TestStateRecordLogsOnTheConfiguredLogger: the options of the state record's
 // write and of the sweep of stale temps beside it, replayed, warn on
-// Config.Logger and never on slog.Default. It wraps the seams New installs.
+// Config.Logger and never on slog.Default. The sweep wrapped is New's own.
 func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 	defaultLogs := captureLogs(t)
 	configured := &logRecorder{}
 	env := newFakeEnv(t)
 	m := env.manager(func(c *Config) { c.Logger = slog.New(configured) })
 	var mu sync.Mutex
-	var writes [][]filesafe.WriteOption
+	var writes, sweeps [][]filesafe.WriteOption
 	write, sweep := m.writeInRoot, m.sweep
 	m.writeInRoot = func(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		mu.Lock()
@@ -71,7 +71,7 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 			}
 		}
 		mu.Lock()
-		writes = append(writes, asWrite)
+		sweeps = append(sweeps, asWrite)
 		mu.Unlock()
 		return sweep(ctx, root, maxAge, opts...)
 	}
@@ -80,12 +80,14 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(writes) < 2 {
-		t.Fatalf("recorded %d calls, want the state record's sweep and write", len(writes))
-	}
-	for i, opts := range writes {
-		if !replayWarns(t, opts, configured) {
-			t.Errorf("call %d's options did not warn on Config.Logger", i)
+	for op, calls := range map[string][][]filesafe.WriteOption{"state write": writes, "temp sweep": sweeps} {
+		if len(calls) == 0 {
+			t.Errorf("no %s was made", op)
+		}
+		for i, opts := range calls {
+			if !replayWarns(t, opts, configured) {
+				t.Errorf("%s %d's options did not warn on Config.Logger", op, i)
+			}
 		}
 	}
 	if warnings(defaultLogs) > 0 {
