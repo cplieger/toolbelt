@@ -9,13 +9,13 @@ A `release:` source names the repository's full path on its forge, and a release
 - `release:gitlab/<group path>/<project>` accepts a project in a subgroup, such as `release:gitlab/group/subgroup/project`. A `release:github/` source still names an owner and a repository.
 - When a release is read at the new home a move names, the engine builds the download URLs of its asset and its checksum file from that home. Before, they named the old path.
 - A GitLab release link whose name is not one file name, such as `bin/tool`, is no longer an asset the engine can choose.
-- Every release source refused for its path now reads `release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'`. Before, a refused source read one of three other texts. A source naming another host still reads `unknown release host`.
-- An engine before this change refuses a whole catalog that holds a subgroup source, and keeps its last good catalog. A catalog compiled by this version holds one when the mise registry names a GitLab project in a subgroup.
+- Every release source refused for its path now reads `release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'`. Before, a refused source read one of three other texts. A source that names another host reads `unknown release host, want github or gitlab`, whatever its path, where one with more or fewer than three parts read the old shape text.
+- An engine before this change refuses a whole catalog that holds a GitLab subgroup source, and keeps its last good catalog. A catalog compiled by this version holds one when the backend it picks for an entry is a GitLab project in a subgroup.
 
 Steps:
 
 1. If your code matches the refusal text of a `release:` source, match the new text.
-2. Update the engine before it reads a catalog that this version or a later one compiled.
+2. Update the engine before it reads a catalog that holds a GitLab subgroup source.
 
 ## pin keeps a version directory it could not prove incomplete
 

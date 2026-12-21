@@ -33,17 +33,17 @@ const (
 type releaseRef struct {
 	Host string
 	// Path is the repository's path on its forge, checked by parseReleaseRef
-	// or, at a move's new home, by forgeapi.RepoAt: every byte is one a URL
-	// path segment carries as it is.
+	// or, at a move's new home, by forgeapi.RepoAt, so each of its segments
+	// is one url.PathEscape leaves as it is.
 	Path string
 }
 
 // errReleaseRef refuses a release source whose path its forge does not take.
 var errReleaseRef = errors.New("release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'")
 
-// parseReleaseRef splits "github/cli/cli" into its host and path: an owner
-// and a name on GitHub, a group path and a name on GitLab, within forgeapi's
-// selector rule for that forge.
+// parseReleaseRef reads a release source such as "github/cli/cli": a host,
+// and a path both forgeapi's selector rule for that forge and validRepoRef
+// take, an owner and a name on GitHub, a group path and a name on GitLab.
 //
 // The host is required. An earlier shape defaulted it to github, which
 // reads as convenience and is a trap: a gitlab source that lost its host
@@ -165,8 +165,8 @@ func releaseFiles(name string, hints *ReleaseHints) []AquaFile {
 
 // listReleaseAssets returns the asset file names of one release, a GitLab
 // release's links or every asset of a GitHub one, and the source at the home
-// the release was read at, which its files download from. A name that is not
-// one file name, such as a GitLab link named "bin/tool", is no asset.
+// the release was read at, which its files download from. On either forge, a
+// name that is not one file name, such as a link named "bin/tool", is no asset.
 func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, releaseRef, error) {
 	rel, home, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.Path, version)
 	if err != nil {
@@ -174,7 +174,7 @@ func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, versi
 	}
 	names := make([]string, 0, len(rel.Assets))
 	for i := range rel.Assets {
-		if name := rel.Assets[i].Name; name != "" && name != "." && name != ".." && !strings.Contains(name, "/") {
+		if name := rel.Assets[i].Name; name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`) {
 			names = append(names, name)
 		}
 	}

@@ -531,11 +531,11 @@ func TestAMovedReleaseDownloadsFromItsNewHome(t *testing.T) {
 }
 
 // TestAnAssetNamedWithAPathIsNoAsset pins that a release asset whose name is
-// not one file name is not listed, so no download URL or checksum lookup is
+// not one file name, with either separator, is not listed, so no download URL or checksum lookup is
 // built from it.
 func TestAnAssetNamedWithAPathIsNoAsset(t *testing.T) {
 	reader := &fakeForge{t: t, byTag: func(forgeapi.RepoRef, string) (forgeapi.Release, error) {
-		return forgeapi.Release{TagName: "v1", Assets: []forgeapi.Asset{{Name: "bin/r.tar.gz"}, {Name: "../r.tar.gz"}, {Name: ".."}, {Name: "."}, {Name: ""}, {Name: "r.tar.gz"}}}, nil
+		return forgeapi.Release{TagName: "v1", Assets: []forgeapi.Asset{{Name: "bin/r.tar.gz"}, {Name: `bin\r.tar.gz`}, {Name: "../r.tar.gz"}, {Name: ".."}, {Name: "."}, {Name: ""}, {Name: "r.tar.gz"}}}, nil
 	}}
 	in := &installer{forges: forges{gitlab: newForge(forgeapi.FamilyGitLab, reader, nil, slog.New(slog.DiscardHandler))}}
 	names, _, err := in.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Path: "g/r"}, "v1")
