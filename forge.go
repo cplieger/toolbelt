@@ -170,10 +170,10 @@ func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
 // followed it to, or whose new home the forge did not name.
 var errRepoMoved = errors.New("the repository moved and the read cannot follow it: a move is followed once, to the home the forge names")
 
-// onRepo runs read on the repository at path through f's reader, and returns
-// what it read with the path of the home it read it at: path, or the new home
-// a move named.
-func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, string, error) {
+// onRepo runs read on the repository at path through f's reader. It returns
+// what the read that answered read, with that read's selector as home: path,
+// or the new home a move named.
+func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (v T, home string, err error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
 	if err != nil {
@@ -184,8 +184,8 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 		return zero, "", err
 	}
 	for followed := false; ; followed = true {
-		v, moved, err := read(ctx, r, repo)
-		if err == nil && moved == nil {
+		var moved *forgeapi.Move
+		if v, moved, err = read(ctx, r, repo); err == nil && moved == nil {
 			return v, repo.Selector, nil
 		}
 		if repo, err = f.next(ctx, path, err, moved, followed); err != nil {

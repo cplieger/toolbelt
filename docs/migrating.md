@@ -7,12 +7,15 @@ This page lists each change that needs something from your code or your operator
 A `release:` source names the repository's full path on its forge, and a release read at a moved repository's new home downloads from there.
 
 - `release:gitlab/<group path>/<project>` accepts a project in a subgroup, such as `release:gitlab/group/subgroup/project`. A `release:github/` source still names an owner and a repository.
-- A release read at the new home a move names downloads its asset and its checksum file from that home. Before, they were requested at the old path.
-- Every release source refused for its path now reads `release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'`. Before, a refused source read one of three other texts.
+- When a release is read at the new home a move names, the engine builds the download URLs of its asset and its checksum file from that home. Before, they named the old path.
+- A GitLab release link whose name is not one file name, such as `bin/tool`, is no longer an asset the engine can choose.
+- Every release source refused for its path now reads `release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'`. Before, a refused source read one of three other texts. A source naming another host still reads `unknown release host`.
+- An engine before this change refuses a whole catalog that holds a subgroup source, and keeps its last good catalog. A catalog compiled by this version holds one when the mise registry names a GitLab project in a subgroup.
 
 Steps:
 
 1. If your code matches the refusal text of a `release:` source, match the new text.
+2. Update the engine before it reads a catalog that this version or a later one compiled.
 
 ## pin keeps a version directory it could not prove incomplete
 

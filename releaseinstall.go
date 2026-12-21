@@ -32,23 +32,25 @@ const (
 // releaseRef is a parsed release source.
 type releaseRef struct {
 	Host string
-	// Path is the repository's path on its forge.
+	// Path is the repository's path on its forge, checked by parseReleaseRef
+	// or, at a move's new home, by forgeapi.RepoAt: every byte is one a URL
+	// path segment carries as it is.
 	Path string
 }
 
 // errReleaseRef refuses a release source whose path its forge does not take.
 var errReleaseRef = errors.New("release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'")
 
-// parseReleaseRef splits "github/cli/cli" into its host and path. The path
-// is one the forge's own path rules take: an owner and a name on GitHub, a
-// group path of any depth GitLab takes and a name on GitLab.
+// parseReleaseRef splits "github/cli/cli" into its host and path: an owner
+// and a name on GitHub, a group path and a name on GitLab, within forgeapi's
+// selector rule for that forge.
 //
 // The host is required. An earlier shape defaulted it to github, which
 // reads as convenience and is a trap: a gitlab source that lost its host
 // would resolve against a github repository of the same name, and the
 // failure would be a wrong install rather than an error.
 func parseReleaseRef(ref string) (releaseRef, error) {
-	host, path, _ := strings.Cut(ref, "/")
+	host, repo, _ := strings.Cut(ref, "/")
 	family := forgeapi.FamilyGitHub
 	switch host {
 	case releaseHostGitHub:
@@ -57,10 +59,10 @@ func parseReleaseRef(ref string) (releaseRef, error) {
 	default:
 		return releaseRef{}, fmt.Errorf("unknown release host, want %s or %s", releaseHostGitHub, releaseHostGitLab)
 	}
-	if forgeapi.ValidateSelector(family, path) != nil || !validRepoRef(path, 2) {
+	if forgeapi.ValidateSelector(family, repo) != nil || !validRepoRef(repo, 2) {
 		return releaseRef{}, errReleaseRef
 	}
-	return releaseRef{Host: host, Path: path}, nil
+	return releaseRef{Host: host, Path: repo}, nil
 }
 
 // installRelease installs one tool from a forge release.
@@ -114,18 +116,14 @@ func releaseSpec(rr releaseRef, name, version string, assets []string, hints *Re
 }
 
 // releaseDownloadURL is asset's download URL in the release tagged version
-// of the repository at rr, each segment of the path escaped.
+// of the repository at rr, the version and the asset escaped.
 func releaseDownloadURL(rr releaseRef, version, asset string) string {
-	segments := strings.Split(rr.Path, "/")
-	for i, s := range segments {
-		segments[i] = url.PathEscape(s)
-	}
-	repo, tag, file := strings.Join(segments, "/"), url.PathEscape(version), url.PathEscape(asset)
+	tag, file := url.PathEscape(version), url.PathEscape(asset)
 	if rr.Host == releaseHostGitLab {
 		// GitLab serves release assets from the project's uploads path.
-		return "https://gitlab.com/" + repo + "/-/releases/" + tag + "/downloads/" + file
+		return "https://gitlab.com/" + rr.Path + "/-/releases/" + tag + "/downloads/" + file
 	}
-	return "https://github.com/" + repo + "/releases/download/" + tag + "/" + file
+	return "https://github.com/" + rr.Path + "/releases/download/" + tag + "/" + file
 }
 
 // releaseFiles decides which files to link into bin.
@@ -167,7 +165,8 @@ func releaseFiles(name string, hints *ReleaseHints) []AquaFile {
 
 // listReleaseAssets returns the asset file names of one release, a GitLab
 // release's links or every asset of a GitHub one, and the source at the home
-// the release was read at, which its files download from.
+// the release was read at, which its files download from. A name that is not
+// one file name, such as a GitLab link named "bin/tool", is no asset.
 func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, releaseRef, error) {
 	rel, home, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.Path, version)
 	if err != nil {
@@ -175,7 +174,7 @@ func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, versi
 	}
 	names := make([]string, 0, len(rel.Assets))
 	for i := range rel.Assets {
-		if name := rel.Assets[i].Name; name != "" {
+		if name := rel.Assets[i].Name; name != "" && name != "." && name != ".." && !strings.Contains(name, "/") {
 			names = append(names, name)
 		}
 	}

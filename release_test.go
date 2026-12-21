@@ -548,41 +548,17 @@ func TestParseReleaseRef(t *testing.T) {
 }
 
 // TestReleaseDownloadURL pins the per-forge asset URL shapes, with a GitLab
-// group path kept as path segments and each segment escaped.
+// group path kept as path segments, and the version and asset escaped.
 func TestReleaseDownloadURL(t *testing.T) {
-	cases := []struct {
-		rr             releaseRef
-		version, asset string
-		want           string
-	}{
-		{
-			releaseRef{Host: "github", Path: "docker/compose"}, "v5.5.0", "docker-compose-linux-x86_64",
-			"https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-x86_64",
-		},
-		{
-			releaseRef{Host: "gitlab", Path: "gitlab-org/cli"}, "v1.2.3", "glab_1.2.3_linux_amd64.tar.gz",
-			"https://gitlab.com/gitlab-org/cli/-/releases/v1.2.3/downloads/glab_1.2.3_linux_amd64.tar.gz",
-		},
-		{
-			releaseRef{Host: "gitlab", Path: "group/sub/project"}, "v1.0.0", "p.tar.gz",
-			"https://gitlab.com/group/sub/project/-/releases/v1.0.0/downloads/p.tar.gz",
-		},
-		{
-			releaseRef{Host: "github", Path: "o/r"}, "tool/v1", "r 1?.tar.gz#x",
-			"https://github.com/o/r/releases/download/tool%2Fv1/r%201%3F.tar.gz%23x",
-		},
-		{
-			releaseRef{Host: "gitlab", Path: "g/a b?/r"}, "v1", "p",
-			"https://gitlab.com/g/a%20b%3F/r/-/releases/v1/downloads/p",
-		},
-		{
-			releaseRef{Host: "gitlab", Path: "g/s/r"}, "v1", "../../x/y",
-			"https://gitlab.com/g/s/r/-/releases/v1/downloads/..%2F..%2Fx%2Fy",
-		},
+	cases := []struct{ host, path, version, asset, want string }{
+		{"github", "docker/compose", "v5.5.0", "docker-compose-linux-x86_64", "https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-x86_64"},
+		{"gitlab", "gitlab-org/cli", "v1.2.3", "glab_1.2.3_linux_amd64.tar.gz", "https://gitlab.com/gitlab-org/cli/-/releases/v1.2.3/downloads/glab_1.2.3_linux_amd64.tar.gz"},
+		{"gitlab", "group/sub/project", "v1.0.0", "p.tar.gz", "https://gitlab.com/group/sub/project/-/releases/v1.0.0/downloads/p.tar.gz"},
+		{"github", "o/r", "tool/v1", "r 1?.tar.gz#x", "https://github.com/o/r/releases/download/tool%2Fv1/r%201%3F.tar.gz%23x"},
 	}
 	for _, tc := range cases {
-		if got := releaseDownloadURL(tc.rr, tc.version, tc.asset); got != tc.want {
-			t.Errorf("releaseDownloadURL(%+v, %q, %q) = %q, want %q", tc.rr, tc.version, tc.asset, got, tc.want)
+		if got := releaseDownloadURL(releaseRef{Host: tc.host, Path: tc.path}, tc.version, tc.asset); got != tc.want {
+			t.Errorf("releaseDownloadURL(%s/%s, %q, %q) = %q, want %q", tc.host, tc.path, tc.version, tc.asset, got, tc.want)
 		}
 	}
 }
