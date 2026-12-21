@@ -18,7 +18,7 @@ type decided struct {
 	cause error
 }
 
-func (d decided) Error() string { return "decided" }
+func (decided) Error() string { return "decided" }
 func (d decided) Class() Class  { return Mark(d.mark) }
 func (d decided) Unwrap() error { return d.cause }
 

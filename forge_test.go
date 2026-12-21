@@ -1331,7 +1331,7 @@ func TestForgeFailure_AMoveMetAtTheNewHomeAsTheReadEndsIsTheContexts(t *testing.
 // synchronous log handler can.
 type cancelOnWarn struct{ cancel context.CancelFunc }
 
-func (h cancelOnWarn) Enabled(context.Context, slog.Level) bool { return true }
+func (cancelOnWarn) Enabled(context.Context, slog.Level) bool { return true }
 func (h cancelOnWarn) WithAttrs([]slog.Attr) slog.Handler       { return h }
 func (h cancelOnWarn) WithGroup(string) slog.Handler            { return h }
 
