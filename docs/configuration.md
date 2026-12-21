@@ -48,7 +48,7 @@ The check only reports. It changes no mode, owner or list, and creates or repair
 
 ## Manifest entry fields
 
-An entry's name, its key in `tools.json`, is one path segment of at most 80 letters, digits, `.`, `-`, `_`, `+` or `@`, and never `.` or `..`. It names the tool's directory under `opt/` and the tool in the REST routes, so it never holds a slash. An npm scoped package keeps its scope in `source`, as in `"biome": {"source": "npm:@biomejs/biome"}`. Every field except the name is optional, and the catalog fills in the rest.
+An entry's name, its key in `tools.json`, is one path segment of 1 to 80 ASCII letters, digits, `.`, `-`, `_`, `+` or `@`, and never `.` or `..`. It names the tool's directory under `opt/` and the tool in the REST routes, so it never holds a slash. An npm scoped package keeps its scope in `source`, as in `"biome": {"source": "npm:@biomejs/biome"}`. Every field except the name is optional, and the catalog fills in the rest.
 
 | Field | Purpose |
 | --- | --- |

@@ -170,7 +170,7 @@ func validateCatalog(c *Catalog) error {
 			return fmt.Errorf("backends: key %d in sorted order is not a source kind", i)
 		}
 		if !validToolName(c.Backends[kind]) {
-			return fmt.Errorf("backends.%s: the provider must be a tool name, %s", kind, toolNameGrammar)
+			return fmt.Errorf("backends.%s: the provider must be a tool name, which is %s", kind, toolRefRule)
 		}
 	}
 	return nil
@@ -179,10 +179,10 @@ func validateCatalog(c *Catalog) error {
 // validateEntryMap is validateCatalog for one entry map named field.
 func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable bool) error {
 	for i, name := range slices.Sorted(maps.Keys(entries)) {
-		if !validToolName(name) {
-			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, %s", field, i, toolNameGrammar)
-		}
 		e := entries[name]
+		if !validToolName(name) {
+			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, which is %s", field, i, entryNameRule(&e))
+		}
 		if err := validateCatalogEntry(&e, unavailable); err != nil {
 			return entryFailure(field, name, err)
 		}
@@ -190,11 +190,21 @@ func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable
 	return nil
 }
 
+// entryNameRule is the refusal text for the key or name of e. The npm scope
+// hint needs a source to move the scope into, which an unavailable entry or a
+// display patch does not carry.
+func entryNameRule(e *CatalogEntry) string {
+	if e.Source == "" {
+		return toolNameGrammar
+	}
+	return toolNameRule
+}
+
 // validateCatalogEntry checks one catalog or overlay entry's names, source
 // shape and dependency names. An unavailable entry may carry no source.
 func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if e.Name != "" && !validToolName(e.Name) {
-		return &rowError{field: "name", err: errors.New("want " + toolNameGrammar)}
+		return &rowError{field: "name", err: errors.New("want " + entryNameRule(e))}
 	}
 	if unavailable && e.Source != "" {
 		return &rowError{field: fieldSource, err: errors.New("an unavailable entry carries no source")}
@@ -204,7 +214,7 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
-			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name", i)}
+			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name, which is %s", i, toolNameGrammar)}
 		}
 	}
 	if err := validateRequires(e.Requires); err != nil {
@@ -523,7 +533,7 @@ func verifyRequired(c *Catalog, require []string) []error {
 	var errs []error
 	for i, name := range require {
 		if !validToolName(name) {
-			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name", i))
+			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name, which is %s", i, toolRefRule))
 			continue
 		}
 		if err := verifyEntry(c, name); err != nil {
@@ -623,7 +633,7 @@ func ApplyOverlay(c *Catalog, data []byte, resolveAqua func(ref string) (*AquaPa
 // applyOverlayDoc is ApplyOverlay's core over a parsed document. The whole
 // document is checked before the first merge or resolver call.
 func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*AquaPackage, error)) error {
-	if err := validateOverlay(ov); err != nil {
+	if err := validateEntryMap("entries", ov.Entries, false); err != nil {
 		return err
 	}
 	for name := range ov.Entries {
@@ -658,20 +668,6 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 	}
 	// Overlay entries may add names and aliases; rebuild the index.
 	c.aliases = buildAliasIndex(c.Entries)
-	return nil
-}
-
-// validateOverlay is validateCatalog for an overlay document's entries.
-func validateOverlay(ov overlayDoc) error {
-	for i, name := range slices.Sorted(maps.Keys(ov.Entries)) {
-		if !validToolName(name) {
-			return fmt.Errorf("entries: key %d in sorted order is not a valid tool name, %s", i, toolNameGrammar)
-		}
-		patch := ov.Entries[name]
-		if err := validateCatalogEntry(&patch, false); err != nil {
-			return entryFailure("entries", name, err)
-		}
-	}
 	return nil
 }
 

@@ -2,6 +2,20 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool name refusal says how to fix the name
+
+A refused tool name now gets the full rule, and most refusals add what to do with an npm scope. The refused name is still never quoted, and no name accepted before is refused.
+
+- The rule reads `one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'`. It used to say `at most 80 letters`.
+- A name that defines a tool adds `(keep an npm scope in the source, as in npm:@scope/name)`. That is a `tools.json` key, an `Add` name, and the key or `name` of a catalog or overlay entry that carries a `source`.
+- A name that refers to a tool adds `(name the tool by its key, not by its npm package)`. That is an `Update` name, a name in an entry's `requires`, a catalog backend provider and a name in `Refresh.Require` or `toolcatalog verify`.
+- The key or `name` of an entry with no `source`, such as an unavailable entry or a display patch, a name in an entry's `aliases` and a `System` binary name get the rule alone.
+- `Add` used to say only `invalid tool name`. It now reads `invalid tool name: a name must be` and then the rule, and `POST {prefix}` answers `400 bad_request` with that text. A `requires`, `aliases` or required name used to carry no rule.
+
+Steps:
+
+1. If your code or a test matches a tool name refusal by its whole text, by the old rule such as `at most 80 letters`, or by its end, match the new text. A match on `invalid tool name` or `is not a valid tool name` still holds where that text appeared before.
+
 ## File writes log on the configured logger
 
 The lines filesafe logs while toolbelt writes its own files, whose messages start with `filesafe`, now go to the logger you configured.

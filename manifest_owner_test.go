@@ -196,8 +196,8 @@ func TestParseManifest_ErrorsMatchErrManifestInvalid(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, text string }{
 		"bad json":    {`{"version":2,"tools":{`, "parse: malformed JSON at byte 22"},
 		"bad version": {`{"version":1,"tools":{}}`, "unsupported manifest schema version, want 2"},
-		"bad name":    {`{"version":2,"tools":{"..":{}}}`, "invalid tool name: a key must be one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"},
-		"scoped name": {`{"version":2,"tools":{"@scope/name":{"source":"npm:@scope/name"}}}`, "invalid tool name: a key must be one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"},
+		"bad name":    {`{"version":2,"tools":{"..":{}}}`, "invalid tool name: a key must be one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)"},
+		"scoped name": {`{"version":2,"tools":{"@scope/name":{"source":"npm:@scope/name"}}}`, "invalid tool name: a key must be one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseManifest([]byte(tc.doc))
