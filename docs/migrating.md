@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The module builds for Linux only
+
+The `pin` package's files no longer carry a `//go:build linux` constraint, which left out every one of them in a build for another system. Every package of the module is built and tested for Linux only. The API on Linux is unchanged.
+
+Steps:
+
+1. Build your app for Linux amd64 or arm64.
+
 ## Errors name a refused value by where it failed
 
 An error that refuses a value from the catalog, a registry, a release, an archive or a caller no longer quotes the value. It names the field or the position the value failed at. The engine refuses and accepts the same values as before, except that `AquaPackage.ResolveSpec` now refuses a version outside the release tag grammar first.

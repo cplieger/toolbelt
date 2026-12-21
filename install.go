@@ -676,8 +676,8 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 	return named, executable, nil
 }
 
-// rejectForeignOSPaths drops candidates whose path inside root names an
-// operating system that is not this one.
+// rejectForeignOSPaths drops candidates whose path inside root holds a
+// known token of an operating system other than Linux.
 func rejectForeignOSPaths(root string, cands []string) []string {
 	out := make([]string, 0, len(cands))
 	for _, p := range cands {

@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package pin installs, activates and maintains one digest-pinned upstream
 // release under <Root>/<Name>-versions/<version>/: populated only from a
 // verified archive, published by one same-filesystem rename and marked by a
