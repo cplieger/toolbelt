@@ -627,12 +627,13 @@ func TestForgeFailure_ANilForgeErrorIsRefused(t *testing.T) {
 	const want = "GitHub read failed: the reader's error holds a nil *forgeapi.Error"
 	notFound := &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
 	for name, answer := range map[string]error{
-		"bare":                       nilFE,
-		"wrapped":                    fmt.Errorf("adapter: %w", nilFE),
-		"joined after a refusal":     errors.Join(notFound, nilFE),
-		"a refusal's own cause":      &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound, Refusal: nilFE},
-		"through an As method":       asOnly{},
-		"through a shared As target": errors.Join(asDeclines{fe: notFound}, asNilOverCandidate{fe: notFound}),
+		"bare":                                 nilFE,
+		"wrapped":                              fmt.Errorf("adapter: %w", nilFE),
+		"joined after a refusal":               errors.Join(notFound, nilFE),
+		"a refusal's own cause":                &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound, Refusal: nilFE},
+		"through an As method":                 asOnly{},
+		"through a shared As target":           errors.Join(asDeclines{fe: notFound}, asNilOverCandidate{fe: notFound}),
+		"through an As method after a refusal": errors.Join(notFound, asOnly{}),
 	} {
 		for _, list := range []bool{false, true} {
 			f := newForge(forgeapi.FamilyGitHub, failingForge(t, answer), nil, slog.Default())
