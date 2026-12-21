@@ -287,6 +287,24 @@ func (e asDeclines) As(target any) bool {
 	return false
 }
 
+// asNilOverCandidate is an adapter error whose As answers fe into an empty
+// target and nil over one an earlier As wrote: errors.As shares its target.
+type asNilOverCandidate struct{ fe *forgeapi.Error }
+
+func (asNilOverCandidate) Error() string { return "adapter" }
+
+func (e asNilOverCandidate) As(target any) bool {
+	p, ok := target.(**forgeapi.Error)
+	if ok {
+		if *p == nil {
+			*p = e.fe
+		} else {
+			*p = nil
+		}
+	}
+	return ok
+}
+
 func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	limit := primaryLimit(reset)
@@ -535,6 +553,8 @@ func TestForgeFailure_AReadThatEndsWhileItRunsReadsAsEnded(t *testing.T) {
 		return &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeRepoRefStale, Kind: forgeapi.KindMoved, Moved: m}
 	}
 	moved := movedRepo(forgeapi.FamilyGitHub, "new/r")
+	atNewHome := &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotImplemented, Kind: forgeapi.KindUpstream}
+	adapterErr := errors.New("adapter lost its session")
 	for name, tc := range map[string]struct {
 		latest func(cancel func(), repo forgeapi.RepoRef) (forgeapi.Release, error)
 		tags   func(cancel func(), repo forgeapi.RepoRef) (forgeapi.Page[forgeapi.Tag], error)
@@ -558,14 +578,14 @@ func TestForgeFailure_AReadThatEndsWhileItRunsReadsAsEnded(t *testing.T) {
 					return forgeapi.Release{}, stale(moved)
 				}
 				cancel()
-				return forgeapi.Release{}, &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotImplemented, Kind: forgeapi.KindUpstream}
+				return forgeapi.Release{}, atNewHome
 			},
 			tags: func(cancel func(), repo forgeapi.RepoRef) (forgeapi.Page[forgeapi.Tag], error) {
 				if repo.Selector == "old/r" {
 					return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Moved: moved}, nil
 				}
 				cancel()
-				return forgeapi.Page[forgeapi.Tag]{}, errors.New("adapter lost its session")
+				return forgeapi.Page[forgeapi.Tag]{}, adapterErr
 			},
 			reads: 4, warned: 2,
 		},
@@ -585,7 +605,7 @@ func TestForgeFailure_AReadThatEndsWhileItRunsReadsAsEnded(t *testing.T) {
 			defer cancel()
 			_, list := f.tags(ctx, "old/r")
 			for _, err := range []error{single, list} {
-				if err == nil || err.Error() != "GitHub read canceled" || errors.Is(err, ErrUpstreamRefused) {
+				if err == nil || err.Error() != "GitHub read canceled" || !errors.Is(err, context.Canceled) || errors.Is(err, atNewHome) || errors.Is(err, adapterErr) {
 					t.Errorf("a read that ended while it ran = %v, want %q and nothing of the reader's error", err, "GitHub read canceled")
 				}
 			}
@@ -607,11 +627,12 @@ func TestForgeFailure_ANilForgeErrorIsRefused(t *testing.T) {
 	const want = "GitHub read failed: the reader's error holds a nil *forgeapi.Error"
 	notFound := &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
 	for name, answer := range map[string]error{
-		"bare":                   nilFE,
-		"wrapped":                fmt.Errorf("adapter: %w", nilFE),
-		"joined after a refusal": errors.Join(notFound, nilFE),
-		"a refusal's own cause":  &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound, Refusal: nilFE},
-		"through an As method":   asOnly{},
+		"bare":                       nilFE,
+		"wrapped":                    fmt.Errorf("adapter: %w", nilFE),
+		"joined after a refusal":     errors.Join(notFound, nilFE),
+		"a refusal's own cause":      &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound, Refusal: nilFE},
+		"through an As method":       asOnly{},
+		"through a shared As target": errors.Join(asDeclines{fe: notFound}, asNilOverCandidate{fe: notFound}),
 	} {
 		for _, list := range []bool{false, true} {
 			f := newForge(forgeapi.FamilyGitHub, failingForge(t, answer), nil, slog.Default())
@@ -1012,9 +1033,6 @@ func TestAnonymousForge_AnEmptyProxyURLIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnonymousForge_AProxyFailureAfterTheReadEndedIsTheReadsOwn pins that a
-// proxy answer the anonymous client refuses, once the read's context ended,
-// reads as the read's end, not as a refused setting.
 func TestAnonymousForge_AProxyFailureAfterTheReadEndedIsTheReadsOwn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		end  func(context.Context) (context.Context, context.CancelFunc)

@@ -95,7 +95,7 @@ A request that a GitHub or GitLab rate limit stops before any job starts gets a 
 {"family": "github", "reset_at": 1791192600000, "authenticated": false}
 ```
 
-`family` is `github` or `gitlab`, the forge whose limit stopped the read. `reset_at` is in Unix milliseconds. Where forgeapi held the read and names the hold's end, it is that end. Where the budget is spent, it is the budget's reset, or the forge's `Retry-After` when that is later, and it is left out when neither is known. Otherwise it is the forge's `Retry-After`, or one minute after the refusal when the forge names none. `authenticated` is false when the client that read sends no credential. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit, or held the read under a hold such a limit set.
+`family` is `github` or `gitlab`, the forge whose limit stopped the read. `reset_at` is in Unix milliseconds. Where forgeapi held the read and names the hold's end, it is that end. Where the budget is spent, it is the budget's reset, or the time the forge's `Retry-After` names from the refusal when that is later. It is left out when neither is known. Otherwise it is the time `Retry-After` names, or one minute after the refusal when the forge names none. A time Unix milliseconds cannot hold counts as none. `authenticated` is false when the client that read sends no credential. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit, or held the read under a hold such a limit set.
 
 An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: tool_dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again.
 

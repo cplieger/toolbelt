@@ -107,8 +107,6 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	return c, nil
 }
 
-// askProxy is Config.Proxy's proxy URL for f's API origin, empty to dial
-// direct, or the fixed reason the anonymous client cannot use its answer.
 func (f *forge) askProxy(ctx context.Context) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.proxyTarget, http.NoBody)
 	if err != nil {
@@ -279,7 +277,8 @@ func (f *forge) failure(ctx context.Context, err error) error {
 	if end := ctx.Err(); end != nil {
 		return endedRead(op, end)
 	}
-	if holdsNilForgeError(err) {
+	fe, ok := errors.AsType[*forgeapi.Error](err)
+	if ok && fe == nil || holdsNilForgeError(err) {
 		return weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
 	}
 	switch held, limit := firstLimit(err); {
@@ -288,7 +287,6 @@ func (f *forge) failure(ctx context.Context, err error) error {
 	case limit != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
 		return plainFailure(op, err)
 	}
@@ -378,8 +376,9 @@ func firstLimit(err error) (*rateLimitedError, *forgeapi.Error) {
 	return nil, nil
 }
 
-// asForgeError is err itself as a *forgeapi.Error, read as errors.As reads
-// one error of a tree, an As method included.
+// asForgeError is errors.As on err's own node, with a target of its own:
+// errors.As shares one target along its walk, so an As method can see an
+// earlier node's candidate.
 func asForgeError(err error) (*forgeapi.Error, bool) {
 	fe, ok := err.(*forgeapi.Error)
 	if as, can := err.(interface{ As(any) bool }); !ok && can {
