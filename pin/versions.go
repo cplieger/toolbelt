@@ -32,13 +32,13 @@ func lastFieldOfFirstLine(out string) string {
 	return fields[len(fields)-1]
 }
 
-// selfContained reports whether path is an artifact that keeps working after the
-// staging tree is removed: a REGULAR executable file, not a symlink. Lstat,
-// because os.Stat follows links, and the type is checked because a directory
-// carries executable bits too. An absent path is not one; any other failure to
-// look is returned, reduced, because it says nothing about the file.
-func (m *Manager) selfContained(path string) (bool, error) {
-	fi, err := m.lstat(path)
+// selfContained reports whether name in dir is an artifact that keeps working
+// on its own: a REGULAR executable file, not a symlink. Lstat, because a
+// symlink's target is not what was checked, and the type is checked because a
+// directory carries executable bits too. An absent name is not one; any other
+// failure to look is returned, reduced, because it says nothing about the file.
+func (m *Manager) selfContained(dir *os.Root, name string) (bool, error) {
+	fi, err := m.lstatIn(dir, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
@@ -76,55 +76,47 @@ func probeUnstarted(err error) bool {
 	return unstarted && !errors.Is(err, syscall.ENOEXEC)
 }
 
-// errNotSentinel is readSentinel's answer for a sentinel name that holds
-// something other than a regular file: a symlink, a directory, a device.
-var errNotSentinel = errors.New("not a regular file")
-
-// readSentinel reads the completion sentinel at path, at most one byte past
-// sentinelMaxBytes. It opens the version directory first, so a failure to
-// resolve that directory stays a failure to look, then the sentinel inside it
-// without following it, refusing a symlink or anything but a regular file
-// before any open (errNotSentinel), and reads the descriptor it checked.
-func readSentinel(path string) ([]byte, error) {
-	dir, err := os.OpenRoot(filepath.Dir(path))
+// readSentinel reads the completion sentinel of the version directory dir is
+// open on, at most one byte past sentinelMaxBytes, without following a symlink,
+// from the descriptor filesafe checked is a regular file.
+func readSentinel(dir *os.Root) ([]byte, error) {
+	f, _, err := filesafe.OpenRegularInRootNoFollow(dir, sentinelName)
 	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	f, _, err := filesafe.OpenRegularInRootNoFollow(dir, filepath.Base(path))
-	switch {
-	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):
-		return nil, errNotSentinel
-	case err != nil:
 		return nil, err
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, sentinelMaxBytes+1))
 }
 
-// versionDirComplete reports whether a version directory is a completed install:
-// the sentinel is a plain file naming exactly this version, and the primary
-// artifact inside is a self-contained executable. The sentinel is checked against
-// the directory's own name, not the pin, so a retained predecessor reads as
-// complete. Only what was seen decides: an absent or wrong sentinel or primary is
-// incomplete, and a failure to look is returned instead, so no caller deletes or
-// replaces a directory it could not inspect.
-func (m *Manager) versionDirComplete(version string) (bool, error) {
-	dir := m.versionDir(version)
-	raw, err := m.readSentinel(filepath.Join(dir, sentinelName))
+// versionDirComplete reports whether the version directory dir is open on is a
+// completed install: the sentinel is a plain file naming exactly this version,
+// and the primary artifact inside is a self-contained executable. The sentinel
+// is checked against the directory's own name, not the pin, so a retained
+// predecessor reads as complete. Only what was seen decides: a sentinel that a
+// confined Lstat finds absent or not a regular file, a wrong one, or a primary
+// that is not self-contained is incomplete. Any failure to look is returned
+// instead, so no caller deletes or replaces a directory it could not inspect.
+func (m *Manager) versionDirComplete(dir *os.Root, version string) (bool, error) {
+	fi, err := m.lstatIn(dir, sentinelName)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, osFailure("its completion sentinel could not be examined", err)
+	case !fi.Mode().IsRegular():
+		return false, nil
+	}
+	raw, err := m.readSentinel(dir)
 	switch {
 	case errors.Is(err, filesafe.ErrRaced):
-		// The sentinel changed between filesafe's check and its open: whatever the
-		// open then met, absence included, is no answer.
+		// Reducing the error keeps only the open's errno, so the race goes beside it.
 		return false, fmt.Errorf("its completion sentinel could not be read: %w: %w", filesafe.ErrRaced, filesafe.ReduceOSError(err))
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNotSentinel):
-		return false, nil
 	case err != nil:
 		return false, osFailure("its completion sentinel could not be read", err)
 	case len(raw) > sentinelMaxBytes, strings.TrimSpace(string(raw)) != version:
 		return false, nil
 	}
-	ok, err := m.selfContained(filepath.Join(dir, m.primary))
+	ok, err := m.selfContained(dir, m.primary)
 	if err != nil {
 		return false, fmt.Errorf("its primary artifact could not be examined: %w", err)
 	}
@@ -238,24 +230,24 @@ func (m *Manager) warnUninspectable(version string, err error) {
 
 // inventory is what one scan of the versions directory established: the
 // complete version directories in retain.Order, the ones it could not inspect,
-// by name, with why, and partial, the directories it saw are incomplete plus the
-// staging trees, which the partial sweep removes.
+// by name, with why, partial, the directories it proved incomplete plus the
+// staging trees, which the partial sweep removes, and shared, the incomplete
+// ones it keeps because another account can write them, with the refusal.
 type inventory struct {
 	unknown  map[string]error
+	shared   map[string]error
 	complete []retain.Entry
 	partial  []string
 }
 
-// completeVersions scans the versions directory. One that does not exist is an
-// empty inventory; one that cannot be listed is an error, never an empty
-// inventory, since an install or a prune would act on what it could not see.
+// completeVersions scans the versions directory, which every caller's custody
+// check created and judged, so a listing that fails, absence included, is an
+// error, never an empty inventory: an install or a prune would act on what it
+// could not see.
 func (m *Manager) completeVersions() (inventory, error) {
-	inv := inventory{unknown: map[string]error{}}
+	inv := inventory{unknown: map[string]error{}, shared: map[string]error{}}
 	entries, err := m.readDir(m.versionsDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return inv, nil
-	case err != nil:
+	if err != nil {
 		return inv, osFailure("the installation root could not be listed", err)
 	}
 	for _, e := range entries {
@@ -269,13 +261,14 @@ func (m *Manager) completeVersions() (inventory, error) {
 			// its path would reach PATH unchecked, so it is not even probed.
 			continue
 		}
-		activated, complete, err := m.scanEntry(e)
+		found, err := m.inspectVersion(name)
 		switch {
-		case errors.Is(err, errVanished):
 		case err != nil:
 			inv.unknown[name] = err
-		case complete:
-			inv.complete = append(inv.complete, retain.Entry{Name: name, Activated: activated})
+		case found.complete:
+			inv.complete = append(inv.complete, retain.Entry{Name: name, Activated: found.activated})
+		case found.refusal != nil:
+			inv.shared[name] = found.refusal
 		default:
 			inv.partial = append(inv.partial, name)
 		}
@@ -284,27 +277,61 @@ func (m *Manager) completeVersions() (inventory, error) {
 	return inv, nil
 }
 
-// errVanished is scanEntry's answer for a complete directory whose entry is gone
-// by the time its activation time is read: neither complete nor incomplete, so
-// the scan neither selects nor sweeps it.
-var errVanished = errors.New("vanished during the scan")
-
-// scanEntry is one listed version directory: whether it is complete, and when it
-// was last activated, which is its mtime.
-func (m *Manager) scanEntry(e fs.DirEntry) (activated time.Time, complete bool, err error) {
-	complete, err = m.versionDirComplete(e.Name())
-	if err != nil || !complete {
-		return time.Time{}, false, err
-	}
-	fi, err := e.Info()
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return time.Time{}, false, errVanished
-	case err != nil:
-		return time.Time{}, false, osFailure("its activation time could not be read", err)
-	}
-	return fi.ModTime(), true, nil
+// inspection is what [Manager.inspectVersion] learned of one version directory:
+// whether it is complete and, when it is, its last activation, which is its
+// mtime. refusal is set for an incomplete one another account can write.
+type inspection struct {
+	activated time.Time
+	refusal   error
+	complete  bool
 }
+
+// inspectVersion inspects one listed version directory through one os.Root
+// opened on it, so every read is of the same directory. A failure to open or
+// examine it, absence included, is a failure to look: a directory gone since
+// the listing may be back before the sweep.
+func (m *Manager) inspectVersion(version string) (inspection, error) {
+	path := m.versionDir(version)
+	dir, err := m.openVersion(path)
+	if err != nil {
+		return inspection{}, osFailure("it could not be opened", err)
+	}
+	defer dir.Close()
+	opened, err := m.lstatIn(dir, ".")
+	if err != nil {
+		return inspection{}, osFailure("it could not be examined", err)
+	}
+	complete, err := m.versionDirComplete(dir, version)
+	switch {
+	case err != nil:
+		return inspection{}, err
+	case complete:
+		return inspection{complete: true, activated: opened.ModTime()}, nil
+	}
+	// What the directory lacks authorizes the sweep only while its name still
+	// reaches the directory read, since the sweep removes the name, and only when
+	// no other account can write it, which could have removed its sentinel.
+	now, err := m.lstat(path)
+	switch {
+	case err != nil:
+		return inspection{}, osFailure("it could not be examined again", err)
+	case !os.SameFile(now, opened):
+		return inspection{}, errReplaced
+	}
+	refusal, unjudged := m.entryCustody(path)
+	switch {
+	case unjudged != nil:
+		return inspection{}, fmt.Errorf("the directory's custody could not be judged: %w", unjudged)
+	case refusal != nil:
+		return inspection{refusal: refusal}, nil
+	}
+	return inspection{}, nil
+}
+
+// errReplaced is the scan's answer for an incomplete version directory whose
+// name reaches another directory once it was read: what the scan read is not
+// what the sweep would remove.
+var errReplaced = errors.New("it was replaced while it was read")
 
 // trusted reports whether a version directory may be activated in a tree whose
 // custody verdict is clean, which every caller has established. Under
@@ -536,15 +563,18 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 	}
 }
 
-// prunePartials removes what inv saw is incomplete: version directories an
+// prunePartials removes what inv proved is incomplete: version directories an
 // interrupted install left, and orphan staging trees. It runs on the scan
 // selection then reads, so a partial directory is never a candidate and one
-// that scan could not inspect is kept and reported there. It runs while no
-// staging tree of this manager exists: Ensure holds opSem and creates its stage
-// later.
-//
-// Its caller runs it only under a clean custody verdict.
+// that scan could not inspect is kept and reported there; one another account
+// can write is kept and reported here. It runs under a clean custody verdict
+// while no staging tree of this manager exists: Ensure holds opSem and
+// creates its stage later.
 func (m *Manager) prunePartials(inv *inventory) {
+	for _, name := range slices.Sorted(maps.Keys(inv.shared)) {
+		m.log.Warn("not removing an incomplete version directory: it is not provably private to this process, so another account may have removed what it lacks",
+			"package", m.cfg.Name, "version", name, "reason", inv.shared[name].Error())
+	}
 	if removed := m.removeUnderRoot(inv.partial); removed > 0 {
 		m.log.Info("removed incomplete install directories",
 			"package", m.cfg.Name, "removed", removed)

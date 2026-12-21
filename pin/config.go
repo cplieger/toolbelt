@@ -64,7 +64,7 @@ type Config struct {
 	// active version's primary artifact, for an operator shelling into the
 	// environment. Nothing in this package reads the links, and an entry
 	// another owner put there is never touched. It is relative, with no ".."
-	// component. Empty publishes none.
+	// component, and outside <Name>-versions. Empty publishes none.
 	LinkDir string
 	// FormerLinkDirs are directories under Root where an earlier deployment
 	// published this package's convenience links. Every activation that may
@@ -213,7 +213,7 @@ func (c *Config) validateDeployment() error {
 	if err := validateRoot(c.Root); err != nil {
 		return err
 	}
-	if err := validateLinkDir("LinkDir", c.LinkDir); err != nil {
+	if err := c.validateLinkDir("LinkDir", c.LinkDir); err != nil {
 		return err
 	}
 	if err := c.validateFormerLinkDirs(); err != nil {
@@ -222,16 +222,21 @@ func (c *Config) validateDeployment() error {
 	return c.validateLists()
 }
 
-// validateLinkDir refuses a link directory that is absolute, escapes Root or
-// holds a ".." component. The custody check and every fsync get the
-// Join-cleaned path, while the rooted open resolves the spelling as configured,
-// where ".." follows a symlink, so the two would reach different directories.
-func validateLinkDir(field, value string) error {
+// validateLinkDir refuses a link directory that is absolute, escapes Root,
+// holds a ".." component or lies in the versions directory. The custody check
+// and every fsync get the Join-cleaned path, while the rooted open resolves the
+// spelling as configured, where ".." follows a symlink, so the two would reach
+// different directories. In the versions directory, a link dir would read as an
+// incomplete version, and the partial sweep would remove it.
+func (c *Config) validateLinkDir(field, value string) error {
 	if err := validateRelPath(field, value); err != nil {
 		return err
 	}
 	if slices.Contains(strings.Split(value, "/"), "..") {
 		return fmt.Errorf("pin: %s %q must not contain a \"..\" component", field, value)
+	}
+	if first, _, _ := strings.Cut(filepath.Clean(value), "/"); first == c.Name+versionsSuffix {
+		return fmt.Errorf("pin: %s %q must not lie in %s, the versions directory", field, value, first)
 	}
 	return nil
 }
@@ -244,7 +249,7 @@ func (c *Config) validateFormerLinkDirs() error {
 		if dir == "" {
 			return fmt.Errorf("pin: %s is required", field)
 		}
-		if err := validateLinkDir(field, dir); err != nil {
+		if err := c.validateLinkDir(field, dir); err != nil {
 			return err
 		}
 		if c.LinkDir != "" && filepath.Clean(dir) == filepath.Clean(c.LinkDir) {

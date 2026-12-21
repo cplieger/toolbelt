@@ -95,10 +95,10 @@ func TestArchiveURLRendersBothPlaceholders(t *testing.T) {
 }
 
 // TestEnsureDigestMismatchPlacesNothing pins the refusal: a body that does not
-// match the pinned digest yields the SHA-256 mismatch error, and NOTHING is placed
-// under the installation root -- no version directory, no staging tree, only the
-// state record. Verification happens before any candidate reaches the persistent
-// volume, so a mismatch cannot leave one behind for a later start to trust.
+// match the pinned digest yields the SHA-256 mismatch error, and the installation
+// root holds no candidate and no staging tree, only the state record.
+// Verification happens before any candidate reaches the persistent volume, so a
+// mismatch cannot leave one behind for a later start to trust.
 func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	env := newFakeEnv(t)
 	env.onFetch = func(dst io.Writer) error {
@@ -112,7 +112,7 @@ func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 		t.Fatalf("Ensure error = %v, want the digest mismatch", err)
 	}
 	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
-		t.Errorf("installation root holds %q, want nothing placed on a digest mismatch", got)
+		t.Errorf("installation root holds %q, want no candidate and no staging tree on a digest mismatch, only the state record", got)
 	}
 	if ready, why := m.Ready(); ready || why != ReasonInstalling {
 		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
@@ -734,10 +734,10 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 
 // TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite pins the
 // state-record write: the record lands in the versions directory at the
-// requested owner-only mode whatever the umask allows, with no staged temp left
-// beside it; a write whose directory flush failed is refused rather than
-// reported as written; and nothing is created when the versions directory is
-// missing, since only the custody check's creation may make it.
+// requested owner-only mode, with no staged temp left beside it; a write whose
+// directory flush failed is refused rather than reported as written; and
+// nothing is created when the versions directory is missing, since only the
+// custody check's creation may make it.
 func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
 	judged := func(t *testing.T) *fakeEnv {
 		t.Helper()

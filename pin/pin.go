@@ -172,7 +172,9 @@ type Manager struct {
 	// and whether a version directory is complete.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
-	readSentinel func(path string) ([]byte, error)
+	openVersion  func(path string) (*os.Root, error)
+	lstatIn      func(dir *os.Root, name string) (fs.FileInfo, error)
+	readSentinel func(dir *os.Root) ([]byte, error)
 
 	// installed records the versions this process published from a verified
 	// archive, so an untrusted tree can still become ready after a reinstall.
@@ -278,6 +280,8 @@ func New(cfg *Config) (*Manager, error) {
 		sleep:        httpclient.SleepCtx,
 		lstat:        os.Lstat,
 		readDir:      os.ReadDir,
+		openVersion:  os.OpenRoot,
+		lstatIn:      (*os.Root).Lstat,
 		readSentinel: readSentinel,
 		installed:    map[string]bool{},
 		cfg:          c,
@@ -360,9 +364,12 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		switch {
 		case installErr == nil:
 			c = m.reselect(ctx, c.unknown)
-			// The pin just published could not be inspected: the answer is that
-			// failure, never success on an older version.
-			installErr = c.pinErr
+			// Success means the pin just published serves, never an older version:
+			// otherwise the answer is the pin's inspection failure, or that it was
+			// not selected.
+			if !c.ok || c.sel.version != m.cfg.Version {
+				installErr = cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
+			}
 		case m.custodyVerdict() == nil:
 			// A custody refusal keeps nothing: finish ends the operation on it.
 			m.log.Warn("install failed; keeping any previously complete version",

@@ -116,7 +116,7 @@ func TestVersionDirCompleteRejectsEveryIncompleteShape(t *testing.T) {
 				t.Fatalf("MkdirAll: %v", err)
 			}
 			tc.setup(t, dir)
-			if got, err := m.versionDirComplete(pinnedVersion); err != nil || got != tc.want {
+			if got, err := m.versionDirComplete(openRoot(t, dir), pinnedVersion); err != nil || got != tc.want {
 				t.Errorf("versionDirComplete = (%v, %v), want (%v, nil): each of these shapes is seen, not unknown", got, err, tc.want)
 			}
 		})
@@ -386,41 +386,38 @@ func TestSelectActiveExcludesAnUnparseableVersionAnswer(t *testing.T) {
 func TestSelfContainedRejectsEverythingButARegularExecutable(t *testing.T) {
 	m := newFakeEnv(t).manager()
 	dir := t.TempDir()
-	regularExec := filepath.Join(dir, "ok")
-	if err := writeFakeBinary(regularExec, pinnedVersion); err != nil {
+	if err := writeFakeBinary(filepath.Join(dir, "ok"), pinnedVersion); err != nil {
 		t.Fatalf("writeFakeBinary: %v", err)
 	}
-	notExec := filepath.Join(dir, "plain")
-	if err := os.WriteFile(notExec, []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "plain"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(regularExec, link); err != nil {
+	if err := os.Symlink(filepath.Join(dir, "ok"), filepath.Join(dir, "link")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	subdir := filepath.Join(dir, "sub")
-	if err := os.MkdirAll(subdir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
+	root := openRoot(t, dir)
 	tests := map[string]struct {
-		path string
+		name string
 		want bool
 	}{
-		"regular executable":           {path: regularExec, want: true},
-		"regular but not executable":   {path: notExec},
-		"symlink to a good executable": {path: link},
-		"directory with the exec bit":  {path: subdir},
-		"absent":                       {path: filepath.Join(dir, "nope")},
+		"regular executable":           {name: "ok", want: true},
+		"regular but not executable":   {name: "plain"},
+		"symlink to a good executable": {name: "link"},
+		"directory with the exec bit":  {name: "sub"},
+		"absent":                       {name: "nope"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			if got, err := m.selfContained(tc.path); err != nil || got != tc.want {
+			if got, err := m.selfContained(root, tc.name); err != nil || got != tc.want {
 				t.Errorf("selfContained(%s) = (%v, %v), want (%v, nil)", name, got, err, tc.want)
 			}
 		})
 	}
-	// A path that could not be looked at is not an answer about the file.
-	if got, err := m.selfContained(filepath.Join(notExec, "under-a-file")); got || !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), dir) {
+	// A name that could not be looked at is not an answer about the file.
+	if got, err := m.selfContained(root, "plain/under-a-file"); got || !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), dir) {
 		t.Errorf("selfContained under a regular file = (%v, %v), want (false, ENOTDIR naming no path)", got, err)
 	}
 }

@@ -501,7 +501,8 @@ func (e *fakeEnv) sync(barrier func(path string) error) func(path string) error 
 // rename stands in for the manager's rename seam. The seam is root-RELATIVE (see
 // [renameIn]), and the hook is not: it keeps taking the two ABSOLUTE paths, because
 // what a test wants to name is the file it staged, not an offset into a root handle
-// it never opened. The join happens here, once.
+// it never opened. The join happens here, once, and the rename is the production
+// [renameIn], so a test of where a rename lands tests that function.
 func (e *fakeEnv) rename(root *os.Root, oldname, newname string) error {
 	oldpath := filepath.Join(root.Name(), oldname)
 	newpath := filepath.Join(root.Name(), newname)
@@ -511,7 +512,7 @@ func (e *fakeEnv) rename(root *os.Root, oldname, newname string) error {
 			return err
 		}
 	}
-	return root.Rename(oldname, newname)
+	return renameIn(root, oldname, newname)
 }
 
 func (e *fakeEnv) writeInRoot(ctx context.Context, root *os.Root, name string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
