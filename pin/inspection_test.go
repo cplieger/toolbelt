@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -438,8 +439,33 @@ func TestAPinGoneBeforeTheSelectionAfterItsInstallIsNoSuccess(t *testing.T) {
 	if err == nil || err.Error() != "the pinned version "+pinnedVersion+" was installed, but selection did not activate it" {
 		t.Fatalf("Ensure error = %v, want the pin not selected", err)
 	}
-	if got := m.Version(); got != prevVersion {
-		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
+	if ready, why := m.Ready(); !ready || m.Version() != prevVersion {
+		t.Errorf("Ready() = (%v, %v), Version() = %q, want the predecessor %q serving", ready, why, m.Version(), prevVersion)
+	}
+}
+
+// TestAListingThatFailsAfterTheInstallIsTheAnswer pins the selection after an
+// install when its listing fails: Ensure answers that failure, the published
+// pin is kept, and nothing serves on a scan that could not see the tree.
+func TestAListingThatFailsAfterTheInstallIsTheAnswer(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	m.readDir = func(path string) ([]fs.DirEntry, error) {
+		if path == env.versionsRoot() && env.fetchCount() > 0 {
+			return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
+		}
+		return os.ReadDir(path)
+	}
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, syscall.EIO) || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the listing's EIO naming no path", err)
+	}
+	if !exists(filepath.Join(env.versionDir(pinnedVersion), sentinelName)) {
+		t.Errorf("the published pin was removed")
+	}
+	if ready, _ := m.Ready(); ready {
+		t.Errorf("Ready() = true after a selection whose listing failed")
 	}
 }
 
@@ -744,12 +770,25 @@ func TestAnIncompleteVersionOthersCanWriteIsKept(t *testing.T) {
 func TestAnIncompletePinOthersCanWriteIsReplaced(t *testing.T) {
 	env := newFakeEnv(t)
 	dir := env.placePartial(pinnedVersion)
+	marker := filepath.Join(dir, "marker")
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatalf("Chmod: %v", err)
+	}
+	keptToTheFetch := false
+	env.onFetch = func(dst io.Writer) error {
+		keptToTheFetch = exists(marker)
+		_, err := dst.Write(env.archive)
+		return err
 	}
 	m := env.manager()
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
+	}
+	if !keptToTheFetch {
+		t.Errorf("the sweep removed the shared pin directory before the install replaced it")
 	}
 	if env.fetchCount() != 1 || m.Version() != pinnedVersion {
 		t.Errorf("fetches = %d, Version() = %q, want one install serving the pin", env.fetchCount(), m.Version())

@@ -216,8 +216,6 @@ func (m *Manager) retractOwnLinks(dir *os.Root, name string, keepPrimary bool) b
 		if e.Type()&fs.ModeSymlink == 0 {
 			continue
 		}
-		// A staged link found here is a remnant of a crash or of a publish whose
-		// cleanup failed, whatever its artifact's status.
 		artifact, staged := stagedLinkArtifact(e.Name())
 		if keepPrimary && !staged && artifact == m.primary {
 			continue
