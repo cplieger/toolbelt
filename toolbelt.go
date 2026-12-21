@@ -79,8 +79,8 @@ type Config struct {
 	// *forgeapi.Client that carries your credential, or an adapter of your
 	// own; Proxy does not reach them. Nil means the engine opens one anonymous
 	// forgeapi client for that instance itself, on its first read. errors.As
-	// reaches your reader's error through the engine's while the read's
-	// context is live; docs/http-api.md says what its text shows.
+	// reaches the reader errors the engine keeps under its own;
+	// docs/http-api.md says which, and what their text shows.
 	GitHub ForgeReader
 	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog

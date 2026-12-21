@@ -38,7 +38,7 @@ The GitHub and GitLab reads on the engine's own anonymous clients name their hos
 
 The engine does not run the GitHub CLI or read `GH_TOKEN` or `GITHUB_TOKEN` to find a token. A login made with `gh auth login` does not reach the engine. No fetch other than these reads carries a credential, a catalog refresh from an `api.github.com` URL included.
 
-Without a credential, GitHub allows 60 API requests an hour per IP address, shared with everything else on that address. When a limit stops a read, the engine's error reads with `ForgeRateLimitOf`: which forge, whether the client sends a credential, whether it was GitHub's secondary limit, and when the next read is allowed. [How toolbelt works](how-it-works.md#jobs) shows how a failed job reports it. The latest `node` and `go` versions come from nodejs.org and go.dev, so those two need no GitHub request.
+Without a credential, GitHub allows 60 API requests an hour per IP address, shared with everything else on that address. When a limit stops a read, the engine's error reads with `ForgeRateLimitOf`: which forge, whether the client sends a credential, whether it was GitHub's secondary limit, and, when it is known, a time to try again. [How toolbelt works](how-it-works.md#jobs) shows how a failed job reports it. The latest `node` and `go` versions come from nodejs.org and go.dev, so those two need no GitHub request.
 
 ## The manual source
 

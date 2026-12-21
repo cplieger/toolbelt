@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -89,24 +90,14 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	}
 	conn := f.conn
 	if f.proxy != nil {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.proxyTarget, http.NoBody)
-		if err != nil {
-			return nil, err
-		}
-		u, err := f.proxy(req)
+		proxy, err := f.askProxy(ctx)
 		switch {
 		case err != nil && ctx.Err() != nil:
 			return nil, f.failure(ctx, err)
 		case err != nil:
-			return nil, weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
-		case u != nil && u.User != nil:
-			return nil, weburl.Fixed(f.name+" read: the outbound proxy needs a login, which the anonymous client never sends", nil)
-		case u != nil:
-			// Only nil dials direct: a URL that renders empty names no proxy.
-			if conn.Proxy = u.String(); conn.Proxy == "" {
-				return nil, weburl.Fixed(f.name+" read: the outbound proxy setting answered an empty URL", nil)
-			}
+			return nil, err
 		}
+		conn.Proxy = proxy
 	}
 	c, err := forgeapi.Open(ctx, conn, forgeapi.WithLogger(f.log))
 	if err != nil {
@@ -114,6 +105,28 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	}
 	f.anon = c
 	return c, nil
+}
+
+// askProxy is Config.Proxy's proxy URL for f's API origin, empty to dial
+// direct, or the fixed reason the anonymous client cannot use its answer.
+func (f *forge) askProxy(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.proxyTarget, http.NoBody)
+	if err != nil {
+		return "", err
+	}
+	u, err := f.proxy(req)
+	switch {
+	case err != nil:
+		return "", weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
+	case u == nil:
+		return "", nil
+	case u.User != nil:
+		return "", weburl.Fixed(f.name+" read: the outbound proxy needs a login, which the anonymous client never sends", nil)
+	case u.String() == "":
+		// Only nil dials direct: a URL that renders empty names no proxy.
+		return "", weburl.Fixed(f.name+" read: the outbound proxy setting answered an empty URL", nil)
+	}
+	return u.String(), nil
 }
 
 func (f *forge) latestRelease(ctx context.Context, path string) (forgeapi.Release, error) {
@@ -201,11 +214,10 @@ func staleMove(err error) *forgeapi.Move {
 	return nil
 }
 
-// walk reads list's pages, asking listPageSize rows of each, and stops at a
-// page that names a move: forgeapi answers a moved repository's list from its
-// new home. It reads on past a page the reader's own page budget stopped, up
-// to listPageCap pages, since neither forge orders these lists by version and
-// the highest may sit on a later page.
+// walk stops at a page that names a move, since forgeapi answers a moved
+// repository's list from its new home. It reads on past a page the reader's
+// own page budget stopped, up to listPageCap pages: neither forge orders these
+// lists by version, so the highest may sit on a later page.
 func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[T], error)) ([]T, *forgeapi.Move, error) {
 	var rows []T
 	var after forgeapi.Cursor
@@ -246,9 +258,8 @@ func partialList(reason forgeapi.PartialReason) incompleteListError {
 	return incompleteListError("the forge answered only part of the version list (" + reason.String() + ")")
 }
 
-// stalledList is a walk whose last page names no new page to read on from.
-// unpaged is a page the budget marker capped with no rows: forgeapi's answer
-// for a reader whose page budget admits no page.
+// stalledList's unpaged is a capped page with no rows, forgeapi's answer for a
+// reader whose page budget admits no page.
 func stalledList(unpaged bool) incompleteListError {
 	if unpaged {
 		return "the reader's list page budget lets no further page of the version list be read: allow it at least one list page"
@@ -262,16 +273,14 @@ func stalledList(unpaged bool) incompleteListError {
 // that decides the class, so a rate limit's message and ForgeRateLimit come
 // from one limit read now. A forge answer forgeapi could not read or that
 // named another resource is ErrUpstream, but not a credential source's
-// refusal: the operation itself was never sent.
+// refusal: the source, not the forge, refused that attempt.
 func (f *forge) failure(ctx context.Context, err error) error {
 	op := f.name + " read"
 	if end := ctx.Err(); end != nil {
 		return endedRead(op, end)
 	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
-	if ok && fe == nil {
-		// firstLimit and the reads of fe below would dereference it.
-		return weburl.Fixed(op+" failed: the reader returned a nil *forgeapi.Error", nil)
+	if holdsNilForgeError(err) {
+		return weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
 	}
 	switch held, limit := firstLimit(err); {
 	case held != nil:
@@ -279,6 +288,7 @@ func (f *forge) failure(ctx context.Context, err error) error {
 	case limit != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
+	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
 		return plainFailure(op, err)
 	}
@@ -291,6 +301,15 @@ func (f *forge) failure(ctx context.Context, err error) error {
 		return weburl.Fixed(msg, upstreamError{ErrUpstreamRefused, err})
 	}
 	return weburl.Fixed(msg, err)
+}
+
+// holdsNilForgeError reports whether err's tree holds a nil *forgeapi.Error,
+// whose methods dereference it.
+func holdsNilForgeError(err error) bool {
+	if fe, ok := asForgeError(err); ok && fe == nil {
+		return true
+	}
+	return slices.ContainsFunc(causes(err), holdsNilForgeError)
 }
 
 func endedRead(op string, end error) error {
@@ -345,30 +364,43 @@ func ForgeRateLimitOf(err error) (ForgeRateLimit, bool) {
 // its read failed, or a rate-limit *forgeapi.Error. Both are nil when the tree
 // holds none.
 func firstLimit(err error) (*rateLimitedError, *forgeapi.Error) {
-	if err == nil {
-		return nil, nil
-	}
 	if held, ok := err.(*rateLimitedError); ok {
 		return held, nil
 	}
-	fe, ok := err.(*forgeapi.Error)
-	if as, can := err.(interface{ As(any) bool }); !ok && can && !as.As(&fe) {
-		fe = nil
-	}
-	if fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
+	if fe, ok := asForgeError(err); ok && fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
 		return nil, fe
 	}
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		return firstLimit(u.Unwrap())
-	case interface{ Unwrap() []error }:
-		for _, e := range u.Unwrap() {
-			if held, fe := firstLimit(e); held != nil || fe != nil {
-				return held, fe
-			}
+	for _, e := range causes(err) {
+		if held, fe := firstLimit(e); held != nil || fe != nil {
+			return held, fe
 		}
 	}
 	return nil, nil
+}
+
+// asForgeError is err itself as a *forgeapi.Error, read as errors.As reads
+// one error of a tree, an As method included.
+func asForgeError(err error) (*forgeapi.Error, bool) {
+	fe, ok := err.(*forgeapi.Error)
+	if as, can := err.(interface{ As(any) bool }); !ok && can {
+		ok = as.As(&fe)
+	}
+	return fe, ok
+}
+
+// causes is what err wraps, as errors.As unwraps it: nothing for a nil
+// *forgeapi.Error, whose Unwrap dereferences it.
+func causes(err error) []error {
+	if fe, ok := err.(*forgeapi.Error); ok && fe == nil {
+		return nil
+	}
+	switch u := err.(type) {
+	case interface{ Unwrap() error }:
+		return []error{u.Unwrap()}
+	case interface{ Unwrap() []error }:
+		return u.Unwrap()
+	}
+	return nil
 }
 
 // forgeRateLimit is fe's wire form, read at now.
