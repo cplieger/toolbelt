@@ -434,6 +434,14 @@ func TestAquaPackageVerify(t *testing.T) {
 			want: "aqua: version_overrides[0].checksum.algorithm is not supported (version_overrides[0] on linux/amd64)",
 		},
 		{
+			name: "a root format an old range inherits",
+			p: &AquaPackage{
+				Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.tar.gz", Format: "tlz4", VersionConstr: "false",
+				VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Checksum: sum(aquaTypeGitHubRelease, "sha256")}},
+			},
+			want: "aqua: format is not supported (version_overrides[0] on linux/amd64)",
+		},
+		{
 			name: "an old range's format", p: ranges(AquaVersionOverride{Format: new("tlz4")}),
 			want: "aqua: version_overrides[0].format is not supported (version_overrides[0] on linux/amd64)",
 		},

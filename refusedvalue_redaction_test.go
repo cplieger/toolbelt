@@ -3,10 +3,13 @@ package toolbelt
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/pathinside"
@@ -67,9 +70,9 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 			badVersion(),
 			"aqua: version is not a release tag, which allows only letters, digits, '.', '-', '_', '+', '@' and '/' between segments",
 		},
-		"verified goarch":      {httpRoot.Verify(m), "aqua: goarches[0] is not amd64 or arm64"},
+		"verified goarch":      {httpRoot.Verify(goarchAMD64, m), "aqua: goarches[1] is not amd64 or arm64"},
 		"unknown job":          {waited(), "unknown job"},
-		"claimed bin name":     {claimLongName(t), "declared file files[0] could not be linked: file name too long"},
+		"claimed bin name":     {claimLongName(t), "declared file files[0] could not be linked: look up the bin/ entry: file name too long"},
 		"format":               {resolve(httpPkg(m, nil)), "aqua: format is not supported"},
 		"checksum type":        {resolve(httpPkg("", sums(m, "sha256", ""))), "aqua: checksum.type is not supported"},
 		"checksum algorithm":   {resolve(httpPkg("", sums(aquaTypeHTTP, m, ""))), "aqua: checksum.algorithm is not supported"},
@@ -136,8 +139,11 @@ func claimLongName(t *testing.T) error {
 	}
 	spec := &InstallSpec{Format: formatTarGz, Files: []AquaFile{{Name: strings.Repeat("n", 300), Src: "tool"}}}
 	_, _, err = in.extractAndSwap(t.Context(), "tool", "1.0.0", spec, openArtifact(t, artifact))
-	if err != nil && strings.Contains(err.Error(), base) {
-		t.Errorf("extractAndSwap = %v, which names the server path", err)
+	if !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Errorf("extractAndSwap = %v, want the lookup's ENAMETOOLONG kept for errors.Is", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		t.Errorf("errors.As reaches the lookup's *fs.PathError in %v", err)
 	}
 	return err
 }

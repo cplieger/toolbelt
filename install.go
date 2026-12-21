@@ -167,7 +167,7 @@ func ensureManagedDir(toolsDir, dir string) error {
 	}
 	if err := enforceDirMode(dir, managedDirMode); err != nil {
 		rel, _ := filepath.Rel(toolsDir, dir)
-		return fmt.Errorf("%s: %w", rel, err)
+		return fmt.Errorf("%s: %w", rel, filesafe.ReduceOSError(err))
 	}
 	return nil
 }
@@ -996,7 +996,7 @@ func (in *installer) claimBin(name string) error {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
-		return err
+		return fmt.Errorf("look up the bin/ entry: %w", filesafe.ReduceOSError(err))
 	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir()):
 		return nil
 	}
@@ -1048,11 +1048,11 @@ func (in *installer) linkBin(name, target string) error {
 func swapLink(link, target string) error {
 	tmp := filepath.Join(filepath.Dir(link), "."+filepath.Base(link)+"."+rand.Text()+".tmp")
 	if err := os.Symlink(target, tmp); err != nil {
-		return err
+		return fmt.Errorf("create the link: %w", filesafe.ReduceOSError(err))
 	}
 	if err := os.Rename(tmp, link); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return fmt.Errorf("rename the link into place: %w", filesafe.ReduceOSError(err))
 	}
 	return nil
 }

@@ -76,7 +76,7 @@ func (x *extractor) untar(stream io.Reader) error {
 			// Read past the end-of-archive blocks so a decompressor checks its
 			// trailer (gzip's CRC and length); the meter counts what follows.
 			_, err = io.Copy(io.Discard, stream)
-			return tagRead(err)
+			return err
 		}
 		if err != nil {
 			return tagRead(err)

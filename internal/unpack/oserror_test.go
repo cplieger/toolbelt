@@ -90,3 +90,40 @@ func TestArchiveFilterStdinReadFailureNamesNoPath(t *testing.T) {
 		t.Errorf("errors.As reaches the read's *fs.PathError in %v", err)
 	}
 }
+
+// failsPastReaderAt serves data and refuses every read past its end with err.
+type failsPastReaderAt struct {
+	data []byte
+	err  error
+}
+
+func (r failsPastReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(r.data)) {
+		return 0, r.err
+	}
+	n := copy(p, r.data[off:])
+	if n < len(p) {
+		return n, r.err
+	}
+	return n, nil
+}
+
+// TestArchiveTrailerReadFailureNamesNoPath: a failed read after the tar's
+// end blocks, while the stream is drained, goes through the meter, which
+// reduces it as it reduces the header reads.
+func TestArchiveTrailerReadFailureNamesNoPath(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	data := tarOf(t, reg("tool", "x", 0o755))
+	r := failsPastReaderAt{data: data, err: &fs.PathError{Op: "read", Path: "/srv/tools/app/.download-1", Err: syscall.EIO}}
+	err = Archive(t.Context(), io.NewSectionReader(r, 0, int64(len(data))+512), formatTar, root, generous, nil)
+	if err == nil || err.Error() != "unpack: reading the archive: input/output error" || !errors.Is(err, syscall.EIO) {
+		t.Errorf("Archive() = %v, want the drain's EIO", err)
+	}
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		t.Errorf("errors.As reaches the drain's *fs.PathError in %v", err)
+	}
+}
