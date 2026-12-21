@@ -275,7 +275,7 @@ func (e asOnly) As(target any) bool {
 // which errors.As does not count as a match.
 type asDeclines struct{ fe *forgeapi.Error }
 
-func (e asDeclines) Error() string { return "adapter" }
+func (asDeclines) Error() string { return "adapter" }
 
 func (e asDeclines) As(target any) bool {
 	if p, ok := target.(**forgeapi.Error); ok {
