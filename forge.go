@@ -12,6 +12,7 @@ import (
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -21,7 +22,8 @@ import (
 // satisfies it. The engine never asserts it to another type, and every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
-// current. Must be safe for concurrent use.
+// current. An error a read returns is read once, when it fails, and stays
+// under the engine's error. Must be safe for concurrent use.
 type ForgeReader interface {
 	LatestRelease(ctx context.Context, repo forgeapi.RepoRef) (forgeapi.Release, error)
 	ListReleases(ctx context.Context, repo forgeapi.RepoRef, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error)
@@ -115,7 +117,7 @@ func (f *forge) askProxy(ctx context.Context) (string, error) {
 	u, err := f.proxy(req)
 	switch {
 	case err != nil:
-		return "", weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
+		return "", &forgeReadError{msg: f.name + " read: the outbound proxy setting failed", cause: err}
 	case u == nil:
 		return "", nil
 	case u.User != nil:
@@ -130,14 +132,14 @@ func (f *forge) askProxy(ctx context.Context) (string, error) {
 func (f *forge) latestRelease(ctx context.Context, path string) (forgeapi.Release, error) {
 	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.LatestRelease(ctx, repo)
-		return rel, staleMove(err), err
+		return rel, nil, err
 	})
 }
 
 func (f *forge) releaseByTag(ctx context.Context, path, tag string) (forgeapi.Release, error) {
 	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.ReleaseByTag(ctx, repo, tag)
-		return rel, staleMove(err), err
+		return rel, nil, err
 	})
 }
 
@@ -163,11 +165,7 @@ func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
 // followed it to, or whose new home the forge did not name.
 var errRepoMoved = errors.New("the repository moved and the read cannot follow it: a move is followed once, to the home the forge names")
 
-// onRepo runs read on the repository at path through f's reader. A repository
-// that moved is read once more at the new home the forge names on the same
-// forge, with a warning naming both, so its catalog entry can be updated;
-// another move fails the read, and so does a move met once ctx ended. Its
-// failure is rendered by f.failure.
+// onRepo runs read on the repository at path through f's reader.
 func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
@@ -178,19 +176,68 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 	if err != nil {
 		return zero, err
 	}
-	v, moved, err := read(ctx, r, repo)
-	if home, ok := movedHome(moved, f.family); ok && ctx.Err() == nil {
-		f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
-			"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
-		v, moved, err = read(ctx, r, home)
+	for followed := false; ; followed = true {
+		v, moved, err := read(ctx, r, repo)
+		if err == nil && moved == nil {
+			return v, nil
+		}
+		if repo, err = f.next(ctx, path, err, moved, followed); err != nil {
+			return zero, err
+		}
 	}
+}
+
+// next decides a failed attempt in one order: ctx, then the error's validity,
+// then the move a page or a repo_ref_stale first forge error names, followed
+// once to the new home on the same forge, then the error's class. It returns
+// that home to read, or the read's failure.
+func (f *forge) next(ctx context.Context, path string, err error, moved *forgeapi.Move, followed bool) (forgeapi.RepoRef, error) {
+	op := f.name + " read"
+	if end := ctx.Err(); end != nil {
+		return forgeapi.RepoRef{}, endedRead(op, end)
+	}
+	fault, moved, refused := f.judge(err, moved)
+	if refused != nil {
+		return forgeapi.RepoRef{}, refused
+	}
+	home, ok := movedHome(moved, f.family)
 	switch {
-	case err == nil && moved == nil:
-		return v, nil
-	case err != nil || ctx.Err() != nil:
-		return zero, f.failure(ctx, err)
+	case ok && !followed:
+		return home, f.follow(ctx, path, home)
+	case err != nil:
+		return forgeapi.RepoRef{}, f.render(err, fault)
 	}
-	return zero, weburl.Fixed(f.name+" read: "+errRepoMoved.Error(), errRepoMoved)
+	return forgeapi.RepoRef{}, weburl.Fixed(op+": "+errRepoMoved.Error(), errRepoMoved)
+}
+
+// follow logs the move to home, so the catalog entry can be updated, and
+// refuses it when ctx ended meanwhile: the warning runs the app's log handler.
+func (f *forge) follow(ctx context.Context, path string, home forgeapi.RepoRef) error {
+	f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
+		"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
+	if end := ctx.Err(); end != nil {
+		return endedRead(f.name+" read", end)
+	}
+	return nil
+}
+
+// judge is next's reading of a live attempt's error.
+func (f *forge) judge(err error, moved *forgeapi.Move) (readFault, *forgeapi.Move, error) {
+	op := f.name + " read"
+	if il, ok := err.(incompleteListError); ok {
+		return readFault{}, nil, weburl.Fixed(op+": "+string(il), il)
+	}
+	if err == nil {
+		return readFault{}, moved, nil
+	}
+	fault := inspect(err, false)
+	if fault.broken {
+		return fault, nil, weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
+	}
+	if fe := fault.fe; fe != nil && fe.Code == forgeapi.CodeRepoRefStale {
+		moved = fe.Moved
+	}
+	return fault, moved, nil
 }
 
 // movedHome is the new home move names on family, minted again with RepoAt so
@@ -203,23 +250,17 @@ func movedHome(move *forgeapi.Move, family forgeapi.Family) (forgeapi.RepoRef, b
 	return home, err == nil
 }
 
-// staleMove is the move a single read's refusal names: CodeRepoRefStale,
-// which forgeapi answers for a repository read at its old home.
-func staleMove(err error) *forgeapi.Move {
-	if fe, ok := errors.AsType[*forgeapi.Error](err); ok && fe != nil && fe.Code == forgeapi.CodeRepoRefStale {
-		return fe.Moved
-	}
-	return nil
-}
-
 // walk stops at a page that names a move, since forgeapi answers a moved
 // repository's list from its new home. It reads on past a page the reader's
 // own page budget stopped, up to listPageCap pages: neither forge orders these
-// lists by version, so the highest may sit on a later page.
+// lists by version, so the highest may sit on a later page. A page naming a
+// cursor the walk already read cannot go on.
 func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[T], error)) ([]T, *forgeapi.Move, error) {
 	var rows []T
 	var after forgeapi.Cursor
+	read := map[forgeapi.Cursor]bool{}
 	for range listPageCap {
+		read[after] = true
 		page, err := list(ctx, forgeapi.WithPageBound(listPageSize), forgeapi.WithAfter(after))
 		capped := page.Partial != nil
 		switch {
@@ -231,7 +272,7 @@ func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.Lis
 			return nil, nil, partialList(page.Partial.Reason)
 		case page.Next == "" && !capped:
 			return append(rows, page.Items...), nil, nil
-		case page.Next == "" || page.Next == after:
+		case read[page.Next]:
 			return nil, nil, stalledList(capped && len(page.Items) == 0)
 		}
 		rows = append(rows, page.Items...)
@@ -265,51 +306,21 @@ func stalledList(unpaged bool) incompleteListError {
 	return "the forge named no new page to continue the version list from"
 }
 
-// failure is err, a failed read of f under ctx, as the engine returns it. A
-// read whose ctx ended failed because it ended, whatever err is, with only
-// ctx's error under it. Otherwise the text names the forge, then the error
-// that decides the class, so a rate limit's message and ForgeRateLimit come
-// from one limit read now. A forge answer forgeapi could not read or that
-// named another resource is ErrUpstream, but not a credential source's
-// refusal: the source, not the forge, refused that attempt.
+// failure is err, a failed read of f under ctx outside onRepo's attempts, as
+// the engine returns it.
 func (f *forge) failure(ctx context.Context, err error) error {
-	op := f.name + " read"
 	if end := ctx.Err(); end != nil {
-		return endedRead(op, end)
+		return endedRead(f.name+" read", end)
 	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
-	if ok && fe == nil || holdsNilForgeError(err) {
-		return weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
+	fault, _, refused := f.judge(err, nil)
+	if refused != nil {
+		return refused
 	}
-	switch held, limit := firstLimit(err); {
-	case held != nil:
-		return &rateLimitedError{err: weburl.Fixed(op+": "+held.Error(), err), limit: held.limit}
-	case limit != nil:
-		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
-	}
-	if !ok {
-		return plainFailure(op, err)
-	}
-	msg := op + ": " + fe.Error()
-	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
-	switch {
-	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
-		return weburl.Fixed(msg, upstreamError{ErrUpstream, err})
-	case fe.Status >= http.StatusInternalServerError:
-		return weburl.Fixed(msg, upstreamError{ErrUpstreamRefused, err})
-	}
-	return weburl.Fixed(msg, err)
+	return f.render(err, fault)
 }
 
-// holdsNilForgeError reports whether err's tree holds a nil *forgeapi.Error,
-// whose methods dereference it.
-func holdsNilForgeError(err error) bool {
-	if fe, ok := asForgeError(err); ok && fe == nil {
-		return true
-	}
-	return slices.ContainsFunc(causes(err), holdsNilForgeError)
-}
-
+// endedRead is a read whose ctx ended: it failed because ctx ended, whatever
+// its error was, so only end stays under it.
 func endedRead(op string, end error) error {
 	if errors.Is(end, context.DeadlineExceeded) {
 		return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, end})
@@ -317,89 +328,163 @@ func endedRead(op string, end error) error {
 	return weburl.Fixed(op+" canceled", end)
 }
 
-func plainFailure(op string, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, err})
+// render is err, a live read's failure that judge accepted as fault, as the
+// engine returns it. The text names the forge, then the error that decides
+// the class, so a rate limit's message and its limit come from one error.
+// forgeapi's validation code at a 2xx and answer_mismatch are ErrUpstream for
+// the forge's own answers only: a credential source refused that attempt.
+func (f *forge) render(err error, fault readFault) error {
+	op := f.name + " read"
+	switch {
+	case fault.held != nil:
+		return &forgeReadError{msg: op + ": " + fault.held.msg, cause: err, limit: fault.held.limit}
+	case fault.limit != nil:
+		limit := forgeRateLimit(fault.limit, time.Now())
+		return &forgeReadError{msg: op + ": " + fault.limit.Error(), cause: err, limit: &limit}
+	case fault.fe == nil && fault.deadline:
+		return &forgeReadError{msg: op + " timed out", mark: ErrUpstream, cause: err}
+	case fault.fe == nil:
+		return &forgeReadError{msg: op + " failed", cause: err}
 	}
-	if il, ok := errors.AsType[incompleteListError](err); ok {
-		return weburl.Fixed(op+": "+string(il), err)
+	fe := fault.fe
+	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err}
+	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
+	switch {
+	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
+		failed.mark = ErrUpstream
+	case fe.Status >= http.StatusInternalServerError:
+		failed.mark = ErrUpstreamRefused
 	}
-	return weburl.Fixed(op+" failed", err)
+	return failed
 }
 
-// rateLimitedError is a forge read refused or held under a rate limit, with the
-// limit as the engine read it when the read failed: forgeapi's RetryAfter
-// counts from then, so every view of the failed job carries one reset_at.
-type rateLimitedError struct {
-	err   error
-	limit ForgeRateLimit
+// forgeReadError is a failed forge read as the engine decided it, over an
+// error the engine did not build. Its class and rate limit, read when the
+// read failed, are what the engine's own reads of it and ForgeRateLimitOf
+// answer; nothing under it is read again.
+type forgeReadError struct {
+	cause error
+	mark  error
+	limit *ForgeRateLimit
+	msg   string
 }
 
-func (e *rateLimitedError) Error() string { return e.err.Error() }
-func (e *rateLimitedError) Unwrap() error { return e.err }
+var _ verdict.Decided = (*forgeReadError)(nil)
+
+func (e *forgeReadError) Error() string        { return e.msg }
+func (e *forgeReadError) Class() verdict.Class { return verdict.Mark(e.mark) }
+
+func (e *forgeReadError) Unwrap() error {
+	if e.mark != nil {
+		return upstreamError{e.mark, e.cause}
+	}
+	return e.cause
+}
+
+// readFault is what inspect finds on an error tree.
+type readFault struct {
+	// fe is the first *forgeapi.Error, the one errors.As answers.
+	fe *forgeapi.Error
+	// held is the first engine verdict holding a rate limit, and limit the
+	// first rate-limit *forgeapi.Error; whichever comes first is set.
+	held  *forgeReadError
+	limit *forgeapi.Error
+	// broken is a nil first match, or a nil *forgeapi.Error node anywhere,
+	// whose Unwrap dereferences it.
+	broken   bool
+	matched  bool
+	deadline bool
+}
+
+// inspect walks err's tree once, depth first, in the order errors.As visits
+// it. Every As method up to the first match shares one target, as errors.As
+// shares it; each As after it gets a target of its own, as an errors.As
+// started at its node would. An engine verdict is a leaf. With untilLimit the
+// walk ends at the first rate limit. Otherwise it reads the whole tree, and
+// only when it matched no forge error and no limit are its nodes asked for a
+// deadline, as errors.Is matches one, so no Is method runs before an As.
+func inspect(err error, untilLimit bool) readFault {
+	var fault readFault
+	var shared *forgeapi.Error
+	var nodes []error
+	verdict.Walk(err, func(node error) (stop, skip bool) {
+		if d, ok := node.(verdict.Decided); ok {
+			if held, ok := d.(*forgeReadError); ok {
+				fault.noteVerdict(held)
+			}
+			return untilLimit && fault.limited(), true
+		}
+		nodes = append(nodes, node)
+		slot := &shared
+		if fault.matched {
+			slot = new(*forgeapi.Error)
+		}
+		fe, matched, literal := candidate(node, slot)
+		if matched {
+			fault.note(fe, literal)
+		}
+		return untilLimit && fault.limited(), literal && fe == nil
+	})
+	if !untilLimit && !fault.matched && !fault.limited() {
+		fault.deadline = slices.ContainsFunc(nodes, isDeadline)
+	}
+	return fault
+}
+
+// candidate is node's *forgeapi.Error as errors.As reads it: the node itself,
+// literal, or what its As method answers into slot.
+func candidate(node error, slot **forgeapi.Error) (fe *forgeapi.Error, matched, literal bool) {
+	if fe, ok := node.(*forgeapi.Error); ok {
+		return fe, true, true
+	}
+	if as, ok := node.(interface{ As(any) bool }); ok && as.As(slot) {
+		return *slot, true, false
+	}
+	return nil, false, false
+}
+
+func isDeadline(err error) bool {
+	is, ok := err.(interface{ Is(error) bool })
+	return err == context.DeadlineExceeded || ok && is.Is(context.DeadlineExceeded)
+}
+
+func (fault *readFault) limited() bool { return fault.held != nil || fault.limit != nil }
+
+func (fault *readFault) note(fe *forgeapi.Error, literal bool) {
+	first := !fault.matched
+	fault.matched = true
+	switch {
+	case fe == nil:
+		fault.broken = fault.broken || first || literal
+	case first:
+		fault.fe = fe
+	}
+	if fe != nil && !fault.limited() && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
+		fault.limit = fe
+	}
+}
+
+func (fault *readFault) noteVerdict(v *forgeReadError) {
+	if v.limit != nil && !fault.limited() {
+		fault.held = v
+	}
+}
 
 // ForgeRateLimitOf reads the forge rate limit behind err, reporting false when
-// err holds none. The limit is the first *forgeapi.Error on err's tree, in the
-// order errors.As walks it, that is a rate limit: Kind KindRateLimited, the
-// forge refused under a limit, or Code CodeReserveHeld, forgeapi held the read
-// unsent because a limit or the mutation reserve holds its pool. Every field
-// comes from that one error, and ResetAt counts its RetryAfter from now. On an
-// error the engine returned, it is the limit as the engine read it when the
-// read failed, which Job.RateLimit and the HTTP API's rate_limit carry.
+// err holds none: the first, in the order errors.As walks err's tree, of an
+// error the engine returned for a failed forge read, which answers with the
+// limit the engine read when that read failed, or none, and is not read under,
+// and a *forgeapi.Error of Kind KindRateLimited (the forge refused under a
+// limit) or Code CodeReserveHeld (forgeapi held the read for its pool), whose
+// ResetAt counts a RetryAfter from this call.
 func ForgeRateLimitOf(err error) (ForgeRateLimit, bool) {
-	held, fe := firstLimit(err)
-	switch {
-	case held != nil:
-		return held.limit, true
-	case fe != nil:
-		return forgeRateLimit(fe, time.Now()), true
+	switch fault := inspect(err, true); {
+	case fault.held != nil:
+		return *fault.held.limit, true
+	case fault.limit != nil:
+		return forgeRateLimit(fault.limit, time.Now()), true
 	}
 	return ForgeRateLimit{}, false
-}
-
-// firstLimit walks err's tree in the order errors.As does, an As method
-// included, to its first rate limit: an engine error holding one as read when
-// its read failed, or a rate-limit *forgeapi.Error. Both are nil when the tree
-// holds none.
-func firstLimit(err error) (*rateLimitedError, *forgeapi.Error) {
-	if held, ok := err.(*rateLimitedError); ok {
-		return held, nil
-	}
-	if fe, ok := asForgeError(err); ok && fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
-		return nil, fe
-	}
-	for _, e := range causes(err) {
-		if held, fe := firstLimit(e); held != nil || fe != nil {
-			return held, fe
-		}
-	}
-	return nil, nil
-}
-
-// asForgeError is errors.As on err's own node, with a target of its own:
-// errors.As shares one target along its walk, so an As method can see an
-// earlier node's candidate.
-func asForgeError(err error) (*forgeapi.Error, bool) {
-	fe, ok := err.(*forgeapi.Error)
-	if as, can := err.(interface{ As(any) bool }); !ok && can {
-		ok = as.As(&fe)
-	}
-	return fe, ok
-}
-
-// causes is what err wraps, as errors.As unwraps it: nothing for a nil
-// *forgeapi.Error, whose Unwrap dereferences it.
-func causes(err error) []error {
-	if fe, ok := err.(*forgeapi.Error); ok && fe == nil {
-		return nil
-	}
-	switch u := err.(type) {
-	case interface{ Unwrap() error }:
-		return []error{u.Unwrap()}
-	case interface{ Unwrap() []error }:
-		return u.Unwrap()
-	}
-	return nil
 }
 
 // forgeRateLimit is fe's wire form, read at now.

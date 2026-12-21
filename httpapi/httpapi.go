@@ -20,10 +20,10 @@ import (
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -803,14 +803,14 @@ const (
 // writeEngineError maps engine sentinels onto wire responses. A store
 // failure is checked first, whatever it wraps: it answers with fixed text.
 func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err error) {
-	var dep *toolbelt.DependentsError
-	var ess *toolbelt.EssentialError
+	dep, dependents := verdict.AsType[*toolbelt.DependentsError](err)
+	ess, essential := verdict.AsType[*toolbelt.EssentialError](err)
 	rl, limited := toolbelt.ForgeRateLimitOf(err)
 	switch {
 	case storefault.Is(err):
 		logDetail(r, err)
 		s.refuse(w, r, http.StatusInternalServerError, "internal_error", "internal error")
-	case errors.As(err, &dep):
+	case dependents:
 		httpserver.WriteErrorBody(w, http.StatusConflict, DependentsResponse{
 			ErrorResponse: newErrorResponse(r, "tool_has_dependents", dep.Error()),
 			Dependents:    dep.Dependents,
@@ -823,7 +823,7 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeForgeRateLimited, err.Error()),
 			RateLimit:     rl,
 		})
-	case errors.As(err, &ess):
+	case essential:
 		httpserver.WriteErrorBody(w, http.StatusConflict, EssentialResponse{
 			ErrorResponse: newErrorResponse(r, "tool_essential", ess.Error()),
 			Tool:          ess.Tool,
@@ -832,7 +832,7 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 	default:
 		code := "bad_request"
 		for _, m := range sentinelRefusals {
-			if errors.Is(err, m.err) {
+			if verdict.Is(err, m.err) {
 				code = string(m.code)
 				break
 			}
@@ -863,5 +863,5 @@ var sentinelRefusals = []struct {
 // access log line, which carries the request id the refusal answers with. The
 // fault's text stays off it: only the reason provably names no path.
 func logDetail(r *http.Request, err error) {
-	httpserver.AddLogAttrs(r.Context(), slog.String("reason", slogx.Reason(err)))
+	httpserver.AddLogAttrs(r.Context(), slog.String("reason", verdict.Reason(err)))
 }

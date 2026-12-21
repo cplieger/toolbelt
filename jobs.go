@@ -11,6 +11,7 @@ import (
 
 	"github.com/cplieger/go/scheduler/v3/admit"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 
 const (
@@ -354,16 +355,16 @@ func (q *jobQueue) view(v admit.View[*job], withTail bool) *Job {
 	switch {
 	case v.State == admit.Cancelled && !v.StartedAt.IsZero():
 		out.Error = "cancelled"
-	case v.State == admit.Failed && errors.Is(v.Err, admit.ErrTimeout):
+	case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
 		out.Error = fmt.Sprintf("timed out after %s", jobTimeout)
 	case v.State == admit.Failed:
 		out.Error, out.failure = storedError(v.Err), v.Err
 	}
 	if rl, ok := ForgeRateLimitOf(out.failure); ok {
 		out.ErrorCode, out.RateLimit = ErrorCodeForgeRateLimited, &rl
-	} else if errors.Is(out.failure, ErrDpkgInterrupted) {
+	} else if verdict.Is(out.failure, ErrDpkgInterrupted) {
 		out.ErrorCode = ErrorCodeDpkgInterrupted
-	} else if errors.Is(out.failure, ErrAptUnavailable) {
+	} else if verdict.Is(out.failure, ErrAptUnavailable) {
 		out.ErrorCode = ErrorCodeAptUnavailable
 	}
 	if withTail && v.State != admit.Queued { // a queued view has no output yet
@@ -383,7 +384,7 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		switch {
 		case v.State == admit.Cancelled:
 			q.log.Info("toolbelt: job cancelled", "job", jv.ID, "kind", jv.Kind, "cause", jv.CancelCause.String())
-		case v.State == admit.Failed && errors.Is(v.Err, admit.ErrTimeout):
+		case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
 			q.log.Warn("toolbelt: job timed out", "job", jv.ID, "kind", jv.Kind)
 		case v.State == admit.Failed:
 			q.log.Warn("toolbelt: job failed", "job", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err))
