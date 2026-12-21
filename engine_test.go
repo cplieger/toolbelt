@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/systembin"
 )
 
@@ -2063,12 +2064,12 @@ func TestQueueRefusal_WritesNoManifest(t *testing.T) {
 				t.Fatal(err)
 			}
 			writes := 0
-			write := atomicWrite
-			swapBarriers(t, nil, nil, func(path string, data []byte) (bool, error) {
+			write := publishFile
+			swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 				if path == e.store.manifestPath {
 					writes++
 				}
-				return write(path, data)
+				return write(ctx, path, data, opts...)
 			})
 
 			if err := tc.call(e); !errors.Is(err, ErrQueueFull) {

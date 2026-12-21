@@ -702,7 +702,8 @@ func (m *Manager) writeState(data []byte) error {
 	defer root.Close()
 	// Each write stages under a fresh temp name, so a crash orphan accumulates
 	// unless a later write sweeps it.
-	swept, err := filesafe.CleanupStaleTempsInRoot(context.Background(), root, staleTempAge)
+	logTo := filesafe.WithLogger(m.log)
+	swept, err := m.sweep(context.Background(), root, staleTempAge, logTo)
 	switch {
 	case err != nil:
 		m.log.Warn("failed to sweep stale temps beside the state record",
@@ -711,7 +712,7 @@ func (m *Manager) writeState(data []byte) error {
 		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
 			"package", m.cfg.Name, "failed", swept.Failed)
 	}
-	res, err := m.writeInRoot(context.Background(), root, stateFile, data, filesafe.WithMode(fileMode))
+	res, err := m.writeInRoot(context.Background(), root, stateFile, data, filesafe.WithMode(fileMode), logTo)
 	if err != nil {
 		return osFailure("writing "+stateFile, err)
 	}

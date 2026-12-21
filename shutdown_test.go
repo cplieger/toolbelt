@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 // TestShutdown_IdleEngine: an engine with no work stops at once, refuses
@@ -129,20 +131,20 @@ func TestShutdown_PastItsBoundKillsTheRunningJob(t *testing.T) {
 // is writing tools.json returns only once that write has landed, so a second
 // engine on the directory never has its edit renamed over; after it, every
 // manifest change is refused with ErrShuttingDown and writes nothing. Not
-// parallel: it replaces atomicWrite.
+// parallel: it replaces publishFile.
 func TestShutdown_WaitsForAManifestWrite(t *testing.T) {
 	e := newTestEngine(t, nil)
 	writing, rename := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	write := atomicWrite
-	atomicWrite = func(path string, data []byte) (bool, error) {
+	write := publishFile
+	publishFile = func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		if filepath.Base(path) == manifestFile && strings.Contains(string(data), "held") {
 			once.Do(func() { close(writing) })
 			<-rename
 		}
-		return write(path, data)
+		return write(ctx, path, data, opts...)
 	}
-	t.Cleanup(func() { atomicWrite = write })
+	t.Cleanup(func() { publishFile = write })
 	added := make(chan error, 1)
 	go func() {
 		_, err := e.Add(t.Context(), &AddRequest{Name: "held", Source: SourceManual, Version: "1", Install: "true"})

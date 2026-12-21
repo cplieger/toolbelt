@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -357,14 +358,14 @@ func TestMutateManifest_AHeldAbsenceStartsFromTheAppliedManifest(t *testing.T) {
 		addTemplate(t, e, "a")
 		removeManifestFile(t, e)
 		errDisk := errors.New("disk full")
-		write := atomicWrite
-		atomicWrite = func(path string, data []byte) (bool, error) {
+		write := publishFile
+		publishFile = func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 			if path == e.store.manifestPath {
-				return false, errDisk
+				return filesafe.Result{}, errDisk
 			}
-			return write(path, data)
+			return write(ctx, path, data, opts...)
 		}
-		t.Cleanup(func() { atomicWrite = write })
+		t.Cleanup(func() { publishFile = write })
 		changed, err := e.SyncManifest(nil, SeenAbsent)
 		if changed || !errors.Is(err, errDisk) || errors.Is(err, ErrManifestInvalid) {
 			t.Errorf("SyncManifest over a failed seed write = %v, %v; want false and the write error", changed, err)
@@ -376,7 +377,7 @@ func TestMutateManifest_AHeldAbsenceStartsFromTheAppliedManifest(t *testing.T) {
 		if got := sortedToolNames(m); got != "a,gopls" {
 			t.Errorf("LoadManifest after a failed seed write = %s, want the applied a,gopls", got)
 		}
-		atomicWrite = write
+		publishFile = write
 		if changed, err := e.SyncManifest(nil, SeenAbsent); !changed || err != nil {
 			t.Errorf("SyncManifest with the write working = %v, %v; want true, nil", changed, err)
 		}

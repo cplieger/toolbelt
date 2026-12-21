@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // probeCall records what New asked the config-dir probe for.
@@ -131,5 +133,35 @@ func TestNew_ProbesConfigDirWithEngineFileMode(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != engineFileMode {
 		t.Errorf("replayed probe options wrote mode %v, want %v", got, engineFileMode)
+	}
+}
+
+// TestNew_ProbesConfigDirOnTheEngineLogger replays the probe's options through
+// a real write at a group-readable mode, which filesafe warns about on the
+// logger its options carry: the warning reaches the engine's logger, and
+// slog.Default sees none.
+func TestNew_ProbesConfigDirOnTheEngineLogger(t *testing.T) {
+	dir := seededConfigDir(t)
+	calls := stubProbe(t, filesafe.ProbeResult{})
+	engineLogs, defaultLogs := &logCapture{}, &logCapture{}
+	capture.SwapDefault(t, slog.New(defaultLogs))
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(engineLogs)})
+	if err != nil {
+		t.Fatalf("New(ConfigDir=%q) = %v, want success", dir, err)
+	}
+	shutdownForTest(t, e)
+	if len(*calls) != 1 {
+		t.Fatalf("probe calls = %d, want 1", len(*calls))
+	}
+	opts := append(slices.Clone((*calls)[0].opts), filesafe.WithMode(0o640))
+	if _, err := filesafe.WriteFile(t.Context(), filepath.Join(t.TempDir(), "replay"), []byte("x"), opts...); err != nil {
+		t.Fatalf("Setup: replay write: %v", err)
+	}
+	const warning = "filesafe: private file is not shown owner-only"
+	if !engineLogs.has("WARN", warning) {
+		t.Errorf("engine logs = %q, want filesafe's %q", engineLogs.all(), warning)
+	}
+	if defaultLogs.has(warning) {
+		t.Errorf("slog.Default logs = %q, want no filesafe warning", defaultLogs.all())
 	}
 }

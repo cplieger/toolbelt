@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -47,6 +48,7 @@ const (
 // Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not
 // be fsynced is not an error, as for the engine's own manifest writes.
+// filesafe's warnings go to [slog.Default].
 func WriteManifest(configDir string, content []byte) error {
 	if configDir == "" {
 		return errors.New("toolbelt: WriteManifest needs a config dir")
@@ -54,7 +56,7 @@ func WriteManifest(configDir string, content []byte) error {
 	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
-	if _, err := atomicWrite(filepath.Join(configDir, manifestFile), content); err != nil {
+	if _, err := atomicWrite(slog.Default(), filepath.Join(configDir, manifestFile), content); err != nil {
 		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
 	}
 	return nil
