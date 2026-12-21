@@ -165,8 +165,7 @@ func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
 // followed it to, or whose new home the forge did not name.
 var errRepoMoved = errors.New("the repository moved and the read cannot follow it: a move is followed once, to the home the forge names")
 
-// onRepo runs read on the repository at path through f's reader: a failed
-// attempt is decided by next, which names the one new home to read again.
+// onRepo runs read on the repository at path through f's reader.
 func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
@@ -222,9 +221,7 @@ func (f *forge) follow(ctx context.Context, path string, home forgeapi.RepoRef) 
 	return nil
 }
 
-// judge reads a live attempt's error once. The walk's own incomplete list and
-// an error holding a nil *forgeapi.Error are refusals; otherwise the move is
-// the page's, or the one a repo_ref_stale first forge error names.
+// judge is next's reading of a live attempt's error.
 func (f *forge) judge(err error, moved *forgeapi.Move) (readFault, *forgeapi.Move, error) {
 	op := f.name + " read"
 	if il, ok := err.(incompleteListError); ok {
@@ -404,8 +401,8 @@ type readFault struct {
 // shares it; each As after it gets a target of its own, as an errors.As
 // started at its node would. An engine verdict is a leaf. With untilLimit the
 // walk ends at the first rate limit. Otherwise it reads the whole tree, and
-// only when it found no forge error are its nodes asked for a deadline, as
-// errors.Is matches one, so no Is method runs before an As.
+// only when it matched no forge error and no limit are its nodes asked for a
+// deadline, as errors.Is matches one, so no Is method runs before an As.
 func inspect(err error, untilLimit bool) readFault {
 	var fault readFault
 	var shared *forgeapi.Error
@@ -428,7 +425,7 @@ func inspect(err error, untilLimit bool) readFault {
 		}
 		return untilLimit && fault.limited(), literal && fe == nil
 	})
-	if !untilLimit && fault.fe == nil && !fault.limited() {
+	if !untilLimit && !fault.matched && !fault.limited() {
 		fault.deadline = slices.ContainsFunc(nodes, isDeadline)
 	}
 	return fault

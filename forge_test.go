@@ -1433,11 +1433,12 @@ type deadlineByIs struct{}
 func (deadlineByIs) Error() string        { return "adapter deadline" }
 func (deadlineByIs) Is(target error) bool { return target == context.DeadlineExceeded }
 
-// hooked is an adapter error whose As answers fe, when set, and whose Is
-// claims a deadline; it counts each call.
+// hooked is an adapter error whose As answers fe, when set or nilMatch, and
+// whose Is claims a deadline; it counts each call.
 type hooked struct {
-	as, is *atomic.Int32
-	fe     *forgeapi.Error
+	as, is   *atomic.Int32
+	fe       *forgeapi.Error
+	nilMatch bool
 }
 
 func (hooked) Error() string { return "adapter" }
@@ -1445,7 +1446,7 @@ func (hooked) Error() string { return "adapter" }
 func (e hooked) As(target any) bool {
 	e.as.Add(1)
 	p, ok := target.(**forgeapi.Error)
-	if ok && e.fe != nil {
+	if ok && (e.fe != nil || e.nilMatch) {
 		*p = e.fe
 		return true
 	}
@@ -1458,7 +1459,7 @@ func (e hooked) Is(target error) bool {
 }
 
 // TestInspect_RunsNoHookItDoesNotNeed pins that inspect asks for a deadline
-// only once it found no forge error, and that ForgeRateLimitOf stops at the
+// only once it matched no forge error, and that ForgeRateLimitOf stops at the
 // first limit.
 func TestInspect_RunsNoHookItDoesNotNeed(t *testing.T) {
 	notFound := &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
@@ -1469,6 +1470,10 @@ func TestInspect_RunsNoHookItDoesNotNeed(t *testing.T) {
 	without := hooked{as: new(atomic.Int32), is: new(atomic.Int32)}
 	if got := inspect(without, false); got.fe != nil || !got.deadline || without.is.Load() != 1 {
 		t.Errorf("inspect of a deadline = %+v after %d Is calls, want a deadline from one", got, without.is.Load())
+	}
+	nilFirst := hooked{as: new(atomic.Int32), is: new(atomic.Int32), nilMatch: true}
+	if got := inspect(nilFirst, false); !got.broken || got.deadline || nilFirst.is.Load() != 0 {
+		t.Errorf("inspect of a nil first match = %+v after %d Is calls, want broken and no Is call", got, nilFirst.is.Load())
 	}
 	later := hooked{as: new(atomic.Int32), is: new(atomic.Int32)}
 	if _, ok := ForgeRateLimitOf(errors.Join(primaryLimit(time.Now()), later)); !ok || later.as.Load() != 0 || later.is.Load() != 0 {

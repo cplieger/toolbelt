@@ -99,12 +99,13 @@ func TestAsType_ReadsNothingUnderADecidedNode(t *testing.T) {
 		err  error
 		want *typed
 	}{
-		"bare":                       {err: want, want: want},
-		"wrapped":                    {err: fmt.Errorf("op: %w", want), want: want},
-		"under a decided node":       {err: decided{cause: want}},
-		"a sibling of a decided one": {err: errors.Join(decided{cause: &typed{name: "hidden"}}, want), want: want},
-		"absent":                     {err: errOther},
-		"a declined write":           {err: asWrites{}},
+		"bare":                           {err: want, want: want},
+		"wrapped":                        {err: fmt.Errorf("op: %w", want), want: want},
+		"under a decided node":           {err: decided{cause: want}},
+		"a sibling of a decided one":     {err: errors.Join(decided{cause: &typed{name: "hidden"}}, want), want: want},
+		"absent":                         {err: errOther},
+		"a declined write":               {err: asWrites{}},
+		"a match after a declined write": {err: errors.Join(asWrites{}, want), want: want},
 	} {
 		got, ok := AsType[*typed](tc.err)
 		if got != tc.want || ok != (tc.want != nil) {

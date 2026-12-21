@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -402,7 +403,7 @@ func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: logger,
 		// A job's log line is written before the delivery of its change.
 		OnJobChanged: func(j *Job) {
-			if j.State == JobFailed {
+			if j.State == JobFailed || j.State == JobDone || j.State == JobCancelled {
 				select {
 				case ended <- j:
 				default:
@@ -417,7 +418,7 @@ func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
 	if _, err := e.Update("r"); err != nil {
 		t.Fatalf("Update(r) = %v", err)
 	}
-	final := <-ended
+	final := endedJob(t, ended)
 	if final.State != JobFailed || final.ErrorCode != "" || strings.HasPrefix(final.Error, "timed out") {
 		t.Errorf("job = %s, error_code %q, error %q; want failed with no error code, not timed out", final.State, final.ErrorCode, final.Error)
 	}
@@ -426,9 +427,6 @@ func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
 	}
 }
 
-// TestUpdateJob_AReaderErrorIsReadOnce pins that a failed job reads its
-// reader's error once, at the read: the job view, its error code, its log
-// line and ForgeRateLimitOf take the engine's verdict.
 func TestUpdateJob_AReaderErrorIsReadOnce(t *testing.T) {
 	adapter := laterLimit{armed: new(atomic.Bool), calls: new(atomic.Int32), limit: primaryLimit(time.Now().Add(time.Hour))}
 	gh := failingForge(t, adapter)
@@ -437,7 +435,7 @@ func TestUpdateJob_AReaderErrorIsReadOnce(t *testing.T) {
 	e, err := New(&Config{
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: slog.New(slog.DiscardHandler),
 		OnJobChanged: func(j *Job) {
-			if j.State == JobFailed {
+			if j.State == JobFailed || j.State == JobDone || j.State == JobCancelled {
 				select {
 				case ended <- j:
 				default:
@@ -451,14 +449,74 @@ func TestUpdateJob_AReaderErrorIsReadOnce(t *testing.T) {
 	if _, err := e.Update("r"); err != nil {
 		t.Fatalf("Update(r) = %v", err)
 	}
-	final := <-ended
+	final := endedJob(t, ended)
 	shutdownForTest(t, e)
 	adapter.armed.Store(true)
 	_, recent := e.Jobs()
-	if _, limited := ForgeRateLimitOf(final.Err()); limited || final.ErrorCode != "" || len(recent) == 0 || recent[0].ErrorCode != "" {
+	if _, limited := ForgeRateLimitOf(final.Err()); final.State != JobFailed || limited || final.ErrorCode != "" || len(recent) == 0 || recent[0].ErrorCode != "" {
 		t.Errorf("a read the engine found no limit in reads as limited later: %+v", final)
 	}
 	if n, reads := adapter.calls.Load(), gh.reads.Load(); reads == 0 || n != 2*reads {
 		t.Errorf("the reader's error's As and Unwrap ran %d times over %d reads, want once each per read", n, reads)
+	}
+}
+
+// endedJob is the first ended job ended delivers, within a bound.
+func endedJob(t *testing.T, ended <-chan *Job) *Job {
+	t.Helper()
+	select {
+	case j := <-ended:
+		return j
+	case <-time.After(30 * time.Second):
+		t.Fatal("no job ended within 30 s")
+		return nil
+	}
+}
+
+// staleOldHome is a reader whose old home answers one page and then a stale
+// refusal naming o/r, and which reads every other repository through Client.
+type staleOldHome struct {
+	*forgeapi.Client
+	calls int
+}
+
+func (s *staleOldHome) ListTags(ctx context.Context, repo forgeapi.RepoRef, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
+	if repo.Selector != "old/r" {
+		return s.Client.ListTags(ctx, repo, opts...)
+	}
+	if s.calls++; s.calls == 1 {
+		return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v9.9.9"}}, Next: "p2"}, nil
+	}
+	return forgeapi.Page[forgeapi.Tag]{}, &forgeapi.Error{Op: "ListTags", Code: forgeapi.CodeRepoRefStale, Kind: forgeapi.KindMoved, Moved: movedRepo(forgeapi.FamilyGitHub, "o/r")}
+}
+
+// TestAStaleListErrorRestartsTheWalkAtTheNewHome pins, on forgeapi's fake
+// github.com, that the new home is walked from its own first page.
+func TestAStaleListErrorRestartsTheWalkAtTheNewHome(t *testing.T) {
+	fake := githubFake(t, 150)
+	f := newForge(forgeapi.FamilyGitHub, &staleOldHome{Client: fake.Client(t, "tok")}, nil, slog.New(slog.DiscardHandler))
+	tags, err := f.tags(t.Context(), "old/r")
+	if err != nil || len(tags) != 150 {
+		t.Fatalf("tags(old/r) = %d tags, %v; want the new home's 150", len(tags), err)
+	}
+	for _, tag := range tags {
+		if tag.Name == "v9.9.9" {
+			t.Errorf("tags kept the old home's row %s", tag.Name)
+		}
+	}
+	var pages []string
+	for _, r := range fake.Requests() {
+		if r.Route == "GET /repos/o/r/tags" {
+			pages = append(pages, r.Query)
+		}
+	}
+	if len(pages) != 2 {
+		t.Fatalf("new home read with queries %q, want two pages", pages)
+	}
+	for i, q := range pages {
+		v, err := url.ParseQuery(q)
+		if page := v.Get("page"); err != nil || v.Get("per_page") != "100" || (i == 0 && page != "" && page != "1") || (i == 1 && page != "2") {
+			t.Errorf("new home page %d read with query %q, want its own page %d", i+1, q, i+1)
+		}
 	}
 }

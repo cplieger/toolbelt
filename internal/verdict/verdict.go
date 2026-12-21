@@ -68,22 +68,22 @@ func Is(err, target error) bool {
 // AsType is errors.AsType[E](err), except that nothing under a Decided node
 // is read.
 func AsType[E error](err error) (E, bool) {
-	var target, zero E
+	var got, slot E
 	found := Walk(err, func(node error) (stop, skip bool) {
 		if e, ok := node.(E); ok {
-			target = e
+			got = e
 			return true, false
 		}
 		if _, ok := node.(Decided); ok {
 			return false, true
 		}
-		as, ok := node.(interface{ As(any) bool })
-		return ok && as.As(&target), false
+		if as, ok := node.(interface{ As(any) bool }); ok && as.As(&slot) {
+			got = slot
+			return true, false
+		}
+		return false, false
 	})
-	if !found {
-		return zero, false
-	}
-	return target, true
+	return got, found
 }
 
 // Reason is the operating system's text for the first syscall.Errno on err's

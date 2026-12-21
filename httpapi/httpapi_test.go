@@ -1671,8 +1671,6 @@ func (c countedReader) LatestRelease(ctx context.Context, repo forgeapi.RepoRef)
 	return c.forgeReader.LatestRelease(ctx, repo)
 }
 
-// TestAddRoute_TheReaderErrorIsReadOnce pins that the answer to a failed
-// forge read takes the engine's verdict and never reads the reader's error.
 func TestAddRoute_TheReaderErrorIsReadOnce(t *testing.T) {
 	calls, reads := new(atomic.Int32), new(atomic.Int32)
 	dir := t.TempDir()
