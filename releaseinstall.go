@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
-	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // The release source's install path. Selection is release.go's job;
@@ -35,6 +34,9 @@ type releaseRef struct {
 	Owner string
 	Repo  string
 }
+
+// path is the repository's path on its forge, "owner/repo".
+func (rr releaseRef) path() string { return rr.Owner + "/" + rr.Repo }
 
 // parseReleaseRef splits "github/cli/cli" into its parts.
 //
@@ -157,62 +159,18 @@ func releaseFiles(name string, hints *ReleaseHints) []AquaFile {
 	return out
 }
 
-// listReleaseAssets returns the asset file names of one release.
+// listReleaseAssets returns the asset file names of one release: a GitLab
+// release's links, every asset of a GitHub one.
 func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, error) {
-	switch rr.Host {
-	case releaseHostGitLab:
-		return in.listGitLabAssets(ctx, rr, version)
-	default:
-		return in.listGitHubAssets(ctx, rr, version)
-	}
-}
-
-func (in *installer) listGitHubAssets(ctx context.Context, rr releaseRef, version string) ([]string, error) {
-	api := fmt.Sprintf("https://api.github.com/repos/%s/%s/releases/tags/%s",
-		url.PathEscape(rr.Owner), url.PathEscape(rr.Repo), url.PathEscape(version))
-	var doc struct {
-		Assets []struct {
-			Name string `json:"name"`
-		} `json:"assets"`
-	}
-	if err := in.getJSON(ctx, labelGitHubAPI, weburl.New(api), &doc); err != nil {
+	rel, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.path(), version)
+	if err != nil {
 		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
 	}
-	names := make([]string, 0, len(doc.Assets))
-	for _, a := range doc.Assets {
-		if a.Name != "" {
-			names = append(names, a.Name)
+	names := make([]string, 0, len(rel.Assets))
+	for i := range rel.Assets {
+		if name := rel.Assets[i].Name; name != "" {
+			names = append(names, name)
 		}
 	}
 	return names, nil
 }
-
-func (in *installer) listGitLabAssets(ctx context.Context, rr releaseRef, version string) ([]string, error) {
-	project := url.PathEscape(rr.Owner + "/" + rr.Repo)
-	api := fmt.Sprintf("https://gitlab.com/api/v4/projects/%s/releases/%s", project, url.PathEscape(version))
-	var doc struct {
-		Assets struct {
-			Links []struct {
-				Name string `json:"name"`
-			} `json:"links"`
-		} `json:"assets"`
-	}
-	if err := in.getJSON(ctx, labelGitLabAPI, weburl.New(api), &doc); err != nil {
-		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
-	}
-	names := make([]string, 0, len(doc.Assets.Links))
-	for _, l := range doc.Assets.Links {
-		if l.Name != "" {
-			names = append(names, l.Name)
-		}
-	}
-	return names, nil
-}
-
-func (in *installer) getJSON(ctx context.Context, label string, u weburl.URL, out any) error {
-	return fetchJSON(ctx, in.client, in.logger(), label, u, releaseListingCap, out)
-}
-
-// releaseListingCap bounds a release listing. A release with hundreds of
-// assets is a few tens of kilobytes of JSON; this is a runaway guard.
-const releaseListingCap = 4 << 20

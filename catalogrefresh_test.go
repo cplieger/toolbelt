@@ -3,7 +3,6 @@ package toolbelt
 import (
 	"bytes"
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -480,7 +479,7 @@ func TestCatalogRefreshJob(t *testing.T) {
 	t.Run("a policy-refused URL names the refusal without quoting the URL", func(t *testing.T) {
 		const marker = "notARealToken123"
 		e, _ := setup(t, "http://example.com/"+marker+"/catalog.json", nil)
-		e.client = newEngineClient(nil, nil, nil)
+		e.client = newEngineClient(nil, nil)
 		final := refreshAndWait(t, e)
 		if final.State != JobFailed {
 			t.Fatalf("job = %s, want failed", final.State)
@@ -1012,7 +1011,7 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		asked.Add(1)
 		return nil, errors.New("the request stops at the proxy")
 	}
-	client := newEngineClient(nil, proxy, slog.New(slog.DiscardHandler))
+	client := newEngineClient(proxy, slog.New(slog.DiscardHandler))
 	// A per-attempt timeout of zero is no timeout at all: a stalled
 	// release download would hold the single-flight job worker (and any
 	// boot gate waiting on it) forever.
@@ -1061,8 +1060,7 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 
 	t.Run("a refusal closes the body and logs its reason, not the request", func(t *testing.T) {
 		var logs lockedBuffer
-		token := func(context.Context) (string, error) { return "SECRET-TOKEN", nil }
-		client := newEngineClient(token, proxy, slog.New(slog.NewTextHandler(&logs, nil)))
+		client := newEngineClient(proxy, slog.New(slog.NewTextHandler(&logs, nil)))
 		body := &closeCounter{}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "ftp://SECRET-USER:SECRET-PASS@api.github.com/repos/o/r?sig=SECRET-QUERY", body)
 		if err != nil {

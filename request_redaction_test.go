@@ -269,7 +269,7 @@ func TestRequestLinesGoToTheEngineLogger(t *testing.T) {
 		}},
 		"version lookup": {operation: "registry lookup", run: func(t *testing.T, log *slog.Logger) {
 			var doc struct{}
-			_ = newVersionResolver(failing, nil, log).getJSON(t.Context(), labelRegistry, weburl.New(markedURL("latest")), &doc)
+			_ = newVersionResolver(failing, forges{}, nil, log).getJSON(t.Context(), labelRegistry, weburl.New(markedURL("latest")), &doc)
 		}},
 	}
 	for name, tc := range cases {

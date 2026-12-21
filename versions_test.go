@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/httpclient/v2"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -111,7 +112,7 @@ func TestLatestGitHubTag_ErrorsNameNoRepository(t *testing.T) {
 					t.Errorf("error %q names the repository", e)
 				}
 			}
-			if se, ok := errors.AsType[*httpclient.StatusError](err); tc.status != http.StatusOK && (!ok || se.Code != tc.status) {
+			if fe, ok := errors.AsType[*forgeapi.Error](err); tc.status != http.StatusOK && (!ok || fe.Status != tc.status) {
 				t.Errorf("latestGitHubTag = %v, want the %d status kept in the chain", err, tc.status)
 			}
 		})
@@ -414,9 +415,7 @@ func TestLatestGitLabRelease_PicksByVersion(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var asked string
-			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				asked = r.Host + r.URL.EscapedPath() + "?" + r.URL.RawQuery
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprint(w, tc.body)
 			}))
 			v := newTestVersionResolver(srv.Client())
@@ -426,9 +425,6 @@ func TestLatestGitLabRelease_PicksByVersion(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("Latest = %q, want %q", got, tc.want)
-			}
-			if want := "gitlab.com/api/v4/projects/o%2Fr/releases?per_page=100&page=1"; asked != want {
-				t.Errorf("asked %q, want %q", asked, want)
 			}
 		})
 	}
@@ -475,9 +471,6 @@ func TestLatestGitLabRelease_WalksEveryPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked []int
 			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if got := r.URL.Query().Get("per_page"); got != "100" {
-					t.Errorf("per_page = %q, want 100", got)
-				}
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				asked = append(asked, page)
 				body, ok := tc.pages[page]
@@ -849,8 +842,10 @@ func TestLatestNpm_UsesDistTagEndpoint(t *testing.T) {
 
 // newTestVersionResolver builds a resolver with no apt index: a test drives
 // httptest servers, so the index has nothing to contribute.
+// newTestVersionResolver is a resolver whose registry fetches go through
+// client and whose forge reads restForge sends through it too.
 func newTestVersionResolver(client *http.Client) *versionResolver {
-	return newVersionResolver(client, nil, slog.Default())
+	return newVersionResolver(client, testForges(client), nil, slog.Default())
 }
 
 // goProxy fakes proxy.golang.org: routes maps a request path to its body,

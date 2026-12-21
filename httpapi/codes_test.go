@@ -3,10 +3,13 @@ package httpapi
 import (
 	"encoding/json"
 	"maps"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
@@ -54,11 +57,11 @@ func TestRoutesCodes_matchSpecs(t *testing.T) {
 }
 
 // Every code this package owns carries the tool_ prefix, so a catalog that
-// merges several libraries' codes takes them without a clash; the GitHub code
-// is shared with the Job wire and keeps its name.
+// merges several libraries' codes takes them without a clash; the forge rate
+// limit code is shared with the Job wire and keeps its name.
 func TestCodeSpecs_OwnedCodesArePrefixed(t *testing.T) {
 	for code := range CodeSpecs() {
-		if code != toolbelt.ErrorCodeGitHubRateLimited && !strings.HasPrefix(string(code), "tool_") {
+		if code != toolbelt.ErrorCodeForgeRateLimited && !strings.HasPrefix(string(code), "tool_") {
 			t.Errorf("code %q lacks the tool_ prefix", code)
 		}
 	}
@@ -98,5 +101,23 @@ func TestRefusalsCarryRemediation(t *testing.T) {
 	env := newErrorResponse(nil, "tool_has_dependents", "tool has dependents: x")
 	if env.Remediation != codeSpecs["tool_has_dependents"].Remediation || env.RequestID == "" {
 		t.Errorf("has_dependents envelope = %+v, want its remediation and a request id", env)
+	}
+}
+
+// TestSetRetryAfterRoundsUpAndNeverWraps pins the header's whole seconds,
+// rounded up and at least one, up to the longest wait a time.Duration holds.
+func TestSetRetryAfterRoundsUpAndNeverWraps(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0:                       "1",
+		time.Nanosecond:         "1",
+		time.Second:             "1",
+		1500 * time.Millisecond: "2",
+		math.MaxInt64:           "9223372037",
+	} {
+		rec := httptest.NewRecorder()
+		setRetryAfter(rec, d)
+		if got := rec.Header().Get("Retry-After"); got != want {
+			t.Errorf("setRetryAfter(%v) = %q, want %q", d, got, want)
+		}
 	}
 }

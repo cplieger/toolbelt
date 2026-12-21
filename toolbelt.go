@@ -34,6 +34,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -73,20 +74,22 @@ type Config struct {
 	// 256 KiB per batch; a batch that dropped lines ends with a line
 	// counting them, within the 256 KiB).
 	OnJobOutput func(jobID string, lines []string)
-	// GitHubToken, when non-nil, is called once per api.github.com request
-	// (version checks, release listings) and for no other host, so a rotated
-	// token reaches the next request. "" sends that request anonymously. An
-	// error fails it with no anonymous retry; where the engine returns that
-	// failure (Add, for example), errors.Is and errors.As reach the error.
-	// Nil means every GitHub API request is anonymous. Must be safe for
-	// concurrent use.
-	GitHubToken func(ctx context.Context) (string, error)
+	// GitHub and GitLab answer the engine's github.com and gitlab.com API
+	// reads (release sources, an aqua package's latest version): a
+	// *forgeapi.Client that carries your credential, or an adapter of your
+	// own; Proxy does not reach them. Nil means the engine opens one anonymous
+	// forgeapi client for that instance itself, on its first read. errors.As
+	// reaches your reader's error through the engine's; docs/http-api.md says
+	// what its text shows.
+	GitHub ForgeReader
+	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog
 	// refresh, downloads, version lookups), the http.Transport.Proxy shape
-	// httpclient.ProxyFunc returns; nil dials direct. The destination is still
-	// address-checked, and an https proxy is verified against the system
-	// roots. It is asked once per new connection with only scheme://host:port/,
-	// so it decides on the URL alone and must be safe for concurrent use.
+	// httpclient.ProxyFunc returns; nil dials direct. Each new connection asks
+	// it with only scheme://host:port/, so it decides on the URL alone and must
+	// be safe for concurrent use; the destination is still address-checked and
+	// an https proxy verified against the system roots. The anonymous GitHub and
+	// GitLab clients ask it once, when they open, and tunnel by host name.
 	// Installer children read HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default().
@@ -213,24 +216,19 @@ func (e *Engine) backends() map[string]string {
 
 // newEngineClient builds the engine's outbound HTTP client. Downloads and
 // version checks go to registry-defined URLs, so one URL policy judges each
-// redirect hop and each request the GitHub transport passes on.
-// Refusal lines go to log; nil is slog.Default.
-func newEngineClient(token func(context.Context) (string, error), proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
+// redirect hop and each request. Refusal lines go to log; nil is slog.Default.
+func newEngineClient(proxy func(*http.Request) (*url.URL, error), log *slog.Logger) *http.Client {
 	policy := ssrf.NewURLPolicy().WithLogger(log)
 	leaf := ssrf.SafeRoundTripper(ssrf.WithAllowedPorts(443), ssrf.WithProxy(proxy),
 		ssrf.WithLogger(log), ssrf.WithURLPolicy(policy))
-	return engineClientOver(leaf, policy, token)
+	return engineClientOver(leaf, policy)
 }
 
 // engineClientOver assembles the engine client over leaf, the transport that
 // sends each request.
-func engineClientOver(leaf http.RoundTripper, policy ssrf.URLPolicy, token func(context.Context) (string, error)) *http.Client {
+func engineClientOver(leaf http.RoundTripper, policy ssrf.URLPolicy) *http.Client {
 	return &http.Client{
-		Transport: githubAPITransport{
-			next:   leaf,
-			token:  token,
-			limits: &rateLimitGate{},
-		},
+		Transport:     leaf,
 		CheckRedirect: policy.RedirectPolicy(nil),
 		// Per-attempt bound: retry loops (httpclient.GetBytes / httpclient.Do) sit
 		// OUTSIDE client.Do, so this caps one attempt, not the sequence.
@@ -311,7 +309,11 @@ func New(cfg *Config) (*Engine, error) {
 			return nil, fmt.Errorf("toolbelt: %w", err)
 		}
 	}
-	client := newEngineClient(cfg.GitHubToken, cfg.Proxy, log)
+	client := newEngineClient(cfg.Proxy, log)
+	reads := forges{
+		github: newForge(forgeapi.FamilyGitHub, cfg.GitHub, cfg.Proxy, log),
+		gitlab: newForge(forgeapi.FamilyGitLab, cfg.GitLab, cfg.Proxy, log),
+	}
 	e := &Engine{
 		store:           st,
 		refresh:         clampRefresh(cfg.Refresh),
@@ -332,10 +334,11 @@ func New(cfg *Config) (*Engine, error) {
 	e.aptIdx = newAptIndex(log)
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
-	e.versions = newVersionResolver(client, e.aptIdx, log)
+	e.versions = newVersionResolver(client, reads, e.aptIdx, log)
 	e.inst = &installer{
 		toolsDir: cfg.ToolsDir,
 		client:   client,
+		forges:   reads,
 		log:      log,
 		output:   func(string) {},
 		aptIdx:   e.aptIdx,

@@ -12,18 +12,17 @@ import (
 )
 
 // ErrUpstream marks a failure a retry can clear: a registry or download host
-// that did not answer, answered a status httpclient.IsRetryableStatus retries,
-// or sent an answer that does not decode or, from the Go module proxy, one its
-// protocol rules out; or a proxy that could not be reached, timed out, closed
-// the connection (its TLS handshake included) or failed on its side. Not: a
-// cancellation, a 4xx about the tool, an over-cap answer, a TLS refusal, an
-// address-check refusal, a URL that does not parse, or any other proxy answer
-// or setting. A failure none of these names counts as one a retry can clear.
-// Add and EnsureInstalled return it from a lookup.
+// that did not answer, answered a status httpclient.IsRetryableStatus retries
+// or an answer that does not decode (from the Go module proxy, one its
+// protocol rules out too), and a proxy that could not be reached, timed out,
+// closed the connection or failed on its side. docs/http-api.md lists what is
+// not, and how forgeapi's word classes a GitHub or GitLab read. Add and
+// EnsureInstalled return it from a lookup.
 var ErrUpstream = errors.New("toolbelt: upstream failure")
 
 // ErrUpstreamRefused marks a registry or download host that answered a 5xx no
-// retry clears: 501, 505, 506, 508, 510, 511 or 600 and above. Add and
+// retry clears: 501, 505, 506, 508, 510, 511 or 600 and above, and a GitHub or
+// GitLab read that answered a 5xx forgeapi does not mark Retryable. Add and
 // EnsureInstalled return it where they return ErrUpstream.
 var ErrUpstreamRefused = errors.New("toolbelt: upstream refused the request")
 
@@ -45,15 +44,8 @@ func requestError(op string, err error) error {
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
 		return weburl.Fixed(op+": the URL does not parse", cause)
 	}
-	if pe, ok := errors.AsType[*providerError](cause); ok {
-		return weburl.Fixed(op+": "+pe.Error(), pe.err)
-	}
 	msg := op + " failed"
-	if rl, ok := errors.AsType[*GitHubRateLimitError](cause); ok {
-		// Re-attached so errors.Is can match ErrGitHubRateLimited, which the
-		// reduced tree does not report.
-		cause, msg = rl, rl.Error()
-	} else if fe, ok := errors.AsType[*weburl.Error](cause); ok {
+	if fe, ok := errors.AsType[*weburl.Error](cause); ok {
 		msg = op + ": " + fe.Error()
 	} else if se, ok := errors.AsType[*httpclient.StatusError](cause); ok {
 		msg = fmt.Sprintf("%s: HTTP %d", op, se.Code)

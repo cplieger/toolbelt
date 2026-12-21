@@ -58,9 +58,9 @@ const (
 	JobKindCatalogRefresh = "catalog-refresh" // fetch + verify + swap the published catalog
 )
 
-// ErrorCodeGitHubRateLimited is Job.ErrorCode for a job GitHub's API rate
-// limit failed; Job.RateLimit then carries the detail.
-const ErrorCodeGitHubRateLimited = "github_rate_limited"
+// ErrorCodeForgeRateLimited is Job.ErrorCode for a job a GitHub or GitLab
+// rate limit failed; Job.RateLimit then carries the detail.
+const ErrorCodeForgeRateLimited = "forge_rate_limited"
 
 // ErrorCodeDpkgInterrupted is Job.ErrorCode for an apt job failed with
 // [ErrDpkgInterrupted].
@@ -84,28 +84,32 @@ type Count int
 // client relies on.
 func (Count) Range() (lo, hi int64) { return 0, jsonx.MaxSafeInteger }
 
-// GitHubRateLimit is the wire form of a [GitHubRateLimitError].
-type GitHubRateLimit struct {
-	// ResetAt is when GitHub allows the next request, in Unix
-	// milliseconds: a minute after the refusal for a secondary limit
-	// that names no time, absent for a primary one that names none.
+// ForgeRateLimit is a forge rate limit as [ForgeRateLimitOf] reads it.
+type ForgeRateLimit struct {
+	// Family is the forge whose limit stopped the read: "github" or
+	// "gitlab", as forgeapi spells it.
+	Family string `json:"family"`
+	// ResetAt is when the forge allows the next read, in Unix milliseconds:
+	// a minute after the refusal for a limit that names no time and leaves
+	// the budget unspent, absent for a spent budget that names none.
 	ResetAt UnixMillis `json:"reset_at,omitempty"`
-	// Limit is X-RateLimit-Limit, absent when GitHub did not send it.
-	Limit         Count `json:"limit,omitempty"`
-	Authenticated bool  `json:"authenticated"`
-	Secondary     bool  `json:"secondary,omitempty"`
+	// Authenticated reports that the client that read sends a credential.
+	Authenticated bool `json:"authenticated"`
+	// Secondary marks GitHub's secondary limit, on bursts of requests,
+	// rather than its hourly one.
+	Secondary bool `json:"secondary,omitempty"`
 }
 
 // Job is one queued/running/finished unit of engine work.
 type Job struct {
 	// failure is the error that failed the job, for Err.
 	failure error
-	// RateLimit is set alongside ErrorCode github_rate_limited.
-	RateLimit *GitHubRateLimit `json:"rate_limit,omitempty"`
-	ID        string           `json:"id"`
-	Kind      string           `json:"kind"`
-	State     string           `json:"state"`
-	Error     string           `json:"error,omitempty"`
+	// RateLimit is set alongside ErrorCode forge_rate_limited.
+	RateLimit *ForgeRateLimit `json:"rate_limit,omitempty"`
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"`
+	State     string          `json:"state"`
+	Error     string          `json:"error,omitempty"`
 	// ErrorCode classifies Error for a client; empty when the failure has
 	// no code (the ErrorCode constants are the ones defined).
 	ErrorCode string   `json:"error_code,omitempty"`
@@ -126,8 +130,8 @@ type Job struct {
 }
 
 // Err returns the error that failed the job: nil unless State is JobFailed,
-// and nil for a timeout, which Error alone describes. errors.As reaches a
-// [*GitHubRateLimitError] through it, and errors.Is [ErrDpkgInterrupted] and
+// and nil for a timeout, which Error alone describes. [ForgeRateLimitOf]
+// reads a rate limit from it, and errors.Is [ErrDpkgInterrupted] and
 // [ErrAptUnavailable]. Err is not on the wire; a client reads
 // ErrorCode and RateLimit.
 func (j *Job) Err() error { return j.failure }

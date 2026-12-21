@@ -74,6 +74,7 @@ var errModuleDirectives = errors.New("the go.mod of the picked version has a rep
 // and reconcile jobs.
 type versionResolver struct {
 	client *http.Client
+	forges forges
 	log    *slog.Logger
 	cache  map[latestKey]string
 	// aptIdx ensures a package index exists before apt-cache runs: with
@@ -84,8 +85,8 @@ type versionResolver struct {
 	mu sync.Mutex
 }
 
-func newVersionResolver(client *http.Client, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
-	return &versionResolver{client: client, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
+func newVersionResolver(client *http.Client, f forges, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
+	return &versionResolver{client: client, forges: f, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
@@ -182,7 +183,7 @@ func (v *versionResolver) resolve(ctx context.Context, source string, allowPre b
 // latestRelease resolves the newest release tag of a forge repository.
 //
 // A release-backed tool's version IS the tag, so this reuses the same
-// GitHub paths the aqua source already uses. The registry's version_prefix
+// GitHub read the aqua source already uses. The registry's version_prefix
 // hint is not applied here: the tag is what the download URL needs, and
 // stripping a prefix would produce a version that names no release.
 func (v *versionResolver) latestRelease(ctx context.Context, ref string, allowPre bool) (string, error) {
@@ -199,11 +200,8 @@ func (v *versionResolver) latestRelease(ctx context.Context, ref string, allowPr
 }
 
 func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef) (string, error) {
-	var rel struct {
-		TagName string `json:"tag_name"`
-	}
-	api := "https://api.github.com/repos/" + url.PathEscape(rr.Owner) + "/" + url.PathEscape(rr.Repo) + "/releases/latest"
-	if err := v.getJSON(ctx, labelGitHubAPI, weburl.New(api), &rel); err != nil {
+	rel, err := v.forges.github.latestRelease(ctx, rr.path())
+	if err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -218,20 +216,14 @@ func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef
 // patch released last would otherwise read as latest. A list with no
 // version-shaped tag keeps GitLab's newest.
 func (v *versionResolver) latestGitLabRelease(ctx context.Context, rr releaseRef, allowPre bool) (string, error) {
-	type release struct {
-		TagName string `json:"tag_name"`
-	}
-	project := url.PathEscape(rr.Owner + "/" + rr.Repo)
-	rels, err := walkPages[release](ctx, v, labelGitLabAPI, func(page int) string {
-		return fmt.Sprintf("https://gitlab.com/api/v4/projects/%s/releases?per_page=%d&page=%d", project, listPageSize, page)
-	})
+	rels, err := v.forges.gitlab.releases(ctx, rr.path())
 	if err != nil {
 		return "", fmt.Errorf("%s/%s on gitlab: %w", rr.Owner, rr.Repo, err)
 	}
 	var tags []string
-	for _, r := range rels {
-		if parseTagVersion(r.TagName, "") != nil {
-			tags = append(tags, r.TagName)
+	for i := range rels {
+		if parseTagVersion(rels[i].TagName, "") != nil {
+			tags = append(tags, rels[i].TagName)
 		}
 	}
 	if len(tags) > 0 {
@@ -274,10 +266,8 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
-	var rel struct {
-		TagName string `json:"tag_name"`
-	}
-	if err := v.getJSON(ctx, labelGitHubAPI, weburl.New("https://api.github.com/repos/"+owner+"/"+repo+"/releases/latest"), &rel); err != nil {
+	rel, err := v.forges.github.latestRelease(ctx, owner+"/"+repo)
+	if err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
@@ -362,24 +352,6 @@ const listPageCap = 20
 // (https://docs.gitlab.com/api/rest/#pagination).
 const listPageSize = 100
 
-// walkPages decodes pages 1 to listPageCap of pageURL until a short page.
-// Neither forge orders these lists by version, so a cap page still full is
-// errIncompleteWalk rather than a truncated answer.
-func walkPages[T any](ctx context.Context, v *versionResolver, label string, pageURL func(page int) string) ([]T, error) {
-	var all []T
-	for page := 1; page <= listPageCap; page++ {
-		var items []T
-		if err := v.getJSON(ctx, label, weburl.New(pageURL(page)), &items); err != nil {
-			return nil, err
-		}
-		all = append(all, items...)
-		if len(items) < listPageSize {
-			return all, nil
-		}
-	}
-	return nil, errIncompleteWalk
-}
-
 // latestGitHubTag returns the newest repo tag passing the package's
 // version_filter and version_prefix. The GitHub tags endpoint has NO
 // documented ordering (golang/go's first page is 2012-era weekly.*
@@ -393,12 +365,7 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 		prefix = aq.VersionPrefix
 		filter = aq.VersionFilter
 	}
-	type tag struct {
-		Name string `json:"name"`
-	}
-	tags, err := walkPages[tag](ctx, v, labelGitHubAPI, func(page int) string {
-		return fmt.Sprintf("https://api.github.com/repos/%s/%s/tags?per_page=%d&page=%d", owner, repo, listPageSize, page)
-	})
+	tags, err := v.forges.github.tags(ctx, owner+"/"+repo)
 	if err != nil {
 		return "", fmt.Errorf("tags of the package's repository: %w", err)
 	}
@@ -1049,8 +1016,6 @@ func isNotFound(err error) bool {
 
 // Labels name a lookup in httpclient's log lines (its operation attribute).
 const (
-	labelGitHubAPI   = "github api"
-	labelGitLabAPI   = "gitlab api"
 	labelRegistry    = "registry lookup"
 	labelVersionFeed = "version feed"
 )

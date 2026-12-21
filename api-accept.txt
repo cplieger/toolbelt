@@ -21,14 +21,19 @@ github.com/cplieger/toolbelt/v3/pin: Config.Purge: removed
 github.com/cplieger/toolbelt/v3/pin: Purge: removed
 # The extended error envelopes embed their detail structs.
 github.com/cplieger/toolbelt/v3/httpapi: DependentsResponse.Dependents: removed
-github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: removed
 # Bounded wire integers, UnixMillis and Count, for generated JavaScript clients.
 github.com/cplieger/toolbelt/v3: CatalogInfo.Entries: changed from int to Count
 github.com/cplieger/toolbelt/v3: CatalogInfo.FetchedAt: changed from int64 to UnixMillis
 github.com/cplieger/toolbelt/v3: CatalogInfo.Unavailable: changed from int to Count
-github.com/cplieger/toolbelt/v3: GitHubRateLimit.Limit: changed from int to Count
-github.com/cplieger/toolbelt/v3: GitHubRateLimit.ResetAt: changed from int64 to UnixMillis
 github.com/cplieger/toolbelt/v3: Job.CreatedAt: changed from int64 to UnixMillis
 github.com/cplieger/toolbelt/v3: Job.EndedAt: changed from int64 to UnixMillis
 github.com/cplieger/toolbelt/v3: Job.StartedAt: changed from int64 to UnixMillis
 github.com/cplieger/toolbelt/v3/httpapi: SearchResponse.Matched: changed from int to github.com/cplieger/toolbelt/v3.Count
+# The GitHub and GitLab reads go through forgeapi clients: Config.GitHub and Config.GitLab, ForgeRateLimitOf and forge_rate_limited replace the GitHub token, its rate-limit error and github_rate_limited.
+github.com/cplieger/toolbelt/v3: Config.GitHubToken: removed
+github.com/cplieger/toolbelt/v3: ErrGitHubRateLimited: removed
+github.com/cplieger/toolbelt/v3: ErrorCodeGitHubRateLimited: removed
+github.com/cplieger/toolbelt/v3: GitHubRateLimit: removed
+github.com/cplieger/toolbelt/v3: GitHubRateLimitError: removed
+github.com/cplieger/toolbelt/v3: Job.RateLimit: changed from *GitHubRateLimit to *ForgeRateLimit
+github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: changed from github.com/cplieger/toolbelt/v3.GitHubRateLimit to github.com/cplieger/toolbelt/v3.ForgeRateLimit

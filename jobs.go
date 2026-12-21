@@ -359,9 +359,8 @@ func (q *jobQueue) view(v admit.View[*job], withTail bool) *Job {
 	case v.State == admit.Failed:
 		out.Error, out.failure = storedError(v.Err), v.Err
 	}
-	if rl, ok := errors.AsType[*GitHubRateLimitError](out.failure); ok {
-		w := rl.Wire()
-		out.ErrorCode, out.RateLimit = ErrorCodeGitHubRateLimited, &w
+	if rl, ok := ForgeRateLimitOf(out.failure); ok {
+		out.ErrorCode, out.RateLimit = ErrorCodeForgeRateLimited, &rl
 	} else if errors.Is(out.failure, ErrDpkgInterrupted) {
 		out.ErrorCode = ErrorCodeDpkgInterrupted
 	} else if errors.Is(out.failure, ErrAptUnavailable) {

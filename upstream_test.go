@@ -112,7 +112,7 @@ func TestErrUpstream_HTTPSProxyHandshake(t *testing.T) {
 				}
 			}()
 			proxy := &url.URL{Scheme: "https", Host: ln.Addr().String()}
-			client := newEngineClient(nil, func(*http.Request) (*url.URL, error) { return proxy, nil }, nil)
+			client := newEngineClient(func(*http.Request) (*url.URL, error) { return proxy, nil }, nil)
 			res, err := client.Get("https://1.1.1.1/")
 			if err == nil {
 				_ = res.Body.Close()
@@ -147,7 +147,7 @@ func TestErrUpstream_ProxyAnswers(t *testing.T) {
 		"answers 511": {connectAnswering(t, "511 Network Authentication Required"), false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := newEngineClient(nil, func(*http.Request) (*url.URL, error) { return tc.proxy, nil }, nil)
+			client := newEngineClient(func(*http.Request) (*url.URL, error) { return tc.proxy, nil }, nil)
 			res, err := client.Get("https://1.1.1.1/")
 			if err == nil {
 				_ = res.Body.Close()
