@@ -100,19 +100,29 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 
 // TestALinkDirBesideTheVersionsDirectoryKeepsItsLink pins the other side of the
 // refusal of a link dir in the versions directory: one whose name only starts
-// like that directory lies outside it, so its link is published and survives the
-// next start's sweep.
+// like that directory lies outside it, so its link is published at each start
+// and the next start's sweep leaves the directory and an entry beside the link.
 func TestALinkDirBesideTheVersionsDirectoryKeepsItsLink(t *testing.T) {
 	env := newFakeEnv(t)
 	linkDir := toolName + versionsSuffix + "-bin"
-	for range 2 {
+	link := filepath.Join(env.root, linkDir, toolName)
+	marker := filepath.Join(env.root, linkDir, "marker")
+	want := filepath.Join(env.versionDir(pinnedVersion), toolName)
+	for start := 1; start <= 2; start++ {
 		if err := env.manager(func(c *Config) { c.LinkDir = linkDir }).Ensure(t.Context()); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
+		if text, err := os.Readlink(link); err != nil || text != want {
+			t.Errorf("after start %d, Readlink(%s) = %q, %v, want the pin's binary", start, link, text, err)
+		}
+		if start == 1 {
+			if err := os.WriteFile(marker, nil, 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+		}
 	}
-	link := filepath.Join(env.root, linkDir, toolName)
-	if text, err := os.Readlink(link); err != nil || text != filepath.Join(env.versionDir(pinnedVersion), toolName) {
-		t.Errorf("Readlink(%s) = %q, %v, want the pin's binary", link, text, err)
+	if !exists(marker) {
+		t.Errorf("the second start removed %s, an entry beside the link", marker)
 	}
 }
 

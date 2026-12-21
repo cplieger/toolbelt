@@ -46,7 +46,6 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	}
 }
 
-// absentIn reports whether root's confined Lstat of name finds nothing there.
 func absentIn(root *os.Root, name string) bool {
 	_, err := root.Lstat(name)
 	return errors.Is(err, fs.ErrNotExist)
@@ -217,9 +216,8 @@ func (m *Manager) retractOwnLinks(dir *os.Root, name string, keepPrimary bool) b
 		if e.Type()&fs.ModeSymlink == 0 {
 			continue
 		}
-		// publishLink renames or removes its staged link before returning, so one found
-		// here is a remnant of a crash or of a failed removal, whatever its artifact's
-		// status.
+		// A staged link found here is a remnant of a crash or of a publish whose
+		// cleanup failed, whatever its artifact's status.
 		artifact, staged := stagedLinkArtifact(e.Name())
 		if keepPrimary && !staged && artifact == m.primary {
 			continue

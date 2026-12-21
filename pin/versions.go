@@ -76,20 +76,12 @@ func probeUnstarted(err error) bool {
 	return unstarted && !errors.Is(err, syscall.ENOEXEC)
 }
 
-// errNotSentinel is readSentinel's answer for a sentinel name that holds
-// something other than a regular file: a symlink, a directory, a device.
-var errNotSentinel = errors.New("not a regular file")
-
 // readSentinel reads the completion sentinel of the version directory dir is
-// open on, at most one byte past sentinelMaxBytes, without following it: a
-// symlink or anything but a regular file is refused before any open
-// (errNotSentinel), and the descriptor it checked is what it reads.
+// open on, at most one byte past sentinelMaxBytes, without following a symlink,
+// from the descriptor filesafe checked is a regular file.
 func readSentinel(dir *os.Root) ([]byte, error) {
 	f, _, err := filesafe.OpenRegularInRootNoFollow(dir, sentinelName)
-	switch {
-	case errors.Is(err, filesafe.ErrSymlinkTarget), errors.Is(err, filesafe.ErrNotRegular):
-		return nil, errNotSentinel
-	case err != nil:
+	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
@@ -100,18 +92,25 @@ func readSentinel(dir *os.Root) ([]byte, error) {
 // completed install: the sentinel is a plain file naming exactly this version,
 // and the primary artifact inside is a self-contained executable. The sentinel
 // is checked against the directory's own name, not the pin, so a retained
-// predecessor reads as complete. Only what was seen decides: an absent or wrong
-// sentinel or primary is incomplete, and a failure to look is returned instead,
-// so no caller deletes or replaces a directory it could not inspect.
+// predecessor reads as complete. Only what was seen decides: a sentinel that a
+// confined Lstat finds absent or not a regular file, a wrong one, or a primary
+// that is not self-contained is incomplete. Any failure to look is returned
+// instead, so no caller deletes or replaces a directory it could not inspect.
 func (m *Manager) versionDirComplete(dir *os.Root, version string) (bool, error) {
+	fi, err := m.lstatIn(dir, sentinelName)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, osFailure("its completion sentinel could not be examined", err)
+	case !fi.Mode().IsRegular():
+		return false, nil
+	}
 	raw, err := m.readSentinel(dir)
 	switch {
 	case errors.Is(err, filesafe.ErrRaced):
-		// The sentinel changed between filesafe's check and its open: whatever the
-		// open then met, absence included, is no answer.
+		// Reducing the error keeps only the open's errno, so the race goes beside it.
 		return false, fmt.Errorf("its completion sentinel could not be read: %w: %w", filesafe.ErrRaced, filesafe.ReduceOSError(err))
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNotSentinel):
-		return false, nil
 	case err != nil:
 		return false, osFailure("its completion sentinel could not be read", err)
 	case len(raw) > sentinelMaxBytes, strings.TrimSpace(string(raw)) != version:
@@ -241,16 +240,14 @@ type inventory struct {
 	partial  []string
 }
 
-// completeVersions scans the versions directory. One that does not exist is an
-// empty inventory; one that cannot be listed is an error, never an empty
-// inventory, since an install or a prune would act on what it could not see.
+// completeVersions scans the versions directory, which every caller's custody
+// check created and judged, so a listing that fails, absence included, is an
+// error, never an empty inventory: an install or a prune would act on what it
+// could not see.
 func (m *Manager) completeVersions() (inventory, error) {
 	inv := inventory{unknown: map[string]error{}, shared: map[string]error{}}
 	entries, err := m.readDir(m.versionsDir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return inv, nil
-	case err != nil:
+	if err != nil {
 		return inv, osFailure("the installation root could not be listed", err)
 	}
 	for _, e := range entries {

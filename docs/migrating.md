@@ -6,8 +6,9 @@ This page lists each change that needs something from your code or your operator
 
 A start no longer removes a version directory on a read it cannot vouch for, and no longer keeps former links that no directory protects.
 
-- A version directory that is gone, or replaced at its name, while pin reads it is no longer removed as an interrupted install. For that operation it counts as one pin could not inspect, so it is neither activated, replaced nor removed, and the next operation reads it again.
+- A version directory that is gone, or replaced at its name, while pin reads it is no longer removed as an interrupted install. For that operation it counts as one pin could not inspect, so it is neither activated, replaced nor removed, and the next operation reads it again. A versions directory that is gone at its listing is an error too, where it read as empty.
 - When that directory is the pinned version's, including one pin has just installed, `Ensure` returns that failure and installs nothing over it, while a usable older version serves. `errors.Is` matches the system's error, such as `fs.ErrNotExist`.
+- After an install, `Ensure` succeeds only when the version it installed is the one selected next. Otherwise it returns the pin's inspection failure, or an error saying the pin was not selected, while an older version serves.
 - An incomplete version directory another account can write is kept, because that account could have removed its `.complete` file. pin warns at each start, with the custody check's reason. When it is the pinned version's directory, an install still replaces it.
 - When `LinkDir` does not exist and cannot be created, the links pin published in `FormerLinkDirs` are now removed, each former directory checked on its own. Before, they were kept with a warning. A `LinkDir` that exists and is refused, or that cannot be examined, still keeps them.
 - `New` refuses a `LinkDir` or a `FormerLinkDirs` entry inside `<Name>-versions`. Before, the next start removed such a directory and its link as an incomplete version.

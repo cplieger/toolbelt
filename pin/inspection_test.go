@@ -19,30 +19,30 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// failIn makes one of m's reads of the version directory dir fail with EIO: at
-// "open" its open, at "." its own Lstat, at sentinelName the sentinel read, and
-// at any other name that entry's Lstat.
-func failIn(m *Manager, dir, at string) {
-	eio := func(name string) error { return &fs.PathError{Op: "open", Path: name, Err: syscall.EIO} }
+// failIn makes one of m's reads of the version directory dir fail with errno:
+// at "open" its open, at "read" the sentinel read, and at any other name that
+// entry's Lstat through the handle, "." being the directory's own.
+func failIn(m *Manager, dir, at string, errno syscall.Errno) {
+	fail := func(name string) error { return &fs.PathError{Op: "open", Path: name, Err: errno} }
 	switch at {
 	case "open":
 		m.openVersion = func(path string) (*os.Root, error) {
 			if path == dir {
-				return nil, eio(path)
+				return nil, fail(path)
 			}
 			return os.OpenRoot(path)
 		}
-	case sentinelName:
+	case "read":
 		m.readSentinel = func(root *os.Root) ([]byte, error) {
 			if root.Name() == dir {
-				return nil, eio(sentinelName)
+				return nil, fail(sentinelName)
 			}
 			return readSentinel(root)
 		}
 	default:
 		m.lstatIn = func(root *os.Root, name string) (fs.FileInfo, error) {
 			if root.Name() == dir && name == at {
-				return nil, eio(name)
+				return nil, fail(name)
 			}
 			return root.Lstat(name)
 		}
@@ -51,28 +51,35 @@ func failIn(m *Manager, dir, at string) {
 
 // TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete pins the
 // could-not-look rule at its most destructive sites. A read about the pin's
-// directory that fails for a reason other than absence says nothing about it:
-// the partial sweep keeps it, selection neither activates nor reinstalls it, the
-// verified predecessor serves, and Ensure answers with the reason, which names no
-// path. Rescan then serves the predecessor and its prune spares the pin.
+// directory that fails says nothing about it, an ENOENT from a read the
+// sentinel's own Lstat found present included: the partial sweep keeps it,
+// selection neither activates nor reinstalls it, the verified predecessor
+// serves, and Ensure answers with the reason, which names no path. Rescan then
+// serves the predecessor and its prune spares the pin.
 func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
-	faults := map[string]string{
-		"it cannot be opened":                     "open",
-		"it cannot be examined":                   ".",
-		"its sentinel read fails":                 sentinelName,
-		"its installed binary cannot be examined": toolName,
+	type fault struct {
+		at    string
+		errno syscall.Errno
 	}
-	for name, at := range faults {
+	faults := map[string]fault{
+		"it cannot be opened":                      {"open", syscall.EIO},
+		"it cannot be examined":                    {".", syscall.EIO},
+		"its sentinel cannot be examined":          {sentinelName, syscall.EIO},
+		"its sentinel read fails":                  {"read", syscall.EIO},
+		"its present sentinel's read meets ENOENT": {"read", syscall.ENOENT},
+		"its installed binary cannot be examined":  {toolName, syscall.EIO},
+	}
+	for name, f := range faults {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
 			pinDir := env.placeVersion(pinnedVersion)
 			env.placeVersion(prevVersion)
 			m := env.manager()
-			failIn(m, pinDir, at)
+			failIn(m, pinDir, f.at, f.errno)
 
 			err := m.Ensure(t.Context())
-			if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be inspected") || strings.Contains(err.Error(), env.root) {
-				t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching EIO and naming no path", err)
+			if !errors.Is(err, f.errno) || !strings.Contains(err.Error(), "could not be inspected") || strings.Contains(err.Error(), env.root) {
+				t.Fatalf("Ensure error = %v, want the pin's inspection failure, matching %v and naming no path", err, f.errno)
 			}
 			if !exists(pinDir) {
 				t.Fatalf("Ensure deleted %s, which it could not inspect", pinDir)
@@ -93,41 +100,44 @@ func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
 	}
 }
 
-// TestAnUnlistableInstallationRootIsNotAnEmptyOne pins the inventory's listing: a
-// versions directory that exists and cannot be listed is not an empty one. Ensure
-// installs nothing over what it could not see, Rescan answers the listing's
-// reason rather than ErrNoVersion, and neither deletes anything.
+// TestAnUnlistableInstallationRootIsNotAnEmptyOne pins the inventory's listing:
+// a versions directory the custody check made and judged that then cannot be
+// listed, or is gone at the listing, is not an empty one. Ensure installs
+// nothing over what it could not see, Rescan answers the listing's reason
+// rather than ErrNoVersion, and neither deletes anything.
 func TestAnUnlistableInstallationRootIsNotAnEmptyOne(t *testing.T) {
-	for _, op := range []string{"Ensure", "Rescan"} {
-		t.Run(op, func(t *testing.T) {
-			env := newFakeEnv(t)
-			pinDir := env.placeVersion(pinnedVersion)
-			m := env.manager()
-			m.readDir = func(path string) ([]fs.DirEntry, error) {
-				if path == env.versionsRoot() {
-					return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
+	for _, errno := range []syscall.Errno{syscall.EIO, syscall.ENOENT} {
+		for _, op := range []string{"Ensure", "Rescan"} {
+			t.Run(op+" "+errno.Error(), func(t *testing.T) {
+				env := newFakeEnv(t)
+				pinDir := env.placeVersion(pinnedVersion)
+				m := env.manager()
+				m.readDir = func(path string) ([]fs.DirEntry, error) {
+					if path == env.versionsRoot() {
+						return nil, &fs.PathError{Op: "readdirent", Path: path, Err: errno}
+					}
+					return os.ReadDir(path)
 				}
-				return os.ReadDir(path)
-			}
-			var err error
-			if op == "Ensure" {
-				err = m.Ensure(t.Context())
-			} else {
-				_, err = m.Rescan(t.Context())
-			}
-			if !errors.Is(err, syscall.EIO) || errors.Is(err, ErrNoVersion) || strings.Contains(err.Error(), env.root) {
-				t.Errorf("%s error = %v, want the listing's EIO naming no path, never ErrNoVersion", op, err)
-			}
-			if env.fetchCount() != 0 {
-				t.Errorf("fetches = %d, want 0: nothing is installed over a root that could not be listed", env.fetchCount())
-			}
-			if !exists(pinDir) {
-				t.Errorf("%s deleted %s", op, pinDir)
-			}
-			if ready, _ := m.Ready(); ready {
-				t.Errorf("Ready() = true after a listing that failed")
-			}
-		})
+				var err error
+				if op == "Ensure" {
+					err = m.Ensure(t.Context())
+				} else {
+					_, err = m.Rescan(t.Context())
+				}
+				if !errors.Is(err, errno) || errors.Is(err, ErrNoVersion) || strings.Contains(err.Error(), env.root) {
+					t.Errorf("%s error = %v, want the listing's %v naming no path, never ErrNoVersion", op, err, errno)
+				}
+				if env.fetchCount() != 0 {
+					t.Errorf("fetches = %d, want 0: nothing is installed over a root that could not be listed", env.fetchCount())
+				}
+				if !exists(pinDir) {
+					t.Errorf("%s deleted %s", op, pinDir)
+				}
+				if ready, _ := m.Ready(); ready {
+					t.Errorf("Ready() = true after a listing that failed")
+				}
+			})
+		}
 	}
 }
 
@@ -278,8 +288,9 @@ func TestAnUnexaminableLinkDirRetractsNoFormerLink(t *testing.T) {
 // TestALinkDirItCannotCreateLeavesNoFormerLink pins the alias guard's other
 // leg: a LinkDir that is absent once its creation was refused cannot be what a
 // former link dir resolves to, so the former links go, each former dir judged on
-// its own. A LinkDir that exists and is refused keeps them, since a former link
-// dir may be it under another name. A shared parent refuses the creation.
+// its own, and a refused former dir keeps its link. A LinkDir that exists and is
+// refused keeps them all, since a former link dir may be it under another name.
+// A shared parent refuses the creation.
 func TestALinkDirItCannotCreateLeavesNoFormerLink(t *testing.T) {
 	for name, retracted := range map[string]bool{"absent": true, "refused": false} {
 		t.Run(name, func(t *testing.T) {
@@ -289,6 +300,12 @@ func TestALinkDirItCannotCreateLeavesNoFormerLink(t *testing.T) {
 				owned = filepath.Join(dir, toolName)
 				symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), owned)
 			})
+			refusedFormer := filepath.Join(env.root, "shared-old")
+			if err := os.Mkdir(refusedFormer, 0o755); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			kept := filepath.Join(refusedFormer, toolName)
+			symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), kept)
 			shared := filepath.Join(env.root, "shared")
 			if err := os.Mkdir(shared, 0o755); err != nil {
 				t.Fatalf("Mkdir: %v", err)
@@ -298,23 +315,32 @@ func TestALinkDirItCannotCreateLeavesNoFormerLink(t *testing.T) {
 					t.Fatalf("Mkdir: %v", err)
 				}
 			}
-			if err := os.Chmod(shared, 0o777); err != nil {
-				t.Fatalf("Chmod: %v", err)
+			for _, dir := range []string{shared, refusedFormer} {
+				if err := os.Chmod(dir, 0o777); err != nil {
+					t.Fatalf("Chmod: %v", err)
+				}
 			}
-			m := env.manager(withFormer, func(c *Config) { c.LinkDir = "shared/bin" })
+			m := env.manager(func(c *Config) {
+				c.LinkDir = "shared/bin"
+				c.FormerLinkDirs = []string{formerLinkDir, "shared-old"}
+			})
 			if err := m.Ensure(t.Context()); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if _, err := os.Lstat(owned); errors.Is(err, fs.ErrNotExist) != retracted {
+			_, err := os.Lstat(owned)
+			if gone := errors.Is(err, fs.ErrNotExist); gone != retracted || (!retracted && err != nil) {
 				t.Errorf("Lstat(the owned former link) = %v, want it retracted = %v", err, retracted)
+			}
+			if _, err := os.Lstat(kept); err != nil {
+				t.Errorf("Lstat(the link in the refused former dir) = %v, want it kept", err)
 			}
 			if _, err := os.Lstat(filepath.Join(shared, "bin", toolName)); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("Lstat(the link under a refused parent) = %v, want nothing published", err)
 			}
-			kept := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
+			warned := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
 				return strings.HasPrefix(msg, "not retracting the convenience symlinks in the former link dirs")
 			})
-			if kept == retracted {
+			if warned == retracted {
 				t.Errorf("warnings = %q, want the former links' warning only when they are kept", logs.messages(slog.LevelWarn))
 			}
 		})
@@ -388,6 +414,32 @@ func TestAPinPublishedButNotInspectableIsNoSuccess(t *testing.T) {
 				t.Errorf("the published pin was deleted")
 			}
 		})
+	}
+}
+
+// TestAPinGoneBeforeTheSelectionAfterItsInstallIsNoSuccess pins that an install
+// succeeds only when the pin it published serves: a pin gone by the listing
+// that follows the install leaves the predecessor serving, and Ensure says the
+// pin was not selected.
+func TestAPinGoneBeforeTheSelectionAfterItsInstallIsNoSuccess(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	pinDir := env.versionDir(pinnedVersion)
+	m.readDir = func(path string) ([]fs.DirEntry, error) {
+		if path == env.versionsRoot() && env.fetchCount() > 0 && exists(pinDir) {
+			if err := os.Rename(pinDir, filepath.Join(env.root, "away")); err != nil {
+				t.Fatalf("Rename: %v", err)
+			}
+		}
+		return os.ReadDir(path)
+	}
+	err := m.Ensure(t.Context())
+	if err == nil || err.Error() != "the pinned version "+pinnedVersion+" was installed, but selection did not activate it" {
+		t.Fatalf("Ensure error = %v, want the pin not selected", err)
+	}
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
 	}
 }
 
@@ -683,6 +735,28 @@ func TestAnIncompleteVersionOthersCanWriteIsKept(t *testing.T) {
 	}
 	if got := m.Version(); got != pinnedVersion {
 		t.Errorf("Version() = %q, want the installed pin", got)
+	}
+}
+
+// TestAnIncompletePinOthersCanWriteIsReplaced pins the pin's own name under that
+// rule: the sweep keeps it, and the install replaces it with a verified copy
+// only this process can write, as it replaces a pin refused on what was seen.
+func TestAnIncompletePinOthersCanWriteIsReplaced(t *testing.T) {
+	env := newFakeEnv(t)
+	dir := env.placePartial(pinnedVersion)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	m := env.manager()
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if env.fetchCount() != 1 || m.Version() != pinnedVersion {
+		t.Errorf("fetches = %d, Version() = %q, want one install serving the pin", env.fetchCount(), m.Version())
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || fi.Mode().Perm()&0o022 != 0 || !exists(filepath.Join(dir, sentinelName)) {
+		t.Errorf("Stat(%s) = %v, %v, want a complete copy writable by its owner alone", dir, fi, err)
 	}
 }
 

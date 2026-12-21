@@ -169,8 +169,7 @@ type Manager struct {
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
 	// The reads that decide where the custody verdict starts on a first start
-	// and whether a version directory is complete: the scan opens each version
-	// directory once and reads it through that handle.
+	// and whether a version directory is complete.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
 	openVersion  func(path string) (*os.Root, error)
@@ -365,9 +364,12 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		switch {
 		case installErr == nil:
 			c = m.reselect(ctx, c.unknown)
-			// The pin just published could not be inspected: the answer is that
-			// failure, never success on an older version.
-			installErr = c.pinErr
+			// Success means the pin just published serves, never an older version:
+			// otherwise the answer is the pin's inspection failure, or that it was
+			// not selected.
+			if !c.ok || c.sel.version != m.cfg.Version {
+				installErr = cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
+			}
 		case m.custodyVerdict() == nil:
 			// A custody refusal keeps nothing: finish ends the operation on it.
 			m.log.Warn("install failed; keeping any previously complete version",
