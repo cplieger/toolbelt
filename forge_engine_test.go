@@ -18,6 +18,8 @@ import (
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/githubtest"
 	"github.com/cplieger/forgeapi/v3/gitlab/gitlabtest"
+	"github.com/cplieger/go/scheduler/v3/admit"
+	"github.com/cplieger/go/slogx/capture"
 )
 
 // engineReading is an engine built through New whose GitHub reads go to gh.
@@ -358,5 +360,59 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
 	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
 		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
+	}
+}
+
+// TestUpdateJob_ALaterRateLimitSurvivesAnEarlierFailure pins that a bulk
+// update's failed checks keep the rate limit one of them hit, when an earlier
+// tool's check failed with no limit.
+func TestUpdateJob_ALaterRateLimitSurvivesAnEarlierFailure(t *testing.T) {
+	reset := time.Date(2026, 10, 5, 9, 30, 0, 0, time.UTC)
+	gh := &fakeForge{t: t, latest: func(repo forgeapi.RepoRef) (forgeapi.Release, error) {
+		if repo.Selector == "o/a" {
+			return forgeapi.Release{}, &forgeapi.Error{Op: "LatestRelease", Family: forgeapi.FamilyGitHub, Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
+		}
+		return forgeapi.Release{}, primaryLimit(reset)
+	}}
+	e := engineReading(t, gh, releaseSeed("a", "b"))
+	jv, err := e.Update("a", "b")
+	if err != nil {
+		t.Fatalf("Update(a, b) = %v", err)
+	}
+	final, err := e.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait(%s) = %v", jv.ID, err)
+	}
+	assertRateLimitedJob(t, "update of a failing and a rate-limited tool", final, reset)
+}
+
+// TestUpdateJob_AReaderSentinelDoesNotClassTheJob pins that a failed job's
+// error code and timeout are the engine's class: toolbelt and scheduler
+// sentinels inside a reader's own error change neither the view nor the log.
+func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
+	gh := failingForge(t, &forgeapi.Error{
+		Op: "LatestRelease", Family: forgeapi.FamilyGitHub, Status: http.StatusNotFound, Kind: forgeapi.KindNotFound,
+		Refusal: errors.Join(ErrDpkgInterrupted, ErrAptUnavailable, admit.ErrTimeout),
+	})
+	dir := t.TempDir()
+	logger, rec := capture.New()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: logger})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	jv, err := e.Update("r")
+	if err != nil {
+		t.Fatalf("Update(r) = %v", err)
+	}
+	final, err := e.Wait(t.Context(), jv.ID)
+	if err != nil {
+		t.Fatalf("Wait(%s) = %v", jv.ID, err)
+	}
+	if final.State != JobFailed || final.ErrorCode != "" || strings.HasPrefix(final.Error, "timed out") {
+		t.Errorf("job = %s, error_code %q, error %q; want failed with no error code, not timed out", final.State, final.ErrorCode, final.Error)
+	}
+	if strings.Contains(logged(rec), "job timed out") || !strings.Contains(logged(rec), "job failed") {
+		t.Errorf("job log = %s, want a failure, not a timeout", logged(rec))
 	}
 }

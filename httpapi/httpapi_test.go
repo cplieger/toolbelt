@@ -1616,3 +1616,30 @@ func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
 		})
 	}
 }
+
+// TestAddRoute_AReaderSentinelDoesNotDecideTheCode pins that a forge read's
+// code is the engine's class of it: a sentinel inside the reader's own error
+// does not change it, and errors.Is still finds it for a Go caller.
+func TestAddRoute_AReaderSentinelDoesNotDecideTheCode(t *testing.T) {
+	dir := t.TempDir()
+	e, err := toolbelt.New(&toolbelt.Config{
+		ConfigDir: dir,
+		ToolsDir:  dir + "/tools",
+		Logger:    slog.New(slog.DiscardHandler),
+		GitHub: forgeReader{err: &forgeapi.Error{
+			Op: "LatestRelease", Family: forgeapi.FamilyGitHub, Status: http.StatusNotFound, Kind: forgeapi.KindNotFound, Refusal: toolbelt.ErrUpstream,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+	var body httpserver.ErrorResponse
+	if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusBadRequest || body.Code != "bad_request" {
+		t.Errorf("POST /api/tools with a reader 404 holding ErrUpstream = %d %s, want 400 bad_request", rec.Code, rec.Body.String())
+	}
+	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "r", Source: "release:github/o/r"}); !errors.Is(err, toolbelt.ErrUpstream) {
+		t.Errorf("errors.Is(Add's error %v, ErrUpstream) = false, want the reader's error reachable", err)
+	}
+}
