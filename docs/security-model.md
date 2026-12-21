@@ -65,7 +65,27 @@ The engine never repairs dpkg. When apt refuses an install because an earlier dp
 
 ## Job output
 
-A job's output carries what the installer prints, the operator's own `manual` scripts included, so a script that prints a secret puts it in the job output and, when the install fails, in the recorded error. The engine's logger never receives that output: a failed command is logged by its operation, its exit status and a fixed failure class. Toolbelt hides only what toolbelt itself writes: its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation, and they pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes. Its log lines never carry a server path: they name a file by its path under `ToolsDir`, `ConfigDir` or the pin root, or by its base name, and an operating-system failure by its reason, such as `permission denied`.
+A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. An archive that fails to decompress adds the start of the decompressor's error output. A job that fails to install several tools lists each tool with its error.
+
+This text can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer inherits your server's environment, as [Processes the engine starts](#processes-the-engine-starts) says, so a script that prints a secret puts the secret in the job.
+
+The engine delivers and keeps that text in these places:
+
+- During a job, `Config.OnJobOutput` receives batches of its output lines. The engine cuts a line longer than 4 KiB, and it drops lines from a batch that would pass 256 KiB.
+- The engine keeps each job's last 500 output lines, within 256 KiB. `Jobs` and `GET {prefix}/jobs` return them as `output_tail` for the running job and for up to 10 finished jobs.
+- `Wait` returns its job's final view with the same lines. A `Wait` that starts after its job ended still finds one of the last 40 finished jobs. All of this stays in memory until newer jobs replace it or the engine stops.
+- `Config.OnJobChanged` receives each failed job's view with its `error`.
+- `Inventory` and `GET {prefix}` return `last_error` for a tool whose install failed. `ConfigDir/tools-state.json` keeps it across restarts. A later failure replaces it, and an install job clears it when it installs the tool or finds it already installed.
+
+Give the job and inventory reads only to users who may see installer output. If you bind `httpapi.Routes()` with an access rule per route, apply that rule to `GET {prefix}/jobs` and `GET {prefix}`. Apply it also to any events your app sends from the two callbacks. For other users, serve views and events without `output_tail`, `error` and `last_error`, and do not forward the output batches.
+
+When a callback logs a job view or an output batch, your log holds installer text. Your app decides how long it keeps its logs, events and copies of job views. Apply the same access rule to them, to `tools-state.json` and to its backups.
+
+The engine's logger never receives an installer's output. A failed command's log reason resolves to the command's operation and a fixed failure class, plus its exit status when it exited. The standard `slog` handlers resolve that reason. A handler of your own must call `Value.Resolve` on it too, or it writes the error's full text.
+
+Toolbelt's own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation. The engine removes control bytes and terminal escapes from catalog text, from each output line and from the command output in its errors.
+
+The engine's log lines name a file by its base name or by its path relative to `ToolsDir`, `ConfigDir` or the pin root, never by an absolute path. They name an operating-system failure by its reason, such as `permission denied`.
 
 ## Binaries the engine runs
 
