@@ -79,8 +79,8 @@ type Config struct {
 	// *forgeapi.Client that carries your credential, or an adapter of your
 	// own; Proxy does not reach them. Nil means the engine opens one anonymous
 	// forgeapi client for that instance itself, on its first read. errors.As
-	// reaches your reader's error through the engine's; docs/http-api.md says
-	// what its text shows.
+	// reaches the reader errors the engine keeps under its own;
+	// docs/http-api.md says which, and what their text shows.
 	GitHub ForgeReader
 	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog
@@ -88,9 +88,9 @@ type Config struct {
 	// httpclient.ProxyFunc returns; nil dials direct. It decides on the URL
 	// alone and must be safe for concurrent use. The address-checked fetches
 	// ask it per new connection with only scheme://host:port/ and tunnel to the
-	// checked address; the anonymous GitHub and GitLab clients ask it once,
-	// when they open, and tunnel by host name. Installer children read
-	// HTTP_PROXY and friends themselves.
+	// checked address; the anonymous GitHub and GitLab clients ask it when
+	// they open, again only after an open that failed, and tunnel by host
+	// name. Installer children read HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default().
 	Logger *slog.Logger
