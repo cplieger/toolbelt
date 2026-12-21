@@ -65,7 +65,21 @@ The engine never repairs dpkg. When apt refuses an install because an earlier dp
 
 ## Job output
 
-A job's output carries what the installer prints, the operator's own `manual` scripts included, so a script that prints a secret puts it in the job output and, when the install fails, in the recorded error. The engine's logger never receives that output: a failed command is logged by its operation, its exit status and a fixed failure class. Toolbelt hides only what toolbelt itself writes: its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation, and they pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes. Its log lines never carry a server path: they name a file by its path under `ToolsDir`, `ConfigDir` or the pin root, or by its base name, and an operating-system failure by its reason, such as `permission denied`.
+A job's output is what its installers print, the operator's own `manual` scripts included, plus the engine's own lines. When a command fails, the job's `error` and the tool's `last_error` carry up to the last 500 bytes of its output. That text is the installer's own words. It can name paths on your server under `ToolsDir`, the hosts the installer reached and any value the installer prints. An installer inherits your server's environment, as [Processes the engine starts](#processes-the-engine-starts) says, so a script that prints a secret puts it in the job.
+
+That text reaches the readers of each of these places:
+
+- `Config.OnJobOutput` gets each line as the installer prints it. `Config.OnJobChanged` gets each failed job's `error`.
+- `Jobs`, `Wait` and `GET {prefix}/jobs` carry the last 500 lines of the running job and of the last 10 finished jobs. Those lines stay in memory until the queue drops the job or your server stops.
+- `Inventory` and `GET {prefix}` carry each tool's `last_error`. The file `tools-state.json` in `ConfigDir` keeps it across restarts, until the engine next finds that tool installed.
+
+Give these reads, callbacks and files only to users who may see what your installers print. A host that binds `httpapi.Routes()` with an access rule per route can let a role read jobs or the inventory without the routes that change tools. Keep those routes to such users, or serve that role a view without `output_tail`, `error` and `last_error`. A callback that logs a job or its output puts that text in your log.
+
+The engine's logger never receives an installer's output. It logs a failed command by its operation, its exit status and a fixed failure class.
+
+Toolbelt hides only what toolbelt itself writes. Its own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation. They pass catalog text and the installer's failure tail through a filter that removes control bytes and terminal escapes.
+
+Its log lines never carry a server path. They name a file by its path under `ToolsDir`, `ConfigDir` or the pin root, or by its base name. They name an operating-system failure by its reason, such as `permission denied`.
 
 ## Binaries the engine runs
 
