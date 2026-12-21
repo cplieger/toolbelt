@@ -17,7 +17,8 @@ import (
 // Non-authoritative: every failure only warns.
 // Link directories are commonly co-owned, so only an empty slot or this manager's
 // own link is replaced or removed ([Manager.ownsLink]). Each link directory is
-// judged before anything in it is read or changed ([Manager.openLinkDir]).
+// judged before anything in it is read or changed ([Manager.openLinkDir]). A
+// LinkDir that is absent once its publish failed has no former dir aliasing it.
 func (m *Manager) publishConvenienceLinks(sel selection) {
 	if m.cfg.LinkDir == "" && len(m.cfg.FormerLinkDirs) == 0 {
 		return
@@ -32,9 +33,9 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	var linkDirInfo fs.FileInfo
 	if m.cfg.LinkDir != "" {
 		linkDirInfo = m.publishInLinkDir(root, sel)
-		if linkDirInfo == nil {
+		if linkDirInfo == nil && !absentIn(root, m.cfg.LinkDir) {
 			if len(m.cfg.FormerLinkDirs) > 0 {
-				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir could not be examined, so a former link dir that resolves to it cannot be told apart",
+				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir was refused or could not be examined, so a former link dir that resolves to it cannot be told apart",
 					"package", m.cfg.Name, "path", m.cfg.LinkDir)
 			}
 			return
@@ -43,6 +44,12 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	for _, dir := range m.cfg.FormerLinkDirs {
 		m.retractFormerLinks(root, dir, linkDirInfo)
 	}
+}
+
+// absentIn reports whether root's confined Lstat of name finds nothing there.
+func absentIn(root *os.Root, name string) bool {
+	_, err := root.Lstat(name)
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // openLinkDir opens the link directory dir under root once the custody check
@@ -211,7 +218,8 @@ func (m *Manager) retractOwnLinks(dir *os.Root, name string, keepPrimary bool) b
 			continue
 		}
 		// publishLink renames or removes its staged link before returning, so one found
-		// here is a crash remnant whatever its artifact's status.
+		// here is a remnant of a crash or of a failed removal, whatever its artifact's
+		// status.
 		artifact, staged := stagedLinkArtifact(e.Name())
 		if keepPrimary && !staged && artifact == m.primary {
 			continue

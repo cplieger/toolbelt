@@ -169,10 +169,13 @@ type Manager struct {
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
 	// The reads that decide where the custody verdict starts on a first start
-	// and whether a version directory is complete.
+	// and whether a version directory is complete: the scan opens each version
+	// directory once and reads it through that handle.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
-	readSentinel func(path string) ([]byte, error)
+	openVersion  func(path string) (*os.Root, error)
+	lstatIn      func(dir *os.Root, name string) (fs.FileInfo, error)
+	readSentinel func(dir *os.Root) ([]byte, error)
 
 	// installed records the versions this process published from a verified
 	// archive, so an untrusted tree can still become ready after a reinstall.
@@ -278,6 +281,8 @@ func New(cfg *Config) (*Manager, error) {
 		sleep:        httpclient.SleepCtx,
 		lstat:        os.Lstat,
 		readDir:      os.ReadDir,
+		openVersion:  os.OpenRoot,
+		lstatIn:      (*os.Root).Lstat,
 		readSentinel: readSentinel,
 		installed:    map[string]bool{},
 		cfg:          c,

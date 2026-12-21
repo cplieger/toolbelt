@@ -477,8 +477,8 @@ func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
 // lives. Root reaches the custody check only as an ancestor, so a sticky Root
 // passes while letting another principal create entries in it, the record's
 // former name included. The record and its temp sweep live in the versions
-// directory, which the check judges itself, and nothing at Root is written,
-// followed or removed: not the name the record had before, not a stale temp.
+// directory, which the check judges itself, and neither the name the record had
+// at Root before nor a stale temp at Root is written, followed or removed.
 func TestTheStateRecordStaysInTheJudgedVersionsDirectory(t *testing.T) {
 	env := newFakeEnv(t)
 	outside := filepath.Join(filepath.Dir(env.root), "outside")

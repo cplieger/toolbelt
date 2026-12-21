@@ -3,6 +3,7 @@
 package pin
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -55,6 +56,10 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 		"escaping former link dir":            {mutate: func(c *Config) { c.FormerLinkDirs = []string{"old", "../bin"} }, wantErr: "FormerLinkDirs[1]"},
 		"dot-dot in former link dir":          {mutate: func(c *Config) { c.FormerLinkDirs = []string{"x/../old"} }, wantErr: "must not contain"},
 		"former link dir naming the link dir": {mutate: func(c *Config) { c.FormerLinkDirs = []string{"./" + testLinkDir + "/"} }, wantErr: "names LinkDir"},
+		"link dir in the versions directory":  {mutate: func(c *Config) { c.LinkDir = toolName + versionsSuffix + "/bin" }, wantErr: "must not lie in " + toolName + versionsSuffix},
+		"link dir naming the versions dir":    {mutate: func(c *Config) { c.LinkDir = "./" + toolName + versionsSuffix }, wantErr: "the versions directory"},
+		"former link dir in the versions dir": {mutate: func(c *Config) { c.FormerLinkDirs = []string{toolName + versionsSuffix + "/old"} }, wantErr: "FormerLinkDirs[0]"},
+		"link dir beside the versions dir":    {mutate: func(c *Config) { c.LinkDir = toolName + versionsSuffix + "-bin" }},
 		"former link dir beside no link dir": {mutate: func(c *Config) {
 			c.LinkDir = ""
 			c.FormerLinkDirs = []string{testLinkDir}
@@ -90,6 +95,24 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 				t.Errorf("error = %v, want one starting pin: and mentioning %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// TestALinkDirBesideTheVersionsDirectoryKeepsItsLink pins the other side of the
+// refusal of a link dir in the versions directory: one whose name only starts
+// like that directory lies outside it, so its link is published and survives the
+// next start's sweep.
+func TestALinkDirBesideTheVersionsDirectoryKeepsItsLink(t *testing.T) {
+	env := newFakeEnv(t)
+	linkDir := toolName + versionsSuffix + "-bin"
+	for range 2 {
+		if err := env.manager(func(c *Config) { c.LinkDir = linkDir }).Ensure(t.Context()); err != nil {
+			t.Fatalf("Ensure: %v", err)
+		}
+	}
+	link := filepath.Join(env.root, linkDir, toolName)
+	if text, err := os.Readlink(link); err != nil || text != filepath.Join(env.versionDir(pinnedVersion), toolName) {
+		t.Errorf("Readlink(%s) = %q, %v, want the pin's binary", link, text, err)
 	}
 }
 

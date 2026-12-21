@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -20,12 +19,34 @@ import (
 	"github.com/cplieger/go/filesafe"
 )
 
-// failingInfo is a directory entry whose Info fails, as a racing remount or a
-// failing disk makes it.
-type failingInfo struct{ fs.DirEntry }
-
-func (failingInfo) Info() (fs.FileInfo, error) {
-	return nil, &fs.PathError{Op: "lstat", Path: "entry", Err: syscall.EIO}
+// failIn makes one of m's reads of the version directory dir fail with EIO: at
+// "open" its open, at "." its own Lstat, at sentinelName the sentinel read, and
+// at any other name that entry's Lstat.
+func failIn(m *Manager, dir, at string) {
+	eio := func(name string) error { return &fs.PathError{Op: "open", Path: name, Err: syscall.EIO} }
+	switch at {
+	case "open":
+		m.openVersion = func(path string) (*os.Root, error) {
+			if path == dir {
+				return nil, eio(path)
+			}
+			return os.OpenRoot(path)
+		}
+	case sentinelName:
+		m.readSentinel = func(root *os.Root) ([]byte, error) {
+			if root.Name() == dir {
+				return nil, eio(sentinelName)
+			}
+			return readSentinel(root)
+		}
+	default:
+		m.lstatIn = func(root *os.Root, name string) (fs.FileInfo, error) {
+			if root.Name() == dir && name == at {
+				return nil, eio(name)
+			}
+			return root.Lstat(name)
+		}
+	}
 }
 
 // TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete pins the
@@ -35,47 +56,19 @@ func (failingInfo) Info() (fs.FileInfo, error) {
 // verified predecessor serves, and Ensure answers with the reason, which names no
 // path. Rescan then serves the predecessor and its prune spares the pin.
 func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
-	faults := map[string]func(t *testing.T, env *fakeEnv, m *Manager){
-		"its sentinel read fails": func(_ *testing.T, env *fakeEnv, m *Manager) {
-			sentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
-			m.readSentinel = func(path string) ([]byte, error) {
-				if path == sentinel {
-					return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
-				}
-				return readSentinel(path)
-			}
-		},
-		"its installed binary cannot be examined": func(_ *testing.T, env *fakeEnv, m *Manager) {
-			bin := filepath.Join(env.versionDir(pinnedVersion), toolName)
-			m.lstat = func(path string) (fs.FileInfo, error) {
-				if path == bin {
-					return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.EIO}
-				}
-				return os.Lstat(path)
-			}
-		},
-		"its directory entry cannot be described": func(_ *testing.T, env *fakeEnv, m *Manager) {
-			m.readDir = func(path string) ([]fs.DirEntry, error) {
-				entries, err := os.ReadDir(path)
-				if path != env.versionsRoot() {
-					return entries, err
-				}
-				for i, e := range entries {
-					if e.Name() == pinnedVersion {
-						entries[i] = failingInfo{e}
-					}
-				}
-				return entries, err
-			}
-		},
+	faults := map[string]string{
+		"it cannot be opened":                     "open",
+		"it cannot be examined":                   ".",
+		"its sentinel read fails":                 sentinelName,
+		"its installed binary cannot be examined": toolName,
 	}
-	for name, fault := range faults {
+	for name, at := range faults {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
 			pinDir := env.placeVersion(pinnedVersion)
 			env.placeVersion(prevVersion)
 			m := env.manager()
-			fault(t, env, m)
+			failIn(m, pinDir, at)
 
 			err := m.Ensure(t.Context())
 			if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be inspected") || strings.Contains(err.Error(), env.root) {
@@ -282,6 +275,52 @@ func TestAnUnexaminableLinkDirRetractsNoFormerLink(t *testing.T) {
 	}
 }
 
+// TestALinkDirItCannotCreateLeavesNoFormerLink pins the alias guard's other
+// leg: a LinkDir that is absent once its creation was refused cannot be what a
+// former link dir resolves to, so the former links go, each former dir judged on
+// its own. A LinkDir that exists and is refused keeps them, since a former link
+// dir may be it under another name. A shared parent refuses the creation.
+func TestALinkDirItCannotCreateLeavesNoFormerLink(t *testing.T) {
+	for name, retracted := range map[string]bool{"absent": true, "refused": false} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			var owned string
+			env, _ := newFormerEnv(t, func(env *fakeEnv, dir string) {
+				owned = filepath.Join(dir, toolName)
+				symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), owned)
+			})
+			shared := filepath.Join(env.root, "shared")
+			if err := os.Mkdir(shared, 0o755); err != nil {
+				t.Fatalf("Mkdir: %v", err)
+			}
+			if !retracted {
+				if err := os.Mkdir(filepath.Join(shared, "bin"), 0o755); err != nil {
+					t.Fatalf("Mkdir: %v", err)
+				}
+			}
+			if err := os.Chmod(shared, 0o777); err != nil {
+				t.Fatalf("Chmod: %v", err)
+			}
+			m := env.manager(withFormer, func(c *Config) { c.LinkDir = "shared/bin" })
+			if err := m.Ensure(t.Context()); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if _, err := os.Lstat(owned); errors.Is(err, fs.ErrNotExist) != retracted {
+				t.Errorf("Lstat(the owned former link) = %v, want it retracted = %v", err, retracted)
+			}
+			if _, err := os.Lstat(filepath.Join(shared, "bin", toolName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("Lstat(the link under a refused parent) = %v, want nothing published", err)
+			}
+			kept := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
+				return strings.HasPrefix(msg, "not retracting the convenience symlinks in the former link dirs")
+			})
+			if kept == retracted {
+				t.Errorf("warnings = %q, want the former links' warning only when they are kept", logs.messages(slog.LevelWarn))
+			}
+		})
+	}
+}
+
 // TestAForeignEntryAtTheStagingNameIsLeftAlone pins the staging slot's ownership
 // rule. publishLink stages its link under a dot name beside the primary's, in a
 // directory other installers share: an entry there that is not this manager's
@@ -312,33 +351,60 @@ func TestAForeignEntryAtTheStagingNameIsLeftAlone(t *testing.T) {
 }
 
 // TestAPinPublishedButNotInspectableIsNoSuccess pins Ensure's answer after an
-// install whose published directory then cannot be inspected: the selection
-// that follows serves the predecessor, and Ensure returns that failure rather
-// than success on an older version.
+// install whose published directory then cannot be inspected, a read that fails
+// or a directory gone at its open: the selection that follows serves the
+// predecessor, and Ensure returns that failure rather than success on an older
+// version.
 func TestAPinPublishedButNotInspectableIsNoSuccess(t *testing.T) {
-	env := newFakeEnv(t)
-	env.placeVersion(prevVersion)
-	m := env.manager()
-	sentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
-	m.readSentinel = func(path string) ([]byte, error) {
-		if path == sentinel && env.fetchCount() > 0 {
-			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
-		}
-		return readSentinel(path)
+	for name, want := range map[string]error{"its sentinel read fails": syscall.EIO, "it is gone at its open": syscall.ENOENT} {
+		t.Run(name, func(t *testing.T) {
+			env := newFakeEnv(t)
+			env.placeVersion(prevVersion)
+			m := env.manager()
+			pinDir := env.versionDir(pinnedVersion)
+			m.readSentinel = func(dir *os.Root) ([]byte, error) {
+				if dir.Name() == pinDir && env.fetchCount() > 0 && want == syscall.EIO {
+					return nil, &fs.PathError{Op: "open", Path: sentinelName, Err: syscall.EIO}
+				}
+				return readSentinel(dir)
+			}
+			m.openVersion = func(path string) (*os.Root, error) {
+				if path == pinDir && env.fetchCount() > 0 && want == syscall.ENOENT {
+					return openWhileAway(t, path)
+				}
+				return os.OpenRoot(path)
+			}
+			err := m.Ensure(t.Context())
+			if !errors.Is(err, want) || !strings.Contains(err.Error(), "could not be inspected") {
+				t.Fatalf("Ensure error = %v, want the published pin's inspection failure, matching %v", err, want)
+			}
+			if env.fetchCount() != 1 {
+				t.Errorf("fetches = %d, want the one install", env.fetchCount())
+			}
+			if got := m.Version(); got != prevVersion {
+				t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
+			}
+			if !exists(pinDir) {
+				t.Errorf("the published pin was deleted")
+			}
+		})
 	}
-	err := m.Ensure(t.Context())
-	if !errors.Is(err, syscall.EIO) || !strings.Contains(err.Error(), "could not be inspected") {
-		t.Fatalf("Ensure error = %v, want the published pin's inspection failure", err)
+}
+
+// openWhileAway opens path while its directory is renamed away, which fails with
+// ENOENT, and moves the directory back before returning: a directory gone at the
+// open and restored right after it.
+func openWhileAway(t *testing.T, path string) (*os.Root, error) {
+	t.Helper()
+	away := path + ".away"
+	if err := os.Rename(path, away); err != nil {
+		t.Fatalf("Rename away: %v", err)
 	}
-	if env.fetchCount() != 1 {
-		t.Errorf("fetches = %d, want the one install", env.fetchCount())
+	root, err := os.OpenRoot(path)
+	if err := os.Rename(away, path); err != nil {
+		t.Fatalf("Rename back: %v", err)
 	}
-	if got := m.Version(); got != prevVersion {
-		t.Errorf("Version() = %q, want the predecessor %q serving", got, prevVersion)
-	}
-	if !exists(env.versionDir(pinnedVersion)) {
-		t.Errorf("the published pin was deleted")
-	}
+	return root, err
 }
 
 // TestAFirstSelectionsInspectionFailureOutlastsTheInstall pins that an
@@ -350,12 +416,11 @@ func TestAFirstSelectionsInspectionFailureOutlastsTheInstall(t *testing.T) {
 	env.placeVersion(prevVersion)
 	older := env.placeVersion("1.0.0")
 	m := env.manager()
-	sentinel := filepath.Join(older, sentinelName)
-	m.readSentinel = func(path string) ([]byte, error) {
-		if path == sentinel && env.fetchCount() == 0 {
-			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+	m.readSentinel = func(dir *os.Root) ([]byte, error) {
+		if dir.Name() == older && env.fetchCount() == 0 {
+			return nil, &fs.PathError{Op: "open", Path: sentinelName, Err: syscall.EIO}
 		}
-		return readSentinel(path)
+		return readSentinel(dir)
 	}
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
@@ -380,10 +445,11 @@ func TestAWidePinIsReinstalled(t *testing.T) {
 	}
 	m := env.manager()
 	probesBefore := -1
-	env.onFetch = func(dst io.Writer) error {
-		probesBefore = env.countCalls("probe " + bin)
-		_, err := dst.Write(env.archive)
-		return err
+	env.onRename = func(_, newpath string) error {
+		if newpath == dir {
+			probesBefore = env.countCalls("probe " + bin)
+		}
+		return nil
 	}
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
@@ -392,7 +458,7 @@ func TestAWidePinIsReinstalled(t *testing.T) {
 		t.Errorf("fetches = %d, want 1: a wide pin is reinstalled", env.fetchCount())
 	}
 	if probesBefore != 0 {
-		t.Errorf("the refused copy was probed %d times before the reinstall, want none", probesBefore)
+		t.Errorf("the refused copy was probed %d times before the fresh copy replaced it, want none", probesBefore)
 	}
 	if ready, why := m.Ready(); !ready || m.Version() != pinnedVersion {
 		t.Errorf("Ready() = (%v, %v), Version() = %q, want the reinstalled pin ready", ready, why, m.Version())
@@ -461,14 +527,13 @@ func TestAReadThatFailsOnceIsTheAnswer(t *testing.T) {
 	pinDir := env.placeVersion(pinnedVersion)
 	env.placeVersion(prevVersion)
 	m := env.manager()
-	sentinel := filepath.Join(pinDir, sentinelName)
 	failed := false
-	m.readSentinel = func(path string) ([]byte, error) {
-		if path == sentinel && !failed {
+	m.readSentinel = func(dir *os.Root) ([]byte, error) {
+		if dir.Name() == pinDir && !failed {
 			failed = true
-			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+			return nil, &fs.PathError{Op: "open", Path: sentinelName, Err: syscall.EIO}
 		}
-		return readSentinel(path)
+		return readSentinel(dir)
 	}
 	if err := m.Ensure(t.Context()); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("Ensure error = %v, want the one failed read's EIO", err)
@@ -481,41 +546,144 @@ func TestAReadThatFailsOnceIsTheAnswer(t *testing.T) {
 	}
 }
 
-// TestAVanishedEntryIsNeitherSweptNorSelected pins the scan's third answer for a
-// complete directory whose entry is gone by the time its activation time is
-// read: it is no partial install, so the sweep leaves it, and no candidate.
-func TestAVanishedEntryIsNeitherSweptNorSelected(t *testing.T) {
-	env := newFakeEnv(t)
-	prev := env.placeVersion(prevVersion)
-	m := env.manager()
-	m.readDir = func(path string) ([]fs.DirEntry, error) {
-		entries, err := os.ReadDir(path)
-		if path != env.versionsRoot() {
-			return entries, err
-		}
-		for i, e := range entries {
-			if e.Name() == prevVersion {
-				entries[i] = vanishedInfo{e}
+// TestAVersionDirectoryReplacedWhileReadIsKept pins the scan's answer for an
+// incomplete version directory that is gone or replaced while it is read: at
+// its open, at its sentinel or at its primary. An operator removes the
+// interrupted copy and restores a complete one at that moment. What the scan read
+// is no partial install of what the name now holds, so the restored copy is
+// neither swept nor probed, and the pin installs beside it.
+func TestAVersionDirectoryReplacedWhileReadIsKept(t *testing.T) {
+	for _, at := range []string{"open", sentinelName, toolName} {
+		t.Run(at, func(t *testing.T) {
+			env := newFakeEnv(t)
+			prev := env.placeVersion(prevVersion)
+			if err := os.Remove(filepath.Join(prev, toolName)); err != nil {
+				t.Fatalf("Remove: %v", err)
 			}
-		}
-		return entries, err
+			m := env.manager()
+			restored := false
+			restore := func(dir string) bool {
+				if dir != prev || restored {
+					return false
+				}
+				restored = true
+				if err := os.RemoveAll(prev); err != nil {
+					t.Fatalf("RemoveAll: %v", err)
+				}
+				env.placeVersion(prevVersion)
+				return true
+			}
+			switch at {
+			case "open":
+				m.openVersion = func(path string) (*os.Root, error) {
+					if path != prev || restored {
+						return os.OpenRoot(path)
+					}
+					root, err := openWhileAway(t, path)
+					restore(path)
+					return root, err
+				}
+			case sentinelName:
+				m.readSentinel = func(dir *os.Root) ([]byte, error) {
+					restore(dir.Name())
+					return readSentinel(dir)
+				}
+			default:
+				m.lstatIn = func(dir *os.Root, name string) (fs.FileInfo, error) {
+					if name == toolName {
+						restore(dir.Name())
+					}
+					return dir.Lstat(name)
+				}
+			}
+			if err := m.Ensure(t.Context()); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			if !restored {
+				t.Fatal("the fault never ran")
+			}
+			if !exists(filepath.Join(prev, sentinelName)) || !exists(filepath.Join(prev, toolName)) {
+				t.Errorf("the sweep removed the copy restored at %s", prev)
+			}
+			if got := env.countCalls("probe " + filepath.Join(prev, toolName)); got != 0 {
+				t.Errorf("the restored copy was probed %d times in the operation that saw it replaced, want none", got)
+			}
+			if got := m.Version(); got != pinnedVersion {
+				t.Errorf("Version() = %q, want the installed pin", got)
+			}
+		})
 	}
+}
+
+// TestTheSweepsLastLooksAreNoAbsence pins the scan's last two reads of an
+// incomplete version directory, the one that confirms its name still reaches it
+// and its custody check: a directory gone at either is no partial install but
+// one the scan could not inspect, with the reason that says which.
+func TestTheSweepsLastLooksAreNoAbsence(t *testing.T) {
+	for at, want := range map[string]string{
+		"the second look": "it could not be examined again: ",
+		"its custody":     "the directory's custody could not be judged: ",
+	} {
+		t.Run(at, func(t *testing.T) {
+			env := newFakeEnv(t)
+			prev := env.placePartial(prevVersion)
+			m := env.manager()
+			m.lstat = func(path string) (fs.FileInfo, error) {
+				if path != prev {
+					return os.Lstat(path)
+				}
+				fi, err := os.Lstat(path)
+				if err := os.Rename(prev, filepath.Join(env.root, "away")); err != nil {
+					t.Fatalf("Rename: %v", err)
+				}
+				if at == "the second look" {
+					return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
+				}
+				return fi, err
+			}
+			inv, err := m.completeVersions()
+			if err != nil {
+				t.Fatalf("completeVersions: %v", err)
+			}
+			got := inv.unknown[prevVersion]
+			if got == nil || !strings.HasPrefix(got.Error(), want) || !errors.Is(got, fs.ErrNotExist) || slices.Contains(inv.partial, prevVersion) {
+				t.Errorf("unknown[%s] = %v, partial = %v, want it uninspected with a reason starting %q, matching fs.ErrNotExist", prevVersion, got, inv.partial, want)
+			}
+		})
+	}
+}
+
+// TestAnIncompleteVersionOthersCanWriteIsKept pins that what a version directory
+// lacks authorizes the sweep only when no other account can write it, since that
+// account could have removed its sentinel: such a directory is kept, a warning
+// names it, and a private incomplete one beside it is swept.
+func TestAnIncompleteVersionOthersCanWriteIsKept(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	shared := env.placePartial(prevVersion)
+	if err := os.Chmod(shared, 0o777); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	private := env.placePartial("1.0.0")
+	m := env.manager()
 	if err := m.Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if !exists(prev) {
-		t.Errorf("the sweep deleted %s, whose entry the scan saw vanish", prev)
+	if !exists(shared) {
+		t.Errorf("the sweep removed %s, which another account can write", shared)
+	}
+	if exists(private) {
+		t.Errorf("the sweep kept %s, an incomplete directory only this process can write", private)
+	}
+	warned := slices.ContainsFunc(logs.at(slog.LevelWarn, "version"), func(r logRecord) bool {
+		return r.attrs["version"] == prevVersion && strings.HasPrefix(r.msg, "not removing an incomplete version directory")
+	})
+	if !warned {
+		t.Errorf("warnings = %q, want one naming the kept directory", logs.messages(slog.LevelWarn))
 	}
 	if got := m.Version(); got != pinnedVersion {
 		t.Errorf("Version() = %q, want the installed pin", got)
 	}
-}
-
-// vanishedInfo is a directory entry whose Info finds it gone.
-type vanishedInfo struct{ fs.DirEntry }
-
-func (vanishedInfo) Info() (fs.FileInfo, error) {
-	return nil, &fs.PathError{Op: "lstat", Path: "entry", Err: syscall.ENOENT}
 }
 
 // TestAFailureBeforeTheInstallKeepsThatVersionUnrunAfterIt pins that a version
@@ -526,14 +694,13 @@ func TestAFailureBeforeTheInstallKeepsThatVersionUnrunAfterIt(t *testing.T) {
 	env := newFakeEnv(t)
 	prev := env.placeVersion(prevVersion)
 	m := env.manager()
-	prevSentinel := filepath.Join(prev, sentinelName)
-	pinSentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
-	m.readSentinel = func(path string) ([]byte, error) {
+	pinDir := env.versionDir(pinnedVersion)
+	m.readSentinel = func(dir *os.Root) ([]byte, error) {
 		installed := env.fetchCount() > 0
-		if (path == prevSentinel && !installed) || (path == pinSentinel && installed) {
-			return nil, &fs.PathError{Op: "open", Path: path, Err: syscall.EIO}
+		if (dir.Name() == prev && !installed) || (dir.Name() == pinDir && installed) {
+			return nil, &fs.PathError{Op: "open", Path: sentinelName, Err: syscall.EIO}
 		}
-		return readSentinel(path)
+		return readSentinel(dir)
 	}
 	if err := m.Ensure(t.Context()); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("Ensure error = %v, want the published pin's EIO", err)
@@ -558,16 +725,15 @@ func TestARacedSentinelIsNoAbsence(t *testing.T) {
 	pinDir := env.placeVersion(pinnedVersion)
 	env.placeVersion(prevVersion)
 	m := env.manager()
-	sentinel := filepath.Join(pinDir, sentinelName)
-	m.readSentinel = func(path string) ([]byte, error) {
-		if path == sentinel {
-			return nil, fmt.Errorf("%w: %w", filesafe.ErrRaced, &fs.PathError{Op: "open", Path: path, Err: syscall.ENOENT})
+	m.readSentinel = func(dir *os.Root) ([]byte, error) {
+		if dir.Name() == pinDir {
+			return nil, fmt.Errorf("%w: %w", filesafe.ErrRaced, &fs.PathError{Op: "open", Path: filepath.Join(dir.Name(), sentinelName), Err: syscall.ENOENT})
 		}
-		return readSentinel(path)
+		return readSentinel(dir)
 	}
 	err := m.Ensure(t.Context())
-	if !errors.Is(err, filesafe.ErrRaced) || strings.Contains(err.Error(), env.root) {
-		t.Fatalf("Ensure error = %v, want the race, naming no path", err)
+	if !errors.Is(err, filesafe.ErrRaced) || !errors.Is(err, syscall.ENOENT) || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the race with the open's ENOENT under it, naming no path", err)
 	}
 	if env.fetchCount() != 0 || !exists(pinDir) {
 		t.Errorf("fetches = %d, pin kept = %v, want no install and the pin kept", env.fetchCount(), exists(pinDir))
