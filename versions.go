@@ -196,12 +196,12 @@ func (v *versionResolver) latestRelease(ctx context.Context, ref string, allowPr
 }
 
 func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef) (string, error) {
-	rel, err := v.forges.github.latestRelease(ctx, rr.path())
+	rel, err := v.forges.github.latestRelease(ctx, rr.Path)
 	if err != nil {
 		return "", err
 	}
 	if rel.TagName == "" {
-		return "", fmt.Errorf("%s/%s has no latest release", rr.Owner, rr.Repo)
+		return "", fmt.Errorf("%s has no latest release", rr.Path)
 	}
 	return rel.TagName, nil
 }
@@ -212,9 +212,9 @@ func (v *versionResolver) latestGitHubRelease(ctx context.Context, rr releaseRef
 // patch released last would otherwise read as latest. A list with no
 // version-shaped tag keeps GitLab's newest.
 func (v *versionResolver) latestGitLabRelease(ctx context.Context, rr releaseRef, allowPre bool) (string, error) {
-	rels, err := v.forges.gitlab.releases(ctx, rr.path())
+	rels, err := v.forges.gitlab.releases(ctx, rr.Path)
 	if err != nil {
-		return "", fmt.Errorf("%s/%s on gitlab: %w", rr.Owner, rr.Repo, err)
+		return "", fmt.Errorf("%s on gitlab: %w", rr.Path, err)
 	}
 	var tags []string
 	for i := range rels {
@@ -226,10 +226,10 @@ func (v *versionResolver) latestGitLabRelease(ctx context.Context, rr releaseRef
 		if pick := latestTag(tags, "", allowPre); pick != "" {
 			return pick, nil
 		}
-		return "", fmt.Errorf("%s/%s on gitlab: %w", rr.Owner, rr.Repo, errOnlyPrereleases)
+		return "", fmt.Errorf("%s on gitlab: %w", rr.Path, errOnlyPrereleases)
 	}
 	if len(rels) == 0 || rels[0].TagName == "" {
-		return "", fmt.Errorf("%s/%s has no releases", rr.Owner, rr.Repo)
+		return "", fmt.Errorf("%s has no releases", rr.Path)
 	}
 	return rels[0].TagName, nil
 }

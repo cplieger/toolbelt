@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -232,9 +234,9 @@ func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
 	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:github/o/r"}, nil); err != nil || got != "v2.0.0" {
 		t.Errorf("Latest(release:github/o/r) = %q, %v; want v2.0.0", got, err)
 	}
-	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitHub, Owner: "o", Repo: "r"}, "v2.0.0")
-	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz checksums.txt" {
-		t.Errorf("listReleaseAssets(o/r v2.0.0) = %v, %v; want both assets", assets, err)
+	assets, home, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitHub, Path: "o/r"}, "v2.0.0")
+	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz checksums.txt" || home.Path != "o/r" {
+		t.Errorf("listReleaseAssets(o/r v2.0.0) = %v, %+v, %v; want both assets at o/r", assets, home, err)
 	}
 	got, err := e.versions.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, &AquaPackage{VersionSource: "github_tag", VersionPrefix: "v"})
 	if want := "v1.0." + strconv.Itoa(pastTheBudget-1); err != nil || got != want {
@@ -321,13 +323,15 @@ func TestAForgeHoldSendsNothing(t *testing.T) {
 	}
 }
 
-// TestAPassedGitLabClientServesTheReads drives the GitLab reads through a real
-// *forgeapi.Client on forgeapi's fake gitlab.com: the release walk across
-// pages, picked by version, and a release's links as its assets.
+// TestAPassedGitLabClientServesTheReads drives the GitLab reads of a project
+// in a subgroup through a real *forgeapi.Client on forgeapi's fake gitlab.com:
+// the release walk across pages, picked by version, and a release's links as
+// its assets.
 func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	fake := gitlabtest.New(t)
 	fake.Add(gitlabtest.Namespace{ID: 5, Path: "o", Name: "o", Kind: forgeapi.OwnerOrg})
-	fake.AddProject(&gitlabtest.Project{ID: 42, Path: "o/r", Name: "r", DefaultBranch: "main", Visibility: "public"})
+	fake.Add(gitlabtest.Namespace{ID: 6, Path: "o/sub", Name: "sub", Kind: forgeapi.OwnerOrg})
+	fake.AddProject(&gitlabtest.Project{ID: 42, Path: "o/sub/r", Name: "r", DefaultBranch: "main", Visibility: "public"})
 	// Released newest first, so the highest version, released first, sits on
 	// the last page, past the client's page budget.
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -337,7 +341,7 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 		if i == 7 {
 			at = day.Add(1000 * time.Hour) // released last, a back-branch patch
 			rel.ReleasedAt = at
-			rel.Links = []gitlabtest.Link{{ID: 51, Name: "r-linux-amd64.tar.gz", URL: "https://gitlab.com/o/r/-/releases/v1.0.7/downloads/r-linux-amd64.tar.gz", LinkType: "package"}}
+			rel.Links = []gitlabtest.Link{{ID: 51, Name: "r-linux-amd64.tar.gz", URL: "https://gitlab.com/o/sub/r/-/releases/v1.0.7/downloads/r-linux-amd64.tar.gz", LinkType: "package"}}
 		}
 		fake.Releases.Add(42, rel)
 	}
@@ -349,19 +353,19 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	t.Cleanup(func() { shutdownForTest(t, e) })
 
 	want := "v1.0." + strconv.Itoa(pastTheBudget-1)
-	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r"}, nil); err != nil || got != want {
-		t.Errorf("Latest(release:gitlab/o/r) = %q, %v; want %s, the highest version across every page", got, err, want)
+	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:gitlab/o/sub/r"}, nil); err != nil || got != want {
+		t.Errorf("Latest(release:gitlab/o/sub/r) = %q, %v; want %s, the highest version across every page", got, err, want)
 	}
 	var pages []string
 	for _, r := range fake.Requests() {
-		if r.Route == "GET /projects/o%2Fr/releases" {
+		if r.Route == "GET /projects/o%2Fsub%2Fr/releases" {
 			pages = append(pages, r.Query)
 		}
 	}
 	assertFivePages(t, "release list", pages)
-	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
-	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
-		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
+	assets, home, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Path: "o/sub/r"}, "v1.0.7")
+	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" || home.Path != "o/sub/r" {
+		t.Errorf("listReleaseAssets(o/sub/r v1.0.7) = %v, %+v, %v; want the release's link at o/sub/r", assets, home, err)
 	}
 }
 
@@ -470,6 +474,73 @@ func endedJob(t *testing.T, ended <-chan *Job) *Job {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no job ended within 30 s")
 		return nil
+	}
+}
+
+// TestAMovedReleaseDownloadsFromItsNewHome pins that a release read at the
+// new home a move names downloads its asset and its checksum file from that
+// home, a GitLab group path included, and never from the old one.
+func TestAMovedReleaseDownloadsFromItsNewHome(t *testing.T) {
+	asset := "r_linux_" + runtime.GOARCH + ".tar.gz"
+	archive := tarGz(t, map[string]string{"r": "#!/bin/sh\necho ok\n"})
+	sum := fmt.Sprintf("%x", sha256.Sum256(archive))
+	cases := []struct {
+		name, ref, old, home, files string
+		family                      forgeapi.Family
+	}{
+		{"github", "github/old/r", "old/r", "new/r", "github.com/new/r/releases/download/v1.0.0/", forgeapi.FamilyGitHub},
+		{"gitlab group path", "gitlab/g/old", "g/old", "g/sub/r", "gitlab.com/g/sub/r/-/releases/v1.0.0/downloads/", forgeapi.FamilyGitLab},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.Host+r.URL.Path)
+				switch r.Host + r.URL.Path {
+				case tc.files + asset:
+					_, _ = w.Write(archive)
+				case tc.files + "checksums.txt":
+					fmt.Fprintf(w, "%s  %s\n", sum, asset)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			reader := &fakeForge{t: t, byTag: func(repo forgeapi.RepoRef, tag string) (forgeapi.Release, error) {
+				if repo.Selector == tc.old {
+					return forgeapi.Release{}, &forgeapi.Error{Op: "ReleaseByTag", Family: tc.family, Code: forgeapi.CodeRepoRefStale, Kind: forgeapi.KindMoved, Moved: movedRepo(tc.family, tc.home)}
+				}
+				if repo.Selector != tc.home {
+					t.Errorf("release read at %s, want %s or %s", repo.Selector, tc.old, tc.home)
+				}
+				return forgeapi.Release{TagName: tag, Assets: []forgeapi.Asset{{Name: asset}, {Name: "checksums.txt"}}}, nil
+			}}
+			e := newTestEngineClient(t, nil, srv.Client(), nil)
+			log := slog.New(slog.DiscardHandler)
+			e.inst.forges = forges{github: newForge(forgeapi.FamilyGitHub, reader, nil, log), gitlab: newForge(forgeapi.FamilyGitLab, reader, nil, log)}
+
+			bins, checksum, err := e.inst.installRelease(t.Context(), "r", tc.ref, "v1.0.0", nil)
+
+			if err != nil || len(bins) != 1 || checksum != checksumVerified {
+				t.Fatalf("installRelease(%s) = %v, %q, %v; want r installed and verified against the checksum file", tc.ref, bins, checksum, err)
+			}
+			if len(asked) != 2 || !strings.HasPrefix(asked[0], tc.files) || !strings.HasPrefix(asked[1], tc.files) {
+				t.Errorf("downloads asked %q, want the asset and checksum file under %s", asked, tc.files)
+			}
+		})
+	}
+}
+
+// TestAnAssetNamedWithAPathIsNoAsset pins that a release asset whose name is
+// not one file name, with either separator, is not listed, so no download URL or checksum lookup is
+// built from it.
+func TestAnAssetNamedWithAPathIsNoAsset(t *testing.T) {
+	reader := &fakeForge{t: t, byTag: func(forgeapi.RepoRef, string) (forgeapi.Release, error) {
+		return forgeapi.Release{TagName: "v1", Assets: []forgeapi.Asset{{Name: "bin/r.tar.gz"}, {Name: `bin\r.tar.gz`}, {Name: "../r.tar.gz"}, {Name: ".."}, {Name: "."}, {Name: ""}, {Name: "r.tar.gz"}}}, nil
+	}}
+	in := &installer{forges: forges{gitlab: newForge(forgeapi.FamilyGitLab, reader, nil, slog.New(slog.DiscardHandler))}}
+	names, _, err := in.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Path: "g/r"}, "v1")
+	if err != nil || strings.Join(names, " ") != "r.tar.gz" {
+		t.Errorf("listReleaseAssets = %q, %v; want only r.tar.gz", names, err)
 	}
 }
 

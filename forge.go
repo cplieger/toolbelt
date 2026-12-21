@@ -130,13 +130,16 @@ func (f *forge) askProxy(ctx context.Context) (string, error) {
 }
 
 func (f *forge) latestRelease(ctx context.Context, path string) (forgeapi.Release, error) {
-	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
+	rel, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.LatestRelease(ctx, repo)
 		return rel, nil, err
 	})
+	return rel, err
 }
 
-func (f *forge) releaseByTag(ctx context.Context, path, tag string) (forgeapi.Release, error) {
+// releaseByTag is the release tagged tag of the repository at path, with the
+// path of the home it was read at.
+func (f *forge) releaseByTag(ctx context.Context, path, tag string) (forgeapi.Release, string, error) {
 	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (forgeapi.Release, *forgeapi.Move, error) {
 		rel, err := r.ReleaseByTag(ctx, repo, tag)
 		return rel, nil, err
@@ -145,44 +148,48 @@ func (f *forge) releaseByTag(ctx context.Context, path, tag string) (forgeapi.Re
 
 // releases is every release of the repository at path, newest first.
 func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, error) {
-	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Release, *forgeapi.Move, error) {
+	rels, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Release, *forgeapi.Move, error) {
 		return walk(ctx, func(ctx context.Context, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error) {
 			return r.ListReleases(ctx, repo, opts...)
 		})
 	})
+	return rels, err
 }
 
 // tags is every tag of the repository at path, in no documented order.
 func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
-	return onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Tag, *forgeapi.Move, error) {
+	tags, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Tag, *forgeapi.Move, error) {
 		return walk(ctx, func(ctx context.Context, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Tag], error) {
 			return r.ListTags(ctx, repo, opts...)
 		})
 	})
+	return tags, err
 }
 
 // errRepoMoved is a repository that moved again at the new home the read
 // followed it to, or whose new home the forge did not name.
 var errRepoMoved = errors.New("the repository moved and the read cannot follow it: a move is followed once, to the home the forge names")
 
-// onRepo runs read on the repository at path through f's reader.
-func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, error) {
+// onRepo runs read on the repository at path through f's reader. It returns
+// what the read that answered read, with that read's selector as home: path,
+// or the new home a move named.
+func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (v T, home string, err error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
 	if err != nil {
-		return zero, f.failure(ctx, err)
+		return zero, "", f.failure(ctx, err)
 	}
 	r, err := f.reader(ctx)
 	if err != nil {
-		return zero, err
+		return zero, "", err
 	}
 	for followed := false; ; followed = true {
-		v, moved, err := read(ctx, r, repo)
-		if err == nil && moved == nil {
-			return v, nil
+		var moved *forgeapi.Move
+		if v, moved, err = read(ctx, r, repo); err == nil && moved == nil {
+			return v, repo.Selector, nil
 		}
 		if repo, err = f.next(ctx, path, err, moved, followed); err != nil {
-			return zero, err
+			return zero, "", err
 		}
 	}
 }

@@ -133,9 +133,9 @@ func TestRefusedSourceTextIsNotEchoed(t *testing.T) {
 	}{
 		"apt source":       {err: validateSource("apt:"+secret+"=1", ""), want: "valid Debian package name"},
 		"unknown kind":     {err: validateSource(secret+":x", ""), want: "source kind must be one of"},
-		"release shape":    {err: validateSource("release:"+secret, ""), want: "release:<github|gitlab>/<owner>/<repo>"},
+		"release shape":    {err: validateSource("release:github/"+secret+"/r/x", ""), want: "release:github/<owner>/<repo>"},
 		"release host":     {err: validateSource("release:"+secret+"/o/r", ""), want: "unknown release host"},
-		"release owner":    {err: validateSource("release:github//"+secret, ""), want: "names no owner or repository"},
+		"release owner":    {err: validateSource("release:github//"+secret, ""), want: "release:github/<owner>/<repo>"},
 		"install kind":     {err: installErr(in.install(ctx, "widget", &Tool{Source: secret + ":x"}, nil, &ToolStatus{})), want: "unknown source kind"},
 		"version source":   {err: resolveErr(v.resolve(ctx, secret+":x", false, nil)), want: "no version source"},
 		"aqua ref":         {err: resolveErr(v.latestAqua(ctx, secret, nil, false)), want: "aqua ref must be owner/repo"},
