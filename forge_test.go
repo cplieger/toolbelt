@@ -51,9 +51,9 @@ func (f *restForge) repoURL(repo forgeapi.RepoRef) string {
 }
 
 // get reads u into out, answering 404 as not found and any other failure as an
-// upstream one, retryable where httpclient retries its status. It sets no
-// forgeapi code, so a test of the engine's failure classes reads through
-// forgeapi's own fakes instead.
+// upstream one, retryable where httpclient retries its status. These are not
+// all the codes forgeapi's clients give, so a test of the engine's failure
+// classes reads through forgeapi's own fakes instead.
 func (f *restForge) get(ctx context.Context, op, u string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
@@ -457,6 +457,21 @@ func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
 				t.Errorf("errors.Is(%v, the adapter's error) = false, want the reader's error reachable", err)
 			}
 		})
+	}
+}
+
+// TestForgeFailure_ACancelledReadReadsAsCanceled pins that a read whose own
+// context ended reads as cancelled, even through an error an adapter shaped as
+// a credential source's.
+func TestForgeFailure_ACancelledReadReadsAsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f := newForge(forgeapi.FamilyGitHub, failingForge(t, &forgeapi.Error{
+		Op: "LatestRelease", Code: forgeapi.CodeSourceFailed, Kind: forgeapi.KindTransient, Retryable: true, Source: true, Refusal: context.Canceled,
+	}), nil, slog.Default())
+	_, err := f.latestRelease(ctx, "o/r")
+	if err == nil || err.Error() != "GitHub read canceled" || errors.Is(err, ErrUpstream) {
+		t.Errorf("a cancelled read = %v, want %q and no upstream mark", err, "GitHub read canceled")
 	}
 }
 

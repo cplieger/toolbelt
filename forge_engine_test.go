@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -202,6 +203,21 @@ func githubFake(t *testing.T, tags int) *githubtest.Fake {
 // marks.
 const pastTheBudget = 450
 
+// assertFivePages fails t unless queries ask for pages 1 to 5 in order, 100
+// rows each.
+func assertFivePages(t *testing.T, what string, queries []string) {
+	t.Helper()
+	if len(queries) != 5 {
+		t.Fatalf("%s read with queries %q, want 5 pages", what, queries)
+	}
+	for i, q := range queries {
+		v, err := url.ParseQuery(q)
+		if page := v.Get("page"); err != nil || v.Get("per_page") != "100" || (page != strconv.Itoa(i+1) && (i > 0 || page != "")) {
+			t.Errorf("%s page %d read with query %q, want per_page=100 and page=%d", what, i+1, q, i+1)
+		}
+	}
+}
+
 // TestAPassedForgeapiClientServesTheReads drives the forge reads through a
 // real *forgeapi.Client on forgeapi's fake github.com: the latest release,
 // the asset listing and a tag walk past the client's page budget.
@@ -220,9 +236,13 @@ func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
 	if want := "v1.0." + strconv.Itoa(pastTheBudget-1); err != nil || got != want {
 		t.Errorf("Latest(aqua:o/r, github_tag) = %q, %v; want %s from the last page", got, err, want)
 	}
-	if n := fake.Sent("GET /repos/o/r/tags"); n != 5 {
-		t.Errorf("tag pages read = %d, want 5 at 100 rows a page", n)
+	var pages []string
+	for _, r := range fake.Requests() {
+		if r.Route == "GET /repos/o/r/tags" {
+			pages = append(pages, r.Query)
+		}
 	}
+	assertFivePages(t, "tag list", pages)
 }
 
 // TestAReaderAdmittingNoListPageFailsTheWalk pins a passed client whose page
@@ -334,14 +354,7 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 			pages = append(pages, r.Query)
 		}
 	}
-	if len(pages) != 5 || !strings.Contains(pages[0], "per_page=100") {
-		t.Fatalf("release pages read with queries %q, want 5 pages of 100 rows", pages)
-	}
-	for i, q := range pages[1:] {
-		if !strings.Contains(q, "page="+strconv.Itoa(i+2)) {
-			t.Errorf("release page %d read with query %q, want it asked as page %d", i+2, q, i+2)
-		}
-	}
+	assertFivePages(t, "release list", pages)
 	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
 	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
 		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
