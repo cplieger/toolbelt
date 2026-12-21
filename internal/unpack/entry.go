@@ -23,7 +23,9 @@ const maxLinkTarget = 4096
 
 // extractor is one extraction's state. dirs holds every directory it has
 // created or checked to be a real one: no entry can later replace it, because
-// every create refuses an existing name.
+// every create refuses an existing name. at is the archive entry being
+// unpacked, counted from 1 in the archive's order, and 0 while Single writes
+// its one file.
 type extractor struct {
 	dst      *os.Root
 	ctxErr   func() error
@@ -32,6 +34,7 @@ type extractor struct {
 	streamed int64
 	written  int64
 	entries  int
+	at       int
 }
 
 func newExtractor(ctx context.Context, dst *os.Root, lim Limits) *extractor {
@@ -41,6 +44,19 @@ func newExtractor(ctx context.Context, dst *os.Root, lim Limits) *extractor {
 // stream meters the decompressed archive stream.
 func (x *extractor) stream(r io.Reader) io.Reader {
 	return &meter{r: r, ctxErr: x.ctxErr, total: &x.streamed, limit: x.lim.MaxBytes}
+}
+
+// entry names the entry being unpacked in an error by its position, never by
+// its name or link target, which are archive text.
+func (x *extractor) entry() string {
+	if x.at == 0 {
+		return "the file"
+	}
+	return fmt.Sprintf("entry %d", x.at)
+}
+
+func (x *extractor) refuse(why string) error {
+	return fmt.Errorf("unpack: %s: %s", x.entry(), why)
 }
 
 // count charges one entry against the entry limit.
@@ -65,6 +81,7 @@ func (x *extractor) untar(stream io.Reader) error {
 		if err != nil {
 			return tagRead(err)
 		}
+		x.at++
 		if err := x.count(); err != nil {
 			return err
 		}
@@ -87,13 +104,13 @@ func (x *extractor) tarEntry(hdr *tar.Header, body io.Reader) error {
 	case tar.TypeLink:
 		return x.hardlink(hdr.Name, hdr.Linkname)
 	case tar.TypeChar:
-		return refuseType(hdr.Name, "character device")
+		return x.refuse("character device entries are refused")
 	case tar.TypeBlock:
-		return refuseType(hdr.Name, "block device")
+		return x.refuse("block device entries are refused")
 	case tar.TypeFifo:
-		return refuseType(hdr.Name, "FIFO")
+		return x.refuse("FIFO entries are refused")
 	default:
-		return refuseType(hdr.Name, fmt.Sprintf("type %q", hdr.Typeflag))
+		return x.refuse("entries of this tar type are refused")
 	}
 }
 
@@ -102,10 +119,11 @@ func (x *extractor) unzip(r *io.SectionReader) error {
 	if err != nil {
 		return tagRead(err)
 	}
-	for _, f := range zr.File {
+	for i, f := range zr.File {
 		if err := x.ctxErr(); err != nil {
 			return err
 		}
+		x.at = i + 1
 		if err := x.count(); err != nil {
 			return err
 		}
@@ -122,7 +140,7 @@ func (x *extractor) zipEntry(f *zip.File) error {
 	case mode.IsDir():
 		return x.dir(f.Name)
 	case mode&fs.ModeSymlink != 0:
-		target, err := zipContent(f, maxLinkTarget)
+		target, err := x.zipContent(f, maxLinkTarget)
 		if err != nil {
 			return err
 		}
@@ -135,12 +153,12 @@ func (x *extractor) zipEntry(f *zip.File) error {
 		defer rc.Close()
 		return x.file(f.Name, mode, f.Modified, rc)
 	default:
-		return refuseType(f.Name, "special file")
+		return x.refuse("special file entries are refused")
 	}
 }
 
 // zipContent reads a small entry whole, refusing one over limit bytes.
-func zipContent(f *zip.File, limit int64) (string, error) {
+func (x *extractor) zipContent(f *zip.File, limit int64) (string, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return "", tagRead(err)
@@ -151,13 +169,9 @@ func zipContent(f *zip.File, limit int64) (string, error) {
 		return "", tagRead(err)
 	}
 	if int64(len(b)) > limit {
-		return "", fmt.Errorf("unpack: %s: symlink target is over %d bytes", f.Name, limit)
+		return "", x.refuse(fmt.Sprintf("the symlink target is over %d bytes", limit))
 	}
 	return string(b), nil
-}
-
-func refuseType(name, kind string) error {
-	return fmt.Errorf("unpack: %s: %s entries are refused", name, kind)
 }
 
 // fileMode is the mode a regular file entry lands with.
@@ -177,11 +191,11 @@ func (x *extractor) dir(name string) error {
 	fi, err := x.dst.Lstat(rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return named(name, x.mkdir(rel))
+		return named(x.entry(), x.mkdir(rel))
 	case err != nil:
-		return named(name, err)
+		return named(x.entry(), err)
 	case !fi.IsDir():
-		return fmt.Errorf("unpack: %s: the name is already taken", name)
+		return x.refuse("the name is already taken")
 	}
 	x.dirs[rel] = true
 	return nil
@@ -207,11 +221,11 @@ func (x *extractor) file(name string, mode fs.FileMode, mtime time.Time, body io
 		return err
 	}
 	if rel == "." {
-		return fmt.Errorf("unpack: %s: names the destination itself", name)
+		return x.refuse("the name is the destination itself")
 	}
 	f, err := x.dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return named(name, err)
+		return named(x.entry(), err)
 	}
 	m := &meter{r: body, ctxErr: x.ctxErr, total: &x.written, limit: x.lim.MaxBytes}
 	_, err = io.Copy(f, m)
@@ -224,7 +238,7 @@ func (x *extractor) file(name string, mode fs.FileMode, mtime time.Time, body io
 	if err == nil && !mtime.IsZero() {
 		err = x.dst.Chtimes(rel, time.Time{}, mtime)
 	}
-	return named(name, err)
+	return named(x.entry(), err)
 }
 
 func (x *extractor) symlink(name, target string) error {
@@ -233,23 +247,23 @@ func (x *extractor) symlink(name, target string) error {
 		return err
 	}
 	if rel == "." {
-		return fmt.Errorf("unpack: %s: names the destination itself", name)
+		return x.refuse("the name is the destination itself")
 	}
-	if err := checkLinkTarget(rel, target); err != nil {
-		return err
+	if !linkTargetInside(rel, target) {
+		return x.refuse("the symlink target is not a canonical relative path inside the destination")
 	}
-	return named(name, x.dst.Symlink(target, rel))
+	return named(x.entry(), x.dst.Symlink(target, rel))
 }
 
 // hardlink links name to old only when old is a regular file already in the
 // tree. Root.Link does not follow old, so linking a symlink would copy it to
-// another depth, where checkLinkTarget's verdict no longer holds.
+// another depth, where linkTargetInside's verdict no longer holds.
 func (x *extractor) hardlink(name, old string) error {
 	rel, err := x.prepare(name)
 	if err != nil {
 		return err
 	}
-	refused := fmt.Errorf("unpack: %s: hard link target %s is not a regular file", name, old)
+	refused := x.refuse("the hard link target is not a regular file in the destination")
 	oldRel, err := local(old)
 	if err != nil || oldRel == "." || !x.dirs[path.Dir(oldRel)] && path.Dir(oldRel) != "." {
 		return refused
@@ -258,21 +272,27 @@ func (x *extractor) hardlink(name, old string) error {
 	if err != nil || !fi.Mode().IsRegular() {
 		return refused
 	}
-	return named(name, x.dst.Link(oldRel, rel))
+	return named(x.entry(), x.dst.Link(oldRel, rel))
 }
 
 // maxName is Linux's PATH_MAX. A PAX record can carry a far longer name,
 // whose every component would become a directory.
 const maxName = 4096
 
+// errNameTooLong and errNameLeaves are local's refusals, which name no entry.
+var (
+	errNameTooLong = fmt.Errorf("the name is over %d bytes", maxName)
+	errNameLeaves  = errors.New("the name leaves the destination")
+)
+
 // local cleans an entry name into dst's form, refusing one that leaves dst.
 func local(name string) (string, error) {
 	if len(name) > maxName {
-		return "", fmt.Errorf("unpack: %.64s...: the name is over %d bytes", name, maxName)
+		return "", errNameTooLong
 	}
 	rel := path.Clean(name)
 	if name == "" || rel != "." && !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("unpack: %s: the name leaves the destination", name)
+		return "", errNameLeaves
 	}
 	return rel, nil
 }
@@ -283,7 +303,7 @@ func local(name string) (string, error) {
 func (x *extractor) prepare(name string) (string, error) {
 	rel, err := local(name)
 	if err != nil {
-		return "", err
+		return "", x.refuse(err.Error())
 	}
 	dir := path.Dir(rel)
 	if dir == "." || x.dirs[dir] {
@@ -295,16 +315,16 @@ func (x *extractor) prepare(name string) (string, error) {
 		} else {
 			end = len(dir)
 		}
-		if err := x.parent(name, dir[:end]); err != nil {
+		if err := x.parent(dir[:end]); err != nil {
 			return "", err
 		}
 	}
 	return rel, nil
 }
 
-// parent makes sure p, a parent of entry name, is a real directory, creating
-// it when it is missing.
-func (x *extractor) parent(name, p string) error {
+// parent makes sure p, a parent of the entry being unpacked, is a real
+// directory, creating it when it is missing.
+func (x *extractor) parent(p string) error {
 	if x.dirs[p] {
 		return nil
 	}
@@ -316,23 +336,23 @@ func (x *extractor) parent(name, p string) error {
 		if cerr := x.count(); cerr != nil {
 			return cerr
 		}
-		return named(name+": parent "+p, x.mkdir(p))
+		return named(x.entry()+": a parent directory", x.mkdir(p))
 	case err != nil:
-		return named(name+": parent "+p, err)
+		return named(x.entry()+": a parent directory", err)
 	case fi.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("unpack: %s: parent %s is a symlink", name, p)
+		return x.refuse("a parent directory is a symlink")
 	case !fi.IsDir():
-		return fmt.Errorf("unpack: %s: parent %s is not a directory", name, p)
+		return x.refuse("a parent directory is not a directory")
 	}
 	x.dirs[p] = true
 	return nil
 }
 
-// named names the entry or the filter on a failure, reduced to the failed
-// operation and its operating-system reason: a file dst opened and a filter's
-// binary each name an absolute path. A limit, a cancellation and a stream
-// error stay as they are.
-func named(name string, err error) error {
+// named labels a failure with what failed, an entry's position or the
+// filter, reduced to the failed operation and its operating-system reason: a
+// file dst opened and a filter's binary each name an absolute path. A limit,
+// a cancellation and a stream error stay as they are.
+func named(label string, err error) error {
 	if err == nil || own(err) {
 		return err
 	}
@@ -340,9 +360,9 @@ func named(name string, err error) error {
 		return err
 	}
 	if op := failedOp(err); op != "" {
-		name += ": " + op
+		label += ": " + op
 	}
-	return fmt.Errorf("unpack: %s: %w", name, filesafe.ReduceOSError(err))
+	return fmt.Errorf("unpack: %s: %w", label, filesafe.ReduceOSError(err))
 }
 
 // failedOp is the operation or system call the first path or system call
@@ -360,28 +380,24 @@ func failedOp(err error) string {
 	return ""
 }
 
-// checkLinkTarget refuses a symlink target that is not a relative path,
+// linkTargetInside accepts a symlink target that is a relative path,
 // canonical but for "." and empty elements, whose leading ".." climb no
 // higher than the link's own directory depth. With every parent a real
 // directory, such a link resolves inside the tree whatever is created later,
 // because the verdict reads only the text and depth.
-func checkLinkTarget(name, target string) error {
-	refused := fmt.Errorf("unpack: %s: symlink target %s is not a canonical relative path inside the destination", name, target)
+func linkTargetInside(name, target string) bool {
 	// A cleaned path holds ".." only as leading elements: Clean removes every
 	// name/.. pair, so equality also refuses a ".." after a name. "." and
 	// empty elements (./x, x//y, x/) resolve as the cleaned form does.
 	clean := path.Clean(target)
 	if target == "" || path.IsAbs(target) || clean != withoutDots(target) {
-		return refused
+		return false
 	}
 	ups := 0
 	for rest := clean; rest == ".." || strings.HasPrefix(rest, "../"); rest = strings.TrimPrefix(rest[2:], "/") {
 		ups++
 	}
-	if ups > strings.Count(path.Clean(name), "/") {
-		return refused
-	}
-	return nil
+	return ups <= strings.Count(path.Clean(name), "/")
 }
 
 // withoutDots is p with its "." and empty elements dropped, "." when none
@@ -395,25 +411,26 @@ func withoutDots(p string) string {
 }
 
 // checkTree re-judges every symlink in dst, those the archive did not create
-// directly included: each must pass checkLinkTarget and resolve inside dst or
-// dangle there.
+// directly included: each must pass linkTargetInside and resolve inside dst
+// or dangle there. Its errors name no path, since every name in dst came
+// from the archive.
 func checkTree(dst *os.Root) error {
 	return fs.WalkDir(dst.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return named(name, err)
+			return named("the unpacked tree", err)
 		}
 		if d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		target, err := dst.Readlink(name)
 		if err != nil {
-			return named(name, err)
+			return named("the unpacked tree", err)
 		}
-		if err := checkLinkTarget(name, target); err != nil {
-			return err
+		if !linkTargetInside(name, target) {
+			return errors.New("unpack: a symlink in the unpacked tree has a target that is not a canonical relative path inside the destination")
 		}
 		if _, err := dst.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("unpack: %s: symlink target does not resolve inside the destination", name)
+			return errors.New("unpack: a symlink in the unpacked tree does not resolve inside the destination")
 		}
 		return nil
 	})

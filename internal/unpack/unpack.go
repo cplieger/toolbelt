@@ -109,11 +109,11 @@ var filterNames = map[string]string{
 
 // Archive extracts src (zip or any tar format, read from offset 0) into dst.
 // It refuses an entry whose name leaves dst, crosses a symlink or already
-// exists, a special file, a symlink checkLinkTarget refuses, and a hard link
-// to anything but a regular file already extracted. Files keep their archived
-// mtime and at most 0o755 (see fileMode); directories are 0o755. A nil filter
-// refuses tar.xz and tar.zst. On error the partial tree is the caller's to
-// remove.
+// exists, a special file, a symlink linkTargetInside refuses, and a hard
+// link to anything but a regular file in the destination, naming the entry by
+// its number in the archive. Files keep their archived mtime and at most
+// 0o755 (see fileMode); directories are 0o755. A nil filter refuses tar.xz
+// and tar.zst. On error the partial tree is the caller's to remove.
 func Archive(ctx context.Context, src *io.SectionReader, format string, dst *os.Root, lim Limits, filter FilterFunc) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -133,7 +133,7 @@ func Archive(ctx context.Context, src *io.SectionReader, format string, dst *os.
 	case formatTarXz, formatTarZst:
 		err = x.filtered(ctx, filter, filterNames[format], r, x.untar)
 	default:
-		return fmt.Errorf("unpack: unsupported archive format %q", format)
+		return errors.New("unpack: the archive format is not supported")
 	}
 	if err == nil {
 		err = checkTree(dst)
@@ -149,7 +149,7 @@ func Single(ctx context.Context, src *io.SectionReader, format string, dst *os.R
 		return err
 	}
 	if name == "." || strings.Contains(name, "/") || !filepath.IsLocal(name) {
-		return safe(fmt.Errorf("unpack: %q is not a file name", name))
+		return errors.New("unpack: the file name is not one path component")
 	}
 	x := newExtractor(ctx, dst, lim)
 	r := io.NewSectionReader(src, 0, src.Size())
@@ -165,7 +165,7 @@ func Single(ctx context.Context, src *io.SectionReader, format string, dst *os.R
 	case formatXz, formatZst:
 		err = x.filtered(ctx, filter, filterNames[format], r, write)
 	default:
-		return fmt.Errorf("unpack: unsupported file format %q", format)
+		return errors.New("unpack: the file format is not supported")
 	}
 	return safe(err)
 }
@@ -282,11 +282,11 @@ func own(err error) bool {
 }
 
 // safeError renders its cause on one line with every unsafe rune replaced and
-// at most errorKeep bytes kept, because entry names and a filter's stderr come
-// from the archive, and a PAX name can run to megabytes.
+// at most errorKeep bytes kept, because a filter's stderr comes from the
+// archive and each invalid byte in it grows to a three-byte rune.
 type safeError struct{ err error }
 
-// errorKeep holds a whole stderrKeep stderr with its context.
+// errorKeep holds a whole stderrKeep stderr of valid text with its context.
 const errorKeep = 2 * stderrKeep
 
 func (e *safeError) Error() string {

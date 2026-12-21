@@ -2,7 +2,6 @@ package toolbelt
 
 import (
 	"bytes"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/cplieger/go/pathinside"
 )
 
 // lockedBuffer is a bytes.Buffer the job worker's logger and the test can
@@ -96,23 +93,13 @@ func TestAquaTemplateErrorsOmitTheTemplate(t *testing.T) {
 	}
 }
 
-// TestCatalogTextIsSanitizedInErrors: versions, types, formats, file names
-// and reasons are published catalog text, kept but passed through textsafe
-// so they cannot put a terminal escape into a log or stderr.
+// TestCatalogTextIsSanitizedInErrors: an unavailable entry's reason is
+// catalog text an error keeps, passed through textsafe so it cannot put a
+// terminal escape into a log or stderr. A refused value is named by its field
+// instead (TestRefusedUpstreamValuesAreNamedByField).
 func TestCatalogTextIsSanitizedInErrors(t *testing.T) {
 	const esc = "x\x1b[31mMARKER\nline"
 	errs := map[string]error{}
-	_, errs["no asset"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", NoAsset: true}).resolveSpecFor(esc, goarchAMD64)
-	_, errs["unsupported env"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", SupportedEnvs: []string{"darwin"}}).resolveSpecFor(esc, goarchAMD64)
-	_, errs["package type"] = (&AquaPackage{Type: esc}).resolveSpecFor("1", goarchAMD64)
-	_, errs["checksum type"] = (&AquaPackage{Type: aquaTypeHTTP, URL: "https://h/a.zip", Checksum: &AquaChecksum{Type: esc, Algorithm: "sha256"}}).resolveSpecFor("1", goarchAMD64)
-	_, errs["no override"] = (&AquaPackage{VersionConstr: `Version startsWith "9."`}).flatten(esc)
-	_, errs["absolute src"] = safeJoin(pathinside.Root(t.TempDir()), "/abs"+esc)
-	_, errs["escaping src"] = safeJoin(pathinside.Root(t.TempDir()), "../"+esc)
-	errs["format"] = extractArtifact(t.Context(), io.NewSectionReader(strings.NewReader(""), 0, 0), esc, t.TempDir(), "b")
-	_, errs["file name"] = (&installer{toolsDir: t.TempDir()}).stageArtifact(t.Context(), "n", "1",
-		&InstallSpec{Files: []AquaFile{{Name: "a/" + esc}}}, nil, t.TempDir())
-
 	cat := &Catalog{
 		Entries:     map[string]CatalogEntry{},
 		Unavailable: map[string]CatalogEntry{"widget": {Name: "widget", Reason: esc}},

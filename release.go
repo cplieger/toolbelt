@@ -129,8 +129,7 @@ func chooseReleaseAssetNamed(assets, names []string, goarch string) (assetChoice
 		}
 	}
 	if len(cands) == 0 {
-		return assetChoice{}, fmt.Errorf("no installable asset among %d files (%s)",
-			len(assets), strings.Join(assets, ", "))
+		return assetChoice{}, fmt.Errorf("no installable asset among %d files", len(assets))
 	}
 
 	// 2. Reject what names another OS or another architecture. An asset
@@ -139,12 +138,11 @@ func chooseReleaseAssetNamed(assets, names []string, goarch string) (assetChoice
 	if os := releaseRejectForeignOS(cands); len(os) > 0 {
 		cands = os
 	} else {
-		return assetChoice{}, fmt.Errorf("every installable asset names another OS (%s)",
-			strings.Join(assets, ", "))
+		return assetChoice{}, fmt.Errorf("every installable asset of the %d files names another OS", len(assets))
 	}
 	narrowed := releaseSelectArch(cands, goarch)
 	if len(narrowed) == 0 {
-		return assetChoice{}, fmt.Errorf("no asset for linux/%s among %s", goarch, strings.Join(cands, ", "))
+		return assetChoice{}, fmt.Errorf("no asset for linux/%s among the %d candidates", goarch, len(cands))
 	}
 	cands = narrowed
 	// gnu-over-musl runs FIRST: facebook/dotslash's musl build is the

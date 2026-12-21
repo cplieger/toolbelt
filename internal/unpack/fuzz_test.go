@@ -13,7 +13,7 @@ import (
 )
 
 // FuzzArchive_confined checks every tar Archive accepts against the tree it
-// left, read afresh: every symlink passes checkLinkTarget and resolves inside
+// left, read afresh: every symlink passes linkTargetInside and resolves inside
 // dst or dangles there, nothing lands beside dst, and the limits held.
 func FuzzArchive_confined(f *testing.F) {
 	for _, ents := range [][]ent{
@@ -72,8 +72,8 @@ func FuzzArchive_confined(f *testing.F) {
 			if err != nil {
 				return err
 			}
-			if err := checkLinkTarget(name, target); err != nil {
-				t.Errorf("kept %s -> %s: %v", name, target, err)
+			if !linkTargetInside(name, target) {
+				t.Errorf("kept %s -> %s, a target the creation rule refuses", name, target)
 			}
 			if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("kept %s -> %s, which leaves dst: %v", name, target, err)

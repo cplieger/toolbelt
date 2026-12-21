@@ -83,7 +83,7 @@ When a callback logs a job view or an output batch, your log holds installer tex
 
 The engine's logger never receives an installer's output. A failed command's log reason resolves to the command's operation and a fixed failure class, plus its exit status when it exited. The standard `slog` handlers resolve that reason. A handler of your own must call `Value.Resolve` on it too, or it writes the error's full text.
 
-Toolbelt's own lines and errors leave out URLs beyond their scheme and host, credential provider errors and values that failed validation. The engine removes control bytes and terminal escapes from catalog text, from each output line and from the command output in its errors.
+Toolbelt's own lines and errors leave out URLs beyond their scheme and host, and credential provider errors. An error that refuses a value from a request, the catalog, a registry, a release or an archive names where the value failed, such as `checksum.algorithm`, `declared file files[0]` or `entry 12`, never the value. A value that passed its own check, such as a tool name, a version or a package name, can be named, and so can a value your app set in `Config` or `pin.Config`. The engine removes control bytes and terminal escapes from catalog text, from each output line and from the command output in its errors.
 
 The engine's log lines name a file by its base name or by its path relative to `ToolsDir`, `ConfigDir` or the pin root, never by an absolute path. They name an operating-system failure by its reason, such as `permission denied`.
 
@@ -108,7 +108,7 @@ The engine unpacks an archive itself, from the same open file it checked the che
 - Setuid, setgid and sticky bits are dropped. A file keeps at most `0755`, and directories are `0755`.
 - One archive can unpack at most 16 GiB and 250,000 files, links and directories. A zip archive's file list is read whole before that count applies, at about 240 bytes of memory per entry, so a hostile zip of many empty entries can take a few times its own size in memory before it is refused. A download is limited to 1 GiB.
 
-A refused archive fails the install, and the previous version keeps serving.
+A refused archive fails the install, and the previous version keeps serving. A refused entry is named by its number, such as `unpack: entry 12: the name leaves the destination`. The count starts at 1 in the order the archive lists its members, and a tar's long-name and extended-header records belong to the member they describe. A failure to read the archive, an exceeded limit and the final check of every symlink in the unpacked tree are reported for the archive as a whole.
 
 ## Binaries the engine installs
 

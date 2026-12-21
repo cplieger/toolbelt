@@ -1917,11 +1917,11 @@ func TestChecksumConfigured_FailsClosed(t *testing.T) {
 		"an asset with no algorithm":    {checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt"}},
 		"an unsupported algorithm": {
 			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "crc32"},
-			wantErr:  `unsupported checksum algorithm "crc32"`,
+			wantErr:  "aqua: checksum.algorithm is not supported",
 		},
 		"an unsupported file format": {
 			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "json"},
-			wantErr:  `checksum.file_format "json" is not supported`,
+			wantErr:  "aqua: checksum.file_format is not supported",
 		},
 		"a regexp format without a pattern": {
 			checksum: &AquaChecksum{Type: "github_release", Asset: "sums.txt", Algorithm: "sha256", FileFormat: "regexp"},
@@ -2203,7 +2203,7 @@ func TestInstallAqua_SymlinkEscapeRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	final := waitJob(t, e, job.ID)
-	if final.State != JobFailed || !strings.Contains(final.Error, "unpack: bin/tool: symlink target") {
+	if final.State != JobFailed || !strings.Contains(final.Error, "unpack: entry 1: the symlink target is not a canonical relative path") {
 		t.Errorf("job = %+v, want the extraction to refuse the symlink", final)
 	}
 	if _, err := os.Lstat(filepath.Join(e.toolsDir, "bin", "tool")); !os.IsNotExist(err) {
@@ -2727,8 +2727,8 @@ func TestVerifyChecksum_UnknownAlgorithmFetchesNothing(t *testing.T) {
 	in := &installer{toolsDir: dir, client: srv.Client(), output: func(string) {}}
 	err := in.verifyChecksum(t.Context(), downloaded{data: openArtifact(t, artifact), asset: "artifact"},
 		&InstallSpec{ChecksumURL: srv.URL + "/sums.txt", ChecksumAlg: "crc32"})
-	if err == nil || !strings.Contains(err.Error(), `unsupported checksum algorithm "crc32"`) {
-		t.Errorf("verifyChecksum = %v, want the unsupported algorithm named", err)
+	if err == nil || err.Error() != "checksum.algorithm is not supported" {
+		t.Errorf("verifyChecksum = %v, want the unsupported algorithm refused", err)
 	}
 	if n := hits.Load(); n != 0 {
 		t.Errorf("checksum file requested %d times, want 0", n)

@@ -481,19 +481,13 @@ func TestReleaseChecksumFor(t *testing.T) {
 	}
 }
 
-// TestChooseReleaseAsset_FailsWithEveryCandidateNamed covers the failure
-// message. A no-match is the expected outcome for some releases, and the
-// remedy is reading what was there, so an opaque failure would be
-// unactionable.
-func TestChooseReleaseAsset_FailsWithEveryCandidateNamed(t *testing.T) {
+// TestChooseReleaseAsset_FailsWithTheFileCount covers the failure message:
+// asset names are the forge's text, so it counts the files, and the release
+// page lists them.
+func TestChooseReleaseAsset_FailsWithTheFileCount(t *testing.T) {
 	_, err := chooseReleaseAsset([]string{"tool.deb", "tool.rpm"}, "tool", "amd64")
-	if err == nil {
-		t.Fatal("a release of only package formats was accepted")
-	}
-	for _, want := range []string{"tool.deb", "tool.rpm"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error does not name %q: %v", want, err)
-		}
+	if err == nil || err.Error() != "no installable asset among 2 files" {
+		t.Errorf("chooseReleaseAsset = %v, want the files counted", err)
 	}
 	if _, err := chooseReleaseAsset(nil, "tool", "amd64"); err == nil {
 		t.Error("an empty release was accepted")

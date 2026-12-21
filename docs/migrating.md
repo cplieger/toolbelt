@@ -2,6 +2,28 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Errors name a refused value by where it failed
+
+An error that refuses a value from the catalog, a registry, a release, an archive or a caller no longer quotes the value. It names the field or the position the value failed at. The engine refuses and accepts the same values as before, except that `AquaPackage.ResolveSpec` now refuses a version outside the release tag grammar first.
+
+- A definition field the engine does not implement is named by its path, with the override that set it, such as `aqua: version_overrides[0].checksum.algorithm is not supported`. That covers `type`, `format` and the checksum's `type`, `algorithm` and `file_format`. Before, the error quoted the value, as in `aqua: format "dmg" is not supported` and `aqua: unsupported checksum algorithm "crc32"`. The reasons `toolcatalog` writes for unavailable entries change the same way.
+- `AquaPackage.ResolveSpec` refuses a version outside the release tag grammar with `aqua: version is not a release tag, ...`, where a refusal could quote the version. Pass it the upstream tag, with any version prefix. `AquaPackage.Verify` refuses an architecture other than amd64 or arm64 as `aqua: goarches[0] is not amd64 or arm64`. `Engine.Wait` returns `ErrUnknownJob` alone, without the id.
+- An install whose artifact format or checksum algorithm the engine cannot handle reads `unsupported archive format` or `checksum.algorithm is not supported`. A declared path that is absolute or leaves the install tree reads `absolute path not allowed` or `path escapes install dir`. None quotes the value.
+- A declared file is always named by its index in the definition's `files`, such as `declared file files[0] missing after extract: no such file or directory`. A file whose path came from the artifact's name was already named that way. Any other was named by its path from the definition, and the cause could quote a server path. The cause now follows with every operating-system error reduced to its reason. A declared name that is not one path component reads `declared file files[0] is not named by one path component`. When `bin/<name>` belongs to something else, the error reads `declared file files[0] could not be linked: bin/<name> is not a link into this engine's opt, npm or python tree; move it away first`.
+- An archive refusal names the entry by its number in the archive, such as `unpack: entry 12: the name leaves the destination`. Before, it named the entry, its parent or its link target. A failure to write a single-file artifact reads `unpack: the file: ...`. A pin install that fails to unpack its archive carries the same texts. The check of the whole unpacked tree names no entry and reads one of these:
+  - `unpack: a symlink in the unpacked tree has a target that is not a canonical relative path inside the destination`
+  - `unpack: a symlink in the unpacked tree does not resolve inside the destination`
+- A recorded bin name that is not one path component reads `recorded bin 1 of <tool> is not named by one path component`. A version that does not encode as one path component reads `refusing to install <tool>: the version does not encode as one path component`.
+- A release that offers no asset for this system counts the files instead of listing their names. The release page lists them. The three texts are these:
+  - `no installable asset among 5 files`
+  - `every installable asset of the 5 files names another OS`
+  - `no asset for linux/arm64 among the 3 candidates`
+
+Steps:
+
+1. If your code, a test or an alert matches one of these errors by the value it quoted, match the new text. A match on the start of the text, such as `aqua:` or `unpack:`, still holds.
+2. If you call `AquaPackage.ResolveSpec` with a version you did not check, expect the version refusal.
+
 ## A tool name refusal says how to fix the name
 
 A refused tool name now gets the full rule, and most refusals add what to do with an npm scope. The refused name is still never quoted, and no name accepted before is refused.

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -59,12 +58,12 @@ func TestSafeJoin_Containment(t *testing.T) {
 		// on its own grounds rather than by the containment test, because
 		// Clean CLAMPS a traversal at the filesystem root ("/.." cleans
 		// to "/") while Join re-attaches it to a relative base.
-		"absolute":                {rel: "/etc/passwd", wantErr: `absolute path "/etc/passwd" not allowed`},
-		"absolute root traversal": {rel: "/..", wantErr: `absolute path "/.." not allowed`},
+		"absolute":                {rel: "/etc/passwd", wantErr: "absolute path not allowed"},
+		"absolute root traversal": {rel: "/..", wantErr: "absolute path not allowed"},
 		"absolute inside base":    {rel: installBase + "/rg", wantErr: "not allowed"},
 
 		// Rejected: traversal out of the base.
-		"bare dotdot":       {rel: "..", wantErr: `path ".." escapes install dir`},
+		"bare dotdot":       {rel: "..", wantErr: "path escapes install dir"},
 		"leading traversal": {rel: "../x", wantErr: "escapes install dir"},
 		"double traversal":  {rel: "../../etc/passwd", wantErr: "escapes install dir"},
 		"buried traversal":  {rel: "a/../../etc/passwd", wantErr: "escapes install dir"},
@@ -352,8 +351,8 @@ func TestExtractArtifact_RefusesAFormatItCannotExtract(t *testing.T) {
 			if err == nil {
 				t.Fatalf("extractArtifact(format %q) = nil, want the unsupported-format refusal", format)
 			}
-			if want := "unsupported archive format " + strconv.Quote(format); !strings.Contains(err.Error(), want) {
-				t.Errorf("extractArtifact(format %q) error = %q, want it to contain %q", format, err, want)
+			if want := "unsupported archive format"; err.Error() != want {
+				t.Errorf("extractArtifact(format %q) error = %q, want %q", format, err, want)
 			}
 			entries, rerr := os.ReadDir(destDir)
 			if rerr != nil {
@@ -544,7 +543,7 @@ func TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveDeclaredFiles: %v", err)
 	}
-	if want := []declaredBin{{name: "rg", rel: "bin/rg", file: fileRef{label: "bin/rg"}}}; !slices.Equal(resolved, want) {
+	if want := []declaredBin{{name: "rg", rel: "bin/rg", file: 0}}; !slices.Equal(resolved, want) {
 		t.Fatalf("resolveDeclaredFiles = %v, want %v", resolved, want)
 	}
 	bins, err := in.linkDeclaredBins(versDir, resolved)
@@ -627,8 +626,8 @@ func TestResolveDeclaredFiles_SearchSkipsAbsentNames(t *testing.T) {
 			t.Fatalf("resolveDeclaredFiles(3 declared, 2 present) = %v, want the present two resolved", err)
 		}
 		want := []declaredBin{
-			{name: "llama-cli", rel: "llama-cli", file: fileRef{label: "llama-cli"}},
-			{name: "llama-server", rel: "sub/llama-server", file: fileRef{label: "llama-server"}},
+			{name: "llama-cli", rel: "llama-cli", file: 0},
+			{name: "llama-server", rel: "sub/llama-server", file: 1},
 		}
 		if !slices.Equal(bins, want) {
 			t.Errorf("resolveDeclaredFiles(3 declared, 2 present) = %v, want %v", bins, want)
@@ -710,8 +709,8 @@ func TestExtractArtifact_GrantsNoPrivilegeTheArchiveRecords(t *testing.T) {
 		t.Parallel()
 		var extractErr error
 		destDir := extractTestTar(t, &tar.Header{Typeflag: tar.TypeChar, Name: "null", Mode: 0o666, Devmajor: 1, Devminor: 3}, &extractErr)
-		if extractErr == nil || !strings.Contains(extractErr.Error(), "null") {
-			t.Errorf("extractArtifact = %v, want a refusal naming the device entry", extractErr)
+		if extractErr == nil || extractErr.Error() != "unpack: entry 1: character device entries are refused" {
+			t.Errorf("extractArtifact = %v, want the device entry refused by its position", extractErr)
 		}
 		if _, err := os.Lstat(filepath.Join(destDir, "null")); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("Lstat(null) = %v, want not-exist: the device node was created", err)

@@ -359,7 +359,7 @@ func TestInstall_SyncFailureRetainsPreviousVersion(t *testing.T) {
 				}
 				return syncDir(p)
 			},
-			wantErr:   "commit bin link",
+			wantErr:   "declared file files[0] could not be linked: commit bin link tool: no space left on device",
 			wantState: "v1.0.0", wantLink: "v1.0.0",
 		},
 		{

@@ -794,7 +794,7 @@ func TestVerifyCatalog(t *testing.T) {
 		{"aqua-no-def", true, "embedded definition"},
 		{"aqua-amd-only", true, "linux/arm64"},
 		{"aqua-bad-template", true, "template"},
-		{"aqua-old-range-algorithm", true, `unsupported checksum algorithm "crc32" (version_overrides[0] on linux/amd64)`},
+		{"aqua-old-range-algorithm", true, "aqua: version_overrides[0].checksum.algorithm is not supported (version_overrides[0] on linux/amd64)"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
