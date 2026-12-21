@@ -26,9 +26,11 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 ## Assertions
 
-An `Assertion` is a command run against the binary with a 10-second limit, such as `settings app.disableAutoupdates true`. A failing `Required` assertion withholds readiness, and before publication it refuses the install. Any other assertion only logs a warning. `New` refuses a config with no `Required` assertion. Declare the setting that stops the program updating itself, or the cheapest command that must succeed against a working install. An assertion's `Name` appears in errors, `LastError` and log lines, so make it a label, never a path or a secret.
+An `Assertion` is a command run against the binary with a 10-second limit, such as `settings app.disableAutoupdates true`. A failing `Required` assertion withholds readiness, and before publication it refuses the install. Any other assertion only logs a warning. `New` refuses a config with no `Required` assertion.
 
-`Env` adds `NAME=value` variables to every command `pin` runs against the binary, which are the version probe and the assertions, on the staged and the installed binary alike. Put a variable there that the binary must see in every process that runs it, such as one that stops it updating itself, and set the same variable on the commands your server runs. `New` refuses an entry that sets `PATH`, because `pin` leads each command's `PATH` with the binary's own directory.
+Declare the setting that stops the program updating itself, or the cheapest command that must succeed against a working install. An assertion's `Name` appears in errors, `LastError` and log lines, so make it a label, never a path or a secret.
+
+`Env` adds `NAME=value` variables to the version probe and the assertions, the commands `pin` runs against the binary, on the staged and the installed binary alike. Put a variable there that the binary must see in every process that runs it, such as one that stops it updating itself, and set the same variable on the commands your server runs. `New` refuses an entry that sets `PATH`, because `pin` leads each command's `PATH` with the binary's own directory.
 
 ## Who may write the tree
 
@@ -78,7 +80,7 @@ A former directory that cannot be examined keeps its own links for the same reas
 
 `URLTemplate` must be an https URL on port 443 whose host resolves to a public IP address. The download follows only https redirects to such addresses and sends no `Referer` on one. A request that has no response within 60 seconds fails.
 
-The format comes from the extension of the URL `New` resolves, one of `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image. The download runs them with a `PATH` of those two directories alone, as the engine does.
+The format comes from the extension of the URL `New` resolves, one of `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. The `.tar.xz`, `.txz` and `.tar.zst` formats need `xz` or `zstd` in `/usr/bin` or `/bin` of your image. The unpacker runs it with a `PATH` of those two directories alone, as the engine does.
 
 The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's. One archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
@@ -86,11 +88,11 @@ A host that resolves to a private address, as split-horizon DNS can answer, or a
 
 The archive download dials direct unless `Config.Proxy` names a proxy. It takes the `http.Transport.Proxy` shape that `httpclient.ProxyFunc` returns, so pass the function your app builds from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. The download asks it once per new connection with only `scheme://host:port/`, so a function of your own must decide on that alone.
 
-Through a proxy, the download is held to the same address check, as [Network](security-model.md#network) describes, so the proxy must accept a `CONNECT` to an address. A failed proxy reads as a fixed reason only, such as `fetching the archive failed at the outbound proxy: dial_failed`. It never names the proxy's address, since `LastError` can reach your app's clients.
+Through a proxy, the download is held to the same address check, as [Network](security-model.md#network) describes, so the proxy must accept a `CONNECT` to an IP address. A failed proxy reads as a fixed reason only, such as `fetching the archive failed at the outbound proxy: dial_failed`. It never names the proxy's address, since `LastError` can reach your app's clients.
 
-A failure of your server's own filesystem during an install reads as the step and the system's reason. For example, a full volume while the archive downloads reads `writing the archive file: no space left on device`, and `errors.Is` matches the system error, such as `syscall.ENOSPC`. An install error names a file in pin's tree by its path under `Root`, never by the server path an operating-system error holds, because `LastError` can reach your app's clients. The custody check's refusals name no path either, as [Who may write the tree](#who-may-write-the-tree) says.
+A failure of your server's own filesystem during an install reads as the step and the system's reason. `errors.Is` matches the system error. For example, a full volume while the archive downloads reads `writing the archive file: no space left on device` and matches `syscall.ENOSPC`. An install error names a file in pin's tree by its path under `Root`, never by the server path an operating-system error holds, because `LastError` can reach your app's clients. The custody check's refusals name no path either, as [Who may write the tree](#who-may-write-the-tree) says.
 
-The log lines give an install failure the same text as their `reason`, such as `syncing the installation root: input/output error`. A failure pin only logs, such as a convenience link it cannot publish, reads as the system's reason alone.
+The log lines give an install failure the same text as their `reason`, such as `syncing the installation root: input/output error`. A failure pin only logs, such as a convenience link it cannot publish, has the system's reason alone as its `reason`.
 
 ## Unsupported by design
 

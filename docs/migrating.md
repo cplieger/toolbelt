@@ -75,7 +75,8 @@ The engine's GitHub and GitLab API reads, a release source's latest release and 
 - `Config.GitHubToken` is removed. `Config.GitHub` and `Config.GitLab` take a `ForgeReader`, the four reads `LatestRelease`, `ListTags`, `ListReleases` and `ReleaseByTag`, which `*forgeapi.Client` satisfies. The engine never asserts a reader to another type. Every lookup calls the reader, and the engine keeps only the latest version it resolved, for `Inventory`, so an adapter may send each read through whichever client is current.
 - A nil `Config.GitHub` or `Config.GitLab` makes the engine open one anonymous forgeapi client for github.com or gitlab.com on its first read and keep it. An open that fails fails that read only.
 - `GitHubRateLimitError`, `ErrGitHubRateLimited`, `GitHubRateLimit` and `ErrorCodeGitHubRateLimited` are removed. `ForgeRateLimitOf(err) (ForgeRateLimit, bool)` reads the first `*forgeapi.Error` on the error's tree that is a rate limit, `KindRateLimited` or `CodeReserveHeld`, found as `errors.As` walks it, so a wrapping layer in an adapter changes nothing.
-- The wire code `github_rate_limited` is now `forge_rate_limited`, which Go names `ErrorCodeForgeRateLimited`. `rate_limit`, on a failed job and on the `503`, is a `ForgeRateLimit` with `family`, `reset_at` in Unix milliseconds, `authenticated` and `secondary`. `family` is `github` or `gitlab`. `limit` is gone, since forgeapi's error carries no quota figure. In Go, `Job.RateLimit` is now a `*ForgeRateLimit` and `httpapi.RateLimitDetail.RateLimit` a `ForgeRateLimit`. A GitLab limit now gets the code, where it was an upstream failure.
+- The wire code `github_rate_limited` is now `forge_rate_limited`, which Go names `ErrorCodeForgeRateLimited`. `rate_limit`, on a failed job and on the `503`, is a `ForgeRateLimit` with `family`, `reset_at` in Unix milliseconds, `authenticated` and `secondary`. `family` is `github` or `gitlab`. `limit` is gone, since forgeapi's error carries no quota figure. A GitLab limit now gets the code, where it was an upstream failure.
+- In Go, `Job.RateLimit` is now a `*ForgeRateLimit` and `httpapi.RateLimitDetail.RateLimit` a `ForgeRateLimit`.
 - `authenticated` is false when the client that read sends no credential, forgeapi's `Error.Anonymous`, including an adapter's read through an anonymous client of its own. `reset_at` is an optional time to try again, set by [the field's rules](http-api.md#replies-and-refusals).
 - forgeapi's holds replace the engine's gate. A GitHub secondary limit that names no wait is held a minute, doubled on each recurrence within the hour, up to an hour, where the gate held a minute each time. There is no one-minute floor. After a `429` that names nothing, or a reset the local clock has passed, the next read is sent.
 - forgeapi also holds a read with no refusal behind it. It does so when the pool is spent, and when a client with a credential is down to the quota it saves for writes. After a request it sent went unanswered, it also holds a read that overlaps an attempt still in flight.
@@ -184,7 +185,7 @@ The root integrity check's other reasons name no path either: `cannot be inspect
 Steps:
 
 1. Decide on a pin custody refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on its text. `errors.As` gives the `*filesafe.CustodyError` with its `Kind`, `Depth`, `ID`, `Mode` and `Principal`.
-2. If you show the refused directory, treat the depth as a pointer, not a name. Walk your configured path as an absolute path, component by component, following each symlink as the check does. `namei -l <absolute path>` lists that walk. The directory it reaches at that depth is the refused one, and the writer and mode the refusal names confirm it. The error no longer names it.
+2. If you show the refused directory, treat the depth as a pointer, not a name. Walk your configured path as an absolute path, component by component, following each symlink as the check does. `namei -l <absolute path>` lists that walk. At that depth it reaches the directory or link the check refused. Confirm it with the writer and mode the refusal names, since the error no longer names it.
 3. A `LastError` that pin recorded before the upgrade stays in its state file until pin writes the record again, at the next `Ensure` or `Rescan` that may write it.
 
 ## An install's filesystem failure names no server path
@@ -208,7 +209,7 @@ Steps:
 
 The job queue now runs on the `admit` queue of `github.com/cplieger/go/scheduler/v3`. `Config.OnJobChanged` is called outside the job queue's lock, one call at a time, in the order the changes happened, on the goroutine of the engine call or the worker step that delivers them. A slow callback delays that call and every later change. [Jobs](how-it-works.md#jobs) states the callback's contract in full.
 
-- The callback may now read the engine and cancel a job. It must not start or wait for a job, and `ReplaceManifest` and `SyncManifest` count as starting one, since they queue a reconcile. [Jobs](how-it-works.md#jobs) lists the calls on each side.
+- The callback may log, keep state, and call `Inventory`, `Jobs`, `SearchWithCounts`, `CatalogInfo` and `CancelJob`. It must not start or wait for a job, and [Jobs](how-it-works.md#jobs) lists the calls that do. `ReplaceManifest` and `SyncManifest` are among them, since they queue a reconcile, and so are `Wait` and `Shutdown`.
 - Each call carries the job as it stood at that change, and a read from the callback can already show a later state. The return of any call that starts a job, or of `Wait` or `EnsureInstalled`, no longer means the callback has seen that job's change.
 - A callback can run while your code holds a lock of its own that it took around the engine call, so the callback must not take that lock.
 - `Shutdown` returns nil only after every job change queued so far has reached the callback, so you may close your event sink once it returns nil.
@@ -244,7 +245,7 @@ A `go:` lookup now reads the Go module proxy by one set of rules. They are the [
 - An `@latest` answer whose `Version` or `Time` does not decode as the go command decodes them, such as a `Time` that Go's `time.Time` does not read from JSON, is `502 tool_upstream_failed`. The lookup reads no other field, and an absent or `null` `Time` is fine, as before.
 - A `retract` directive the lookup cannot read, in the go.mod it reads for retractions, is `502 tool_upstream_failed`. That is an interval that does not parse, a bound that is not a version in canonical form, a low bound above the high one, or a token after the version. Before, the lookup read it as the go command's lax read does. It skipped such a directive, or applied the interval it could read and dropped the tokens after it.
 - A picked version whose go.mod declares another module path, or has a `replace` or `exclude` directive, is `400 bad_request` at the lookup. Before, the lookup answered the version and the install failed on it with the go command's message.
-- A picked version's go.mod that only a lax read accepts is `502 tool_upstream_failed`. Such a go.mod has a directive the go command does not know, or declares a path that is not a module path.
+- A picked version's go.mod that only a lax read accepts is `502 tool_upstream_failed`. Examples are a go.mod with a directive the go command does not know, and one that declares a path that is not a module path.
 - A 2xx other than 200 from the proxy is `502 tool_upstream_failed`. Before, a 204 version list read as an empty list.
 - A lookup that finds only prereleases for a tool not recorded at one, from any registry, now says `no release to pick, only prereleases`, where it said `only prereleases are published`, since a Go module's retractions can remove its only release. It is still `400 bad_request`.
 - A lookup error no longer wraps the JSON decoder's error for any registry, since its text can quote the answer. It still matches `ErrUpstream`.
@@ -252,7 +253,8 @@ A `go:` lookup now reads the Go module proxy by one set of rules. They are the [
 Steps:
 
 1. If your client retries REST failures by code, nothing changes in your code.
-2. If a `go:` tool's lookup now answers `400 bad_request` because its module declares another module path, find the command under the path the module declares. The `module` line of the picked version's go.mod on the proxy names that path. Record the command's full package path. For example, `go:example.com/old/cmd/tool` becomes `go:example.com/new/cmd/tool`, not `go:example.com/new`. For a `replace` or `exclude` directive, record a version whose go.mod has neither, since `go install` cannot build that version either.
+2. If a `go:` tool's lookup now answers `400 bad_request` because its module declares another module path, find the command under the path the module declares. The `module` line of the picked version's go.mod on the proxy names that path. Record the command's full package path. For example, `go:example.com/old/cmd/tool` becomes `go:example.com/new/cmd/tool`, not `go:example.com/new`.
+3. If the lookup answers `400 bad_request` because the picked version's go.mod has a `replace` or `exclude` directive, record a version whose go.mod has neither, since `go install` cannot build that version either.
 
 ## toolbelt decodes with jsonx/v2, and a request body's trailing data has its own text
 
@@ -346,10 +348,11 @@ A tool name, its key in `tools.json`, no longer admits the npm scoped form `@sco
 
 Steps:
 
-1. Before upgrading, remove each tool whose name holds a slash, with `Remove("@scope/name")` or `DELETE {prefix}/@scope%2Fname`, since a raw slash does not match the route. Then add it back under a one-segment name with the same `source`, for example `"biome": {"source": "npm:@biomejs/biome"}`. Removing first lets the engine clean up the old name's install.
-2. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
-3. If you ship a catalog overlay, rename any scoped key the same way.
-4. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.
+1. Before upgrading, remove each tool whose name holds a slash, with `Remove("@scope/name")` or `DELETE {prefix}/@scope%2Fname`, since a raw slash does not match the route. Removing first lets the engine clean up the old name's install.
+2. Then add each one back under a one-segment name with the same `source`, for example `"biome": {"source": "npm:@biomejs/biome"}`.
+3. If you upgraded first, rename the key in `tools.json` to a one-segment name. The old name's row in `tools-state.json` then stays, and each reconcile reports it as an entry it leaves alone. An npm install leaves nothing else, since the renamed entry adopts the package and its links. A release or `manual` install also leaves `opt/@scope/`, which you delete by hand.
+4. If you ship a catalog overlay, rename any scoped key the same way.
+5. If your UI builds a tool name from an npm package, offer the part after the slash, or ask for a name.
 
 ## A 5xx no retry clears is `502 tool_upstream_refused`
 
@@ -369,8 +372,8 @@ The engine now reads each of its files with a size bound, and a file past the bo
 - A `tools-state.json` larger than 8 MiB is refused as `ErrStateUnreadable`, where it was decoded whole.
 - pin's `<Name>-state.json` record is staged under a random `.atomicfile-<digits>.tmp` name, where it was `.<Name>-state.json.tmp`, and is published at exactly 0600. A temp of that shape left in `Root` for more than an hour, by a process killed mid-write, is removed at the next state-record write.
 - Some state-record writes now leave the record unwritten with the `failed to persist the state record` warning, where the write replaced the entry or went through. That is a write that meets a symlink or other non-regular entry at the record's name, a filesystem that stores a wider mode, or a directory flush that fails. Readiness is unaffected, as before.
-- A compiled catalog, refresh cache or fetched catalog is refused when it repeats a member name in one object or nests deeper than 64 levels. So is one that holds more than 1,048,576 members and array elements in all. Before, the last repeat won and no count was checked. The refusal names the byte where the repeated name starts and quotes none of the document.
-- At boot the engine stays on its other catalog, and a catalog refresh fails with `parse catalog: a member name is repeated in one object: ...` and keeps the current one. An unknown catalog member still decodes. The published catalog holds about 54,000 elements.
+- A compiled catalog, refresh cache or fetched catalog is refused when it repeats a member name in one object or nests deeper than 64 levels. So is one that holds more than 1,048,576 members and array elements in all. Before, the last repeat won and no count was checked. The refusal of a repeated name names the byte where it starts and quotes none of the document.
+- At boot a refused catalog leaves the engine on its other catalog. A refused refresh fails and keeps the current one, with `parse catalog: a member name is repeated in one object: ...` for a repeated name. An unknown catalog member still decodes. The published catalog holds about 54,000 elements.
 - A `tools-state.json` that repeats a member name, holds more than 100,000 elements or nests deeper than 64 is refused as `ErrStateUnreadable`. An unknown member, refused before as `does not decode`, now reads `object member names no struct field: the member name ending at byte N`, and data after the document reads `trailing data after top-level value`, where it read `data after the document`.
 - pin's `New` matches the archive extension of the resolved URL on the name's own bytes, without regard to case, as the engine matches asset names. A last path segment that reads as an archive extension only once lowercased, such as `.zİp` with a dotted capital I, is now refused as naming no format, where it was unpacked as a zip.
 
@@ -411,7 +414,7 @@ A `tools.json` that names one member twice is now refused as `parse: a member na
 
 Steps:
 
-1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead. An overlay refusal matches `jsonx.ErrDuplicateKey`.
+1. If you match the old text, match `ErrManifestInvalid` with `errors.Is` instead. An overlay refused for a repeated member matches `jsonx.ErrDuplicateKey`.
 
 ## An unknown `tools.json` member is named by position
 
@@ -423,9 +426,13 @@ Steps:
 
 ## pin's address check and `502 tool_upstream_failed`
 
-pin's archive download now goes through the same address check as the engine's fetches, as [Archives](pin.md#archives) describes. An archive host on a private address or on a port other than 443 is refused, on every redirect too. Through `pin.Config.Proxy`, the proxy is asked for a tunnel to the checked IP address, not the name. A refusal names the host in `URLTemplate` and the reason. A failed proxy now reads `fetching the archive failed: ssrf proxy <host>:<port>: <reason>`, where it read `fetching the archive failed at the proxy: <class>`. pin's ssrf log lines go to `Config.Logger`.
+pin's archive download now goes through the same address check as the engine's fetches, as [Archives](pin.md#archives) describes. An archive host on a private address or on a port other than 443 is refused, on every redirect too. Through `pin.Config.Proxy`, the proxy is asked for a tunnel to the checked IP address, not the name.
 
-The engine exports `ErrUpstream`, which marks a failed request to a registry, a download host or the outbound proxy that a retry can clear. [Replies and refusals](http-api.md#replies-and-refusals) lists the failures that answer `502 tool_upstream_failed`. The REST handler answers a `POST {prefix}` with no version whose latest-version lookup failed that way with `502 tool_upstream_failed`, where it answered `400 bad_request`. `CodeSpecs()` gains the row.
+A refusal names the host in `URLTemplate` and the reason. A failed proxy now reads `fetching the archive failed: ssrf proxy <host>:<port>: <reason>`, where it read `fetching the archive failed at the proxy: <class>`. pin's ssrf log lines go to `Config.Logger`.
+
+The engine exports `ErrUpstream`, which marks a failed request to a registry, a download host or the outbound proxy that a retry can clear. That is a registry's 5xx, 408 or 429, an answer that does not decode, or a proxy that cannot be reached, times out, closes the connection or answers a 5xx. A 4xx about the tool, an answer over the size cap, a refused TLS handshake, an address-check refusal and any other proxy answer do not carry it. Later sections change some of these, and [Replies and refusals](http-api.md#replies-and-refusals) gives the classes today.
+
+The REST handler answers a `POST {prefix}` with no version whose latest-version lookup failed that way with `502 tool_upstream_failed`, where it answered `400 bad_request`. `CodeSpecs()` gains the row.
 
 Steps:
 
@@ -442,7 +449,7 @@ Steps:
 
 1. If your app writes `tools.json` for a person, merge a repeated tool into one row before saving, since `ReplaceManifest` and `WriteManifest` now refuse the document.
 2. If you match a `tools.json` refusal's text, match `ErrManifestInvalid` with `errors.Is` instead. `ReplaceManifest` and `WriteManifest` now refuse an unknown member as `parse: a member is not a tools.json field`, without its name.
-3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`. Show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`. At start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`, a catalog refresh fails and keeps the catalog it has, and `ApplyOverlay` returns the reason.
+3. Tell your users that a file they edited by hand can now be refused. A refused `tools.json` fails `New` with an error matching `ErrManifestInvalid`, such as `parse: a member name is repeated in one object`. Show it so they can fix the file. A refused overlay does not match `ErrManifestInvalid`. At start the engine applies no overlay at all and logs `toolbelt: catalog overlays not applied`. A catalog refresh fails and keeps the catalog it has. `ApplyOverlay` returns the reason.
 4. A REST request body is held to the same rules, and also refuses a Unicode noncharacter, with `400 bad_request`. A body with text that is not Unicode answers `a string in the request body is not valid Unicode text or holds a noncharacter`, and one that names a member twice answers `the request body names one member twice`. A browser's `JSON.stringify` can send a lone surrogate or a noncharacter from pasted text, so show that message to the user.
 
 ## An explicit outbound proxy
@@ -543,7 +550,7 @@ Statuses. Each route's refusals, before and now. A code in the "Now" column that
 | `POST {prefix}/jobs/{id}/cancel` | `404 not_found` | `404 not_found` |
 | `POST {prefix}/reconcile` | no route | `400 bad_request`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `413 tool_body_too_large`, `500 internal_error`, `503 tool_shutting_down` |
 
-On `POST {prefix}`, `400 bad_request` now covers a body or field refusal, an unknown tool with no source and a failed version lookup.
+On `POST {prefix}`, `400 bad_request` now answers a body or field refusal, an unknown tool with no source, or a failed version lookup.
 
 What else changes on the wire:
 
@@ -567,7 +574,7 @@ What changes in Go:
 - `Engine.ReplaceManifest` and `WriteManifest` refuse a document with a member `Manifest` does not define, such as a misspelled `tools` or `version` key, with an error matching `ErrManifestInvalid`, where they dropped the member and wrote the document. `ParseManifest` and the engine's reads of `tools.json` still ignore one, so a file such a call wrote as sent before this release still loads, and its next save must drop the member.
 - The engine writes `tools.json`, `tools-state.json` and the catalog cache owner-only (`0600`), where they were `0644`, because a manual entry's commands can hold a secret. A process under another account that read them must run as the engine's account.
 - `Wait` returns each caller its own copy of the job, so one caller changing it changes no other.
-- An update job writes a newer version only while the tool's source, version, pin and disabled flag are what its version check read. A tool whose source, version, pin or disabled flag changes during the check, or that is removed, keeps the edit, is not updated and is not counted. An edit to another field does not stop the bump.
+- An update job writes a newer version only while the tool's source, version, pin and disabled flag are what its version check read. A tool that is removed during the check, or whose source, version, pin or disabled flag changes during it, keeps the edit, is not updated and is not counted. An edit to another field does not stop the bump.
 - The install that follows skips a tool removed or disabled since, where it added the tool back. A version an install resolves for an entry with none is written only onto the entry it read, the same way.
 - A version check that fails for any reason no longer passes as up to date, the asset listing of a `release:` source's new version included. The job still checks and installs the other tools, then fails naming each tool whose check failed. A rate-limited check still sets `error_code: github_rate_limited` and `rate_limit`.
 - `Catalog` and `CatalogInfo` gain `Commits`, a `map[string]string` keyed by the registry names in `Refs`, whose type is unchanged.
@@ -601,7 +608,7 @@ Steps:
 
 ## `Engine.Close` is replaced by `Shutdown(ctx)`
 
-`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine, as [Engine calls](how-it-works.md#engine-calls) describes. It stops admitting jobs, stops the work of calls in flight and waits for a manifest write already begun. It returns nil once everything has stopped. When `ctx` ends while that cleanup is incomplete, it sends SIGKILL to the process group of each command the engine started that still runs, then returns `ctx.Err()`.
+`Engine.Close()` is removed. `Engine.Shutdown(ctx context.Context) error` stops the engine, as [Engine calls](how-it-works.md#engine-calls) describes. It stops admitting jobs, then stops the catalog schedule, an apt index refresh, the job worker and the install checks and apt reads of calls in flight. It waits for a manifest write already begun. The version lookup of an `Add` or `EnsureInstalled` call is not stopped and ends with that call's own `ctx`. It returns nil once everything has stopped. When `ctx` ends while that cleanup is incomplete, it sends SIGKILL to the process group of each command the engine started that still runs, then returns `ctx.Err()`.
 
 A job it cancels still reports `CancelShutdown`. Once it has begun, `Inventory`, `Add`, `Patch`, `Remove`, `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` return an error matching `ErrShuttingDown`, and the REST handler answers `GET {prefix}` with `503 shutting_down`.
 
@@ -643,8 +650,8 @@ Steps:
 
 No API changes, but behaviour does. [Processes the engine starts](security-model.md#processes-the-engine-starts) and [Jobs](how-it-works.md#jobs) give the rules in full.
 
-- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL.
-- A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. The `xz` and `zstd` processes that decompress a download stay in your server's process group.
+- Each command the engine runs, whether a package manager, a `manual` script, apt, dpkg or an install check, starts in its own session and process group. The exception is the `xz` and `zstd` processes that decompress a download, which stay in your server's process group. When the command exits, or its job is cancelled, the engine ends every process left in the command's original process group, with SIGTERM and then SIGKILL.
+- A process a `manual` install script leaves in that group is ended with its job. A process that leaves the group, with `setsid` or `setpgid`, is not ended, so a script must not leave one behind. A script that needs a long-running service must leave it to your server or the container's init.
 - A cancelled `apt-get install` gets SIGINT, to `apt-get` alone, then SIGTERM to its whole group once apt-get has exited, and SIGKILL to the whole group 2 minutes after the cancel. The SIGKILL can still interrupt an unpack, and the next apt install then fails with `ErrDpkgInterrupted`.
 - A process in the group that switched to another user ID cannot be signalled. Its command then fails, once the grace runs out, with an error naming it.
 - A stopped install command gets 2 minutes between its stop signal and SIGKILL. A query that changes nothing, such as `dpkg-query` or `apt-cache policy`, and an install check get 2 seconds.
