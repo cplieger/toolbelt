@@ -2458,9 +2458,8 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 // toolNameGrammar states validToolName's rule for refusal text.
 const toolNameGrammar = "one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
 
-// toolNameRule ends the refusal of a name that defines a tool, and toolRefRule
-// that of a name referring to one: a scoped npm package name is the usual
-// name with a slash.
+// A scoped npm package name is the usual tool name with a slash, so these
+// refusal texts say what to do with one.
 const (
 	toolNameRule = toolNameGrammar + " (keep an npm scope in the source, as in npm:@scope/name)"
 	toolRefRule  = toolNameGrammar + " (name the tool by its key, not by its npm package)"

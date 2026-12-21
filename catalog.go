@@ -176,14 +176,13 @@ func validateCatalog(c *Catalog) error {
 	return nil
 }
 
-// validateEntryMap is validateCatalog for one entry map named field, and the
-// check of an overlay document's entries.
+// validateEntryMap is validateCatalog for one entry map named field.
 func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable bool) error {
 	for i, name := range slices.Sorted(maps.Keys(entries)) {
-		if !validToolName(name) {
-			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, which is %s", field, i, toolNameRule)
-		}
 		e := entries[name]
+		if !validToolName(name) {
+			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, which is %s", field, i, entryNameRule(&e))
+		}
 		if err := validateCatalogEntry(&e, unavailable); err != nil {
 			return entryFailure(field, name, err)
 		}
@@ -191,11 +190,21 @@ func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable
 	return nil
 }
 
+// entryNameRule is the refusal text for the key or name of e. The npm scope
+// hint needs a source to move the scope into, which an unavailable entry or a
+// display patch does not carry.
+func entryNameRule(e *CatalogEntry) string {
+	if e.Source == "" {
+		return toolNameGrammar
+	}
+	return toolNameRule
+}
+
 // validateCatalogEntry checks one catalog or overlay entry's names, source
 // shape and dependency names. An unavailable entry may carry no source.
 func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if e.Name != "" && !validToolName(e.Name) {
-		return &rowError{field: "name", err: errors.New("want " + toolNameRule)}
+		return &rowError{field: "name", err: errors.New("want " + entryNameRule(e))}
 	}
 	if unavailable && e.Source != "" {
 		return &rowError{field: fieldSource, err: errors.New("an unavailable entry carries no source")}
