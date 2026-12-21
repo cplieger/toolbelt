@@ -96,7 +96,7 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 		u, err := f.proxy(req)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return nil, f.failure(ctx, ctx.Err())
+			return nil, f.failure(ctx, err)
 		case err != nil:
 			return nil, weburl.Fixed(f.name+" read: the outbound proxy setting failed", err)
 		case u != nil && u.User != nil:
@@ -155,7 +155,8 @@ var errRepoMoved = errors.New("the repository moved and the read cannot follow i
 // onRepo runs read on the repository at path through f's reader. A repository
 // that moved is read once more at the new home the forge names on the same
 // forge, with a warning naming both, so its catalog entry can be updated;
-// another move fails the read. Its failure is rendered by f.failure.
+// another move fails the read, and so does a move met once ctx ended. Its
+// failure is rendered by f.failure.
 func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
@@ -167,18 +168,18 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 		return zero, err
 	}
 	v, moved, err := read(ctx, r, repo)
-	if home, ok := movedHome(moved, f.family); ok {
+	if home, ok := movedHome(moved, f.family); ok && ctx.Err() == nil {
 		f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
 			"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
 		v, moved, err = read(ctx, r, home)
 	}
 	switch {
-	case err != nil:
+	case err == nil && moved == nil:
+		return v, nil
+	case err != nil || ctx.Err() != nil:
 		return zero, f.failure(ctx, err)
-	case moved != nil:
-		return zero, weburl.Fixed(f.name+" read: "+errRepoMoved.Error(), errRepoMoved)
 	}
-	return v, nil
+	return zero, weburl.Fixed(f.name+" read: "+errRepoMoved.Error(), errRepoMoved)
 }
 
 // movedHome is the new home move names on family, minted again with RepoAt so
@@ -194,34 +195,36 @@ func movedHome(move *forgeapi.Move, family forgeapi.Family) (forgeapi.RepoRef, b
 // staleMove is the move a single read's refusal names: CodeRepoRefStale,
 // which forgeapi answers for a repository read at its old home.
 func staleMove(err error) *forgeapi.Move {
-	if fe, ok := errors.AsType[*forgeapi.Error](err); ok && fe.Code == forgeapi.CodeRepoRefStale {
+	if fe, ok := errors.AsType[*forgeapi.Error](err); ok && fe != nil && fe.Code == forgeapi.CodeRepoRefStale {
 		return fe.Moved
 	}
 	return nil
 }
 
-// walk reads list's pages, listPageSize rows each, and stops at a page that
-// names a move: forgeapi answers a moved repository's list from its new home.
-// It reads on past a page the reader's own page budget stopped, up to
-// listPageCap pages, since neither forge orders these lists by version and the
-// highest may sit on a later page.
+// walk reads list's pages, asking listPageSize rows of each, and stops at a
+// page that names a move: forgeapi answers a moved repository's list from its
+// new home. It reads on past a page the reader's own page budget stopped, up
+// to listPageCap pages, since neither forge orders these lists by version and
+// the highest may sit on a later page.
 func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.ListOption) (forgeapi.Page[T], error)) ([]T, *forgeapi.Move, error) {
 	var rows []T
 	var after forgeapi.Cursor
 	for range listPageCap {
 		page, err := list(ctx, forgeapi.WithPageBound(listPageSize), forgeapi.WithAfter(after))
+		capped := page.Partial != nil
 		switch {
 		case err != nil:
 			return nil, nil, err
 		case page.Moved != nil:
 			return nil, page.Moved, nil
-		case page.Partial != nil && (page.Partial.Reason != forgeapi.PartialPaginationCap || page.Next == "" || page.Next == after):
+		case capped && page.Partial.Reason != forgeapi.PartialPaginationCap:
 			return nil, nil, partialList(page.Partial.Reason)
+		case page.Next == "" && !capped:
+			return append(rows, page.Items...), nil, nil
+		case page.Next == "" || page.Next == after:
+			return nil, nil, stalledList(capped && len(page.Items) == 0)
 		}
 		rows = append(rows, page.Items...)
-		if page.Next == "" {
-			return rows, nil, nil
-		}
 		after = page.Next
 	}
 	return nil, nil, errListPastCap
@@ -237,33 +240,44 @@ func (e incompleteListError) Error() string { return string(e) }
 const errListPastCap incompleteListError = "the version list runs past the page cap"
 
 func partialList(reason forgeapi.PartialReason) incompleteListError {
-	switch reason {
-	case forgeapi.PartialPaginationCap:
-		return "the reader's list page budget lets no further page of the version list be read: allow it at least one list page"
-	case forgeapi.PartialSSOWithheld:
+	if reason == forgeapi.PartialSSOWithheld {
 		return "GitHub withheld the rows of an organization whose single sign-on the credential is not authorized for: authorize the credential for it"
 	}
 	return incompleteListError("the forge answered only part of the version list (" + reason.String() + ")")
 }
 
-// failure is err, a failed read of f under ctx, as the engine returns it: the
-// forge named, then the text of the error that decides its class, so a rate
-// limit's message and its ForgeRateLimit come from one limit, read once, now.
-// A forge answer forgeapi could not read or that named another resource is
-// ErrUpstream. A credential source's refusal keeps forgeapi's Retryable, a
-// cancellation of the source's own included, while ctx is live: nothing
-// reached the forge.
+// stalledList is a walk whose last page names no new page to read on from.
+// unpaged is a page the budget marker capped with no rows: forgeapi's answer
+// for a reader whose page budget admits no page.
+func stalledList(unpaged bool) incompleteListError {
+	if unpaged {
+		return "the reader's list page budget lets no further page of the version list be read: allow it at least one list page"
+	}
+	return "the forge named no new page to continue the version list from"
+}
+
+// failure is err, a failed read of f under ctx, as the engine returns it. A
+// read whose ctx ended failed because it ended, whatever err is, with only
+// ctx's error under it. Otherwise the text names the forge, then the error
+// that decides the class, so a rate limit's message and ForgeRateLimit come
+// from one limit read now. A forge answer forgeapi could not read or that
+// named another resource is ErrUpstream, but not a credential source's
+// refusal: the operation itself was never sent.
 func (f *forge) failure(ctx context.Context, err error) error {
 	op := f.name + " read"
+	if end := ctx.Err(); end != nil {
+		return endedRead(op, end)
+	}
+	fe, ok := errors.AsType[*forgeapi.Error](err)
+	if ok && fe == nil {
+		// firstLimit and the reads of fe below would dereference it.
+		return weburl.Fixed(op+" failed: the reader returned a nil *forgeapi.Error", nil)
+	}
 	switch held, limit := firstLimit(err); {
 	case held != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+held.Error(), err), limit: held.limit}
 	case limit != nil:
 		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
-	}
-	fe, ok := errors.AsType[*forgeapi.Error](err)
-	if errors.Is(err, context.Canceled) && (!ok || !fe.Source || ctx.Err() != nil) {
-		return weburl.Fixed(op+" canceled", err)
 	}
 	if !ok {
 		return plainFailure(op, err)
@@ -279,7 +293,13 @@ func (f *forge) failure(ctx context.Context, err error) error {
 	return weburl.Fixed(msg, err)
 }
 
-// plainFailure is failure's answer for an error that holds no *forgeapi.Error.
+func endedRead(op string, end error) error {
+	if errors.Is(end, context.DeadlineExceeded) {
+		return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, end})
+	}
+	return weburl.Fixed(op+" canceled", end)
+}
+
 func plainFailure(op string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return weburl.Fixed(op+" timed out", upstreamError{ErrUpstream, err})
