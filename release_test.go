@@ -503,12 +503,17 @@ func TestChooseReleaseAsset_FailsWithEveryCandidateNamed(t *testing.T) {
 // TestParseReleaseRef covers the source form. The host is required rather
 // than defaulted to github, and that is deliberate: a gitlab source that
 // lost its host would resolve against a github repository of the same
-// name, so the failure would be a WRONG install rather than an error.
+// name, so the failure would be a WRONG install rather than an error. The
+// path is one its forge takes: an owner and a name on GitHub, a group path
+// GitLab takes and a name on GitLab.
 func TestParseReleaseRef(t *testing.T) {
+	deepest := strings.Repeat("g/", 20) + "p"
 	ok := map[string]releaseRef{
-		"github/cli/cli":        {Host: "github", Owner: "cli", Repo: "cli"},
-		"gitlab/gitlab-org/cli": {Host: "gitlab", Owner: "gitlab-org", Repo: "cli"},
-		"github/docker/compose": {Host: "github", Owner: "docker", Repo: "compose"},
+		"github/cli/cli":                 {Host: "github", Path: "cli/cli"},
+		"gitlab/gitlab-org/cli":          {Host: "gitlab", Path: "gitlab-org/cli"},
+		"github/docker/compose":          {Host: "github", Path: "docker/compose"},
+		"gitlab/gitlab-org/security/cli": {Host: "gitlab", Path: "gitlab-org/security/cli"},
+		"gitlab/" + deepest:              {Host: "gitlab", Path: deepest},
 	}
 	for ref, want := range ok {
 		got, err := parseReleaseRef(ref)
@@ -526,6 +531,14 @@ func TestParseReleaseRef(t *testing.T) {
 		"github/cli",          // no repo
 		"github//cli",         // no owner
 		"github/cli/cli/extra",
+		"gitlab/group",
+		"gitlab/group//project",
+		"gitlab/group/project/",
+		"gitlab/group/../project",
+		"gitlab/group/-sub/project",
+		"gitlab/group/su b/project",
+		"gitlab/g/" + deepest, // deeper than forgeapi's GitLab path rule goes
+		"github",
 		"",
 	} {
 		if _, err := parseReleaseRef(bad); err == nil {
@@ -534,15 +547,43 @@ func TestParseReleaseRef(t *testing.T) {
 	}
 }
 
-// TestReleaseDownloadURL pins the per-forge asset URL shapes.
+// TestReleaseDownloadURL pins the per-forge asset URL shapes, with a GitLab
+// group path kept as path segments and each segment escaped.
 func TestReleaseDownloadURL(t *testing.T) {
-	gh := releaseDownloadURL(releaseRef{Host: "github", Owner: "docker", Repo: "compose"}, "v5.5.0", "docker-compose-linux-x86_64")
-	if want := "https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-x86_64"; gh != want {
-		t.Errorf("github URL = %q, want %q", gh, want)
+	cases := []struct {
+		rr             releaseRef
+		version, asset string
+		want           string
+	}{
+		{
+			releaseRef{Host: "github", Path: "docker/compose"}, "v5.5.0", "docker-compose-linux-x86_64",
+			"https://github.com/docker/compose/releases/download/v5.5.0/docker-compose-linux-x86_64",
+		},
+		{
+			releaseRef{Host: "gitlab", Path: "gitlab-org/cli"}, "v1.2.3", "glab_1.2.3_linux_amd64.tar.gz",
+			"https://gitlab.com/gitlab-org/cli/-/releases/v1.2.3/downloads/glab_1.2.3_linux_amd64.tar.gz",
+		},
+		{
+			releaseRef{Host: "gitlab", Path: "group/sub/project"}, "v1.0.0", "p.tar.gz",
+			"https://gitlab.com/group/sub/project/-/releases/v1.0.0/downloads/p.tar.gz",
+		},
+		{
+			releaseRef{Host: "github", Path: "o/r"}, "tool/v1", "r 1?.tar.gz#x",
+			"https://github.com/o/r/releases/download/tool%2Fv1/r%201%3F.tar.gz%23x",
+		},
+		{
+			releaseRef{Host: "gitlab", Path: "g/a b?/r"}, "v1", "p",
+			"https://gitlab.com/g/a%20b%3F/r/-/releases/v1/downloads/p",
+		},
+		{
+			releaseRef{Host: "gitlab", Path: "g/s/r"}, "v1", "../../x/y",
+			"https://gitlab.com/g/s/r/-/releases/v1/downloads/..%2F..%2Fx%2Fy",
+		},
 	}
-	gl := releaseDownloadURL(releaseRef{Host: "gitlab", Owner: "gitlab-org", Repo: "cli"}, "v1.2.3", "glab_1.2.3_linux_amd64.tar.gz")
-	if want := "https://gitlab.com/gitlab-org/cli/-/releases/v1.2.3/downloads/glab_1.2.3_linux_amd64.tar.gz"; gl != want {
-		t.Errorf("gitlab URL = %q, want %q", gl, want)
+	for _, tc := range cases {
+		if got := releaseDownloadURL(tc.rr, tc.version, tc.asset); got != tc.want {
+			t.Errorf("releaseDownloadURL(%+v, %q, %q) = %q, want %q", tc.rr, tc.version, tc.asset, got, tc.want)
+		}
 	}
 }
 
@@ -672,7 +713,7 @@ func TestChooseReleaseAssetWithHints(t *testing.T) {
 // every upstream that drops its checksums file into a hard install failure
 // for a tool that worked yesterday.
 func TestReleaseSpec_DiscoveredChecksumIsNotDeclared(t *testing.T) {
-	rr := releaseRef{Host: "github", Owner: "docker", Repo: "compose"}
+	rr := releaseRef{Host: "github", Path: "docker/compose"}
 
 	withSums := []string{"docker-compose-linux-x86_64", "checksums.txt"}
 	spec, err := releaseSpec(rr, "docker-compose", "v5.5.0", withSums, nil)

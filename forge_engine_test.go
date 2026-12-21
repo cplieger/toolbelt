@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -232,9 +234,9 @@ func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
 	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:github/o/r"}, nil); err != nil || got != "v2.0.0" {
 		t.Errorf("Latest(release:github/o/r) = %q, %v; want v2.0.0", got, err)
 	}
-	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitHub, Owner: "o", Repo: "r"}, "v2.0.0")
-	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz checksums.txt" {
-		t.Errorf("listReleaseAssets(o/r v2.0.0) = %v, %v; want both assets", assets, err)
+	assets, home, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitHub, Path: "o/r"}, "v2.0.0")
+	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz checksums.txt" || home.Path != "o/r" {
+		t.Errorf("listReleaseAssets(o/r v2.0.0) = %v, %+v, %v; want both assets at o/r", assets, home, err)
 	}
 	got, err := e.versions.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, &AquaPackage{VersionSource: "github_tag", VersionPrefix: "v"})
 	if want := "v1.0." + strconv.Itoa(pastTheBudget-1); err != nil || got != want {
@@ -359,9 +361,9 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 		}
 	}
 	assertFivePages(t, "release list", pages)
-	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
-	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
-		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
+	assets, home, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Path: "o/r"}, "v1.0.7")
+	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" || home.Path != "o/r" {
+		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %+v, %v; want the release's link at o/r", assets, home, err)
 	}
 }
 
@@ -470,6 +472,59 @@ func endedJob(t *testing.T, ended <-chan *Job) *Job {
 	case <-time.After(30 * time.Second):
 		t.Fatal("no job ended within 30 s")
 		return nil
+	}
+}
+
+// TestAMovedReleaseDownloadsFromItsNewHome pins that a release read at the
+// new home a move names downloads its asset and its checksum file from that
+// home, a GitLab group path included, and never from the old one.
+func TestAMovedReleaseDownloadsFromItsNewHome(t *testing.T) {
+	asset := "r_linux_" + runtime.GOARCH + ".tar.gz"
+	archive := tarGz(t, map[string]string{"r": "#!/bin/sh\necho ok\n"})
+	sum := fmt.Sprintf("%x", sha256.Sum256(archive))
+	cases := []struct {
+		name, ref, old, home, files string
+		family                      forgeapi.Family
+	}{
+		{"github", "github/old/r", "old/r", "new/r", "github.com/new/r/releases/download/v1.0.0/", forgeapi.FamilyGitHub},
+		{"gitlab group path", "gitlab/g/old", "g/old", "g/sub/r", "gitlab.com/g/sub/r/-/releases/v1.0.0/downloads/", forgeapi.FamilyGitLab},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.Host+r.URL.Path)
+				switch r.Host + r.URL.Path {
+				case tc.files + asset:
+					_, _ = w.Write(archive)
+				case tc.files + "checksums.txt":
+					fmt.Fprintf(w, "%s  %s\n", sum, asset)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			reader := &fakeForge{t: t, byTag: func(repo forgeapi.RepoRef, tag string) (forgeapi.Release, error) {
+				if repo.Selector == tc.old {
+					return forgeapi.Release{}, &forgeapi.Error{Op: "ReleaseByTag", Family: tc.family, Code: forgeapi.CodeRepoRefStale, Kind: forgeapi.KindMoved, Moved: movedRepo(tc.family, tc.home)}
+				}
+				if repo.Selector != tc.home {
+					t.Errorf("release read at %s, want %s or %s", repo.Selector, tc.old, tc.home)
+				}
+				return forgeapi.Release{TagName: tag, Assets: []forgeapi.Asset{{Name: asset}, {Name: "checksums.txt"}}}, nil
+			}}
+			e := newTestEngineClient(t, nil, srv.Client(), nil)
+			log := slog.New(slog.DiscardHandler)
+			e.inst.forges = forges{github: newForge(forgeapi.FamilyGitHub, reader, nil, log), gitlab: newForge(forgeapi.FamilyGitLab, reader, nil, log)}
+
+			bins, checksum, err := e.inst.installRelease(t.Context(), "r", tc.ref, "v1.0.0", nil)
+
+			if err != nil || len(bins) != 1 || checksum != checksumVerified {
+				t.Fatalf("installRelease(%s) = %v, %q, %v; want r installed and verified against the checksum file", tc.ref, bins, checksum, err)
+			}
+			if len(asked) != 2 || !strings.HasPrefix(asked[0], tc.files) || !strings.HasPrefix(asked[1], tc.files) {
+				t.Errorf("downloads asked %q, want the asset and checksum file under %s", asked, tc.files)
+			}
+		})
 	}
 }
 

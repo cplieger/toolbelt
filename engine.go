@@ -2296,7 +2296,7 @@ func (e *Engine) candidateUninstallable(ctx context.Context, n string, t *Tool, 
 	if err != nil {
 		return "", err
 	}
-	assets, err := e.inst.listReleaseAssets(ctx, rr, latest)
+	assets, _, err := e.inst.listReleaseAssets(ctx, rr, latest)
 	if err != nil {
 		return "", err
 	}
@@ -2499,7 +2499,8 @@ func validateSource(source, install string) error {
 		return errors.New("source must be <kind>:<ref> or manual")
 	}
 	if kind == SourceRelease {
-		return validateReleaseRef(ref)
+		_, err := parseReleaseRef(ref)
+		return err
 	}
 	g, known := sourceRefGrammars[kind]
 	if !known {
@@ -2525,17 +2526,6 @@ var sourceRefGrammars = map[string]struct {
 	SourcePip:   {validPipRef, "pip source must be pip:<package> with a valid Python distribution name"},
 	SourceCargo: {validCargoRef, "cargo source must be cargo:<crate> with a valid crate name"},
 	SourceGo:    {validGoRef, "go source must be go:<package path> whose first element is a lowercase module host name"},
-}
-
-func validateReleaseRef(ref string) error {
-	rr, err := parseReleaseRef(ref)
-	if err != nil {
-		return err
-	}
-	if !validRepoPart(rr.Owner) || !validRepoPart(rr.Repo) {
-		return errors.New("release source must name an owner and repository of letters, digits, '.', '-' or '_'")
-	}
-	return nil
 }
 
 // validateTemplate checks a disabled row as far as it is filled in.

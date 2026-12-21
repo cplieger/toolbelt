@@ -11,7 +11,7 @@ import (
 
 // The release source installs a binary from a forge release, for tools
 // mise knows about that aqua has no package for. Source form:
-// "release:<host>/<owner>/<repo>", host github or gitlab.
+// "release:<host>/<path>", host github or gitlab.
 //
 // Which asset to download is a JUDGEMENT over file names (no
 // machine-readable description exists) — best effort, picking one asset

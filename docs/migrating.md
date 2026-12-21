@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Release sources take GitLab subgroups
+
+A `release:` source names the repository's full path on its forge, and a release read at a moved repository's new home downloads from there.
+
+- `release:gitlab/<group path>/<project>` accepts a project in a subgroup, such as `release:gitlab/group/subgroup/project`. A `release:github/` source still names an owner and a repository.
+- A release read at the new home a move names downloads its asset and its checksum file from that home. Before, they were requested at the old path.
+- Every release source refused for its path now reads `release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'`. Before, a refused source read one of three other texts.
+
+Steps:
+
+1. If your code matches the refusal text of a `release:` source, match the new text.
+
 ## pin keeps a version directory it could not prove incomplete
 
 A start no longer removes a version directory on a read it cannot vouch for, and no longer keeps former links that no directory protects.

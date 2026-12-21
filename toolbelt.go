@@ -49,7 +49,7 @@ const (
 	SourceCargo   = "cargo"   // cargo:crate
 	SourceGo      = "go"      // go:package/path (what go install builds)
 	SourceApt     = "apt"     // apt:package — Debian package, container layer
-	SourceRelease = "release" // release:<github|gitlab>/owner/repo — forge release asset
+	SourceRelease = "release" // release:<github|gitlab>/<path> — forge release asset
 	SourceManual  = "manual"  // user-provided install command
 )
 

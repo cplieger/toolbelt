@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
@@ -17,9 +18,9 @@ import (
 // path consumes, so download/verify/extract/link is the code that
 // already installs 648 tools rather than a second implementation.
 //
-// Source form: "release:<host>/<owner>/<repo>". The host is part of the
-// source rather than inferred, so a source string says where it points
-// without a lookup table.
+// Source form: "release:<host>/<path>", path the repository's path on its
+// forge. The host is part of the source rather than inferred, so a source
+// string says where it points without a lookup table.
 
 // releaseHostGitHub and releaseHostGitLab are the forges a release source
 // can name.
@@ -30,33 +31,36 @@ const (
 
 // releaseRef is a parsed release source.
 type releaseRef struct {
-	Host  string
-	Owner string
-	Repo  string
+	Host string
+	// Path is the repository's path on its forge.
+	Path string
 }
 
-// path is the repository's path on its forge, "owner/repo".
-func (rr releaseRef) path() string { return rr.Owner + "/" + rr.Repo }
+// errReleaseRef refuses a release source whose path its forge does not take.
+var errReleaseRef = errors.New("release source must be release:github/<owner>/<repo> or release:gitlab/<group path>/<project>, each part letters, digits, '.', '-' or '_'")
 
-// parseReleaseRef splits "github/cli/cli" into its parts.
+// parseReleaseRef splits "github/cli/cli" into its host and path. The path
+// is one the forge's own path rules take: an owner and a name on GitHub, a
+// group path of any depth GitLab takes and a name on GitLab.
 //
 // The host is required. An earlier shape defaulted it to github, which
 // reads as convenience and is a trap: a gitlab source that lost its host
 // would resolve against a github repository of the same name, and the
 // failure would be a wrong install rather than an error.
 func parseReleaseRef(ref string) (releaseRef, error) {
-	parts := strings.Split(ref, "/")
-	if len(parts) != 3 {
-		return releaseRef{}, errors.New("release source must be release:<github|gitlab>/<owner>/<repo>")
-	}
-	host, owner, repo := parts[0], parts[1], parts[2]
-	if host != releaseHostGitHub && host != releaseHostGitLab {
+	host, path, _ := strings.Cut(ref, "/")
+	family := forgeapi.FamilyGitHub
+	switch host {
+	case releaseHostGitHub:
+	case releaseHostGitLab:
+		family = forgeapi.FamilyGitLab
+	default:
 		return releaseRef{}, fmt.Errorf("unknown release host, want %s or %s", releaseHostGitHub, releaseHostGitLab)
 	}
-	if owner == "" || repo == "" {
-		return releaseRef{}, errors.New("release source names no owner or repository")
+	if forgeapi.ValidateSelector(family, path) != nil || !validRepoRef(path, 2) {
+		return releaseRef{}, errReleaseRef
 	}
-	return releaseRef{Host: host, Owner: owner, Repo: repo}, nil
+	return releaseRef{Host: host, Path: path}, nil
 }
 
 // installRelease installs one tool from a forge release.
@@ -69,11 +73,11 @@ func (in *installer) installRelease(ctx context.Context, name, ref, version stri
 	if err != nil {
 		return nil, "", err
 	}
-	assets, err := in.listReleaseAssets(ctx, rr, version)
+	assets, home, err := in.listReleaseAssets(ctx, rr, version)
 	if err != nil {
 		return nil, "", err
 	}
-	spec, err := releaseSpec(rr, name, version, assets, hints)
+	spec, err := releaseSpec(home, name, version, assets, hints)
 	if err != nil {
 		return nil, "", err
 	}
@@ -109,17 +113,19 @@ func releaseSpec(rr releaseRef, name, version string, assets []string, hints *Re
 	return spec, nil
 }
 
-// releaseDownloadURL builds the asset download URL for a forge.
+// releaseDownloadURL is asset's download URL in the release tagged version
+// of the repository at rr, each segment of the path escaped.
 func releaseDownloadURL(rr releaseRef, version, asset string) string {
-	switch rr.Host {
-	case releaseHostGitLab:
-		// GitLab serves release assets from the project's uploads path.
-		return fmt.Sprintf("https://gitlab.com/%s/%s/-/releases/%s/downloads/%s",
-			url.PathEscape(rr.Owner), url.PathEscape(rr.Repo), url.PathEscape(version), asset)
-	default:
-		return fmt.Sprintf("https://github.com/%s/%s/releases/download/%s/%s",
-			url.PathEscape(rr.Owner), url.PathEscape(rr.Repo), url.PathEscape(version), asset)
+	segments := strings.Split(rr.Path, "/")
+	for i, s := range segments {
+		segments[i] = url.PathEscape(s)
 	}
+	repo, tag, file := strings.Join(segments, "/"), url.PathEscape(version), url.PathEscape(asset)
+	if rr.Host == releaseHostGitLab {
+		// GitLab serves release assets from the project's uploads path.
+		return "https://gitlab.com/" + repo + "/-/releases/" + tag + "/downloads/" + file
+	}
+	return "https://github.com/" + repo + "/releases/download/" + tag + "/" + file
 }
 
 // releaseFiles decides which files to link into bin.
@@ -159,12 +165,13 @@ func releaseFiles(name string, hints *ReleaseHints) []AquaFile {
 	return out
 }
 
-// listReleaseAssets returns the asset file names of one release: a GitLab
-// release's links, every asset of a GitHub one.
-func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, error) {
-	rel, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.path(), version)
+// listReleaseAssets returns the asset file names of one release, a GitLab
+// release's links or every asset of a GitHub one, and the source at the home
+// the release was read at, which its files download from.
+func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, releaseRef, error) {
+	rel, home, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.Path, version)
 	if err != nil {
-		return nil, fmt.Errorf("list assets for %s/%s %s: %w", rr.Owner, rr.Repo, version, err)
+		return nil, releaseRef{}, fmt.Errorf("list assets for %s %s: %w", rr.Path, version, err)
 	}
 	names := make([]string, 0, len(rel.Assets))
 	for i := range rel.Assets {
@@ -172,5 +179,5 @@ func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, versi
 			names = append(names, name)
 		}
 	}
-	return names, nil
+	return names, releaseRef{Host: rr.Host, Path: home}, nil
 }
