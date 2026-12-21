@@ -983,7 +983,7 @@ func (e *Engine) Install(name string) (*Job, error) {
 func (e *Engine) Update(names ...string) (*Job, error) {
 	for i, n := range names {
 		if !validToolName(n) {
-			return nil, fmt.Errorf("names[%d] is not a valid tool name, which is %s", i, toolNameRule)
+			return nil, fmt.Errorf("names[%d] is not a valid tool name, which is %s", i, toolRefRule)
 		}
 	}
 	return e.queue.Enqueue(JobKindUpdate, names)
@@ -2456,13 +2456,15 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 }
 
 // toolNameGrammar states validToolName's rule for refusal text.
-const toolNameGrammar = "one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
+const toolNameGrammar = "one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
 
-// toolNameRule is the refusal text for a tool name: the grammar, then where
-// an npm scope goes, since a scoped package name is the usual name with a
-// slash. A binary name or a backend provider is refused with the grammar
-// alone, because no npm package is named there.
-const toolNameRule = toolNameGrammar + " (keep an npm scope in the source, as in npm:@scope/name)"
+// toolNameRule ends the refusal of a name that defines a tool, and toolRefRule
+// that of a name referring to one: a scoped npm package name is the usual
+// name with a slash.
+const (
+	toolNameRule = toolNameGrammar + " (keep an npm scope in the source, as in npm:@scope/name)"
+	toolRefRule  = toolNameGrammar + " (name the tool by its key, not by its npm package)"
+)
 
 // validToolName gates manifest keys. A name is one path segment because it is
 // joined onto the opt dir, whose join uninstall hands to os.RemoveAll, and is
@@ -2560,7 +2562,7 @@ func validateSourceShape(source string) error {
 func validateRequires(reqs []string) error {
 	for i, r := range reqs {
 		if !validToolName(r) {
-			return fmt.Errorf("requires[%d] is not a valid tool name, which is %s", i, toolNameRule)
+			return fmt.Errorf("requires[%d] is not a valid tool name, which is %s", i, toolRefRule)
 		}
 	}
 	return nil

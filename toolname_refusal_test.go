@@ -1,88 +1,73 @@
 package toolbelt
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 )
 
-// scopedToolName is an npm scoped package name written as a tool name, the
-// form web-terminal-kiro's tools.json held.
-const scopedToolName = "@size-limit/preset-app"
+const (
+	scopedToolName      = "@size-limit/preset-app"
+	toolNameGrammarText = "one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
+	toolNameHintText    = " (keep an npm scope in the source, as in npm:@scope/name)"
+	toolRefHintText     = " (name the tool by its key, not by its npm package)"
+)
 
-// toolNameRuleText is the public text that ends every tool-name refusal.
-const toolNameRuleText = "one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)"
-
-// TestToolNameRefusalsNameTheRemedy pins that every refusal of a tool name
-// ends with the grammar and where an npm scope goes, and never quotes the
-// refused name, on each path a tool name enters.
-func TestToolNameRefusalsNameTheRemedy(t *testing.T) {
+// TestToolNameRefusalTexts pins each tool name refusal's public text: a name
+// that defines a tool ends with the npm scope hint, a name referring to one
+// with the key hint, and the refused name is never quoted.
+func TestToolNameRefusalTexts(t *testing.T) {
 	entry := func(fields string) []byte {
 		return []byte(`{"entries":{"app":{"name":"app","source":"npm:app"` + fields + `}}}`)
+	}
+	parse := func(doc []byte) func(*testing.T) error {
+		return func(*testing.T) error {
+			_, err := parseCatalog(doc)
+			return err
+		}
 	}
 	cases := map[string]struct {
 		refuse func(t *testing.T) error
 		want   string
 	}{
 		"Add": {func(t *testing.T) error {
-			_, err := newTestEngine(t, nil).Add(context.Background(), &AddRequest{Name: scopedToolName, Source: "npm:" + scopedToolName})
+			_, err := newTestEngine(t, nil).Add(t.Context(), &AddRequest{Name: scopedToolName, Source: "npm:" + scopedToolName, Disabled: true})
 			return err
-		}, "invalid tool name: a name must be " + toolNameRuleText},
-		"Update": {func(t *testing.T) error {
-			_, err := newTestEngine(t, nil).Update(scopedToolName)
-			return err
-		}, "names[0] is not a valid tool name, which is " + toolNameRuleText},
+		}, "invalid tool name: a name must be " + toolNameGrammarText + toolNameHintText},
 		"manifest key": {func(*testing.T) error {
 			_, err := ParseManifest([]byte(`{"version":2,"tools":{"` + scopedToolName + `":{"source":"npm:` + scopedToolName + `"}}}`))
 			return err
-		}, "invalid tool name: a key must be " + toolNameRuleText},
-		"catalog key": {func(*testing.T) error {
-			_, err := parseCatalog([]byte(`{"entries":{"` + scopedToolName + `":{"source":"npm:app"}}}`))
-			return err
-		}, "entries: key 0 in sorted order is not a valid tool name, which is " + toolNameRuleText},
-		"catalog name": {func(*testing.T) error {
-			_, err := parseCatalog([]byte(`{"entries":{"app":{"name":"` + scopedToolName + `","source":"npm:app"}}}`))
-			return err
-		}, "entries.app.name: want " + toolNameRuleText},
-		"alias": {func(*testing.T) error {
-			_, err := parseCatalog(entry(`,"aliases":["` + scopedToolName + `"]`))
-			return err
-		}, "entries.app.aliases: aliases[0] is not a valid tool name, which is " + toolNameRuleText},
-		"requires": {func(*testing.T) error {
-			_, err := parseCatalog(entry(`,"requires":["` + scopedToolName + `"]`))
-			return err
-		}, "entries.app.requires: requires[0] is not a valid tool name, which is " + toolNameRuleText},
+		}, "invalid tool name: a key must be " + toolNameGrammarText + toolNameHintText},
+		"catalog key": {parse([]byte(`{"entries":{"` + scopedToolName + `":{"source":"npm:app"}}}`)),
+			"entries: key 0 in sorted order is not a valid tool name, which is " + toolNameGrammarText + toolNameHintText},
+		"catalog name": {parse([]byte(`{"entries":{"app":{"name":"` + scopedToolName + `","source":"npm:app"}}}`)),
+			"entries.app.name: want " + toolNameGrammarText + toolNameHintText},
 		"overlay key": {func(*testing.T) error {
 			return ApplyOverlay(&Catalog{Entries: map[string]CatalogEntry{}}, []byte(`{"entries":{"`+scopedToolName+`":{"name":"app","source":"npm:app"}}}`), nil)
-		}, "entries: key 0 in sorted order is not a valid tool name, which is " + toolNameRuleText},
+		}, "entries: key 0 in sorted order is not a valid tool name, which is " + toolNameGrammarText + toolNameHintText},
+		"Update": {func(t *testing.T) error {
+			_, err := newTestEngine(t, nil).Update(scopedToolName)
+			return err
+		}, "names[0] is not a valid tool name, which is " + toolNameGrammarText + toolRefHintText},
+		"requires": {parse(entry(`,"requires":["` + scopedToolName + `"]`)),
+			"entries.app.requires: requires[0] is not a valid tool name, which is " + toolNameGrammarText + toolRefHintText},
+		"backend provider": {parse([]byte(`{"entries":{},"backends":{"npm":"` + scopedToolName + `"}}`)),
+			"backends.npm: the provider must be a tool name, which is " + toolNameGrammarText + toolRefHintText},
 		"required name": {func(*testing.T) error {
 			c := &Catalog{Entries: map[string]CatalogEntry{"app": {Name: "app", Source: "npm:app"}}}
 			return errors.Join(VerifyCatalog(c, []string{scopedToolName})...)
-		}, "require[0] is not a valid tool name, which is " + toolNameRuleText},
+		}, "require[0] is not a valid tool name, which is " + toolNameGrammarText + toolRefHintText},
+		"alias": {parse(entry(`,"aliases":["` + scopedToolName + `"]`)),
+			"entries.app.aliases: aliases[0] is not a valid tool name, which is " + toolNameGrammarText},
+		"System": {func(t *testing.T) error {
+			_, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: t.TempDir(), System: []string{scopedToolName}})
+			return err
+		}, "toolbelt: System[0] is not a binary name, which is " + toolNameGrammarText},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := tc.refuse(t)
-			if err == nil || err.Error() != tc.want {
-				t.Fatalf("refusal = %v, want %q", err, tc.want)
-			}
-			if strings.Contains(err.Error(), "size-limit") {
-				t.Errorf("refusal %q quotes the refused name", err)
+			if err := tc.refuse(t); err == nil || err.Error() != tc.want {
+				t.Errorf("refusal = %v, want %q", err, tc.want)
 			}
 		})
-	}
-}
-
-// TestNonToolNameRefusalsKeepTheGrammar pins that a binary name and a backend
-// provider, which no npm package names, are refused with the grammar alone.
-func TestNonToolNameRefusalsKeepTheGrammar(t *testing.T) {
-	_, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: t.TempDir(), System: []string{"a/b"}})
-	if err == nil || strings.Contains(err.Error(), "npm scope") || !strings.HasSuffix(err.Error(), toolNameGrammar) {
-		t.Errorf("System refusal = %v, want the grammar alone", err)
-	}
-	_, err = parseCatalog([]byte(`{"entries":{},"backends":{"npm":"a/b"}}`))
-	if err == nil || strings.Contains(err.Error(), "npm scope") || !strings.HasSuffix(err.Error(), toolNameGrammar) {
-		t.Errorf("backend provider refusal = %v, want the grammar alone", err)
 	}
 }

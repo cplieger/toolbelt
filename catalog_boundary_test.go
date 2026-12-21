@@ -211,7 +211,7 @@ func TestCatalogRefusesANameInBothMaps(t *testing.T) {
 func TestCatalogDependencyNamesAreCheckedBeforePlanning(t *testing.T) {
 	doc := `{"entries":{"app":{"name":"app","source":"npm:app","requires":["node","a b"]}}}`
 	_, err := parseCatalog([]byte(doc))
-	if err == nil || err.Error() != "entries.app.requires: requires[1] is not a valid tool name, which is "+toolNameRuleText {
+	if err == nil || err.Error() != "entries.app.requires: requires[1] is not a valid tool name, which is "+toolNameGrammarText+toolRefHintText {
 		t.Errorf("parseCatalog = %v", err)
 	}
 }

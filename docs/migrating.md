@@ -2,13 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
-## A tool name refusal says where an npm scope goes
+## A tool name refusal says how to fix the name
 
-Every refusal of a tool name now ends with the rule the name breaks and where an npm scope goes: `one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)`. The refused name is still never quoted. No name that was accepted before is refused.
+A refused tool name now gets the full rule, and most refusals add what to do with an npm scope. The refused name is still never quoted, and no name accepted before is refused.
 
-- `Add` read `invalid tool name` alone. It now reads `invalid tool name: a name must be` and then the rule, and `POST {prefix}` answers `400 bad_request` with that text.
-- The refusals of a `tools.json` key, an `Update` name, a catalog or overlay entry key and a catalog entry's `name` carried the grammar without the npm hint. A name in an entry's `aliases` or `requires`, and a required name in `Refresh.Require` or `toolcatalog verify`, carried no rule at all. Each now ends with the rule above.
-- A `System` binary name and a catalog backend provider are refused with the grammar alone, as before.
+- The rule reads `one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'`. It used to say `at most 80 letters`.
+- A name that defines a tool adds `(keep an npm scope in the source, as in npm:@scope/name)`. That is a `tools.json` key, an `Add` name, a catalog or overlay entry key and an entry's `name`.
+- A name that refers to a tool adds `(name the tool by its key, not by its npm package)`. That is an `Update` name, a name in an entry's `requires`, a catalog backend provider and a name in `Refresh.Require` or `toolcatalog verify`.
+- A name in an entry's `aliases` and a `System` binary name get the rule alone.
+- `Add` used to say only `invalid tool name`. It now reads `invalid tool name: a name must be` and then the rule, and `POST {prefix}` answers `400 bad_request` with that text. A `requires`, `aliases` or required name used to carry no rule.
 
 Steps:
 

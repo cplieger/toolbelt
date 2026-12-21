@@ -170,13 +170,14 @@ func validateCatalog(c *Catalog) error {
 			return fmt.Errorf("backends: key %d in sorted order is not a source kind", i)
 		}
 		if !validToolName(c.Backends[kind]) {
-			return fmt.Errorf("backends.%s: the provider must be a tool name, %s", kind, toolNameGrammar)
+			return fmt.Errorf("backends.%s: the provider must be a tool name, which is %s", kind, toolRefRule)
 		}
 	}
 	return nil
 }
 
-// validateEntryMap is validateCatalog for one entry map named field.
+// validateEntryMap is validateCatalog for one entry map named field, and the
+// check of an overlay document's entries.
 func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable bool) error {
 	for i, name := range slices.Sorted(maps.Keys(entries)) {
 		if !validToolName(name) {
@@ -204,7 +205,7 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
-			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name, which is %s", i, toolNameRule)}
+			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name, which is %s", i, toolNameGrammar)}
 		}
 	}
 	if err := validateRequires(e.Requires); err != nil {
@@ -523,7 +524,7 @@ func verifyRequired(c *Catalog, require []string) []error {
 	var errs []error
 	for i, name := range require {
 		if !validToolName(name) {
-			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name, which is %s", i, toolNameRule))
+			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name, which is %s", i, toolRefRule))
 			continue
 		}
 		if err := verifyEntry(c, name); err != nil {
@@ -623,7 +624,7 @@ func ApplyOverlay(c *Catalog, data []byte, resolveAqua func(ref string) (*AquaPa
 // applyOverlayDoc is ApplyOverlay's core over a parsed document. The whole
 // document is checked before the first merge or resolver call.
 func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*AquaPackage, error)) error {
-	if err := validateOverlay(ov); err != nil {
+	if err := validateEntryMap("entries", ov.Entries, false); err != nil {
 		return err
 	}
 	for name := range ov.Entries {
@@ -658,20 +659,6 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 	}
 	// Overlay entries may add names and aliases; rebuild the index.
 	c.aliases = buildAliasIndex(c.Entries)
-	return nil
-}
-
-// validateOverlay is validateCatalog for an overlay document's entries.
-func validateOverlay(ov overlayDoc) error {
-	for i, name := range slices.Sorted(maps.Keys(ov.Entries)) {
-		if !validToolName(name) {
-			return fmt.Errorf("entries: key %d in sorted order is not a valid tool name, which is %s", i, toolNameRule)
-		}
-		patch := ov.Entries[name]
-		if err := validateCatalogEntry(&patch, false); err != nil {
-			return entryFailure("entries", name, err)
-		}
-	}
 	return nil
 }
 
