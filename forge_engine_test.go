@@ -197,11 +197,15 @@ func githubFake(t *testing.T, tags int) *githubtest.Fake {
 	return fake
 }
 
+// pastTheBudget is a list longer than forgeapi's default page budget, so a walk
+// of it reads on past the page that budget marks.
+const pastTheBudget = forgeapi.DefaultListPages*listPageSize + 150
+
 // TestAPassedForgeapiClientServesTheReads drives the forge reads through a
 // real *forgeapi.Client on forgeapi's fake github.com: the latest release,
-// the asset listing and a tag walk across pages.
+// the asset listing and a tag walk past the client's page budget.
 func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
-	fake := githubFake(t, listPageSize+50)
+	fake := githubFake(t, pastTheBudget)
 	e := engineReading(t, fake.Client(t, "tok"), nil)
 
 	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:github/o/r"}, nil); err != nil || got != "v2.0.0" {
@@ -212,11 +216,60 @@ func TestAPassedForgeapiClientServesTheReads(t *testing.T) {
 		t.Errorf("listReleaseAssets(o/r v2.0.0) = %v, %v; want both assets", assets, err)
 	}
 	got, err := e.versions.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, &AquaPackage{VersionSource: "github_tag", VersionPrefix: "v"})
-	if want := "v1.0." + strconv.Itoa(listPageSize+49); err != nil || got != want {
-		t.Errorf("Latest(aqua:o/r, github_tag) = %q, %v; want %s from the second page", got, err, want)
+	if want := "v1.0." + strconv.Itoa(pastTheBudget-1); err != nil || got != want {
+		t.Errorf("Latest(aqua:o/r, github_tag) = %q, %v; want %s from the last page", got, err, want)
 	}
-	if n := fake.Sent("GET /repos/o/r/tags"); n != 2 {
-		t.Errorf("tag pages read = %d, want 2 at %d rows a page", n, listPageSize)
+	if n, want := fake.Sent("GET /repos/o/r/tags"), forgeapi.DefaultListPages+2; n != want {
+		t.Errorf("tag pages read = %d, want %d at %d rows a page", n, want, listPageSize)
+	}
+}
+
+// TestAReaderAdmittingNoListPageFailsTheWalk pins a passed client whose page
+// budget admits no page: forgeapi sends nothing and marks each page, and the
+// walk fails with the budget named rather than reading forever.
+func TestAReaderAdmittingNoListPageFailsTheWalk(t *testing.T) {
+	fake := githubFake(t, 5)
+	e := engineReading(t, fake.Client(t, "tok", forgeapi.WithListPages(0)), nil)
+	_, err := e.versions.Latest(t.Context(), &Tool{Source: "aqua:o/r"}, &AquaPackage{VersionSource: "github_tag"})
+	if !errors.Is(err, partialList(forgeapi.PartialPaginationCap)) {
+		t.Errorf("Latest with a reader admitting no list page = %v, want the page budget named", err)
+	}
+	if n := fake.Sent("GET /repos/o/r/tags"); n != 0 {
+		t.Errorf("tag pages sent = %d, want none", n)
+	}
+}
+
+// TestAForgeAnswerIsClassedAsForgeapiClassesIt drives each failure class
+// through a real client, so the classes are forgeapi's own: a 2xx it cannot
+// decode and a 5xx a retry may clear are ErrUpstream, a 5xx none clears is
+// ErrUpstreamRefused, a 404 neither, and a 429 is a rate limit.
+func TestAForgeAnswerIsClassedAsForgeapiClassesIt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mark    error
+		body    string
+		status  int
+		limited bool
+	}{
+		"a 2xx that does not decode": {status: http.StatusOK, body: `<html>not an answer</html>`, mark: ErrUpstream},
+		"a 503":                      {status: http.StatusServiceUnavailable, body: `{"message":"busy"}`, mark: ErrUpstream},
+		"a 501":                      {status: http.StatusNotImplemented, body: `{"message":"no"}`, mark: ErrUpstreamRefused},
+		"a 404":                      {status: http.StatusNotFound, body: `{"message":"Not Found"}`},
+		"a 429":                      {status: http.StatusTooManyRequests, body: `{"message":"slow down"}`, limited: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := githubFake(t, 0)
+			fake.Answer("GET /repos/o/r/releases/latest", tc.status, nil, tc.body)
+			e := engineReading(t, fake.Client(t, "tok"), nil)
+			_, err := e.Add(t.Context(), &AddRequest{Name: "r", Source: "release:github/o/r"})
+			for _, m := range []error{ErrUpstream, ErrUpstreamRefused} {
+				if errors.Is(err, m) != (m == tc.mark) {
+					t.Errorf("Add = %v: errors.Is(%v) = %v, want %v", err, m, m != tc.mark, m == tc.mark)
+				}
+			}
+			if _, limited := ForgeRateLimitOf(err); err == nil || limited != tc.limited {
+				t.Errorf("Add = %v: rate limited %v, want %v", err, limited, tc.limited)
+			}
+		})
 	}
 }
 
@@ -243,18 +296,6 @@ func TestAForgeHoldSendsNothing(t *testing.T) {
 	}
 }
 
-// TestADecodeFailureIsAnUpstreamFailure pins that a 2xx answer a real client
-// cannot read as an answer is one a retry can clear, as a registry's is.
-func TestADecodeFailureIsAnUpstreamFailure(t *testing.T) {
-	fake := githubFake(t, 0)
-	fake.Answer("GET /repos/o/r/releases/latest", http.StatusOK, nil, `<html>not an answer</html>`)
-	e := engineReading(t, fake.Client(t, "tok"), nil)
-	_, err := e.Add(t.Context(), &AddRequest{Name: "r", Source: "release:github/o/r"})
-	if !errors.Is(err, ErrUpstream) {
-		t.Errorf("Add with a latest release that does not decode = %v, want ErrUpstream", err)
-	}
-}
-
 // TestAPassedGitLabClientServesTheReads drives the GitLab reads through a real
 // *forgeapi.Client on forgeapi's fake gitlab.com: the release walk across
 // pages, picked by version, and a release's links as its assets.
@@ -263,9 +304,9 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	fake.Add(gitlabtest.Namespace{ID: 5, Path: "o", Name: "o", Kind: forgeapi.OwnerOrg})
 	fake.AddProject(&gitlabtest.Project{ID: 42, Path: "o/r", Name: "r", DefaultBranch: "main", Visibility: "public"})
 	// Released newest first, so the highest version, released first, sits on
-	// the second page.
+	// the last page, past the client's page budget.
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	for i := range listPageSize + 50 {
+	for i := range pastTheBudget {
 		at := day.Add(-time.Duration(i) * time.Hour)
 		rel := &gitlabtest.Release{TagName: "v1.0." + strconv.Itoa(i), Commit: fmt.Sprintf("%040x", i+1), CreatedAt: at, ReleasedAt: at}
 		if i == 7 {
@@ -282,9 +323,9 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
 
-	want := "v1.0." + strconv.Itoa(listPageSize+49)
+	want := "v1.0." + strconv.Itoa(pastTheBudget-1)
 	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r"}, nil); err != nil || got != want {
-		t.Errorf("Latest(release:gitlab/o/r) = %q, %v; want %s, the highest version across both pages", got, err, want)
+		t.Errorf("Latest(release:gitlab/o/r) = %q, %v; want %s, the highest version across every page", got, err, want)
 	}
 	var pages []string
 	for _, r := range fake.Requests() {
@@ -292,8 +333,13 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 			pages = append(pages, r.Query)
 		}
 	}
-	if len(pages) != 2 || !strings.Contains(pages[0], "per_page="+strconv.Itoa(listPageSize)) || !strings.Contains(pages[1], "page=2") {
-		t.Errorf("release pages read with queries %q, want two pages of %d rows, the second asked as page 2", pages, listPageSize)
+	if len(pages) != forgeapi.DefaultListPages+2 || !strings.Contains(pages[0], "per_page="+strconv.Itoa(listPageSize)) {
+		t.Fatalf("release pages read with queries %q, want %d pages of %d rows", pages, forgeapi.DefaultListPages+2, listPageSize)
+	}
+	for i, q := range pages[1:] {
+		if !strings.Contains(q, "page="+strconv.Itoa(i+2)) {
+			t.Errorf("release page %d read with query %q, want it asked as page %d", i+2, q, i+2)
+		}
 	}
 	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
 	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {

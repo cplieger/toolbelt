@@ -518,8 +518,8 @@ func TestLatest_FullCapPageIsAnIncompleteWalk(t *testing.T) {
 			}))
 			v := newTestVersionResolver(srv.Client())
 			got, err := v.Latest(t.Context(), &Tool{Source: tc.source}, tc.aq)
-			if !errors.Is(err, errIncompleteWalk) {
-				t.Errorf("Latest = %q, %v; want errIncompleteWalk", got, err)
+			if !errors.Is(err, errListPastCap) {
+				t.Errorf("Latest = %q, %v; want errListPastCap", got, err)
 			}
 			if pagesAsked != listPageCap {
 				t.Errorf("pages asked = %d, want %d", pagesAsked, listPageCap)
@@ -840,10 +840,9 @@ func TestLatestNpm_UsesDistTagEndpoint(t *testing.T) {
 	}
 }
 
-// newTestVersionResolver builds a resolver with no apt index: a test drives
-// httptest servers, so the index has nothing to contribute.
-// newTestVersionResolver is a resolver whose registry fetches go through
-// client and whose forge reads restForge sends through it too.
+// newTestVersionResolver is a resolver with no apt index whose registry
+// fetches go through client and whose forge reads restForge sends through it
+// too.
 func newTestVersionResolver(client *http.Client) *versionResolver {
 	return newVersionResolver(client, testForges(client), nil, slog.Default())
 }

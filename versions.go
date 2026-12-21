@@ -55,10 +55,6 @@ const versionResponseCap = 4 << 20
 // recorded at one.
 var errOnlyPrereleases = errors.New("no release to pick, only prereleases; record a prerelease version to follow them")
 
-// errIncompleteWalk is the answer of a paginated list still full at
-// listPageCap: a later page may hold the highest version.
-var errIncompleteWalk = errors.New("the version list runs past the page cap")
-
 // errAllRetracted is the answer of a Go module whose every listed version is
 // retracted. The lookup does not ask @latest then: toolbelt's rule, where the
 // go command may still try it.
