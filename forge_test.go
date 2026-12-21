@@ -271,6 +271,19 @@ func (e asOnly) As(target any) bool {
 	return false
 }
 
+// asDeclines is an adapter error whose As writes a candidate and declines it,
+// which errors.As does not count as a match.
+type asDeclines struct{ fe *forgeapi.Error }
+
+func (e asDeclines) Error() string { return "adapter" }
+
+func (e asDeclines) As(target any) bool {
+	if p, ok := target.(**forgeapi.Error); ok {
+		*p = e.fe
+	}
+	return false
+}
+
 func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 	reset := time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC)
 	limit := primaryLimit(reset)
@@ -295,6 +308,7 @@ func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 			err:  errors.Join(limit, &rateLimitedError{err: limit, limit: ForgeRateLimit{Family: "gitlab"}}),
 			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
 		},
+		"an As that declines is no match":  {err: asDeclines{limit}},
 		"a poll-interval hold is no limit": {err: pollHeld},
 		"a refusal of another kind":        {err: notFound},
 		"no forgeapi error":                {err: errors.New("boom")},
@@ -339,6 +353,12 @@ func TestForgeRateLimitOf_ResetAt(t *testing.T) {
 			err: forgeapi.Error{Code: forgeapi.CodeReserveHeld, Kind: forgeapi.KindDeferred, Remaining: 30}, want: ms(now.Add(time.Minute)),
 		},
 		// Its UnixMilli wraps past int64 to 384, a value the wire would carry.
+		"a hold ending within the epoch's first millisecond names no end": {
+			err: forgeapi.Error{Code: forgeapi.CodeReserveHeld, Kind: forgeapi.KindDeferred, Remaining: 30, Reset: time.UnixMilli(0).Add(500 * time.Microsecond)}, want: ms(now.Add(time.Minute)),
+		},
+		"a reset inside the wire's last millisecond is kept": {
+			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.UnixMilli(9007199254740991).Add(time.Nanosecond)}, want: 9007199254740991,
+		},
 		"a reset UnixMilli cannot convert counts as none": {
 			err: forgeapi.Error{Kind: forgeapi.KindRateLimited, Remaining: 0, Reset: time.Unix(18446744073709552, 0)},
 		},
@@ -386,6 +406,11 @@ func TestForgeFailure_ClassesByForgeapisWord(t *testing.T) {
 		"a retryable failure":   {err: &forgeapi.Error{Op: "ListTags", Code: forgeapi.CodeUnreachable, Kind: forgeapi.KindUpstream, Retryable: true}, mark: ErrUpstream, text: "GitHub read: ListTags: " + forgeapi.CodeUnreachable},
 		"a 5xx no retry clears": {err: &forgeapi.Error{Op: "ListTags", Status: http.StatusNotImplemented, Kind: forgeapi.KindUpstream}, mark: ErrUpstreamRefused, text: "GitHub read: ListTags (status 501)"},
 		"not found":             {err: &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}, text: "GitHub read: LatestRelease (status 404)"},
+		"a repository with no release, answered 200": {err: &forgeapi.Error{Op: "LatestRelease", Status: http.StatusOK, Kind: forgeapi.KindNotFound}, text: "GitHub read: LatestRelease (status 200)"},
+		"an answer naming another resource": {
+			err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeAnswerMismatch, Status: http.StatusOK, Kind: forgeapi.KindUpstream}, mark: ErrUpstream,
+			text: "GitHub read: LatestRelease: " + forgeapi.CodeAnswerMismatch + " (status 200)",
+		},
 		"a 2xx forgeapi could not read": {
 			err: &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeValidation, Status: http.StatusOK, Kind: forgeapi.KindUpstream}, mark: ErrUpstream,
 			text: "GitHub read: LatestRelease: " + forgeapi.CodeValidation + " (status 200)",
@@ -428,6 +453,17 @@ func movedRepo(family forgeapi.Family, sel string) *forgeapi.Move {
 		return &forgeapi.Move{ForgeID: 7}
 	}
 	return &forgeapi.Move{ForgeID: 7, To: &forgeapi.Repository{Ref: forgeapi.RepoRef{Family: family, Selector: sel}}}
+}
+
+// movedWarnings counts the move warnings rec holds at WARN.
+func movedWarnings(rec *capture.Recorder) int {
+	n := 0
+	for _, r := range rec.Records() {
+		if r.Level == slog.LevelWarn && strings.Contains(r.Message, "a forge repository moved") {
+			n++
+		}
+	}
+	return n
 }
 
 func TestAMovedRepositoryIsReadOnceAtItsNewHome(t *testing.T) {
@@ -508,7 +544,7 @@ func TestAMovedRepositoryIsReadOnceAtItsNewHome(t *testing.T) {
 				if strings.Join(reads, " ") != strings.Join(tc.reads, " ") {
 					t.Errorf("list %v: reads = %v, want %v", list, reads, tc.reads)
 				}
-				warnings := strings.Count(logged(rec), "a forge repository moved")
+				warnings := movedWarnings(rec)
 				warned := strings.Contains(logged(rec), "repository=old/r") && strings.Contains(logged(rec), "moved_to=new/r")
 				if followed := len(tc.reads) > 1; warned != followed || warnings != len(tc.reads)-1 {
 					t.Errorf("list %v: %d warnings, naming both homes %v; want one exactly when the move is followed; logs:\n%s", list, warnings, warned, logged(rec))
@@ -674,7 +710,7 @@ func TestAMoveOnALaterPageRestartsTheWalk(t *testing.T) {
 	if err != nil || len(tags) != 1 || tags[0].Name != "v2.0.0" {
 		t.Errorf("tags = %v, %v; want only the new home's v2.0.0", tags, err)
 	}
-	if n := strings.Count(logged(rec), "a forge repository moved"); n != 1 || calls != 3 {
+	if n := movedWarnings(rec); n != 1 || calls != 3 {
 		t.Errorf("%d warnings over %d reads, want 1 warning over 3 reads (two pages, then the new home)", n, calls)
 	}
 }
@@ -687,6 +723,16 @@ func TestARateLimitReadsAsTheLimit(t *testing.T) {
 	_, err := f.latestRelease(t.Context(), "o/r")
 	if want := "GitHub read: " + limit.Error(); err == nil || err.Error() != want {
 		t.Errorf("error = %v, want %q", err, want)
+	}
+	f = newForge(forgeapi.FamilyGitHub, failingForge(t, errors.Join(context.Canceled, limit)), nil, slog.Default())
+	if _, err := f.latestRelease(t.Context(), "o/r"); err == nil || err.Error() != "GitHub read: "+limit.Error() {
+		t.Errorf("a limit joined with a cancellation reads %v, want the limit", err)
+	}
+	held := &rateLimitedError{err: limit, limit: ForgeRateLimit{Family: "gitlab", ResetAt: 1}}
+	f = newForge(forgeapi.FamilyGitHub, failingForge(t, fmt.Errorf("adapter: %w", errors.Join(&forgeapi.Error{Kind: forgeapi.KindNotFound}, held))), nil, slog.Default())
+	_, err = f.latestRelease(t.Context(), "o/r")
+	if rl, ok := ForgeRateLimitOf(err); !ok || rl != held.limit || err.Error() != "GitHub read: "+held.Error() {
+		t.Errorf("an engine limit behind another refusal reads %v with limit %+v, %v; want the engine's limit and its text", err, rl, ok)
 	}
 }
 
@@ -704,12 +750,35 @@ func TestAnonymousForge_AnEmptyProxyURLIsRefused(t *testing.T) {
 // proxy function failing because the read's context ended reads as a
 // cancelled read, not as a refused setting.
 func TestAnonymousForge_AProxyFailureAfterTheReadEndedIsTheReadsOwn(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	f := newForge(forgeapi.FamilyGitHub, nil, func(r *http.Request) (*url.URL, error) {
-		cancel()
-		return nil, r.Context().Err()
-	}, slog.Default())
-	if _, err := f.reader(ctx); err == nil || err.Error() != "GitHub read canceled" {
-		t.Errorf("reader = %v, want the cancelled read", err)
+	for name, tc := range map[string]struct {
+		end  func(context.Context) (context.Context, context.CancelFunc)
+		text string
+		is   error
+		mark error
+	}{
+		"cancelled": {end: context.WithCancel, text: "GitHub read canceled", is: context.Canceled},
+		"past its deadline": {
+			end: func(ctx context.Context) (context.Context, context.CancelFunc) {
+				return context.WithDeadline(ctx, time.Unix(1, 0))
+			},
+			text: "GitHub read timed out", is: context.DeadlineExceeded, mark: ErrUpstream,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := tc.end(t.Context())
+			cancel()
+			calls := 0
+			f := newForge(forgeapi.FamilyGitHub, nil, func(r *http.Request) (*url.URL, error) {
+				calls++
+				return nil, r.Context().Err()
+			}, slog.Default())
+			_, err := f.reader(ctx)
+			if err == nil || err.Error() != tc.text || !errors.Is(err, tc.is) || (tc.mark != nil) != errors.Is(err, ErrUpstream) {
+				t.Errorf("reader = %v, want %q over %v, ErrUpstream %v", err, tc.text, tc.is, tc.mark != nil)
+			}
+			if _, err := f.reader(t.Context()); err != nil || calls != 2 {
+				t.Errorf("a later read = %v after %d proxy calls, want a fresh open that asks again", err, calls)
+			}
+		})
 	}
 }

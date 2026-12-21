@@ -75,23 +75,22 @@ type Config struct {
 	// counting them, within the 256 KiB).
 	OnJobOutput func(jobID string, lines []string)
 	// GitHub and GitLab answer the engine's github.com and gitlab.com API
-	// reads: a release source's latest release and assets, and an aqua
-	// package's latest release or tag. Pass a *forgeapi.Client that carries
-	// your credential, or an adapter of your own; Proxy does not reach it.
-	// Nil means the engine opens one anonymous forgeapi client for that
-	// instance itself, on its first read. Where the engine returns a failed
-	// read (Add, for example), its text is a *forgeapi.Error's own, or fixed
-	// text for any other error, and errors.As reaches your reader's error.
+	// reads (release sources, an aqua package's latest version): a
+	// *forgeapi.Client that carries your credential, or an adapter of your
+	// own; Proxy does not reach them. Nil means the engine opens one anonymous
+	// forgeapi client for that instance itself, on its first read. errors.As
+	// reaches your reader's error through the engine's; docs/http-api.md says
+	// what its text shows.
 	GitHub ForgeReader
 	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog
 	// refresh, downloads, version lookups), the http.Transport.Proxy shape
-	// httpclient.ProxyFunc returns; nil dials direct. The destination is still
-	// address-checked, and an https proxy is verified against the system
-	// roots. It is asked once per new connection with only scheme://host:port/,
-	// so it decides on the URL alone and must be safe for concurrent use.
-	// For the anonymous GitHub and GitLab reads, it is asked once, when that
-	// client opens. Installer children read HTTP_PROXY and friends themselves.
+	// httpclient.ProxyFunc returns; nil dials direct. Each new connection asks
+	// it with only scheme://host:port/, so it decides on the URL alone and must
+	// be safe for concurrent use; the destination is still address-checked and
+	// an https proxy verified against the system roots. The anonymous GitHub and
+	// GitLab clients ask it once, when they open, and tunnel by host name.
+	// Installer children read HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default().
 	Logger *slog.Logger
@@ -168,12 +167,10 @@ type Engine struct {
 	// literal-name oracle the install gate consults. Lazily refreshed by
 	// the first search that asks for apt results, never at boot (see
 	// aptIndex).
-	aptIdx     *aptIndex
-	refresh    *CatalogRefresh
-	refreshURL weburl.URL
-	client     *http.Client
-	// forges are the GitHub and GitLab readers, which Shutdown closes.
-	forges          forges
+	aptIdx          *aptIndex
+	refresh         *CatalogRefresh
+	refreshURL      weburl.URL
+	client          *http.Client
 	queue           *jobQueue
 	inst            *installer
 	versions        *versionResolver
@@ -323,7 +320,6 @@ func New(cfg *Config) (*Engine, error) {
 		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
-		forges:          reads,
 		log:             log,
 		configDir:       cfg.ConfigDir,
 		toolsDir:        cfg.ToolsDir,
@@ -370,7 +366,6 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			e.queue.wait()
 			e.aptIdx.wait()
 			e.active.Wait()
-			e.forges.close()
 			close(e.shutDown)
 		}()
 	})

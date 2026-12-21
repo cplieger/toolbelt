@@ -38,15 +38,6 @@ const minRateLimitWait = time.Minute
 // forges are the forges a source can name.
 type forges struct{ github, gitlab *forge }
 
-// close releases the engine's own anonymous clients.
-func (f forges) close() {
-	for _, one := range []*forge{f.github, f.gitlab} {
-		if one != nil {
-			one.close()
-		}
-	}
-}
-
 // of is the forge a release source's host names.
 func (f forges) of(host string) *forge {
 	if host == releaseHostGitLab {
@@ -126,17 +117,6 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 
 // errEmptyProxy is a Config.Proxy answer that is a URL naming nothing.
 var errEmptyProxy = errors.New("the proxy URL is empty")
-
-// close releases the engine's own anonymous client, once Shutdown's cleanup
-// is done; an app's reader keeps its own lifecycle.
-func (f *forge) close() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.anon != nil {
-		f.anon.Close()
-		f.anon = nil
-	}
-}
 
 // latestRelease is the release the forge names the latest of the repository
 // at path.
@@ -252,22 +232,22 @@ func walk[T any](ctx context.Context, list func(context.Context, ...forgeapi.Lis
 	return nil, nil, errIncompleteWalk
 }
 
-// failure is err, a failed read of f, as the engine returns it. Its text names
-// the forge and, for a *forgeapi.Error, that error's own text: forgeapi's
-// operation, code, status and message, which name no credential the exchange
-// carried. Any other error of an app's reader is fixed text. A rate limit is
-// read once, now, for ForgeRateLimitOf, and its text is the limit's own.
-// Otherwise a failure forgeapi marks retryable, or one carrying a 2xx status
-// other than an answer over forgeapi's bound (the forge answered, but not with
-// an answer), matches ErrUpstream, and a 5xx not marked retryable
-// ErrUpstreamRefused.
+// failure is err, a failed read of f, as the engine returns it: the forge
+// named, then a *forgeapi.Error's own text or fixed text for any other error,
+// with the first rate limit on err's tree read once, now, and its text the
+// limit's own. A failure forgeapi marks retryable, an answer it could not read
+// or that names another resource, and a timeout match ErrUpstream; a 5xx not
+// marked retryable matches ErrUpstreamRefused.
 func (f *forge) failure(err error) error {
 	op := f.name + " read"
+	switch held, limit := firstLimit(err); {
+	case held != nil:
+		return &rateLimitedError{err: weburl.Fixed(op+": "+held.Error(), err), limit: held.limit}
+	case limit != nil:
+		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
+	}
 	if errors.Is(err, context.Canceled) {
 		return weburl.Fixed(op+" canceled", err)
-	}
-	if _, limit := firstLimit(err); limit != nil {
-		return &rateLimitedError{err: weburl.Fixed(op+": "+limit.Error(), err), limit: forgeRateLimit(limit, time.Now())}
 	}
 	fe, ok := errors.AsType[*forgeapi.Error](err)
 	if !ok {
@@ -280,8 +260,9 @@ func (f *forge) failure(err error) error {
 		return weburl.Fixed(op+" failed", err)
 	}
 	msg := op + ": " + fe.Error()
+	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {
-	case fe.Retryable, fe.Status >= 200 && fe.Status < 300 && fe.Code != forgeapi.CodeResponseTooLarge:
+	case fe.Retryable, unread, fe.Code == forgeapi.CodeAnswerMismatch:
 		return weburl.Fixed(msg, upstreamError{ErrUpstream, err})
 	case fe.Status >= http.StatusInternalServerError:
 		return weburl.Fixed(msg, upstreamError{ErrUpstreamRefused, err})
@@ -331,8 +312,8 @@ func firstLimit(err error) (*rateLimitedError, *forgeapi.Error) {
 		return held, nil
 	}
 	fe, ok := err.(*forgeapi.Error)
-	if as, can := err.(interface{ As(any) bool }); !ok && can {
-		as.As(&fe)
+	if as, can := err.(interface{ As(any) bool }); !ok && can && !as.As(&fe) {
+		fe = nil
 	}
 	if fe != nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
 		return nil, fe
@@ -385,10 +366,11 @@ func forgeReset(fe *forgeapi.Error, now time.Time) time.Time {
 	return reset
 }
 
-// onTheWire is t where UnixMillis holds it, else the zero time. The bounds
-// are compared before UnixMilli, which is undefined past int64.
+// onTheWire is t where UnixMillis holds it, its milliseconds 1 to
+// jsonx.MaxSafeInteger, else the zero time. The bounds are compared before
+// UnixMilli, which is undefined past int64.
 func onTheWire(t time.Time) time.Time {
-	if !t.After(time.UnixMilli(0)) || t.After(time.UnixMilli(jsonx.MaxSafeInteger)) {
+	if t.Before(time.UnixMilli(1)) || !t.Before(time.UnixMilli(jsonx.MaxSafeInteger+1)) {
 		return time.Time{}
 	}
 	return t

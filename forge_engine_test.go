@@ -262,9 +262,11 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	fake := gitlabtest.New(t)
 	fake.Add(gitlabtest.Namespace{ID: 5, Path: "o", Name: "o", Kind: forgeapi.OwnerOrg})
 	fake.AddProject(&gitlabtest.Project{ID: 42, Path: "o/r", Name: "r", DefaultBranch: "main", Visibility: "public"})
+	// Released newest first, so the highest version, released first, sits on
+	// the second page.
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := range listPageSize + 50 {
-		at := day.Add(time.Duration(i) * time.Hour)
+		at := day.Add(-time.Duration(i) * time.Hour)
 		rel := &gitlabtest.Release{TagName: "v1.0." + strconv.Itoa(i), Commit: fmt.Sprintf("%040x", i+1), CreatedAt: at, ReleasedAt: at}
 		if i == 7 {
 			at = day.Add(1000 * time.Hour) // released last, a back-branch patch
@@ -284,32 +286,17 @@ func TestAPassedGitLabClientServesTheReads(t *testing.T) {
 	if got, err := e.versions.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r"}, nil); err != nil || got != want {
 		t.Errorf("Latest(release:gitlab/o/r) = %q, %v; want %s, the highest version across both pages", got, err, want)
 	}
-	if n := fake.Sent("GET /projects/o%2Fr/releases"); n != 2 {
-		t.Errorf("release pages read = %d, want 2 at %d rows a page", n, listPageSize)
+	var pages []string
+	for _, r := range fake.Requests() {
+		if r.Route == "GET /projects/o%2Fr/releases" {
+			pages = append(pages, r.Query)
+		}
+	}
+	if len(pages) != 2 || !strings.Contains(pages[0], "per_page="+strconv.Itoa(listPageSize)) || !strings.Contains(pages[1], "page=2") {
+		t.Errorf("release pages read with queries %q, want two pages of %d rows, the second asked as page 2", pages, listPageSize)
 	}
 	assets, err := e.inst.listReleaseAssets(t.Context(), releaseRef{Host: releaseHostGitLab, Owner: "o", Repo: "r"}, "v1.0.7")
 	if err != nil || strings.Join(assets, " ") != "r-linux-amd64.tar.gz" {
 		t.Errorf("listReleaseAssets(o/r v1.0.7) = %v, %v; want the release's link", assets, err)
-	}
-}
-
-// TestShutdownClosesTheAnonymousClients pins that Shutdown releases the
-// clients the engine opened itself.
-func TestShutdownClosesTheAnonymousClients(t *testing.T) {
-	dir := t.TempDir()
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range []*forge{e.forges.github, e.forges.gitlab} {
-		if _, err := f.reader(t.Context()); err != nil {
-			t.Fatalf("%s reader = %v", f.name, err)
-		}
-	}
-	shutdownForTest(t, e)
-	for _, f := range []*forge{e.forges.github, e.forges.gitlab} {
-		if f.anon != nil {
-			t.Errorf("%s anonymous client still held after Shutdown", f.name)
-		}
 	}
 }
