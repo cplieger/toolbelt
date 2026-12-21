@@ -180,7 +180,7 @@ func validateCatalog(c *Catalog) error {
 func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable bool) error {
 	for i, name := range slices.Sorted(maps.Keys(entries)) {
 		if !validToolName(name) {
-			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, %s", field, i, toolNameGrammar)
+			return fmt.Errorf("%s: key %d in sorted order is not a valid tool name, which is %s", field, i, toolNameRule)
 		}
 		e := entries[name]
 		if err := validateCatalogEntry(&e, unavailable); err != nil {
@@ -194,7 +194,7 @@ func validateEntryMap(field string, entries map[string]CatalogEntry, unavailable
 // shape and dependency names. An unavailable entry may carry no source.
 func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if e.Name != "" && !validToolName(e.Name) {
-		return &rowError{field: "name", err: errors.New("want " + toolNameGrammar)}
+		return &rowError{field: "name", err: errors.New("want " + toolNameRule)}
 	}
 	if unavailable && e.Source != "" {
 		return &rowError{field: fieldSource, err: errors.New("an unavailable entry carries no source")}
@@ -204,7 +204,7 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
-			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name", i)}
+			return &rowError{field: "aliases", err: fmt.Errorf("aliases[%d] is not a valid tool name, which is %s", i, toolNameRule)}
 		}
 	}
 	if err := validateRequires(e.Requires); err != nil {
@@ -523,7 +523,7 @@ func verifyRequired(c *Catalog, require []string) []error {
 	var errs []error
 	for i, name := range require {
 		if !validToolName(name) {
-			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name", i))
+			errs = append(errs, fmt.Errorf("require[%d] is not a valid tool name, which is %s", i, toolNameRule))
 			continue
 		}
 		if err := verifyEntry(c, name); err != nil {
@@ -665,7 +665,7 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 func validateOverlay(ov overlayDoc) error {
 	for i, name := range slices.Sorted(maps.Keys(ov.Entries)) {
 		if !validToolName(name) {
-			return fmt.Errorf("entries: key %d in sorted order is not a valid tool name, %s", i, toolNameGrammar)
+			return fmt.Errorf("entries: key %d in sorted order is not a valid tool name, which is %s", i, toolNameRule)
 		}
 		patch := ov.Entries[name]
 		if err := validateCatalogEntry(&patch, false); err != nil {

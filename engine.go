@@ -517,7 +517,7 @@ type AddRequest struct {
 func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	name := strings.TrimSpace(req.Name)
 	if !validToolName(name) {
-		return nil, errors.New("invalid tool name")
+		return nil, errors.New("invalid tool name: a name must be " + toolNameRule)
 	}
 	// Checked before resolution, so a known name never costs a lookup or
 	// answers with its failure; the locked check below covers a racing Add.
@@ -983,7 +983,7 @@ func (e *Engine) Install(name string) (*Job, error) {
 func (e *Engine) Update(names ...string) (*Job, error) {
 	for i, n := range names {
 		if !validToolName(n) {
-			return nil, fmt.Errorf("names[%d] is not a valid tool name, which is %s", i, toolNameGrammar)
+			return nil, fmt.Errorf("names[%d] is not a valid tool name, which is %s", i, toolNameRule)
 		}
 	}
 	return e.queue.Enqueue(JobKindUpdate, names)
@@ -2458,6 +2458,12 @@ func (e *Engine) aquaDef(source string) *AquaPackage {
 // toolNameGrammar states validToolName's rule for refusal text.
 const toolNameGrammar = "one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..'"
 
+// toolNameRule is the refusal text for a tool name: the grammar, then where
+// an npm scope goes, since a scoped package name is the usual name with a
+// slash. A binary name or a backend provider is refused with the grammar
+// alone, because no npm package is named there.
+const toolNameRule = toolNameGrammar + " (keep an npm scope in the source, as in npm:@scope/name)"
+
 // validToolName gates manifest keys. A name is one path segment because it is
 // joined onto the opt dir, whose join uninstall hands to os.RemoveAll, and is
 // the one-segment {name} of the REST routes.
@@ -2554,7 +2560,7 @@ func validateSourceShape(source string) error {
 func validateRequires(reqs []string) error {
 	for i, r := range reqs {
 		if !validToolName(r) {
-			return fmt.Errorf("requires[%d] is not a valid tool name", i)
+			return fmt.Errorf("requires[%d] is not a valid tool name, which is %s", i, toolNameRule)
 		}
 	}
 	return nil

@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool name refusal says where an npm scope goes
+
+Every refusal of a tool name now ends with the rule the name breaks and where an npm scope goes: `one path segment of at most 80 letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)`. The refused name is still never quoted. No name that was accepted before is refused.
+
+- `Add` read `invalid tool name` alone. It now reads `invalid tool name: a name must be` and then the rule, and `POST {prefix}` answers `400 bad_request` with that text.
+- The refusals of a `tools.json` key, an `Update` name, a catalog or overlay entry key and a catalog entry's `name` carried the grammar without the npm hint. A name in an entry's `aliases` or `requires`, and a required name in `Refresh.Require` or `toolcatalog verify`, carried no rule at all. Each now ends with the rule above.
+- A `System` binary name and a catalog backend provider are refused with the grammar alone, as before.
+
+Steps:
+
+1. If your code or a test matches a tool name refusal by its whole text, match the new text. A match on `invalid tool name` or `is not a valid tool name` still holds.
+
 ## File writes log on the configured logger
 
 The lines filesafe logs while toolbelt writes its own files, whose messages start with `filesafe`, now go to the logger you configured.

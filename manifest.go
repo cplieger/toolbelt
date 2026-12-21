@@ -313,7 +313,7 @@ func stripBOM(data []byte) []byte {
 func validateManifest(m *Manifest) error {
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		if !validToolName(name) {
-			return errors.New("invalid tool name: a key must be " + toolNameGrammar)
+			return errors.New("invalid tool name: a key must be " + toolNameRule)
 		}
 		t := m.Tools[name]
 		if err := validateTool(&t); err != nil {
