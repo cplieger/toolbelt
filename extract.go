@@ -3,7 +3,6 @@ package toolbelt
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -125,10 +124,8 @@ func enforceStoredMode(path string, mode os.FileMode, extraFlags int) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := filesafe.EnforceMode(f, mode); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	return nil
+	_, err = filesafe.EnforceMode(f, mode)
+	return err
 }
 
 // insideStrictly reports whether target lies lexically beneath root and is

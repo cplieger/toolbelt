@@ -318,7 +318,7 @@ func (q *jobQueue) setCovers(j *job, names []string) {
 func (q *jobQueue) Wait(ctx context.Context, id string) (*Job, error) {
 	v, err := q.adm.Wait(ctx, admit.ID(id))
 	if errors.Is(err, admit.ErrUnknownJob) {
-		return nil, fmt.Errorf("%w: %s", ErrUnknownJob, id)
+		return nil, ErrUnknownJob
 	}
 	if err != nil {
 		return nil, err

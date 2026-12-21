@@ -1,7 +1,11 @@
 package toolbelt
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,11 +49,27 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 		_, err := in.removableBins("tool", SourceAqua, &ToolStatus{Bins: []string{"ok", bin}})
 		return err
 	}
+	httpRoot := &AquaPackage{Type: aquaTypeHTTP, URL: "https://h.invalid/a.zip"}
+	badVersion := func() error {
+		_, err := httpRoot.resolveSpecFor("1.0 "+m, goarchAMD64)
+		return err
+	}
+	waited := func() error {
+		_, err := newTestEngine(t, &Catalog{}).Wait(t.Context(), m)
+		return err
+	}
 	for name, tc := range map[string]struct {
 		err  error
 		want string
 	}{
-		"package type":         {resolve(&AquaPackage{Type: m}), "aqua: unsupported package type"},
+		"package type": {resolve(&AquaPackage{Type: m}), "aqua: type is not supported"},
+		"aqua version": {
+			badVersion(),
+			"aqua: version is not a release tag, which allows only letters, digits, '.', '-', '_', '+', '@' and '/' between segments",
+		},
+		"verified goarch":      {httpRoot.Verify(m), "aqua: goarches[0] is not amd64 or arm64"},
+		"unknown job":          {waited(), "unknown job"},
+		"claimed bin name":     {claimLongName(t), "declared file files[0] could not be linked: file name too long"},
 		"format":               {resolve(httpPkg(m, nil)), "aqua: format is not supported"},
 		"checksum type":        {resolve(httpPkg("", sums(m, "sha256", ""))), "aqua: checksum.type is not supported"},
 		"checksum algorithm":   {resolve(httpPkg("", sums(aquaTypeHTTP, m, ""))), "aqua: checksum.algorithm is not supported"},
@@ -81,9 +101,43 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 			}
 		})
 	}
-	for _, line := range output {
-		if strings.Contains(line, m) {
-			t.Errorf("job output %q quotes a refused value", line)
+	want := "skipping tool: declared file files[0] was not found: no file of that name was extracted, and the artifact holds 0 executables rather than one"
+	if len(output) != 1 || output[0] != want {
+		t.Errorf("job output = %q, want [%q]", output, want)
+	}
+}
+
+// claimLongName installs an archive whose declared bin name the filesystem
+// cannot look up in bin/, so the claim's lookup fails with a path error.
+func claimLongName(t *testing.T) error {
+	t.Helper()
+	base := t.TempDir()
+	artifact := filepath.Join(base, "download.tar.gz")
+	f, err := os.Create(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "tool", Mode: 0o755, Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("#!\n")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []io.Closer{tw, gz, f} {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
+	in := &installer{toolsDir: filepath.Join(base, "tools"), output: func(string) {}}
+	if err := os.MkdirAll(in.binDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec := &InstallSpec{Format: formatTarGz, Files: []AquaFile{{Name: strings.Repeat("n", 300), Src: "tool"}}}
+	_, _, err = in.extractAndSwap(t.Context(), "tool", "1.0.0", spec, openArtifact(t, artifact))
+	if err != nil && strings.Contains(err.Error(), base) {
+		t.Errorf("extractAndSwap = %v, which names the server path", err)
+	}
+	return err
 }

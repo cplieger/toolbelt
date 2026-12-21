@@ -109,11 +109,11 @@ var filterNames = map[string]string{
 
 // Archive extracts src (zip or any tar format, read from offset 0) into dst.
 // It refuses an entry whose name leaves dst, crosses a symlink or already
-// exists, a special file, a symlink checkLinkTarget refuses, and a hard link
-// to anything but a regular file already extracted. Files keep their archived
-// mtime and at most 0o755 (see fileMode); directories are 0o755. A nil filter
-// refuses tar.xz and tar.zst. On error the partial tree is the caller's to
-// remove.
+// exists, a special file, a symlink linkTargetInside refuses, and a hard
+// link to anything but a regular file already extracted, naming the entry by
+// its number in the archive. Files keep their archived mtime and at most
+// 0o755 (see fileMode); directories are 0o755. A nil filter refuses tar.xz
+// and tar.zst. On error the partial tree is the caller's to remove.
 func Archive(ctx context.Context, src *io.SectionReader, format string, dst *os.Root, lim Limits, filter FilterFunc) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -286,7 +286,7 @@ func own(err error) bool {
 // archive and each invalid byte in it grows to a three-byte rune.
 type safeError struct{ err error }
 
-// errorKeep holds a whole stderrKeep stderr with its context.
+// errorKeep holds a whole stderrKeep stderr of valid text with its context.
 const errorKeep = 2 * stderrKeep
 
 func (e *safeError) Error() string {

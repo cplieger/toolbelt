@@ -2,6 +2,7 @@ package unpack
 
 import (
 	"archive/tar"
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,7 @@ func TestArchive_RefusalsNameTheEntryByPosition(t *testing.T) {
 		{
 			name: "a hard link to a missing name", formats: tarFmts,
 			ents: []ent{hard("h", m)},
-			want: "unpack: entry 1: the hard link target is not a regular file already unpacked",
+			want: "unpack: entry 1: the hard link target is not a regular file in the destination",
 		},
 		{
 			name: "a FIFO", formats: tarFmts,
@@ -78,5 +79,34 @@ func TestArchive_RefusalsNameTheEntryByPosition(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestArchive_EntryNumbersCountTheReaderEntries: a global PAX header is an
+// entry of its own, while a GNU long-name record belongs to the entry it
+// names, as Go's tar reader returns them.
+func TestArchive_EntryNumbersCountTheReaderEntries(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]*tar.Header{
+		"after a global header": {Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "c"}},
+		"after a long name":     {Typeflag: tar.TypeReg, Name: strings.Repeat("d", 120), Mode: 0o644, Format: tar.FormatGNU},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			tw := tar.NewWriter(&buf)
+			for _, hdr := range []*tar.Header{first, {Typeflag: tar.TypeFifo, Name: "MARKER", Mode: 0o644}} {
+				if err := tw.WriteHeader(hdr); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, err := extract(t, formatTar, buf.Bytes(), generous)
+			if err == nil || err.Error() != "unpack: entry 2: FIFO entries are refused" {
+				t.Errorf("Archive = %v, want the FIFO refused as entry 2", err)
+			}
+		})
 	}
 }

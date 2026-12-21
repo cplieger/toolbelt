@@ -93,17 +93,13 @@ func TestAquaTemplateErrorsOmitTheTemplate(t *testing.T) {
 	}
 }
 
-// TestCatalogTextIsSanitizedInErrors: a version and a reason are catalog
-// text an error keeps, passed through textsafe so they cannot put a terminal
-// escape into a log or stderr. A refused value is named by its field instead
-// (TestRefusedUpstreamValuesAreNamedByField).
+// TestCatalogTextIsSanitizedInErrors: an unavailable entry's reason is
+// catalog text an error keeps, passed through textsafe so it cannot put a
+// terminal escape into a log or stderr. A refused value is named by its field
+// instead (TestRefusedUpstreamValuesAreNamedByField).
 func TestCatalogTextIsSanitizedInErrors(t *testing.T) {
 	const esc = "x\x1b[31mMARKER\nline"
 	errs := map[string]error{}
-	_, errs["no asset"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", NoAsset: true}).resolveSpecFor(esc, goarchAMD64)
-	_, errs["unsupported env"] = (&AquaPackage{RepoOwner: "o", RepoName: "r", SupportedEnvs: []string{"darwin"}}).resolveSpecFor(esc, goarchAMD64)
-	_, errs["no override"] = (&AquaPackage{VersionConstr: `Version startsWith "9."`}).flatten(esc)
-
 	cat := &Catalog{
 		Entries:     map[string]CatalogEntry{},
 		Unavailable: map[string]CatalogEntry{"widget": {Name: "widget", Reason: esc}},

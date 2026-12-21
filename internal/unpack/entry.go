@@ -55,7 +55,6 @@ func (x *extractor) entry() string {
 	return fmt.Sprintf("entry %d", x.at)
 }
 
-// refuse is the refusal of the entry being unpacked.
 func (x *extractor) refuse(why string) error {
 	return fmt.Errorf("unpack: %s: %s", x.entry(), why)
 }
@@ -77,7 +76,7 @@ func (x *extractor) untar(stream io.Reader) error {
 			// Read past the end-of-archive blocks so a decompressor checks its
 			// trailer (gzip's CRC and length); the meter counts what follows.
 			_, err = io.Copy(io.Discard, stream)
-			return err
+			return tagRead(err)
 		}
 		if err != nil {
 			return tagRead(err)
@@ -111,7 +110,7 @@ func (x *extractor) tarEntry(hdr *tar.Header, body io.Reader) error {
 	case tar.TypeFifo:
 		return x.refuse("FIFO entries are refused")
 	default:
-		return x.refuse("entries of an unknown tar type are refused")
+		return x.refuse("entries of this tar type are refused")
 	}
 }
 
@@ -258,13 +257,13 @@ func (x *extractor) symlink(name, target string) error {
 
 // hardlink links name to old only when old is a regular file already in the
 // tree. Root.Link does not follow old, so linking a symlink would copy it to
-// another depth, where checkLinkTarget's verdict no longer holds.
+// another depth, where linkTargetInside's verdict no longer holds.
 func (x *extractor) hardlink(name, old string) error {
 	rel, err := x.prepare(name)
 	if err != nil {
 		return err
 	}
-	refused := x.refuse("the hard link target is not a regular file already unpacked")
+	refused := x.refuse("the hard link target is not a regular file in the destination")
 	oldRel, err := local(old)
 	if err != nil || oldRel == "." || !x.dirs[path.Dir(oldRel)] && path.Dir(oldRel) != "." {
 		return refused

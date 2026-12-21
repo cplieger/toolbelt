@@ -250,7 +250,7 @@ func TestResolveSpec_OverrideSwitchesTheType(t *testing.T) {
 			{VersionConstr: "true", Type: aquaTypeGitHubArchive},
 		},
 	}
-	if _, err := p.resolveSpecFor("v1.6.0", "arm64"); err == nil || err.Error() != "aqua: unsupported package type" {
+	if _, err := p.resolveSpecFor("v1.6.0", "arm64"); err == nil || err.Error() != "aqua: version_overrides[0].overrides[0].type is not supported" {
 		t.Errorf("resolve v1.6.0 linux/arm64 error = %v, want the go_install type refused", err)
 	}
 	if spec := resolveOrFatal(t, p, "v1.6.0", "amd64"); spec.URL != "https://github.com/josephburnett/jd/releases/download/v1.6.0/jd-amd64-linux" {
@@ -435,7 +435,7 @@ func TestAquaPackageVerify(t *testing.T) {
 		},
 		{
 			name: "an old range's format", p: ranges(AquaVersionOverride{Format: new("tlz4")}),
-			want: "aqua: format is not supported (version_overrides[0] on linux/amd64)",
+			want: "aqua: version_overrides[0].format is not supported (version_overrides[0] on linux/amd64)",
 		},
 		{
 			name: "an old range's checksum file format",
@@ -459,7 +459,7 @@ func TestAquaPackageVerify(t *testing.T) {
 					{GOOS: "linux", Variants: []AquaVariant{{Key: "libc", Value: "musl"}}, Format: "tlz4"},
 				},
 			},
-			want: "aqua: format is not supported (root on linux/amd64 musl)",
+			want: "aqua: overrides[1].format is not supported (root on linux/amd64 musl)",
 		},
 		{
 			name: "a template that does not execute",
@@ -469,7 +469,7 @@ func TestAquaPackageVerify(t *testing.T) {
 		{
 			name: "a root type the aqua source does not install",
 			p:    &AquaPackage{Type: "go_install", RepoOwner: "o", RepoName: "r"},
-			want: "aqua: unsupported package type (root on linux/amd64)",
+			want: "aqua: type is not supported (root on linux/amd64)",
 		},
 		{name: "a range without an asset", p: ranges(AquaVersionOverride{NoAsset: new(true), Checksum: sum(aquaTypeHTTP, "crc32")})},
 		{name: "a range refused upstream", p: ranges(AquaVersionOverride{ErrorMessage: new("too old"), Checksum: sum(aquaTypeHTTP, "crc32")})},

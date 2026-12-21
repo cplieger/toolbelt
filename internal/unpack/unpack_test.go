@@ -604,7 +604,7 @@ func TestSingle(t *testing.T) {
 				t.Errorf("tool: mode %v, want -rwxr-xr-x", got)
 			}
 			err = Single(t.Context(), src, format, root, "tool", generous, nil)
-			if err == nil || !strings.Contains(err.Error(), "file exists") {
+			if err == nil || err.Error() != "unpack: the file: openat: file exists" {
 				t.Errorf("Single over an existing name = %v, want the refusal", err)
 			}
 			err = Single(t.Context(), src, format, root, "big", Limits{MaxBytes: 5, MaxEntries: 1}, nil)

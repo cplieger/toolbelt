@@ -4,18 +4,23 @@ This page lists each change that needs something from your code or your operator
 
 ## Errors name a refused value by where it failed
 
-An error that refuses a value from the catalog, a registry, a release or an archive no longer quotes the value. It names the field or the position the value failed at. The engine refuses and accepts the same values as before.
+An error that refuses a value from the catalog, a registry, a release, an archive or a caller no longer quotes the value. It names the field or the position the value failed at. The engine refuses and accepts the same values as before, except that `AquaPackage.ResolveSpec` now refuses a version outside the release tag grammar first.
 
-- A definition field the engine does not implement reads `aqua: format is not supported`, `aqua: unsupported package type`, `aqua: checksum.type is not supported`, `aqua: checksum.algorithm is not supported` and `aqua: checksum.file_format is not supported`. A field an override set carries the override's path, such as `aqua: version_overrides[0].checksum.algorithm is not supported`. They read `aqua: format "dmg" is not supported`, `aqua: unsupported checksum algorithm "crc32"` and so on. The reasons `toolcatalog` writes for unavailable entries change the same way.
-- An install whose artifact format or checksum algorithm the engine cannot handle reads `unsupported archive format` or `checksum.algorithm is not supported`, without the value.
-- A declared file is named by its index in the definition's `files`, with the operating system's reason when there is one, such as `declared file files[0] missing after extract: no such file or directory`. Before, the error named the file's path from the definition and could quote the server path of the system's error. A declared name that is not one path component reads `declared file files[0] is not named by one path component`. When `bin/<name>` belongs to something else, the error is `bin/<name> is not a link into this engine's opt, npm or python tree; move it away first` alone.
-- A release that offers no asset for this system counts the files, such as `no installable asset among 5 files`, `every installable asset of the 5 files names another OS` and `no asset for linux/arm64 among the 3 candidates`, where it listed their names. The release page lists them.
-- An archive entry is named by its number in the archive, such as `unpack: entry 12: the name leaves the destination`. Before, the error named the entry, its parent or its link target. A symlink the check of the whole unpacked tree refuses reads `unpack: a symlink in the unpacked tree does not resolve inside the destination`. pin's install errors carry the same texts.
-- A recorded bin name that is not one path component reads `recorded bin 1 of <tool> is not named by one path component`, and a version that does not encode as one path component reads `refusing to install <tool>: the version does not encode as one path component`.
+- A definition field the engine does not implement is named by its path, with the override that set it, such as `aqua: version_overrides[0].checksum.algorithm is not supported`. That covers `type`, `format` and the checksum's `type`, `algorithm` and `file_format`. Before, the error quoted the value, as in `aqua: format "dmg" is not supported` and `aqua: unsupported checksum algorithm "crc32"`. The reasons `toolcatalog` writes for unavailable entries change the same way.
+- `AquaPackage.ResolveSpec` refuses a version outside the release tag grammar with `aqua: version is not a release tag, ...`, where a refusal could quote the version. `AquaPackage.Verify` refuses an architecture other than amd64 or arm64 as `aqua: goarches[0] is not amd64 or arm64`. `Engine.Wait` returns `ErrUnknownJob` alone, without the id.
+- An install whose artifact format or checksum algorithm the engine cannot handle reads `unsupported archive format` or `checksum.algorithm is not supported`. A declared path that is absolute or leaves the install tree reads `absolute path not allowed` or `path escapes install dir`. None quotes the value.
+- A declared file is always named by its index in the definition's `files`, such as `declared file files[0] missing after extract: no such file or directory`. A file whose path came from the artifact's name was already named that way. Any other was named by its path from the definition, and the cause could quote a server path. The cause now follows with every operating-system error reduced to its reason. A declared name that is not one path component reads `declared file files[0] is not named by one path component`.
+- An archive refusal names the entry by its number in the archive, such as `unpack: entry 12: the name leaves the destination`. Before, it named the entry, its parent or its link target. The check of the whole unpacked tree reads `unpack: a symlink in the unpacked tree has a target that is not a canonical relative path inside the destination` or `unpack: a symlink in the unpacked tree does not resolve inside the destination`. A single-file artifact's own failures read `unpack: the file: ...`. pin's install errors carry the same texts.
+- A recorded bin name that is not one path component reads `recorded bin 1 of <tool> is not named by one path component`. A version that does not encode as one path component reads `refusing to install <tool>: the version does not encode as one path component`.
+- A release that offers no asset for this system counts the files instead of listing their names. The release page lists them. The three texts are these:
+  - `no installable asset among 5 files`
+  - `every installable asset of the 5 files names another OS`
+  - `no asset for linux/arm64 among the 3 candidates`
 
 Steps:
 
 1. If your code, a test or an alert matches one of these errors by the value it quoted, match the new text. A match on the start of the text, such as `aqua:` or `unpack:`, still holds.
+2. If you call `AquaPackage.ResolveSpec` with a version you did not check, expect the version refusal.
 
 ## A tool name refusal says how to fix the name
 

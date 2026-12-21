@@ -27,6 +27,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/slogx"
@@ -164,7 +165,11 @@ func ensureManagedDir(toolsDir, dir string) error {
 		}
 		return nil
 	}
-	return enforceDirMode(dir, managedDirMode)
+	if err := enforceDirMode(dir, managedDirMode); err != nil {
+		rel, _ := filepath.Rel(toolsDir, dir)
+		return fmt.Errorf("%s: %w", rel, err)
+	}
+	return nil
 }
 
 // ensureManagedDirs establishes several levels, outermost first, so each
@@ -378,7 +383,7 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 			break
 		}
 		if cerr := in.claimBin(b.name); cerr != nil {
-			err = cerr
+			err = b.file.fail("could not be linked", cerr)
 		}
 	}
 	if err == nil {
@@ -422,7 +427,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, err
 	}
 	if err := syncTree(staging); err != nil {
-		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
+		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, filesafe.ReduceOSError(err))
 	}
 	return declared, nil
 }
@@ -493,14 +498,18 @@ type declaredBin struct {
 }
 
 // fileRef names one declared file in an error by its index in the
-// definition's files, never by its path: the path is registry text, and
-// err's text can quote it or a server path.
+// definition's files, never by its path, which is registry text.
 type fileRef int
 
-// fail reports op failing for the file with err's operating-system reason,
-// and keeps err for errors.Is and errors.As.
+// fail reports op failing for the file, followed by err with any
+// operating-system error in it reduced to its errno, whose path names the
+// server's tree.
 func (r fileRef) fail(op string, err error) error {
-	return weburl.Fixed(withOSReason(fmt.Sprintf("declared file files[%d] %s", int(r), op), err), err)
+	msg := fmt.Sprintf("declared file files[%d] %s", int(r), op)
+	if err == nil {
+		return errors.New(msg)
+	}
+	return fmt.Errorf("%s: %w", msg, filesafe.ReduceOSError(err))
 }
 
 // resolveDeclaredFiles locates each declared binary inside tree, proves it
@@ -539,7 +548,8 @@ func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]dec
 		}
 		rel, err := filepath.Rel(tree, resolved)
 		if err != nil {
-			return nil, ref.fail("could not be located", err)
+			// Rel's text names both absolute paths.
+			return nil, ref.fail("could not be located", nil)
 		}
 		bins = append(bins, declaredBin{name: f.Name, rel: rel, file: ref})
 	}
@@ -661,7 +671,7 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("search the install tree: %w", err)
+		return nil, nil, fmt.Errorf("search the install tree: %w", filesafe.ReduceOSError(err))
 	}
 	return named, executable, nil
 }
@@ -1029,7 +1039,7 @@ func (in *installer) linkBin(name, target string) error {
 		} else {
 			_ = os.Remove(link)
 		}
-		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), err)
+		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), filesafe.ReduceOSError(err))
 	}
 	return nil
 }

@@ -108,7 +108,7 @@ The engine unpacks an archive itself, from the same open file it checked the che
 - Setuid, setgid and sticky bits are dropped. A file keeps at most `0755`, and directories are `0755`.
 - One archive can unpack at most 16 GiB and 250,000 files, links and directories. A zip archive's file list is read whole before that count applies, at about 240 bytes of memory per entry, so a hostile zip of many empty entries can take a few times its own size in memory before it is refused. A download is limited to 1 GiB.
 
-A refused archive fails the install, and the previous version keeps serving. The error names the refused entry by its number, counted from 1 in the order the archive lists its entries, such as `unpack: entry 12: the name leaves the destination`.
+A refused archive fails the install, and the previous version keeps serving. A refusal names the entry by its number, counted from 1 in the order the archive lists its entries, such as `unpack: entry 12: the name leaves the destination`. A failure to read the archive and an exceeded limit are reported for the archive as a whole.
 
 ## Binaries the engine installs
 

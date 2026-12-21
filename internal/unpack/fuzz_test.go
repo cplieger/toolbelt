@@ -13,7 +13,7 @@ import (
 )
 
 // FuzzArchive_confined checks every tar Archive accepts against the tree it
-// left, read afresh: every symlink passes checkLinkTarget and resolves inside
+// left, read afresh: every symlink passes linkTargetInside and resolves inside
 // dst or dangles there, nothing lands beside dst, and the limits held.
 func FuzzArchive_confined(f *testing.F) {
 	for _, ents := range [][]ent{
