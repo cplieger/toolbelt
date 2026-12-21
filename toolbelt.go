@@ -85,12 +85,12 @@ type Config struct {
 	GitLab ForgeReader
 	// Proxy picks the outbound proxy for the engine's own fetches (catalog
 	// refresh, downloads, version lookups), the http.Transport.Proxy shape
-	// httpclient.ProxyFunc returns; nil dials direct. Each new connection asks
-	// it with only scheme://host:port/, so it decides on the URL alone and must
-	// be safe for concurrent use; the destination is still address-checked and
-	// an https proxy verified against the system roots. The anonymous GitHub and
-	// GitLab clients ask it once, when they open, and tunnel by host name.
-	// Installer children read HTTP_PROXY and friends themselves.
+	// httpclient.ProxyFunc returns; nil dials direct. It decides on the URL
+	// alone and must be safe for concurrent use. The address-checked fetches
+	// ask it per new connection with only scheme://host:port/ and tunnel to the
+	// checked address; the anonymous GitHub and GitLab clients ask it once,
+	// when they open, and tunnel by host name. Installer children read
+	// HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default().
 	Logger *slog.Logger

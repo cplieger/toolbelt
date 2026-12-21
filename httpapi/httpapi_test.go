@@ -1306,6 +1306,40 @@ func TestAddRoute_RateLimitIsCoded(t *testing.T) {
 	}
 }
 
+// TestAddRoute_RateLimitStatesRetryAfter pins the 503's Retry-After: the
+// wait until a future reset_at, and none when the limit names no time.
+func TestAddRoute_RateLimitStatesRetryAfter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reset time.Time
+		want  string
+	}{
+		"a reset 90 seconds away": {reset: time.Now().Add(90 * time.Second), want: "90"},
+		"a spent budget, no time": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := rateLimitedServer(t, tc.reset)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/api/tools", strings.NewReader(`{"name":"r","source":"release:github/o/r"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("POST /api/tools = %d, %v; want a 503", resp.StatusCode, err)
+			}
+			_, resetAt := strings.CutPrefix(string(body["rate_limit"]), `{"family":"github","reset_at":`)
+			if got := resp.Header.Get("Retry-After"); got != tc.want || resetAt != (tc.want != "") {
+				t.Errorf("Retry-After = %q with rate_limit %s, want %q with reset_at present %v", got, body["rate_limit"], tc.want, tc.want != "")
+			}
+		})
+	}
+}
+
 func TestPatchRoute_VersionArgs(t *testing.T) {
 	dir := t.TempDir()
 	e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", Logger: slog.Default()})
@@ -1527,7 +1561,8 @@ func TestStoreFaultLogsTheReasonNotThePath(t *testing.T) {
 
 // TestAddRoute_UpstreamFailureIs502 pins that an engine error carrying
 // ErrUpstream answers 502 tool_upstream_failed, and that an add whose own
-// token or proxy function fails stays a 400. Neither case reaches the network.
+// forge reader or proxy function fails stays a 400. Neither case reaches the
+// network.
 func TestAddRoute_UpstreamFailureIs502(t *testing.T) {
 	t.Run("an upstream failure", func(t *testing.T) {
 		rec := httptest.NewRecorder()
