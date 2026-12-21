@@ -130,7 +130,6 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 
 ## Unsupported by design
 
-- Windows and macOS.
 - Removing a Debian package. Removing an `apt:` entry leaves the package installed, because other packages may need it.
 - A script that finds its helper files next to its own path without resolving the link, such as adr-tools. An artifact, npm or pip command in `bin/` is a symbolic link, so such a script fails its install check.
 - Two processes sharing one data directory. Run one engine per directory and send other processes through your server.

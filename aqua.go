@@ -36,10 +36,8 @@ const goosLinux = "linux"
 // engine evaluates. Field names mirror the upstream YAML/JSON schema
 // (https://aquaproj.github.io/docs/reference/registry-config), which the
 // catalog compiler (cmd/toolcatalog) relies on to unmarshal registry
-// files directly. Windows- and
-// darwin-only concerns (rosetta2, windows_arm_emulation,
-// complete_windows_ext) are intentionally absent: the engine resolves
-// for linux only, and the evaluator resolves everything for linux/GOARCH.
+// files directly. Fields only other systems use are left out: the engine
+// evaluates every definition for linux/GOARCH.
 type AquaPackage struct {
 	Replacements     map[string]string     `json:"replacements,omitempty" yaml:"replacements"`
 	Checksum         *AquaChecksum         `json:"checksum,omitempty" yaml:"checksum"`
