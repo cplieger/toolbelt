@@ -32,6 +32,7 @@ import (
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -1251,18 +1252,18 @@ func (e *outputError) LogValue() slog.Value {
 // loggedReason is err as the value of a "reason" log attribute: the
 // outputError in its chain, so the logger receives its LogValue and not the
 // child's output, and otherwise only the operating system's reason, since
-// err can name paths.
+// err can name paths. Neither is read under an engine verdict.
 func loggedReason(err error) any {
-	if oe, ok := errors.AsType[*outputError](err); ok {
+	if oe, ok := verdict.AsType[*outputError](err); ok {
 		return oe
 	}
-	return slogx.Reason(err)
+	return verdict.Reason(err)
 }
 
 // withOSReason is class followed by err's operating-system reason, when it
 // has one.
 func withOSReason(class string, err error) string {
-	if r := slogx.Reason(err); r != "" {
+	if r := verdict.Reason(err); r != "" {
 		return class + ": " + r
 	}
 	return class

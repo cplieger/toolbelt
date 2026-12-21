@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -164,11 +165,8 @@ func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
 // followed it to, or whose new home the forge did not name.
 var errRepoMoved = errors.New("the repository moved and the read cannot follow it: a move is followed once, to the home the forge names")
 
-// onRepo runs read on the repository at path through f's reader. A move, a
-// page's or the one a repo_ref_stale first forge error names, is followed
-// once to the new home on the same forge, with a warning naming both, so the
-// catalog entry can be updated. Each failed attempt is decided in one order:
-// ctx, then the error's validity, then its move, then its class.
+// onRepo runs read on the repository at path through f's reader: a failed
+// attempt is decided by next, which names the one new home to read again.
 func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (T, error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
@@ -179,33 +177,42 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 	if err != nil {
 		return zero, err
 	}
-	op := f.name + " read"
 	for followed := false; ; followed = true {
 		v, moved, err := read(ctx, r, repo)
 		if err == nil && moved == nil {
 			return v, nil
 		}
-		if end := ctx.Err(); end != nil {
-			return zero, endedRead(op, end)
-		}
-		fault, moved := judge(err, moved)
-		home, ok := movedHome(moved, f.family)
-		switch {
-		case ok && !followed:
-			if refused := f.follow(ctx, path, home); refused != nil {
-				return zero, refused
-			}
-			repo = home
-		case err != nil:
-			return zero, f.render(err, fault)
-		default:
-			return zero, weburl.Fixed(op+": "+errRepoMoved.Error(), errRepoMoved)
+		if repo, err = f.next(ctx, path, err, moved, followed); err != nil {
+			return zero, err
 		}
 	}
 }
 
-// follow logs the move to home before it is read, and refuses it when ctx
-// ended meanwhile: the warning runs the app's log handler.
+// next decides a failed attempt in one order: ctx, then the error's validity,
+// then the move a page or a repo_ref_stale first forge error names, followed
+// once to the new home on the same forge, then the error's class. It returns
+// that home to read, or the read's failure.
+func (f *forge) next(ctx context.Context, path string, err error, moved *forgeapi.Move, followed bool) (forgeapi.RepoRef, error) {
+	op := f.name + " read"
+	if end := ctx.Err(); end != nil {
+		return forgeapi.RepoRef{}, endedRead(op, end)
+	}
+	fault, moved, refused := f.judge(err, moved)
+	if refused != nil {
+		return forgeapi.RepoRef{}, refused
+	}
+	home, ok := movedHome(moved, f.family)
+	switch {
+	case ok && !followed:
+		return home, f.follow(ctx, path, home)
+	case err != nil:
+		return forgeapi.RepoRef{}, f.render(err, fault)
+	}
+	return forgeapi.RepoRef{}, weburl.Fixed(op+": "+errRepoMoved.Error(), errRepoMoved)
+}
+
+// follow logs the move to home, so the catalog entry can be updated, and
+// refuses it when ctx ended meanwhile: the warning runs the app's log handler.
 func (f *forge) follow(ctx context.Context, path string, home forgeapi.RepoRef) error {
 	f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
 		"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
@@ -215,18 +222,25 @@ func (f *forge) follow(ctx context.Context, path string, home forgeapi.RepoRef) 
 	return nil
 }
 
-// judge inspects a live read's error and takes the move a valid one names:
-// an error that holds a nil *forgeapi.Error names none. The walk's own
-// incomplete-list error is not inspected.
-func judge(err error, moved *forgeapi.Move) (readFault, *forgeapi.Move) {
-	if _, own := err.(incompleteListError); err == nil || own {
-		return readFault{}, moved
+// judge reads a live attempt's error once. The walk's own incomplete list and
+// an error holding a nil *forgeapi.Error are refusals; otherwise the move is
+// the page's, or the one a repo_ref_stale first forge error names.
+func (f *forge) judge(err error, moved *forgeapi.Move) (readFault, *forgeapi.Move, error) {
+	op := f.name + " read"
+	if il, ok := err.(incompleteListError); ok {
+		return readFault{}, nil, weburl.Fixed(op+": "+string(il), il)
 	}
-	fault := inspect(err)
-	if fe := fault.fe; !fault.broken && fe != nil && fe.Code == forgeapi.CodeRepoRefStale {
+	if err == nil {
+		return readFault{}, moved, nil
+	}
+	fault := inspect(err, false)
+	if fault.broken {
+		return fault, nil, weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
+	}
+	if fe := fault.fe; fe != nil && fe.Code == forgeapi.CodeRepoRefStale {
 		moved = fe.Moved
 	}
-	return fault, moved
+	return fault, moved, nil
 }
 
 // movedHome is the new home move names on family, minted again with RepoAt so
@@ -301,7 +315,11 @@ func (f *forge) failure(ctx context.Context, err error) error {
 	if end := ctx.Err(); end != nil {
 		return endedRead(f.name+" read", end)
 	}
-	return f.render(err, inspect(err))
+	fault, _, refused := f.judge(err, nil)
+	if refused != nil {
+		return refused
+	}
+	return f.render(err, fault)
 }
 
 // endedRead is a read whose ctx ended: it failed because ctx ended, whatever
@@ -313,20 +331,14 @@ func endedRead(op string, end error) error {
 	return weburl.Fixed(op+" canceled", end)
 }
 
-// render is err, a live read's failure that inspect found as fault, as the
-// engine returns it; the walk's own incomplete-list error is its reason. The
-// text names the forge, then the error that decides the class, so a rate
-// limit's message and its limit come from one error.
+// render is err, a live read's failure that judge accepted as fault, as the
+// engine returns it. The text names the forge, then the error that decides
+// the class, so a rate limit's message and its limit come from one error.
 // forgeapi's validation code at a 2xx and answer_mismatch are ErrUpstream for
 // the forge's own answers only: a credential source refused that attempt.
 func (f *forge) render(err error, fault readFault) error {
 	op := f.name + " read"
-	if il, ok := err.(incompleteListError); ok {
-		return weburl.Fixed(op+": "+string(il), il)
-	}
 	switch {
-	case fault.broken:
-		return weburl.Fixed(op+" failed: the reader's error holds a nil *forgeapi.Error", nil)
 	case fault.held != nil:
 		return &forgeReadError{msg: op + ": " + fault.held.msg, cause: err, limit: fault.held.limit}
 	case fault.limit != nil:
@@ -349,10 +361,10 @@ func (f *forge) render(err error, fault readFault) error {
 	return failed
 }
 
-// forgeReadError is a failed forge read as the engine decided it, over an error
-// the engine did not build. Its class and rate limit, read when the read
-// failed, are what the engine's projections and ForgeRateLimitOf answer;
-// nothing under it is read again.
+// forgeReadError is a failed forge read as the engine decided it, over an
+// error the engine did not build. Its class and rate limit, read when the
+// read failed, are what the engine's own reads of it and ForgeRateLimitOf
+// answer; nothing under it is read again.
 type forgeReadError struct {
 	cause error
 	mark  error
@@ -362,8 +374,8 @@ type forgeReadError struct {
 
 var _ verdict.Decided = (*forgeReadError)(nil)
 
-func (e *forgeReadError) Error() string { return e.msg }
-func (e *forgeReadError) Mark() error   { return e.mark }
+func (e *forgeReadError) Error() string        { return e.msg }
+func (e *forgeReadError) Class() verdict.Class { return verdict.Mark(e.mark) }
 
 func (e *forgeReadError) Unwrap() error {
 	if e.mark != nil {
@@ -389,37 +401,47 @@ type readFault struct {
 
 // inspect walks err's tree once, depth first, in the order errors.As visits
 // it. Every As method up to the first match shares one target, as errors.As
-// shares it; each As after it gets a fresh target, as an errors.As started at
-// its node would. An engine verdict is a leaf: it was decided when made.
-func inspect(err error) readFault {
+// shares it; each As after it gets a target of its own, as an errors.As
+// started at its node would. An engine verdict is a leaf. With untilLimit the
+// walk ends at the first rate limit. Otherwise it reads the whole tree, and
+// only when it found no forge error are its nodes asked for a deadline, as
+// errors.Is matches one, so no Is method runs before an As.
+func inspect(err error, untilLimit bool) readFault {
 	var fault readFault
-	var target *forgeapi.Error
+	var shared *forgeapi.Error
+	var nodes []error
 	verdict.Walk(err, func(node error) (stop, skip bool) {
-		if held, ok := node.(*forgeReadError); ok {
-			fault.noteVerdict(held)
-			return false, true
+		if d, ok := node.(verdict.Decided); ok {
+			if held, ok := d.(*forgeReadError); ok {
+				fault.noteVerdict(held)
+			}
+			return untilLimit && fault.limited(), true
 		}
-		fault.deadline = fault.deadline || isDeadline(node)
+		nodes = append(nodes, node)
+		slot := &shared
 		if fault.matched {
-			target = nil
+			slot = new(*forgeapi.Error)
 		}
-		fe, matched, literal := candidate(node, &target)
+		fe, matched, literal := candidate(node, slot)
 		if matched {
 			fault.note(fe, literal)
 		}
-		return false, literal && fe == nil
+		return untilLimit && fault.limited(), literal && fe == nil
 	})
+	if !untilLimit && fault.fe == nil && !fault.limited() {
+		fault.deadline = slices.ContainsFunc(nodes, isDeadline)
+	}
 	return fault
 }
 
 // candidate is node's *forgeapi.Error as errors.As reads it: the node itself,
-// literal, or what its As method answers into target.
-func candidate(node error, target **forgeapi.Error) (fe *forgeapi.Error, matched, literal bool) {
+// literal, or what its As method answers into slot.
+func candidate(node error, slot **forgeapi.Error) (fe *forgeapi.Error, matched, literal bool) {
 	if fe, ok := node.(*forgeapi.Error); ok {
 		return fe, true, true
 	}
-	if as, ok := node.(interface{ As(any) bool }); ok && as.As(target) {
-		return *target, true, false
+	if as, ok := node.(interface{ As(any) bool }); ok && as.As(slot) {
+		return *slot, true, false
 	}
 	return nil, false, false
 }
@@ -428,6 +450,8 @@ func isDeadline(err error) bool {
 	is, ok := err.(interface{ Is(error) bool })
 	return err == context.DeadlineExceeded || ok && is.Is(context.DeadlineExceeded)
 }
+
+func (fault *readFault) limited() bool { return fault.held != nil || fault.limit != nil }
 
 func (fault *readFault) note(fe *forgeapi.Error, literal bool) {
 	first := !fault.matched
@@ -438,13 +462,13 @@ func (fault *readFault) note(fe *forgeapi.Error, literal bool) {
 	case first:
 		fault.fe = fe
 	}
-	if fe != nil && fault.held == nil && fault.limit == nil && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
+	if fe != nil && !fault.limited() && (fe.Kind == forgeapi.KindRateLimited || fe.Code == forgeapi.CodeReserveHeld) {
 		fault.limit = fe
 	}
 }
 
 func (fault *readFault) noteVerdict(v *forgeReadError) {
-	if v.limit != nil && fault.held == nil && fault.limit == nil {
+	if v.limit != nil && !fault.limited() {
 		fault.held = v
 	}
 }
@@ -452,12 +476,12 @@ func (fault *readFault) noteVerdict(v *forgeReadError) {
 // ForgeRateLimitOf reads the forge rate limit behind err, reporting false when
 // err holds none: the first, in the order errors.As walks err's tree, of an
 // error the engine returned for a failed forge read, which answers with the
-// limit the engine read then or with none and is not read under, and a
-// *forgeapi.Error of Kind KindRateLimited (the forge refused under a limit) or
-// Code CodeReserveHeld (forgeapi held the read for its pool). Every field comes
-// from that one error; ResetAt counts a RetryAfter from now.
+// limit the engine read when that read failed, or none, and is not read under,
+// and a *forgeapi.Error of Kind KindRateLimited (the forge refused under a
+// limit) or Code CodeReserveHeld (forgeapi held the read for its pool), whose
+// ResetAt counts a RetryAfter from this call.
 func ForgeRateLimitOf(err error) (ForgeRateLimit, bool) {
-	switch fault := inspect(err); {
+	switch fault := inspect(err, true); {
 	case fault.held != nil:
 		return *fault.held.limit, true
 	case fault.limit != nil:

@@ -3,7 +3,7 @@
 // keeps its text off the wire.
 package storefault
 
-import "errors"
+import "github.com/cplieger/toolbelt/v3/internal/verdict"
 
 // storeError is a store failure; its text and chain are Err's.
 type storeError struct{ Err error }
@@ -19,8 +19,9 @@ func Wrap(err error) error {
 	return &storeError{Err: err}
 }
 
-// Is reports whether err's chain holds a store failure.
+// Is reports whether err's chain holds a store failure, never reading under
+// an engine verdict.
 func Is(err error) bool {
-	_, ok := errors.AsType[*storeError](err)
+	_, ok := verdict.AsType[*storeError](err)
 	return ok
 }

@@ -3,6 +3,7 @@ package verdict
 import (
 	"errors"
 	"fmt"
+	"syscall"
 	"testing"
 )
 
@@ -18,7 +19,7 @@ type decided struct {
 }
 
 func (d decided) Error() string { return "decided" }
-func (d decided) Mark() error   { return d.mark }
+func (d decided) Class() Class  { return Mark(d.mark) }
 func (d decided) Unwrap() error { return d.cause }
 
 // typed is an error type an AsType caller looks for.
@@ -51,6 +52,45 @@ func TestIs_ADecidedNodeAnswersByItsMark(t *testing.T) {
 			t.Errorf("%s: Is = %v, want %v", name, got, tc.want)
 		}
 	}
+	if !Is(nil, nil) || Is(errMark, nil) || Is(decided{}, nil) {
+		t.Error("Is with a nil target differs from errors.Is")
+	}
+	if Is(sliceError{"a"}, sliceError{"a"}) {
+		t.Error("Is compared an incomparable target, which errors.Is never does")
+	}
+}
+
+// sliceError is an error type whose values cannot be compared.
+type sliceError []string
+
+func (e sliceError) Error() string { return e[0] }
+
+// asWrites writes a candidate and declines it.
+type asWrites struct{}
+
+func (asWrites) Error() string { return "writes" }
+
+func (asWrites) As(target any) bool {
+	if p, ok := target.(**typed); ok {
+		*p = &typed{name: "written"}
+	}
+	return false
+}
+
+func TestReason_ReadsNothingUnderADecidedNode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"an errno":               {err: fmt.Errorf("op: %w", syscall.ENOENT), want: syscall.ENOENT.Error()},
+		"under a decided node":   {err: decided{cause: syscall.ENOENT}},
+		"none":                   {err: errOther},
+		"a sibling of a decided": {err: errors.Join(decided{cause: syscall.EACCES}, syscall.ENOENT), want: syscall.ENOENT.Error()},
+	} {
+		if got := Reason(tc.err); got != tc.want {
+			t.Errorf("%s: Reason = %q, want %q", name, got, tc.want)
+		}
+	}
 }
 
 func TestAsType_ReadsNothingUnderADecidedNode(t *testing.T) {
@@ -64,6 +104,7 @@ func TestAsType_ReadsNothingUnderADecidedNode(t *testing.T) {
 		"under a decided node":       {err: decided{cause: want}},
 		"a sibling of a decided one": {err: errors.Join(decided{cause: &typed{name: "hidden"}}, want), want: want},
 		"absent":                     {err: errOther},
+		"a declined write":           {err: asWrites{}},
 	} {
 		got, ok := AsType[*typed](tc.err)
 		if got != tc.want || ok != (tc.want != nil) {

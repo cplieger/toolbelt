@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1641,5 +1642,76 @@ func TestAddRoute_AReaderSentinelDoesNotDecideTheCode(t *testing.T) {
 	}
 	if _, err := e.Add(t.Context(), &toolbelt.AddRequest{Name: "r", Source: "release:github/o/r"}); !errors.Is(err, toolbelt.ErrUpstream) {
 		t.Errorf("errors.Is(Add's error %v, ErrUpstream) = false, want the reader's error reachable", err)
+	}
+}
+
+// countedError is a reader error that counts how often its As and Unwrap run.
+type countedError struct{ calls *atomic.Int32 }
+
+func (countedError) Error() string { return "adapter" }
+
+func (e countedError) Unwrap() error {
+	e.calls.Add(1)
+	return nil
+}
+
+func (e countedError) As(any) bool {
+	e.calls.Add(1)
+	return false
+}
+
+// countedReader is a forgeReader that counts its reads.
+type countedReader struct {
+	forgeReader
+	reads *atomic.Int32
+}
+
+func (c countedReader) LatestRelease(ctx context.Context, repo forgeapi.RepoRef) (forgeapi.Release, error) {
+	c.reads.Add(1)
+	return c.forgeReader.LatestRelease(ctx, repo)
+}
+
+// TestAddRoute_TheReaderErrorIsReadOnce pins that the answer to a failed
+// forge read takes the engine's verdict and never reads the reader's error.
+func TestAddRoute_TheReaderErrorIsReadOnce(t *testing.T) {
+	calls, reads := new(atomic.Int32), new(atomic.Int32)
+	dir := t.TempDir()
+	e, err := toolbelt.New(&toolbelt.Config{
+		ConfigDir: dir,
+		ToolsDir:  dir + "/tools",
+		Logger:    slog.New(slog.DiscardHandler),
+		GitHub:    countedReader{forgeReader{err: countedError{calls}}, reads},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+	if rec.Code != http.StatusBadRequest || reads.Load() == 0 || calls.Load() != 2*reads.Load() {
+		t.Errorf("POST /api/tools = %d; the reader's error ran As and Unwrap %d times over %d reads, want once each per read", rec.Code, calls.Load(), reads.Load())
+	}
+}
+
+// TestAddRoute_AProxySettingErrorHoldingANilIsAnswered pins that a proxy
+// setting failure is answered from the engine's verdict, even when the
+// app's own error holds a nil *forgeapi.Error.
+func TestAddRoute_AProxySettingErrorHoldingANilIsAnswered(t *testing.T) {
+	var nilFE *forgeapi.Error
+	dir := t.TempDir()
+	e, err := toolbelt.New(&toolbelt.Config{
+		ConfigDir: dir,
+		ToolsDir:  dir + "/tools",
+		Logger:    slog.New(slog.DiscardHandler),
+		Proxy:     func(*http.Request) (*url.URL, error) { return nil, fmt.Errorf("vault: %w", nilFE) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+	var body httpserver.ErrorResponse
+	if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusBadRequest || body.Code != "bad_request" ||
+		!strings.HasSuffix(body.Message, ": GitHub read: the outbound proxy setting failed") {
+		t.Errorf("POST /api/tools with a failing proxy setting = %d %s, want 400 with the fixed proxy text", rec.Code, rec.Body.String())
 	}
 }

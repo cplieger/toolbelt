@@ -323,22 +323,31 @@ func (e asValidOverCandidate) As(target any) bool {
 	return ok
 }
 
-// asLimitOverEmpty answers fe into an empty target and nil over a candidate
-// an earlier As wrote.
-type asLimitOverEmpty struct{ fe *forgeapi.Error }
+// asRecordsTarget declines and records the target it was handed.
+type asRecordsTarget struct{ seen *any }
 
-func (asLimitOverEmpty) Error() string { return "adapter" }
+func (asRecordsTarget) Error() string { return "adapter" }
 
-func (e asLimitOverEmpty) As(target any) bool {
+func (e asRecordsTarget) As(target any) bool {
+	*e.seen = target
+	return false
+}
+
+// asLimitInANewTarget answers fe only into a target other than the one seen.
+type asLimitInANewTarget struct {
+	seen *any
+	fe   *forgeapi.Error
+}
+
+func (asLimitInANewTarget) Error() string { return "adapter" }
+
+func (e asLimitInANewTarget) As(target any) bool {
 	p, ok := target.(**forgeapi.Error)
-	if ok {
-		if *p == nil {
-			*p = e.fe
-		} else {
-			*p = nil
-		}
+	if !ok || target == *e.seen {
+		return false
 	}
-	return ok
+	*p = e.fe
+	return true
 }
 
 func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
@@ -348,6 +357,7 @@ func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 	notFound := &forgeapi.Error{Kind: forgeapi.KindNotFound, Status: http.StatusNotFound, Family: forgeapi.FamilyGitHub}
 	pollHeld := &forgeapi.Error{Code: forgeapi.CodePollIntervalHeld, Kind: forgeapi.KindDeferred, RetryAfter: time.Minute}
 	gitlabLimit := &forgeapi.Error{Kind: forgeapi.KindRateLimited, Family: forgeapi.FamilyGitLab, Reset: reset}
+	var seen any
 	for name, tc := range map[string]struct {
 		err  error
 		want ForgeRateLimit
@@ -371,7 +381,11 @@ func TestForgeRateLimitOf_TakesTheFirstRateLimitOnTheTree(t *testing.T) {
 			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
 		},
 		"a limit an As answers after the first match, past a declined write": {
-			err:  errors.Join(notFound, asDeclines{notFound}, asLimitOverEmpty{limit}),
+			err:  errors.Join(notFound, asDeclines{notFound}, asNilOverCandidate{limit}),
+			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
+		},
+		"a limit an As answers into a target of its own after the first match": {
+			err:  errors.Join(notFound, asRecordsTarget{&seen}, asLimitInANewTarget{&seen, limit}),
 			want: ForgeRateLimit{Family: "github", ResetAt: UnixMillis(reset.UnixMilli())}, ok: true,
 		},
 		"an As that declines is no match":  {err: asDeclines{limit}},
@@ -1161,7 +1175,7 @@ func TestInspect_TheFirstMatchIsErrorsAs(t *testing.T) {
 	} {
 		var want *forgeapi.Error
 		matched := errors.As(tc.err, &want)
-		got := inspect(tc.err)
+		got := inspect(tc.err, false)
 		if !tc.broken && (got.fe != want || got.matched != matched) {
 			t.Errorf("%s: inspect's first match = %v (%v), errors.As = %v (%v)", name, got.fe, got.matched, want, matched)
 		}
@@ -1230,8 +1244,10 @@ func TestAStaleListErrorIsFollowedOnce(t *testing.T) {
 		fake := &fakeForge{t: t, tags: func(repo forgeapi.RepoRef) (forgeapi.Page[forgeapi.Tag], error) {
 			reads = append(reads, repo.Selector)
 			switch {
+			case repo.Selector == "new/r" && reads[len(reads)-2] == "old/r":
+				return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v2.0.0"}}, Next: "p2"}, nil
 			case repo.Selector == "new/r":
-				return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v2.0.0"}}}, nil
+				return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v3.0.0"}}}, nil
 			case len(reads) < pages:
 				return forgeapi.Page[forgeapi.Tag]{Items: []forgeapi.Tag{{Name: "v1.0.0"}}, Next: "p2"}, nil
 			}
@@ -1239,10 +1255,10 @@ func TestAStaleListErrorIsFollowedOnce(t *testing.T) {
 		}}
 		logger, rec := capture.New()
 		tags, err := newForge(forgeapi.FamilyGitHub, fake, nil, logger).tags(t.Context(), "old/r")
-		if err != nil || len(tags) != 1 || tags[0].Name != "v2.0.0" {
-			t.Errorf("%s: tags = %v, %v; want only the new home's v2.0.0", name, tags, err)
+		if err != nil || len(tags) != 2 || tags[0].Name != "v2.0.0" || tags[1].Name != "v3.0.0" {
+			t.Errorf("%s: tags = %v, %v; want only the new home's two pages, v2.0.0 and v3.0.0", name, tags, err)
 		}
-		if want := strings.Repeat("old/r ", pages) + "new/r"; strings.Join(reads, " ") != want || movedWarnings(rec) != 1 {
+		if want := strings.Repeat("old/r ", pages) + "new/r new/r"; strings.Join(reads, " ") != want || movedWarnings(rec) != 1 {
 			t.Errorf("%s: reads %v with %d warnings, want %s with 1", name, reads, movedWarnings(rec), want)
 		}
 	}
@@ -1270,7 +1286,8 @@ func TestForgeFailure_AMoveMetAtTheNewHomeAsTheReadEndsIsTheContexts(t *testing.
 							cancel()
 						}
 					}
-					again := &forgeapi.Error{Op: "LatestRelease", Code: forgeapi.CodeRepoRefStale, Kind: forgeapi.KindMoved, Moved: movedRepo(forgeapi.FamilyGitHub, "newer/r")}
+					again := laterLimit{armed: new(atomic.Bool), calls: new(atomic.Int32), limit: &forgeapi.Error{Code: forgeapi.CodeRepoRefStale, Moved: movedRepo(forgeapi.FamilyGitHub, "newer/r")}}
+					again.armed.Store(true)
 					fake := &fakeForge{
 						t: t,
 						latest: func(repo forgeapi.RepoRef) (forgeapi.Release, error) {
@@ -1301,8 +1318,8 @@ func TestForgeFailure_AMoveMetAtTheNewHomeAsTheReadEndsIsTheContexts(t *testing.
 						errors.Is(err, ErrUpstreamRefused) || errors.Is(err, errRepoMoved) || errors.Is(err, again) {
 						t.Errorf("list %v = %v, want %q over %v alone", list, err, tc.text, tc.is)
 					}
-					if n := fake.reads.Load(); n != 2 || movedWarnings(rec) != 1 {
-						t.Errorf("list %v: %d reads and %d warnings, want 2 and 1", list, n, movedWarnings(rec))
+					if n := fake.reads.Load(); n != 2 || movedWarnings(rec) != 1 || again.calls.Load() != 0 {
+						t.Errorf("list %v: %d reads, %d warnings and %d reads of the ended attempt's error, want 2, 1 and 0", list, n, movedWarnings(rec), again.calls.Load())
 					}
 				}
 			})
@@ -1394,8 +1411,11 @@ func TestForgeRateLimitOf_ReadsTheEnginesVerdict(t *testing.T) {
 	if err == nil || err.Error() != "GitHub read failed" {
 		t.Fatalf("latestRelease = %v, want %q", err, "GitHub read failed")
 	}
-	adapter.armed.Store(true)
 	read := adapter.calls.Load()
+	if read != 2 {
+		t.Errorf("the read called the reader's error's As and Unwrap %d times, want one each", read)
+	}
+	adapter.armed.Store(true)
 	for range 2 {
 		if rl, ok := ForgeRateLimitOf(err); ok {
 			t.Errorf("ForgeRateLimitOf(the engine's error) = %+v, want none: the engine read none", rl)
@@ -1412,3 +1432,46 @@ type deadlineByIs struct{}
 
 func (deadlineByIs) Error() string        { return "adapter deadline" }
 func (deadlineByIs) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// hooked is an adapter error whose As answers fe, when set, and whose Is
+// claims a deadline; it counts each call.
+type hooked struct {
+	as, is *atomic.Int32
+	fe     *forgeapi.Error
+}
+
+func (hooked) Error() string { return "adapter" }
+
+func (e hooked) As(target any) bool {
+	e.as.Add(1)
+	p, ok := target.(**forgeapi.Error)
+	if ok && e.fe != nil {
+		*p = e.fe
+		return true
+	}
+	return false
+}
+
+func (e hooked) Is(target error) bool {
+	e.is.Add(1)
+	return target == context.DeadlineExceeded
+}
+
+// TestInspect_RunsNoHookItDoesNotNeed pins that inspect asks for a deadline
+// only once it found no forge error, and that ForgeRateLimitOf stops at the
+// first limit.
+func TestInspect_RunsNoHookItDoesNotNeed(t *testing.T) {
+	notFound := &forgeapi.Error{Op: "LatestRelease", Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
+	withFE := hooked{as: new(atomic.Int32), is: new(atomic.Int32), fe: notFound}
+	if got := inspect(withFE, false); got.fe != notFound || got.deadline || withFE.is.Load() != 0 {
+		t.Errorf("inspect of a forge error = %+v after %d Is calls, want the forge error and no Is call", got, withFE.is.Load())
+	}
+	without := hooked{as: new(atomic.Int32), is: new(atomic.Int32)}
+	if got := inspect(without, false); got.fe != nil || !got.deadline || without.is.Load() != 1 {
+		t.Errorf("inspect of a deadline = %+v after %d Is calls, want a deadline from one", got, without.is.Load())
+	}
+	later := hooked{as: new(atomic.Int32), is: new(atomic.Int32)}
+	if _, ok := ForgeRateLimitOf(errors.Join(primaryLimit(time.Now()), later)); !ok || later.as.Load() != 0 || later.is.Load() != 0 {
+		t.Errorf("ForgeRateLimitOf ran %d As and %d Is calls past the first limit, want none", later.as.Load(), later.is.Load())
+	}
+}

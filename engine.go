@@ -13,6 +13,7 @@ import (
 
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
@@ -1939,7 +1940,7 @@ func (e *Engine) resolveInstallTarget(ctx context.Context, name string, output f
 		output(fmt.Sprintf("%s is disabled, so it was skipped", name))
 		return nil, nil
 	}
-	if err := e.resolveRow(ctx, name, &t); errors.Is(err, errUpdateRaced) {
+	if err := e.resolveRow(ctx, name, &t); verdict.Is(err, errUpdateRaced) {
 		output(fmt.Sprintf("%s %s, skipping", name, errUpdateRaced))
 		return nil, nil
 	} else if err != nil {
@@ -2180,7 +2181,7 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 	for _, n := range targets {
 		did, lerr, err := e.updateOne(ctx, m, n, len(names) > 0, output)
 		switch {
-		case errors.Is(err, errUpdateRaced):
+		case verdict.Is(err, errUpdateRaced):
 			raced = true
 		case err != nil:
 			return errors.Join(err, errors.Join(failed...))

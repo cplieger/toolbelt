@@ -20,7 +20,6 @@ import (
 
 	"github.com/cplieger/go/errcode"
 	"github.com/cplieger/go/httpserver/v3"
-	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
@@ -864,5 +863,5 @@ var sentinelRefusals = []struct {
 // access log line, which carries the request id the refusal answers with. The
 // fault's text stays off it: only the reason provably names no path.
 func logDetail(r *http.Request, err error) {
-	httpserver.AddLogAttrs(r.Context(), slog.String("reason", slogx.Reason(err)))
+	httpserver.AddLogAttrs(r.Context(), slog.String("reason", verdict.Reason(err)))
 }

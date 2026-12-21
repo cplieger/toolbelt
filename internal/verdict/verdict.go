@@ -1,19 +1,32 @@
 // Package verdict lets the engine class a failure once while it keeps a cause
 // it did not build, such as an app's forge reader error: the engine's own
-// projections (the HTTP answer, a job's error code) read that class and never
-// the cause again, while errors.Is and errors.As still reach the cause.
+// reads of its errors (the HTTP answer, a job's error code, a log reason)
+// take that class and never read the cause again, while errors.Is and
+// errors.As still reach the cause.
 package verdict
 
-// Decided is a failure the engine classed itself. Mark is that class: one of
-// the engine's sentinels, or nil for none.
+import (
+	"reflect"
+	"syscall"
+)
+
+// Class is the class the engine decided for a failure: one of its sentinels,
+// or none.
+type Class struct{ mark error }
+
+// Mark is the Class mark names; nil names none.
+func Mark(mark error) Class { return Class{mark} }
+
+// Decided is a failure the engine classed itself. Only this module can
+// implement it, since Class is internal to it.
 type Decided interface {
 	error
-	Mark() error
+	Class() Class
 }
 
 // Walk visits err's tree depth first, in the order errors.Is and errors.As
-// visit it. visit's stop ends the walk, and Walk reports it; its skip leaves
-// the node's children unread.
+// visit it, skipping nil children of a join. visit's stop ends the walk, and
+// Walk reports it; its skip leaves the node's children unread.
 func Walk(err error, visit func(node error) (stop, skip bool)) bool {
 	for err != nil {
 		if stop, skip := visit(err); stop || skip {
@@ -24,7 +37,7 @@ func Walk(err error, visit func(node error) (stop, skip bool)) bool {
 			err = u.Unwrap()
 		case interface{ Unwrap() []error }:
 			for _, e := range u.Unwrap() {
-				if Walk(e, visit) {
+				if e != nil && Walk(e, visit) {
 					return true
 				}
 			}
@@ -36,23 +49,26 @@ func Walk(err error, visit func(node error) (stop, skip bool)) bool {
 	return false
 }
 
-// Is reports whether err's tree holds target, a comparable sentinel, as
-// errors.Is does, except that a Decided node answers by its Mark alone and
-// nothing under it is read.
+// Is is errors.Is(err, target), except that a Decided node answers by its
+// Class alone and nothing under it is read.
 func Is(err, target error) bool {
+	if err == nil || target == nil {
+		return err == target
+	}
+	canEqual := reflect.TypeOf(target).Comparable()
 	return Walk(err, func(node error) (stop, skip bool) {
 		if d, ok := node.(Decided); ok {
-			return d.Mark() == target, true
+			return canEqual && d.Class().mark == target, true
 		}
 		is, ok := node.(interface{ Is(error) bool })
-		return node == target || ok && is.Is(target), false
+		return canEqual && node == target || ok && is.Is(target), false
 	})
 }
 
 // AsType is errors.AsType[E](err), except that nothing under a Decided node
 // is read.
 func AsType[E error](err error) (E, bool) {
-	var target E
+	var target, zero E
 	found := Walk(err, func(node error) (stop, skip bool) {
 		if e, ok := node.(E); ok {
 			target = e
@@ -64,5 +80,18 @@ func AsType[E error](err error) (E, bool) {
 		as, ok := node.(interface{ As(any) bool })
 		return ok && as.As(&target), false
 	})
-	return target, found
+	if !found {
+		return zero, false
+	}
+	return target, true
+}
+
+// Reason is the operating system's text for the first syscall.Errno on err's
+// tree, as AsType finds it, or "": never err's own text, which can carry a
+// path, a host or a credential.
+func Reason(err error) string {
+	if errno, ok := AsType[syscall.Errno](err); ok {
+		return errno.Error()
+	}
+	return ""
 }

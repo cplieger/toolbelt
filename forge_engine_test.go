@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -396,23 +397,68 @@ func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
 	})
 	dir := t.TempDir()
 	logger, rec := capture.New()
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: logger})
+	ended := make(chan *Job, 1)
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: logger,
+		// A job's log line is written before the delivery of its change.
+		OnJobChanged: func(j *Job) {
+			if j.State == JobFailed {
+				select {
+				case ended <- j:
+				default:
+				}
+			}
+		},
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
-	jv, err := e.Update("r")
-	if err != nil {
+	if _, err := e.Update("r"); err != nil {
 		t.Fatalf("Update(r) = %v", err)
 	}
-	final, err := e.Wait(t.Context(), jv.ID)
-	if err != nil {
-		t.Fatalf("Wait(%s) = %v", jv.ID, err)
-	}
+	final := <-ended
 	if final.State != JobFailed || final.ErrorCode != "" || strings.HasPrefix(final.Error, "timed out") {
 		t.Errorf("job = %s, error_code %q, error %q; want failed with no error code, not timed out", final.State, final.ErrorCode, final.Error)
 	}
 	if strings.Contains(logged(rec), "job timed out") || !strings.Contains(logged(rec), "job failed") {
 		t.Errorf("job log = %s, want a failure, not a timeout", logged(rec))
+	}
+}
+
+// TestUpdateJob_AReaderErrorIsReadOnce pins that a failed job reads its
+// reader's error once, at the read: the job view, its error code, its log
+// line and ForgeRateLimitOf take the engine's verdict.
+func TestUpdateJob_AReaderErrorIsReadOnce(t *testing.T) {
+	adapter := laterLimit{armed: new(atomic.Bool), calls: new(atomic.Int32), limit: primaryLimit(time.Now().Add(time.Hour))}
+	gh := failingForge(t, adapter)
+	dir := t.TempDir()
+	ended := make(chan *Job, 1)
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), GitHub: gh, Seed: releaseSeed("r"), Logger: slog.New(slog.DiscardHandler),
+		OnJobChanged: func(j *Job) {
+			if j.State == JobFailed {
+				select {
+				case ended <- j:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := e.Update("r"); err != nil {
+		t.Fatalf("Update(r) = %v", err)
+	}
+	final := <-ended
+	shutdownForTest(t, e)
+	adapter.armed.Store(true)
+	_, recent := e.Jobs()
+	if _, limited := ForgeRateLimitOf(final.Err()); limited || final.ErrorCode != "" || len(recent) == 0 || recent[0].ErrorCode != "" {
+		t.Errorf("a read the engine found no limit in reads as limited later: %+v", final)
+	}
+	if n, reads := adapter.calls.Load(), gh.reads.Load(); reads == 0 || n != 2*reads {
+		t.Errorf("the reader's error's As and Unwrap ran %d times over %d reads, want once each per read", n, reads)
 	}
 }
