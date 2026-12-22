@@ -159,8 +159,9 @@ func runVerify(args []string) {
 	if errs := toolbelt.VerifyCatalog(catalog, nil); len(errs) > 0 {
 		fatalf("toolcatalog verify: %s: %v", fileName(*catalogPath), errors.Join(errs...))
 	}
-	// A nil aqua resolver, as at run time, so a bundled tool with a bare
-	// aqua: source fails HERE rather than at a consumer's boot.
+	// A nil aqua resolver, as at run time, so an overlay with a bare aqua:
+	// source fails here, at build time, rather than at a consumer's start,
+	// where the engine logs it and drops the overlays.
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {

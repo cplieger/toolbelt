@@ -9,10 +9,11 @@
 //	<ToolsDir>/opt/<name>/<ver>/ — versioned install trees.
 //	<ToolsDir>/bin               — the single PATH dir (symlinks).
 //
-// CatalogPath (compiled by cmd/toolcatalog) is read-only; a missing
-// catalog degrades to manual and ecosystem sources only. Install
-// sources: aqua-registry, npm, pip (via uv), cargo, go install, and a
-// manual bash escape hatch.
+// The catalog at Config.CatalogPath (compiled by cmd/toolcatalog) is
+// read-only; with Config.Refresh the engine may use a downloaded one
+// instead (docs/catalog.md, Runtime refresh). Install sources:
+// aqua-registry, npm, pip (via uv), cargo, go install, and a manual bash
+// escape hatch.
 //
 // Host preconditions, owned by the server: its process neither ignores
 // SIGCHLD nor reaps children it did not start (either breaks os/exec's Wait
@@ -104,9 +105,8 @@ type Config struct {
 	// ToolsDir is the install tree root (bin/, opt/, npm/, python/).
 	ToolsDir string
 	// CatalogPath is the compiled catalog baked into the consumer's
-	// image (optional; missing = degraded search + named install errors
-	// for catalog-dependent entries). With Refresh set, New may start
-	// from the refresh cache instead (docs/catalog.md, Runtime refresh).
+	// image (optional). With Refresh set, New may start from the refresh
+	// cache instead (docs/catalog.md, Runtime refresh).
 	CatalogPath string
 	// Refresh, when non-nil, enables runtime catalog refresh from
 	// Refresh.URL, on demand through RefreshCatalog and, with a positive
@@ -438,7 +438,7 @@ func DefaultSeed() *Manifest {
 			"To install one, set \"disabled\": false or use the tools API or UI,",
 			"then restart or trigger a reconcile. Add more tools by name. Install",
 			"knowledge, meaning the source, dependencies and version, comes from the",
-			"built-in catalog.",
+			"tool catalog.",
 		},
 		Tools: map[string]Tool{
 			"gopls":                      {Disabled: true},

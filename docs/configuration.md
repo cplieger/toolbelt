@@ -72,6 +72,6 @@ A `_comment` array at the top of `tools.json` survives the engine's rewrites.
 
 ## The default seed
 
-`DefaultSeed()` returns four disabled templates, the language servers `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. No tool downloads until a template is enabled. Install knowledge comes from the catalog at that moment, so the seed never goes stale.
+`DefaultSeed()` returns four disabled templates, the language servers `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. A template downloads nothing until it is enabled. Install knowledge comes from the catalog at that moment, so the seed never goes stale.
 
 Language runtimes such as `node` and `go`, and required packages such as `typescript`, are left out of the seed. The engine adds a missing dependency when it installs, and a seeded row would only be a second place for its version to drift.

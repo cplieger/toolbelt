@@ -18,19 +18,19 @@ The engine never fetches at construction. Call `RefreshCatalog` once your boot w
 
 Each fetched catalog is parsed and checked first. A file with an install source this engine cannot read is refused whole. So is a file where an entry has the `manual` source or a nonempty `install`, `uninstall`, `probe` or `version_args`. Commands come only from the baked catalog, your manifest and your overlays, never from a downloaded catalog or its cache. `VerifyPublished` is that command check.
 
-When the engine already uses a download and has saved it as is, the refresh keeps the live catalog. While the baked catalog serves, it stays the same way when it is newer than the download, by the start rule below. Neither case reads your overlays again. Any other download goes through these steps before it is used:
+The refresh keeps the live catalog in two cases. In the first, the download matches both the file the live catalog was prepared from and the file in the cache. In the second, the baked catalog serves and is newer than the download, by the start rule below. Neither case applies your overlays again. Any other download goes through these steps before it is used:
 
-1. It must hold at least 400 entries.
-2. Your `Config.CatalogOverlays` are applied to a copy of it.
+1. It must hold at least 400 installable entries, before any overlay.
+2. Your `Config.CatalogOverlays` are applied, in order, to a copy of it whose `essential` marks are cleared, since only your baked catalog and overlays mark a tool essential. A display patch for a tool the file lacks is skipped with a warning.
 3. Every name in `Refresh.Require` must resolve, by its name or an alias, to an entry the engine can install. `toolcatalog verify` runs the same check after its own overlays.
 4. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
 5. The prepared copy replaces the live catalog in one step.
 
-When the fetch, a check or the overlays fail, the last good catalog stays and the refresh job fails with the error. When the save in step 4 fails, step 5 still runs, and only the job output and the engine log warn: the job succeeds. A later refresh that passes tries the save again. One fetch, retries included, is limited to 2 minutes and 16 MiB.
+When the fetch, a check or the overlays fail, the last good catalog stays and the refresh job fails with the error. When the save in step 4 fails, step 5 still runs, and only the job output and the engine log warn: the job succeeds. A later refresh whose download passes the checks tries the save again. One fetch, retries included, is limited to 2 minutes and 16 MiB.
 
-At start, the engine reads the baked catalog at `Config.CatalogPath`. When that file is missing or cannot be read or parsed, it starts from an empty catalog. When your overlays fail on the baked one, it logs the error and uses the file without them. With `Config.Refresh` set, it loads the cached catalog instead, unless the baked one has a newer `generated` timestamp. A valid timestamp counts as newer than a missing or invalid one. It also keeps the baked one when the cached one is missing, cannot be read or parsed, or fails the checks above.
+At start, the engine reads the baked catalog at `Config.CatalogPath`, or takes an empty one when that file is missing or cannot be read or parsed. It applies your overlays to a copy. When an overlay fails, it logs the error and uses the baked catalog without them. With `Config.Refresh` set, it loads the cached catalog instead, unless the baked one has a newer `generated` timestamp. A valid timestamp counts as newer than a missing or invalid one, and a tie goes to the cache. It also keeps the baked one when the cached one is missing, cannot be read or parsed, or fails the checks above.
 
-`CatalogInfo()` reports the registry tags (`refs`) and the commit each named (`commits`), the `generated` timestamp, the entry count, the last refresh error and whether a refresh schedule is set. The error is that of the latest refresh job: one that succeeds clears it, including one that keeps the live catalog or fails only its save. Each refresh that ends with no error also sets the fetch time. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
+`CatalogInfo()` reports the registry tags (`refs`) and the commit each named (`commits`), the `generated` timestamp, the entry count, the last refresh error and whether a refresh schedule is set. The error is that of the latest refresh that ran: one that succeeds clears it, including one that keeps the live catalog or fails only its save. Each refresh that ends with no error also sets the fetch time. Its source field says where the live catalog came from: `baked`, `cached`, `remote`, or `none` when the baked file had no entries and no cache or download was taken, even if your overlays add entries.
 
 ## The toolcatalog command
 
