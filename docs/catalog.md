@@ -12,18 +12,23 @@ The engine publishes an artifact, npm or pip command as a symbolic link in `bin/
 
 ## Runtime refresh
 
-The catalog changes on its own schedule, separate from your image. With `Config.Refresh` set, the engine fetches the published catalog at the configured interval, and on demand through `RefreshCatalog` or the REST handler's refresh route.
+The catalog changes on its own schedule, separate from your image. With `Config.Refresh` set, `RefreshCatalog` and the REST handler's refresh route queue a fetch of the published catalog. A positive `Refresh.Interval` also queues one on a schedule.
 
 The engine never fetches at construction. Call `RefreshCatalog` once your boot work is queued, so the refresh does not run ahead of it.
 
-Each fetched catalog goes through these steps before it is used:
+Each fetched catalog is parsed and checked first. A file with an install source this engine cannot read is refused whole. So is a file where an entry has the `manual` source or a nonempty `install`, `uninstall`, `probe` or `version_args`. Commands come only from your own manifest and overlays, never from a downloaded catalog. `VerifyPublished` is that command check.
 
-1. It must hold at least 400 entries and resolve every name in `Refresh.Require`, the same offline checks as `toolcatalog verify`. No entry may have the `manual` source or carry `install`, `uninstall`, `probe` or `version_args`: commands come only from your own manifest and overlays, never from a downloaded catalog. `VerifyPublished` is this check.
-2. Your `Config.CatalogOverlays` are applied to it again.
-3. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
-4. It replaces the live catalog in one step.
+When the engine already uses a download and has saved it as is, the refresh only updates the fetch time. While the baked catalog serves, it stays when it is newer than the download, by the start rule below. Any other download goes through these steps before it is used:
 
-On any failure the last good catalog stays, so a bad fetch changes nothing. One fetch, retries included, is limited to 2 minutes and 16 MiB. At the next start, the engine loads whichever of the cached and the baked catalog has the newer `generated` timestamp, and while the baked catalog serves, a fetched one with an older or no valid timestamp leaves it in place.
+1. It must hold at least 400 entries.
+2. Your `Config.CatalogOverlays` are applied to a copy of it.
+3. Every name in `Refresh.Require` must resolve, by its name or an alias, to an entry the engine can install. `toolcatalog verify` runs the same check after its own overlays.
+4. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
+5. The prepared copy replaces the live catalog in one step.
+
+When the fetch, a check or the overlays fail, the last good catalog stays and `CatalogInfo()` reports the error. When the save in step 4 fails, step 5 still runs and the job output warns. A later refresh that passes tries the save again. One fetch, retries included, is limited to 2 minutes and 16 MiB.
+
+At the next start, with `Config.Refresh` set, the engine loads the cached catalog unless the baked one has a newer `generated` timestamp. A valid timestamp counts as newer than a missing or invalid one. The engine also loads the baked one when the cached one is missing, cannot be read or parsed, or fails the checks above.
 
 `CatalogInfo()` reports the registry tags (`refs`) and the commit each named (`commits`), the `generated` timestamp, the entry count, the last refresh error and whether a schedule runs. Its source field says where the live catalog came from, which is `baked`, `cached`, `remote` or `none`.
 
