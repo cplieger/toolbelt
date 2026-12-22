@@ -248,8 +248,9 @@ type CatalogInfo struct {
 	Commits   map[string]string `json:"commits,omitempty"`
 	Generated string            `json:"generated,omitempty"`
 	// Source is where the live catalog came from: baked (the image
-	// file), cached (the refresh cache, reloaded at boot), remote
-	// (fetched this process lifetime), or none (degraded, no catalog).
+	// file), cached (the refresh cache, loaded at start), remote (a
+	// download taken in this process), or none (the baked file had no
+	// entries, and no cache or download was taken).
 	Source string `json:"source"`
 	// URL is the configured refresh source (empty when refresh is not
 	// configured). The REST projection serves only its scheme and host.
@@ -267,7 +268,7 @@ type CatalogInfo struct {
 	// FetchedAt is the last successful refresh (Unix milliseconds; 0
 	// before the first).
 	FetchedAt UnixMillis `json:"fetched_at,omitempty"`
-	// Scheduled reports whether the engine-owned background refresh
-	// loop is running.
+	// Scheduled reports whether Refresh.Interval is positive, which runs
+	// the engine-owned background schedule until Shutdown.
 	Scheduled bool `json:"scheduled"`
 }

@@ -6,13 +6,13 @@ The `pin` package is separate from the engine: it installs one pinned release in
 
 ## Three files
 
-The engine uses three data files. The manifest and the state live under `ConfigDir` on your persistent volume. The catalog is read from `Config.CatalogPath`, usually baked into your image, and a refreshed copy is cached under `ConfigDir`.
+The engine uses three data files. The manifest and the state live under `ConfigDir` on your persistent volume. The catalog is read from `Config.CatalogPath`, usually baked into your image, or from the copy a runtime refresh caches under `ConfigDir`, by the start rule in [Runtime refresh](catalog.md#runtime-refresh).
 
 | File | Owner | Purpose |
 | --- | --- | --- |
 | `tools.json` | the user's intent. The engine writes it, and a person may edit it by hand | which tools exist, their versions, `pin` and `disabled` |
 | `tools-state.json` | the engine | what is installed, the binary names each tool owns, the last error |
-| the file at `Config.CatalogPath`, plus `tool-catalog.cached.json` under `ConfigDir` | your image build, and the engine once a runtime refresh succeeds | install knowledge: sources, download templates, checksum locations, dependencies, the registries' license texts |
+| the file at `Config.CatalogPath`, plus `tool-catalog.cached.json` under `ConfigDir` | your image build, and the engine, which writes the cache | install knowledge: sources, download templates, checksum locations, dependencies, the registries' license texts |
 
 An absent `tools-state.json` means nothing is installed. One the engine cannot read, a FIFO, a directory or a document of the wrong shape fails every call that needs it with an error matching `ErrStateUnreadable`, and the engine writes nothing over it. Repair the file, or delete it, which makes the engine forget every install.
 
@@ -105,7 +105,7 @@ Disabling an essential tool still works. It uninstalls the files and keeps the e
 - `Wait(ctx, jobID) (*Job, error)` blocks until a job finishes and returns its final state. Each waiter gets its own copy of the job and keeps it however many jobs finish meanwhile, and a job that has already finished is returned even when `ctx` is done. Only a Wait that starts after its job finished and after 40 more jobs finished returns `ErrUnknownJob`, as does an id that was never enqueued. `Jobs` lists only the newest 10 finished jobs.
 - `EnsureInstalled(ctx, name) error` is for a product action that needs a binary now. It creates the entry from the catalog, enables a template, installs it and its dependencies, or reinstalls it or a dependency when `Reconcile` would, and waits.
 - `Jobs() (active *Job, recent []*Job)` and `CancelJob(id) bool` show the queue and cancel a job.
-- `RefreshCatalog() (*Job, error)` starts a catalog refresh, and returns `ErrRefreshNotConfigured` when `Config.Refresh` is unset. `CatalogInfo() CatalogInfo` describes the live catalog. [The catalog](catalog.md) has both.
+- `RefreshCatalog() (*Job, error)` queues a catalog refresh job, and returns `ErrRefreshNotConfigured` when `Config.Refresh` is unset. `CatalogInfo() CatalogInfo` describes the live catalog. [The catalog](catalog.md) has both.
 
 A call that starts a job returns `ErrQueueFull` when 8 jobs other than a queued reconcile already wait, and `ErrShuttingDown` once `Shutdown` has begun. `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` also return `ErrShuttingDown` then, and write nothing. A reconcile is never refused for a full queue, because one queued reconcile covers every later request. An `Add`, `Patch` or `Remove` whose job is refused does not write the manifest, so every field and every cascaded dependent stay as they were, and an edit another call makes meanwhile is never undone.
 

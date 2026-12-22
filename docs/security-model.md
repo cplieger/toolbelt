@@ -44,7 +44,7 @@ Without a credential, GitHub allows 60 API requests an hour per IP address, shar
 
 ## The manual source
 
-A `manual` entry runs a bash script by design. It is an escape hatch for a volume with one user, and it carries the same trust as editing the manifest. A downloaded catalog cannot supply one: the engine refuses a fetched or cached catalog with a `manual` entry or an `install`, `uninstall`, `probe` or `version_args` field, as [the catalog](catalog.md#runtime-refresh) describes.
+A `manual` entry runs a bash script by design. It is an escape hatch for a volume with one user, and it carries the same trust as editing the manifest. A downloaded catalog cannot supply one, or any other command: the engine refuses a fetched or cached catalog that carries a command, as [the catalog](catalog.md#runtime-refresh) describes.
 
 ## Processes the engine starts
 

@@ -102,7 +102,7 @@ type Catalog struct {
 	// to the linear scan.
 	aliases map[string]string
 	// Generated is the compile timestamp (RFC 3339 UTC), stamped by
-	// cmd/toolcatalog (informational).
+	// cmd/toolcatalog.
 	Generated string `json:"generated,omitempty"`
 }
 
@@ -254,10 +254,9 @@ func readCatalogDoc(path string) ([]byte, error) {
 	return data, oserr.Reduce(err)
 }
 
-// loadCatalog reads the compiled tool catalog baked into the image. A
-// missing or unreadable catalog degrades gracefully: search returns
-// nothing, manual/ecosystem sources still install, and entries that
-// need catalog knowledge fail their jobs with a named error.
+// loadCatalog reads the compiled tool catalog baked into the image, or
+// returns an empty one when the path is empty or the file cannot be read
+// or parsed.
 func loadCatalog(path string, log *slog.Logger) *Catalog {
 	empty := &Catalog{Entries: map[string]CatalogEntry{}, Unavailable: map[string]CatalogEntry{}}
 	if path == "" {
@@ -487,10 +486,11 @@ func VerifyCatalog(c *Catalog, require []string) []error {
 }
 
 // VerifyPublished refuses a catalog in which any entry, installable or
-// unavailable, carries a manual source or an install, uninstall, probe or
-// version_args field: the engine runs those, so only a consumer's own overlay
-// may supply them. It judges the document as published, before any overlay,
-// and the error names the entry and the field.
+// unavailable, carries a manual source or a nonempty install, uninstall,
+// probe or version_args field: the engine runs those, so only a
+// consumer's own overlay may supply them. It judges the document as
+// published, before any overlay, and the error names the entry and the
+// field.
 func VerifyPublished(c *Catalog) error {
 	for _, m := range []struct {
 		entries map[string]CatalogEntry

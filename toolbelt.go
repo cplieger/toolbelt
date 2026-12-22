@@ -105,22 +105,20 @@ type Config struct {
 	ToolsDir string
 	// CatalogPath is the compiled catalog baked into the consumer's
 	// image (optional; missing = degraded search + named install errors
-	// for catalog-dependent entries). With Refresh configured this is
-	// the first-boot/offline fallback: a valid refresh cache under
-	// ConfigDir takes precedence at construction.
+	// for catalog-dependent entries). With Refresh set, New may start
+	// from the refresh cache instead (docs/catalog.md, Runtime refresh).
 	CatalogPath string
-	// Refresh, when non-nil, enables runtime catalog refresh: fetches
-	// the published catalog at Refresh.URL (on the engine-owned
-	// schedule, or on demand via RefreshCatalog), verifies it against
-	// Refresh.Require, caches it under ConfigDir, and swaps it in
-	// atomically. The last good catalog stands on any failure. Nil
-	// keeps the baked catalog static for the process lifetime.
+	// Refresh, when non-nil, enables runtime catalog refresh from
+	// Refresh.URL, on demand through RefreshCatalog and, with a positive
+	// Interval, on a schedule; docs/catalog.md, Runtime refresh, has its
+	// checks and failure rules. Nil keeps the baked catalog static for the
+	// process lifetime.
 	Refresh *CatalogRefresh
 	// CatalogOverlays are consumer overlay JSON files (see
 	// ApplyOverlay) applied to every catalog the engine loads, keeping
 	// app-specific display patches independent of the published
-	// artifact. A runtime overlay must embed any aqua definition inline
-	// — there is no registry checkout to resolve from at runtime.
+	// artifact. A runtime overlay must embed any aqua definition inline:
+	// there is no registry checkout to resolve from at runtime.
 	CatalogOverlays []string
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).

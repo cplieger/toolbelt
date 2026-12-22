@@ -2277,14 +2277,14 @@ func sameRow(cur, checked *Tool) bool {
 // into the manifest, or "" when it may be. It runs before the bump is
 // persisted: a manifest pinned to an uninstallable version fails every
 // job until a rebuild or hand edit, while skipping keeps the working
-// version. The aqua check covers registry drift against the baked
-// definition; the release check (one asset listing) covers an upstream
-// that renamed its assets between releases. A listing that fails is lookup,
-// a failed version check, not a skip.
+// version. The aqua check covers registry drift against the tool's
+// aqua definition; the release check (one asset listing) covers an
+// upstream that renamed its assets between releases. A listing that
+// fails is lookup, a failed version check, not a skip.
 func (e *Engine) candidateUninstallable(ctx context.Context, n string, t *Tool, latest string) (reason string, lookup error) {
 	if aq := e.aquaDef(t.Source); aq != nil {
 		if _, err := aq.ResolveSpec(latest); err != nil {
-			return fmt.Sprintf("%s: %s not resolvable by the baked definition, keeping %s: %v",
+			return fmt.Sprintf("%s: %s not resolvable by its aqua definition, keeping %s: %v",
 				n, latest, t.Version, err), nil
 		}
 	}

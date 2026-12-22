@@ -159,9 +159,8 @@ func runVerify(args []string) {
 	if errs := toolbelt.VerifyCatalog(catalog, nil); len(errs) > 0 {
 		fatalf("toolcatalog verify: %s: %v", fileName(*catalogPath), errors.Join(errs...))
 	}
-	// A nil aqua resolver: this gate judges the catalog the engine will
-	// actually hold at runtime, so a bundled tool with a bare aqua:
-	// source must fail HERE rather than at a consumer's boot.
+	// A nil aqua resolver, as at run time, so a bundled tool with a bare
+	// aqua: source fails HERE rather than at a consumer's boot.
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {
@@ -867,12 +866,6 @@ func yamlLine(err error) string {
 	}
 	return ""
 }
-
-// Overlay application (document shape, replace-vs-patch semantics, and
-// the aqua-definition resolution hook) lives in the root module as
-// toolbelt.ApplyOverlay, shared with the engine's runtime catalog
-// refresh; this command passes a registry-checkout resolver so overlay
-// entries with bare aqua: sources gain their embedded definitions.
 
 func firstLine(s string) string {
 	first, _, _ := strings.Cut(s, "\n")
