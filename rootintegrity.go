@@ -84,13 +84,8 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust fil
 
 // inspectRoots judges every managed root, ConfigDir, ToolsDir and the
 // managedDirs beneath it, and reports at most one finding per root: the first
-// leg it fails. Only the managedDirs take the containment leg, against the
-// resolved ToolsDir.
-//
-// Each root is judged by its cleaned path: a trailing slash would make Lstat
-// follow a final symlink. A ConfigDir that cleans to ToolsDir takes the same
-// route, so ToolsDir's judgment is its own; two different paths to one
-// directory are judged apart, since each passes its own directories.
+// leg it fails. Two different paths to one directory are judged apart, since
+// each passes its own directories.
 func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegrityFinding {
 	var out []RootIntegrityFinding
 	add := func(name, reason string) {
@@ -98,6 +93,8 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegr
 			out = append(out, RootIntegrityFinding{Path: name, Reason: reason})
 		}
 	}
+	// Cleaned before any Lstat: a trailing "/" or "/." makes Lstat follow a
+	// final symlink. A ConfigDir that cleans to ToolsDir takes ToolsDir's route.
 	configDir, toolsDir = filepath.Clean(configDir), filepath.Clean(toolsDir)
 	if configDir != toolsDir {
 		configReason, _ := inspectRootDir(configDir, trust)
@@ -105,9 +102,10 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegr
 	}
 	toolsReason, toolsIsDir := inspectRootDir(toolsDir, trust)
 
-	// Judged against the RESOLVED ToolsDir: a volume may sit behind a
-	// symlinked ancestor (/config -> /mnt/config), and comparing against
-	// the unresolved root would report every child as escaping.
+	// The managedDirs alone take the containment leg, judged against the
+	// RESOLVED ToolsDir: a volume may sit behind a symlinked ancestor
+	// (/config -> /mnt/config), and comparing against the unresolved root
+	// would report every child as escaping.
 	toolsRoot, contained := pathinside.Root(""), false
 	if toolsIsDir {
 		resolved, err := filepath.EvalSymlinks(toolsDir)

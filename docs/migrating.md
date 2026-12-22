@@ -6,12 +6,12 @@ This page lists each change that needs something from your code or your operator
 
 `VerifyRootIntegrity` now judges `ConfigDir` and `ToolsDir` by their paths once cleaned. When `ConfigDir` cleans to the same path as `ToolsDir`, such as `/data/tools` and `/data/tools/`, the check judges that directory once and names its finding `ToolsDir`. It used to report the directory twice with the same reason, once for each setting. Two different paths that reach one directory, such as one through a symlinked parent, are still judged apart.
 
-A root written with a trailing slash is now refused when it is a symlink. The slash used to make the check judge the directory the link points to.
+A root that ends in `/` or `/.` is now refused when it is a symlink. Such an ending used to make the check judge the directory the link points to.
 
 Steps:
 
-1. If your code removes a repeated finding for a directory you pass as both `ConfigDir` and `ToolsDir`, delete that code, and expect the directory's one finding to be named `ToolsDir`.
-2. If a root you pass ends in a slash and is a symlink, point the setting at the real directory. `New` now refuses it, as it already refused the same path written without the slash.
+1. If your code removes a repeated finding when `ConfigDir` and `ToolsDir` clean to the same path, delete that code, and match the one finding named `ToolsDir`.
+2. With `VerifyRootIntegrity` set, if a root you pass ends in `/` or `/.` and is a symlink, point the setting at the real directory. `New` now refuses it, as it already refused the same path without that ending.
 
 ## Errors name no absolute path
 

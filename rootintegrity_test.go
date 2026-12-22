@@ -720,12 +720,9 @@ func TestNew_VerifyRootIntegrityReportsOneFindingPerRoot(t *testing.T) {
 	}
 }
 
-// TestNew_VerifyRootIntegrityJudgesASharedRootOnce pins that each root is
-// judged by its cleaned path: a ConfigDir that cleans to ToolsDir gets one
-// finding, named ToolsDir; a symlinked root written with a trailing slash is
-// still a symlink; and two paths to one directory are judged apart, so the one
-// that passes a directory others can write is refused on its own.
-func TestNew_VerifyRootIntegrityJudgesASharedRootOnce(t *testing.T) {
+// TestNew_VerifyRootIntegrityJudgesEachRootByItsCleanedPath pins inspectRoots'
+// cleaned-path rule through New.
+func TestNew_VerifyRootIntegrityJudgesEachRootByItsCleanedPath(t *testing.T) {
 	wantOnly := func(t *testing.T, configDir, toolsDir, name, reason string) {
 		t.Helper()
 		e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
@@ -769,18 +766,28 @@ func TestNew_VerifyRootIntegrityJudgesASharedRootOnce(t *testing.T) {
 		})
 	}
 
-	for name, roots := range map[string]func(root, link string) (configDir, toolsDir string){
-		"ConfigDir": func(root, link string) (string, string) { return link + "/", filepath.Join(root, "tools") },
-		"ToolsDir":  func(root, link string) (string, string) { return filepath.Join(root, "config"), link + "/" },
-	} {
-		t.Run("a symlinked "+name+" with a trailing slash", func(t *testing.T) {
-			root := t.TempDir()
-			mkdirs(t, filepath.Join(root, "real"))
-			link := filepath.Join(root, "link")
-			symlink(t, filepath.Join(root, "real"), link)
-			configDir, toolsDir := roots(root, link)
-			wantOnly(t, configDir, toolsDir, name, "is a symlink")
-		})
+	for _, setting := range []string{"ConfigDir", "ToolsDir"} {
+		for _, ending := range []string{"/", "/."} {
+			t.Run("a symlinked "+setting+" ending in "+ending, func(t *testing.T) {
+				root := t.TempDir()
+				target, link, other := filepath.Join(root, "real"), filepath.Join(root, "link"), filepath.Join(root, "other")
+				mkdirs(t, target)
+				symlink(t, target, link)
+				configDir, toolsDir := link+ending, other
+				if setting == "ToolsDir" {
+					configDir, toolsDir = other, link+ending
+				}
+				wantOnly(t, configDir, toolsDir, setting, "is a symlink")
+
+				// The first check refused, before New wrote anything.
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+					t.Errorf("the link's target holds %v (read error %v) after the refusal, want it untouched", entries, err)
+				}
+				if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("Lstat(the other root) = %v after the refusal, want it never created", err)
+				}
+			})
+		}
 	}
 
 	t.Run("two paths to one directory", func(t *testing.T) {
