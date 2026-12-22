@@ -16,22 +16,20 @@ import (
 	"github.com/cplieger/go/scheduler/v3"
 )
 
-// CatalogRefresh configures the runtime catalog refresh: the engine
-// periodically fetches a published compiled catalog, verifies it, and
-// swaps it in atomically. The catalog is DATA on a daily upstream
-// cadence; refreshing it at runtime decouples catalog freshness from
-// consumer image rebuilds. The last good catalog always stands: a
-// failed fetch, parse, overlay, or verify fails the refresh job and
-// changes nothing.
+// CatalogRefresh configures the runtime catalog refresh: the engine fetches
+// a published compiled catalog, checks it and swaps it in, so catalog
+// freshness does not wait for an image rebuild. A failed fetch, parse,
+// overlay or check fails the refresh job and keeps the live catalog;
+// docs/catalog.md, Runtime refresh, has the full rules.
 type CatalogRefresh struct {
 	// URL of the published compiled catalog (e.g. a GitHub release's
 	// latest-download URL). Fetched with the engine's hardened HTTP
 	// client: SSRF-validated on every hop, HTTPS on 443 only.
 	URL string
-	// Require lists tool names a fetched catalog must resolve (the
-	// same offline checks as cmd/toolcatalog verify) before it
-	// replaces the current one. The consumer's required set; empty
-	// skips the name check (the structural floor still applies).
+	// Require lists tool names or aliases a fetched catalog must
+	// resolve, after the overlays, before it replaces the current one;
+	// cmd/toolcatalog verify -require runs the same name check. Empty
+	// skips the name check (the entry floor still applies).
 	Require []string
 	// Interval between background refreshes. Positive starts the
 	// engine-owned schedule (one refresh per interval, with jitter;
@@ -77,13 +75,13 @@ func clampRefresh(r *CatalogRefresh) *CatalogRefresh {
 
 // Catalog sources reported by CatalogInfo.
 const (
-	CatalogSourceNone   = "none"   // no catalog available (degraded)
+	CatalogSourceNone   = "none"   // the baked file had no entries; no cache or download taken
 	CatalogSourceBaked  = "baked"  // Config.CatalogPath (image-baked)
-	CatalogSourceCached = "cached" // last fetched copy, reloaded from ConfigDir
-	CatalogSourceRemote = "remote" // fetched this process lifetime
+	CatalogSourceCached = "cached" // the refresh cache, loaded at start
+	CatalogSourceRemote = "remote" // a download taken in this process
 )
 
-// cachedCatalogName is the on-disk name of the last fetched catalog,
+// cachedCatalogName is the on-disk name of the refresh cache,
 // engine-owned, under ConfigDir beside tools.json.
 const cachedCatalogName = "tool-catalog.cached.json"
 
@@ -120,13 +118,12 @@ func (s *catalogState) set(fn func(*catalogState)) {
 }
 
 // initCatalog loads the boot catalog. Candidates: the image-baked file
-// (tolerant load, lenient overlay application, no floor — boot must not
-// brick) and, with Refresh configured, the cached copy of the last
-// successful refresh (full acceptance pipeline). NEWEST WINS by the
-// Generated stamp's parsed instant (bakedIsNewer), so a
-// freshly upgraded image whose baked catalog is newer than a stale
-// cache is not downgraded at boot. Cache corruption or a failed
-// pipeline falls back to baked rather than failing the boot.
+// (tolerant load, lenient overlay application, no floor: boot must not
+// brick) and, with Refresh configured, the refresh cache (full acceptance
+// pipeline). The baked file wins only when strictly newer (bakedIsNewer),
+// so an upgraded image is not downgraded by a stale cache; a tie goes to
+// the cache. A corrupt cache or a failed pipeline falls back to baked
+// rather than failing the boot.
 func (e *Engine) initCatalog(cfg *Config) {
 	baked := loadCatalog(cfg.CatalogPath, e.log)
 	chosen := baked
@@ -293,8 +290,8 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 	}
 }
 
-// RefreshCatalog enqueues a catalog-refresh job: fetch the published
-// catalog, verify it, persist it to the refresh cache, and swap it in.
+// RefreshCatalog enqueues a catalog-refresh job (docs/catalog.md,
+// Runtime refresh).
 // Returns ErrRefreshNotConfigured when Config.Refresh is nil. The
 // returned job is observable like any other (jobs API, callbacks);
 // Wait on it to gate on completion.
@@ -312,7 +309,7 @@ var ErrRefreshNotConfigured = errors.New("catalog refresh not configured")
 // CatalogInfo reports the live catalog's provenance and freshness: what
 // is loaded (refs, generation timestamp, entry count), where it came
 // from (baked file, refresh cache, live fetch), the last refresh error,
-// and whether the background schedule is running.
+// and whether a background schedule is set.
 func (e *Engine) CatalogInfo() CatalogInfo {
 	c := e.cat()
 	info := CatalogInfo{
@@ -334,12 +331,10 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 	return info
 }
 
-// runCatalogRefresh executes one catalog-refresh job on the worker
-// goroutine: fetch, parse, prepare (overlays + verify), persist the RAW
-// fetched bytes to the refresh cache (the load pipeline re-applies
-// overlays, so the cache stays a faithful copy of the published
-// artifact), and swap the prepared catalog in. Any failure leaves the
-// current catalog untouched and records the error for CatalogInfo.
+// runCatalogRefresh runs one refresh job on the worker goroutine. A failed
+// fetch, parse, check or overlay returns the error and keeps the live
+// catalog; a failed cache write only warns. The cache holds the RAW fetched
+// bytes, since the start pipeline applies the overlays again.
 func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (err error) {
 	defer func() {
 		e.catState.set(func(s *catalogState) {
@@ -385,8 +380,8 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	}
 	if _, err := atomicWrite(ctx, e.log, e.cachedCatalogPath(), body); err != nil {
 		// The prepared catalog is good; a cache-write failure only costs
-		// restart persistence, and the next refresh repairs it (the
-		// content short-circuit above misses on a divergent cache).
+		// restart persistence, and a later refresh that passes rewrites it
+		// (the content short-circuit above misses on a divergent cache).
 		// Swap anyway, but surface it.
 		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
 		output("warning: refresh cache not persisted: " + err.Error())
@@ -430,7 +425,8 @@ func (e *Engine) fetchPublished(ctx context.Context) ([]byte, *Catalog, error) {
 }
 
 // bakedIsNewer reports whether the baked catalog's stamp is a later instant
-// than the cached one's. A stamp that does not parse loses to one that does.
+// than the other's (the cache at start, the download in a refresh). A stamp
+// that does not parse loses to one that does.
 func bakedIsNewer(baked, cached string) bool {
 	b, berr := time.Parse(time.RFC3339, baked)
 	c, cerr := time.Parse(time.RFC3339, cached)

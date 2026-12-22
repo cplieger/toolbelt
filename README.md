@@ -31,7 +31,7 @@ engine, err := toolbelt.New(&toolbelt.Config{
     ToolsDir:    "/config/tools",              // bin/, opt/, npm/, python/
     CatalogPath: "/opt/app/tool-catalog.json", // the catalog baked into your image
     Seed:        toolbelt.DefaultSeed(),       // four disabled templates
-    Refresh: &toolbelt.CatalogRefresh{         // optional: fetch newer catalogs
+    Refresh: &toolbelt.CatalogRefresh{         // optional: runtime catalog refresh
         URL:      toolbelt.DefaultCatalogURL,
         Interval: 24 * time.Hour, // 0 = on demand only
         Require:  []string{"node", "rust-analyzer"},
@@ -62,7 +62,7 @@ if job, enqueued, _ := engine.Reconcile(toolbelt.ReconcileMissing); enqueued {
     _, _ = engine.Wait(ctx, job.ID)
 }
 
-// Then fetch a newer catalog. New never fetches on its own.
+// Then queue a catalog refresh. New never fetches at construction.
 _, _ = engine.RefreshCatalog()
 
 // Add a tool by name. The catalog supplies its source, version and dependencies.
@@ -73,7 +73,7 @@ disabled := true
 job, err = engine.Patch("gopls", toolbelt.PatchRequest{Disabled: &disabled})
 ```
 
-`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. Nothing downloads until one is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. The engine refuses to replace a `bin/` entry it did not link there when it publishes an artifact, npm or pip tool; go, cargo and `manual` installers write their binaries where their own tool puts them. [The catalog](docs/catalog.md) explains when the engine fetches a newer catalog. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication, origin check and CSRF guard, since the handler applies none of them. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
+`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. None of them downloads until it is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. The engine refuses to replace a `bin/` entry it did not link there when it publishes an artifact, npm or pip tool; go, cargo and `manual` installers write their binaries where their own tool puts them. [Runtime refresh](docs/catalog.md#runtime-refresh) explains when the engine fetches the published catalog and which catalog it uses. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication, origin check and CSRF guard, since the handler applies none of them. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
 
 Without `GitHub`, the engine reads GitHub through an anonymous [forgeapi](https://github.com/cplieger/forgeapi) client of its own, and GitHub allows 60 of those requests an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable, so pass a `*forgeapi.Client` that carries your token, or an adapter of your own, to keep authenticated GitHub reads. `GitLab` does the same for gitlab.com.
 
@@ -123,7 +123,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 - A download whose aqua registry definition declares a checksum installs only when that checksum matches. A tool with no declared checksum installs unverified, and its state says so.
 - A tool whose recorded binary is executable counts as installed only when that binary runs and answers. A recorded binary that is present but not an executable file, such as a regular file without an execute bit, counts as installed by its presence, and the engine logs a warning. A Debian package counts as installed when dpkg reports it, whether or not it ships a binary, and an npm package with no recorded binary whose `package.json` declares none by npm's own rules, when that `package.json` carries the recorded version. An install that this check does not count as installed fails, and the error carries the check's reason, such as the missing library that kept a binary from starting. A binary that runs but answers its `version_args` with another version is one such failure, so a wrong `version_args` shows as the install's error.
 - A downloaded version is written in full and flushed to disk before it replaces the old one, so a failed download leaves the previous version in use. A new version that fails its install check is already recorded and linked, and the previous one stays on disk. A package manager (npm, uv, cargo, go, apt) replaces a version its own way; uv, for one, keeps a `pip:` venv when it cannot resolve the new one.
-- A newer catalog replaces the current one only after it passes the same checks as `toolcatalog verify`. A bad fetch changes nothing.
+- A downloaded catalog replaces the current one only after it passes the checks [Runtime refresh](docs/catalog.md#runtime-refresh) lists. A failed download or check keeps the current one.
 - Asking for a tool also installs every tool it depends on, first. A removal that would break an enabled tool is refused and names it.
 
 [Security](docs/security-model.md) covers checksums, downloads, archives and the binaries the engine runs.

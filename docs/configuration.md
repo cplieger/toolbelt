@@ -10,7 +10,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 | --- | --- |
 | `ConfigDir` | The directory that holds `tools.json` and `tools-state.json`. Required |
 | `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/` and `python/`. Required |
-| `CatalogPath` | The catalog baked into your image, and the first-boot or offline fallback when `Refresh` is set |
+| `CatalogPath` | The catalog baked into your image. With `Refresh` set, the engine may start from its refresh cache instead, by the start rule in [Runtime refresh](catalog.md#runtime-refresh) |
 | `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only; `New` keeps a positive one between `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d) and the names checked before each swap. Nil keeps the baked catalog |
 | `CatalogOverlays` | Your overlay files, applied again to every catalog the engine loads, so the patches survive a refresh |
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
@@ -24,7 +24,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 | `Proxy` | Chooses the outbound proxy for the engine's own fetches: the catalog refresh, downloads and version lookups. It has the `http.Transport.Proxy` shape, which `httpclient.ProxyFunc` returns, so an app builds it once from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` with `envx.Proxy(httpclient.ProxyFunc)`. Nil dials direct. It must decide on the URL alone and be safe for concurrent use. For every fetch but the anonymous GitHub and GitLab reads, the engine resolves and address-checks the destination itself. It asks the proxy for a tunnel to that IP address, so the proxy must accept a `CONNECT` to an address. An `https://` proxy is verified against the system roots. The function is asked once per new connection, with only `scheme://host:port/`. For the anonymous GitHub and GitLab reads, it is asked when that client opens, with `https://api.github.com:443/` or `https://gitlab.com:443/`. It is asked again at the next read only when the open failed. That tunnel names the host, and a proxy that needs a login cannot serve it. When the proxy fails one of the engine's own fetches, the job's error gives a fixed reason only, such as `fetch catalog failed at the outbound proxy: auth_required`. That error never names the proxy's address, since a caller of the REST handler must not learn it. Installers read the proxy variables from the environment they inherit, so a failure an installer prints can name the proxy, as [Job output](security-model.md#job-output) says |
 | `Logger` | The `slog` logger. Nil uses `slog.Default()` |
 
-When `CatalogPath` is missing, an entry with complete install data can still install. An entry that relies on the catalog for its source or definition fails with an error that names the missing knowledge.
+Without a catalog, an entry with complete install data can still install. An entry that relies on the catalog for its source or definition fails with an error that names the missing knowledge.
 
 An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
 
@@ -72,6 +72,6 @@ A `_comment` array at the top of `tools.json` survives the engine's rewrites.
 
 ## The default seed
 
-`DefaultSeed()` returns four disabled templates, the language servers `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. Nothing downloads until a template is enabled. Install knowledge comes from the catalog at that moment, so the seed never goes stale.
+`DefaultSeed()` returns four disabled templates, the language servers `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. A template downloads nothing until it is enabled. Install knowledge comes from the catalog at that moment, so the seed never goes stale.
 
 Language runtimes such as `node` and `go`, and required packages such as `typescript`, are left out of the seed. The engine adds a missing dependency when it installs, and a seeded row would only be a second place for its version to drift.

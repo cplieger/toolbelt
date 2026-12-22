@@ -9,10 +9,11 @@
 //	<ToolsDir>/opt/<name>/<ver>/ — versioned install trees.
 //	<ToolsDir>/bin               — the single PATH dir (symlinks).
 //
-// CatalogPath (compiled by cmd/toolcatalog) is read-only; a missing
-// catalog degrades to manual and ecosystem sources only. Install
-// sources: aqua-registry, npm, pip (via uv), cargo, go install, and a
-// manual bash escape hatch.
+// The catalog at Config.CatalogPath (compiled by cmd/toolcatalog) is
+// read-only; with Config.Refresh the engine may use a downloaded one
+// instead (docs/catalog.md, Runtime refresh). Install sources:
+// aqua-registry, npm, pip (via uv), cargo, go install, and a manual bash
+// escape hatch.
 //
 // Host preconditions, owned by the server: its process neither ignores
 // SIGCHLD nor reaps children it did not start (either breaks os/exec's Wait
@@ -104,23 +105,20 @@ type Config struct {
 	// ToolsDir is the install tree root (bin/, opt/, npm/, python/).
 	ToolsDir string
 	// CatalogPath is the compiled catalog baked into the consumer's
-	// image (optional; missing = degraded search + named install errors
-	// for catalog-dependent entries). With Refresh configured this is
-	// the first-boot/offline fallback: a valid refresh cache under
-	// ConfigDir takes precedence at construction.
+	// image (optional). With Refresh set, New may start from the refresh
+	// cache instead (docs/catalog.md, Runtime refresh).
 	CatalogPath string
-	// Refresh, when non-nil, enables runtime catalog refresh: fetches
-	// the published catalog at Refresh.URL (on the engine-owned
-	// schedule, or on demand via RefreshCatalog), verifies it against
-	// Refresh.Require, caches it under ConfigDir, and swaps it in
-	// atomically. The last good catalog stands on any failure. Nil
-	// keeps the baked catalog static for the process lifetime.
+	// Refresh, when non-nil, enables runtime catalog refresh from
+	// Refresh.URL, on demand through RefreshCatalog and, with a positive
+	// Interval, on a schedule; docs/catalog.md, Runtime refresh, has its
+	// checks and failure rules. Nil keeps the baked catalog static for the
+	// process lifetime.
 	Refresh *CatalogRefresh
 	// CatalogOverlays are consumer overlay JSON files (see
 	// ApplyOverlay) applied to every catalog the engine loads, keeping
 	// app-specific display patches independent of the published
-	// artifact. A runtime overlay must embed any aqua definition inline
-	// — there is no registry checkout to resolve from at runtime.
+	// artifact. A runtime overlay must embed any aqua definition inline:
+	// there is no registry checkout to resolve from at runtime.
 	CatalogOverlays []string
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).
@@ -440,7 +438,7 @@ func DefaultSeed() *Manifest {
 			"To install one, set \"disabled\": false or use the tools API or UI,",
 			"then restart or trigger a reconcile. Add more tools by name. Install",
 			"knowledge, meaning the source, dependencies and version, comes from the",
-			"built-in catalog.",
+			"tool catalog.",
 		},
 		Tools: map[string]Tool{
 			"gopls":                      {Disabled: true},
