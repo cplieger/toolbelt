@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/systembin"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // filterWaitDelay bounds how long reaping a filter waits on a descendant that
@@ -93,7 +93,7 @@ func (x *extractor) filtered(ctx context.Context, filter FilterFunc, name string
 		return ctx.Err()
 	case werr != nil && !errors.Is(werr, exec.ErrWaitDelay):
 		// The filter failed after a complete-looking stream: corrupt input.
-		return fmt.Errorf("unpack: %s: %w%s", name, filesafe.ReduceOSError(werr), stderr.suffix())
+		return fmt.Errorf("unpack: %s: %w%s", name, oserr.Reduce(werr), stderr.suffix())
 	}
 	return nil
 }

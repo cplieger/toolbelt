@@ -14,6 +14,23 @@ func pathComponent(s string) bool {
 	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00") && s == filepath.Base(s)
 }
 
+// invalidRecordedBin names the first recorded bin of st that is not one path
+// component by its tools-state.json field and index, such as "pm_bins[1]",
+// and is "" when every one is.
+func invalidRecordedBin(st *ToolStatus) string {
+	for i, b := range st.Bins {
+		if !pathComponent(b) {
+			return fmt.Sprintf("bins[%d]", i)
+		}
+	}
+	for i, b := range st.PMBins {
+		if !pathComponent(b) {
+			return fmt.Sprintf("pm_bins[%d]", i)
+		}
+	}
+	return ""
+}
+
 // versionDirName is version's directory under its tool's opt dir: every byte
 // outside [A-Za-z0-9._+-] percent-encoded, so a tag such as kustomize/v5.8.3
 // is one path component and two tags never share a directory.

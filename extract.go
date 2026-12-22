@@ -10,6 +10,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
@@ -82,7 +83,7 @@ func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, de
 func withRoot(dir string, fn func(*os.Root) error) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return oserr.Failure("open the extraction directory", err)
 	}
 	defer root.Close()
 	return fn(root)
@@ -117,15 +118,16 @@ func enforceDirMode(dir string, mode os.FileMode) error {
 // so the kernel refuses to redirect it, then hand the descriptor to
 // filesafe.EnforceMode. extraFlags carries O_DIRECTORY for a directory.
 // Shared rather than duplicated so the file and directory callers cannot
-// drift apart on O_NOFOLLOW/O_NONBLOCK (see enforceExecutable).
+// drift apart on O_NOFOLLOW/O_NONBLOCK (see enforceExecutable). Its errors
+// name no path: the caller names the file.
 func enforceStoredMode(path string, mode os.FileMode, extraFlags int) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|extraFlags, 0)
 	if err != nil {
-		return err
+		return oserr.Reduce(err)
 	}
 	defer func() { _ = f.Close() }()
 	_, err = filesafe.EnforceMode(f, mode)
-	return err
+	return oserr.Reduce(err)
 }
 
 // insideStrictly reports whether target lies lexically beneath root and is

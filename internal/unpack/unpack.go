@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // Limits bounds one extraction. MaxBytes caps the decompressed stream read
@@ -269,7 +269,7 @@ func tagRead(err error) error {
 	if _, ok := errors.AsType[*streamError](err); ok {
 		return err
 	}
-	return &streamError{filesafe.ReduceOSError(err)}
+	return &streamError{oserr.Reduce(err)}
 }
 
 // own reports whether err is a decision this package made while reading: a

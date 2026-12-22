@@ -878,7 +878,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			setup: func(t *testing.T, e *Engine) {
 				writeVenv(t, e, "x", filepath.Join(t.TempDir(), "cpython-3.14.7", "bin"))
 			},
-			want: false, wantReason: "cpython-3.14.7",
+			want: false, wantReason: "venv interpreter home named in python/tools/x/pyvenv.cfg is missing",
 		},
 		{
 			name: "copied interpreter whose home is gone",
@@ -894,7 +894,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: false, wantReason: "cpython-3.14.7",
+			want: false, wantReason: "venv interpreter home named in python/tools/x/pyvenv.cfg is missing",
 		},
 		{
 			name: "normalized venv name without extras",
@@ -902,7 +902,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			setup: func(t *testing.T, e *Engine) {
 				writeVenv(t, e, "ruamel-yaml-clib", filepath.Join(t.TempDir(), "gone"))
 			},
-			want: false, wantReason: "gone",
+			want: false, wantReason: "venv interpreter home named in python/tools/ruamel-yaml-clib/pyvenv.cfg is missing",
 		},
 		{
 			name: "interpreter outside the managed dir",
@@ -910,7 +910,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			setup: func(t *testing.T, e *Engine) {
 				writeVenv(t, e, "x", newInterpreterHome(t, t.TempDir()))
 			},
-			want: false, wantReason: "is outside",
+			want: false, wantReason: "venv interpreter is outside python/interpreters",
 		},
 		{
 			name: "interpreter in a sibling dir sharing the managed dir's name prefix",
@@ -918,7 +918,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			setup: func(t *testing.T, e *Engine) {
 				writeVenv(t, e, "x", newInterpreterHome(t, pythonInterpreterDir(e.toolsDir)+"-old"))
 			},
-			want: false, wantReason: "is outside",
+			want: false, wantReason: "venv interpreter is outside python/interpreters",
 		},
 		{
 			name: "managed dir reached through a link",
@@ -1009,8 +1009,22 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 			if tc.wantReason != "" && !strings.Contains(got.Reason, tc.wantReason) {
 				t.Errorf("probe reason = %q, want it to carry %q", got.Reason, tc.wantReason)
 			}
+			if p := absolutePathIn(got.Reason); p != "" {
+				t.Errorf("probe reason = %q names the absolute path %q", got.Reason, p)
+			}
 		})
 	}
+}
+
+// absolutePathIn returns the first word of text that is an absolute path, or
+// "" for none.
+func absolutePathIn(text string) string {
+	for word := range strings.FieldsSeq(text) {
+		if w := strings.Trim(word, `"'(),;:`); filepath.IsAbs(w) {
+			return w
+		}
+	}
+	return ""
 }
 
 // TestProbeInstalled_CachedVerdictDoesNotOutliveTheInterpreter pins that

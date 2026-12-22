@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // maxLinkTarget bounds a zip symlink entry's content, its target text.
@@ -362,7 +362,7 @@ func named(label string, err error) error {
 	if op := failedOp(err); op != "" {
 		label += ": " + op
 	}
-	return fmt.Errorf("unpack: %s: %w", label, filesafe.ReduceOSError(err))
+	return oserr.Failure("unpack: "+label, err)
 }
 
 // failedOp is the operation or system call the first path or system call

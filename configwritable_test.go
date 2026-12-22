@@ -75,8 +75,8 @@ func TestNew_RefusesUnwritableConfigDir(t *testing.T) {
 			if !errors.Is(err, tc.wantIs) {
 				t.Errorf("New error = %v, want errors.Is %v", err, tc.wantIs)
 			}
-			if !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), tc.wantText) {
-				t.Errorf("New error = %q, want it to name %q and contain %q", err, dir, tc.wantText)
+			if strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "ConfigDir "+tc.wantText) {
+				t.Errorf("New error = %q, want it to contain %q and not the path %q", err, "ConfigDir "+tc.wantText, dir)
 			}
 			if len(*calls) != 1 || (*calls)[0].dir != dir {
 				t.Errorf("probe calls = %+v, want one for %q", *calls, dir)

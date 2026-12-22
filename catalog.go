@@ -16,6 +16,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -247,9 +248,10 @@ func loadCatalogFile(path string) (*Catalog, error) {
 func readCatalogDoc(path string) ([]byte, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return nil, oserr.Failure("resolve the path", err)
 	}
-	return filesafe.ReadBounded(context.Background(), abs, maxCatalogBytes)
+	data, err := filesafe.ReadBounded(context.Background(), abs, maxCatalogBytes)
+	return data, oserr.Reduce(err)
 }
 
 // loadCatalog reads the compiled tool catalog baked into the image. A

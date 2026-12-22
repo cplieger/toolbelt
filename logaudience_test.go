@@ -127,9 +127,10 @@ func TestProbeOutputNeverReachesTheLogger(t *testing.T) {
 	}
 }
 
-// TestProbeVerdictLogsNoServerPath pins that a probe verdict naming the
-// probe target logs the operating system's reason and not the target's path.
-func TestProbeVerdictLogsNoServerPath(t *testing.T) {
+// TestProbeVerdictNamesNoServerPath pins that a probe verdict names its
+// target by its path relative to ToolsDir, in the stored reason and in the
+// log, with the operating system's reason and never the absolute path.
+func TestProbeVerdictNamesNoServerPath(t *testing.T) {
 	dir := t.TempDir()
 	logger, logs := capture.New()
 	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: logger})
@@ -137,14 +138,16 @@ func TestProbeVerdictLogsNoServerPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
-	targetDir := t.TempDir()
-	for name, tc := range map[string]struct{ body, logged string }{
-		"cannot execute": {"not a program\n", "reason=cannot execute: exec format error"},
-		"missing target": {"", "reason=cannot resolve the probe target: no such file or directory"},
-		"not executable": {"-", "reason=the probe target is not an executable file"},
+	if err := os.MkdirAll(e.binDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ body, reason string }{
+		"cannot execute": {"not a program\n", "cannot execute bin/cannot-execute: start: exec format error"},
+		"missing target": {"", "cannot resolve bin/missing-target: no such file or directory"},
+		"not executable": {"-", "bin/not-executable does not resolve to an executable file"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			target := filepath.Join(targetDir, strings.ReplaceAll(name, " ", "-"))
+			target := filepath.Join(e.binDir(), strings.ReplaceAll(name, " ", "-"))
 			switch tc.body {
 			case "":
 			case "-":
@@ -155,13 +158,13 @@ func TestProbeVerdictLogsNoServerPath(t *testing.T) {
 				writeExecutable(t, target, tc.body)
 			}
 			v := e.runProbe(t.Context(), target, []string{"--version"}, "9.9.9", true)
-			if !strings.Contains(v.Reason, target) {
-				t.Fatalf("verdict = %+v, want a reason naming the target", v)
+			if v.Reason != tc.reason {
+				t.Fatalf("verdict = %+v, want the reason %q", v, tc.reason)
 			}
 			e.logVerdict("tool", v)
 			logged := logged(logs)
-			if !strings.Contains(logged, tc.logged) || strings.Contains(logged, targetDir) {
-				t.Errorf("logger got %q, want %q and no server path", logged, tc.logged)
+			if !strings.Contains(logged, tc.reason) || strings.Contains(logged, dir) {
+				t.Errorf("logger got %q, want %q and no server path", logged, tc.reason)
 			}
 		})
 	}
@@ -223,18 +226,19 @@ func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
 	job, err := e.Add(t.Context(), &AddRequest{
-		Name: "nostart", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
-		Install: `printf '#!/nonexistent/interpreter\n' > "$BIN/nostart"; chmod +x "$BIN/nostart"`,
+		Name: "nostart", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"}, Probe: "nostart-launcher",
+		Install: `printf '#!/nonexistent/interpreter\n' > "$BIN/nostart-launcher"; chmod +x "$BIN/nostart-launcher"`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, "cannot execute") {
-		t.Fatalf("job = %s (%q), want failed on the start error", final.State, final.Error)
+	const want = "cannot execute bin/nostart-launcher: start: no such file or directory"
+	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, want) || strings.Contains(final.Error, dir) {
+		t.Fatalf("job = %s (%q), want failed on %q naming no server path", final.State, final.Error, want)
 	}
 	deliverEveryView(e)
 	logged := logged(logs)
-	if !strings.Contains(logged, "reason=cannot execute") || strings.Contains(logged, "class=did not complete") {
+	if !strings.Contains(logged, "reason="+want) || strings.Contains(logged, "class=did not complete") {
 		t.Errorf("logger got %q, want the start error's own text", logged)
 	}
 }

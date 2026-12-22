@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
+
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 const (
@@ -354,7 +357,7 @@ var procRoot = "/proc"
 func groupMembers(pgid int) ([]int, error) {
 	ents, err := os.ReadDir(procRoot)
 	if err != nil {
-		return nil, err
+		return nil, oserr.Failure("list the processes", err)
 	}
 	var out []int
 	for _, e := range ents {
@@ -374,18 +377,20 @@ func groupMembers(pgid int) ([]int, error) {
 }
 
 // liveMember reports whether the process at dir, a /proc entry, is a live
-// member of group pgid; one that exited since the listing is not.
+// member of group pgid; one that exited since the listing is not. A failure
+// names the process by its pid, the entry's base name.
 func liveMember(dir string, pgid int) (bool, error) {
+	pid := path.Base(dir)
 	b, err := os.ReadFile(dir + "/stat")
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
 		return false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, oserr.Failure("read the stat of process "+pid, err)
 	}
 	state, g, err := statGroup(b)
 	if err != nil {
-		return false, fmt.Errorf("%s/stat: %w", dir, err)
+		return false, fmt.Errorf("the stat of process %s: %w", pid, err)
 	}
 	if g != pgid || state == "X" {
 		return false, nil
@@ -397,7 +402,7 @@ func liveMember(dir string, pgid int) (bool, error) {
 	// run, each listed beside it under task/.
 	tasks, err := os.ReadDir(dir + "/task")
 	if err != nil {
-		return false, err
+		return false, oserr.Failure("list the threads of process "+pid, err)
 	}
 	return len(tasks) > 1, nil
 }
@@ -443,7 +448,8 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	pipes.closeChildEnds()
 	if err != nil {
 		pipes.closeAll()
-		return err
+		// A fork/exec error names the program by its path.
+		return oserr.Failure("start", err)
 	}
 	g := &ownedGroup{
 		pgid: cmd.Process.Pid, exited: leaderExit(cmd.Process.Pid),

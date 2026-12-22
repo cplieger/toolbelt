@@ -23,7 +23,9 @@ import (
 	"time"
 
 	"github.com/cplieger/go/keyenc"
+	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // probeTimeout bounds one probe execution: generous enough for a
@@ -99,8 +101,7 @@ type probeVerdict struct {
 	// Reason explains a failure or a downgrade, for the stored status.
 	Reason string
 	// LogReason replaces Reason in the log line when Reason quotes the
-	// probed binary's own output or a path, which the process logger never
-	// receives.
+	// probed binary's own output, which the process logger never receives.
 	LogReason string
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
@@ -217,7 +218,7 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 	want := s.InstalledVersion
 	fingerprint, err := probeFingerprint(target, want, t.VersionArgs)
 	if err != nil {
-		return probeVerdict{OK: false, Mode: probeModePresence, Reason: "probe target unusable: " + err.Error()}
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("probe target "+managedName(pathinside.Root(e.toolsDir), target)+" unusable", err).Error()}
 	}
 	if interpreter != "" {
 		fingerprint = keyenc.Join(fingerprint, interpreter)
@@ -240,18 +241,9 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 // runs. ok is false with the failed verdict when the interpreter is missing
 // or unmanaged; otherwise identity is pipInterpreter's.
 func (e *Engine) probePipInterpreter(ref string) (identity string, failed probeVerdict, ok bool) {
-	identity, missing, foreign := pipInterpreter(e.toolsDir, ref)
-	switch {
-	case missing != "":
-		return "", probeVerdict{
-			OK: false, Mode: probeModePresence,
-			Reason: "venv interpreter " + missing + " is missing",
-		}, false
-	case foreign != "":
-		return "", probeVerdict{
-			OK: false, Mode: probeModePresence,
-			Reason: "venv interpreter " + foreign + " is outside " + pythonInterpreterDir(e.toolsDir),
-		}, false
+	identity, reason := pipInterpreter(e.toolsDir, ref)
+	if reason != "" {
+		return "", probeVerdict{OK: false, Mode: probeModePresence, Reason: reason}, false
 	}
 	return identity, probeVerdict{}, true
 }
@@ -306,18 +298,18 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	}
 	root, err := os.OpenRoot(npmModulesDir(e.toolsDir))
 	if err != nil {
-		return unread("cannot be read: " + err.Error())
+		return unread(oserr.Failure("cannot be read", err).Error())
 	}
 	defer func() { _ = root.Close() }()
 	f, err := root.Open(filepath.Join(ref, "package.json"))
 	if err != nil {
-		return unread("cannot be read: " + err.Error())
+		return unread(oserr.Failure("cannot be read", err).Error())
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, npmPackageCap+1))
 	switch {
 	case err != nil:
-		return unread("cannot be read: " + err.Error())
+		return unread(oserr.Failure("cannot be read", err).Error())
 	case len(data) > npmPackageCap:
 		return unread("exceeds " + strconv.Itoa(npmPackageCap) + " bytes")
 	}
@@ -366,31 +358,31 @@ func pipVenvName(ref string) string {
 // pipInterpreter inspects the interpreter of the uv venv behind a pip: ref:
 // the pyvenv.cfg home directory and the file bin/python resolves to. Both
 // live outside the venv, so the launcher's fingerprint cannot see them
-// change. missing names the first one gone; else foreign is the resolved
-// interpreter when it lies outside pythonInterpreterDir, a tree the engine
-// does not manage and so cannot keep alive; otherwise identity is the
-// resolved interpreter's fileIdentity. All are empty when
-// there is no pyvenv.cfg or a venv path leaves the tool dir.
-func pipInterpreter(toolsDir, ref string) (identity, missing, foreign string) {
+// change. reason names the first one gone, or a resolved interpreter outside
+// pythonInterpreterDir, a tree the engine does not manage and so cannot keep
+// alive; otherwise identity is the resolved interpreter's fileIdentity. Both
+// are empty when there is no pyvenv.cfg or a venv path leaves the tool dir.
+func pipInterpreter(toolsDir, ref string) (identity, reason string) {
+	tools := pathinside.Root(toolsDir)
 	toolDir := pythonToolDir(toolsDir)
 	root, err := os.OpenRoot(toolDir)
 	if err != nil {
-		return "", "", ""
+		return "", ""
 	}
 	defer func() { _ = root.Close() }()
 	venv := pipVenvName(ref)
 	f, err := root.Open(filepath.Join(venv, "pyvenv.cfg"))
 	if err != nil {
-		return "", "", ""
+		return "", ""
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, pyvenvCap))
 	if err != nil {
-		return "", "", ""
+		return "", ""
 	}
 	if home := pyvenvHome(string(data)); home != "" {
 		if _, statErr := os.Stat(home); errors.Is(statErr, fs.ErrNotExist) {
-			return "", home, ""
+			return "", "venv interpreter home named in " + managedName(tools, filepath.Join(toolDir, venv, "pyvenv.cfg")) + " is missing"
 		}
 	}
 	python := filepath.Join(venv, "bin", "python")
@@ -399,25 +391,25 @@ func pipInterpreter(toolsDir, ref string) (identity, missing, foreign string) {
 	// interpreter outside the tool dir.
 	if _, err = root.Lstat(python); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", full, ""
+			return "", "venv interpreter " + managedName(tools, full) + " is missing"
 		}
-		return "", "", ""
+		return "", ""
 	}
 	resolved, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", full, ""
+			return "", "venv interpreter " + managedName(tools, full) + " is missing"
 		}
-		return "", "", ""
+		return "", ""
 	}
 	if !underDir(resolved, pythonInterpreterDir(toolsDir)) {
-		return "", "", resolved
+		return "", "venv interpreter is outside " + managedName(tools, pythonInterpreterDir(toolsDir))
 	}
 	parts, err := fileIdentity(resolved)
 	if err != nil {
-		return "", "", ""
+		return "", ""
 	}
-	return keyenc.Join(parts...), "", ""
+	return keyenc.Join(parts...), ""
 }
 
 // fileIdentity is the stat identity of the file at resolved, as key parts.
@@ -431,7 +423,7 @@ func fileIdentity(resolved string) ([]string, error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok {
-		return nil, fmt.Errorf("stat %s: no device, inode or ctime", resolved)
+		return nil, errors.New("the stat holds no device, inode or ctime")
 	}
 	return []string{
 		resolved,
@@ -559,35 +551,25 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 // exitCouldNotExecute). When the version shape is declared, the output
 // must carry the recorded version.
 func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
+	bin := managedName(pathinside.Root(e.toolsDir), target)
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
-		return probeVerdict{
-			OK: false, Mode: probeModePresence, Reason: "cannot resolve " + target,
-			LogReason: withOSReason("cannot resolve the probe target", err),
-		}
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("cannot resolve "+bin, err).Error()}
 	}
 	fi, err := os.Stat(resolved)
 	if err != nil {
-		return probeVerdict{
-			OK: false, Mode: probeModePresence, Reason: "cannot stat " + resolved,
-			LogReason: withOSReason("cannot stat the probe target", err),
-		}
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("cannot stat the file "+bin+" resolves to", err).Error()}
 	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 		// Genuinely unprobeable: nothing to execute. Presence stands in,
 		// and the caller logs that the install is unverified.
-		return probeVerdict{
-			OK: true, Mode: probeModePresence, Reason: resolved + " is not an executable file",
-			LogReason: "the probe target is not an executable file",
-		}
+		return probeVerdict{OK: true, Mode: probeModePresence, Reason: bin + " does not resolve to an executable file"}
 	}
 	out, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
 		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), timedOut: errors.Is(runErr, errProbeTimeout)}
 		if failure, ok := errors.AsType[*outputError](runErr); ok {
 			v.failure, v.LogReason = failure, "the probe did not run"
-		} else if errors.Is(runErr, errCannotExecute) {
-			v.LogReason = withOSReason(errCannotExecute.Error(), runErr)
 		}
 		return v
 	}
@@ -634,7 +616,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	// A signal death (ExitCode -1) is no answer: main may never have run.
 	if err != nil && (!isExit || exit.ExitCode() < 0) {
-		return out.String(), fmt.Errorf("%w: %w", errCannotExecute, err)
+		return out.String(), fmt.Errorf("%w %s: %w", errCannotExecute, managedName(pathinside.Root(e.toolsDir), target), err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.

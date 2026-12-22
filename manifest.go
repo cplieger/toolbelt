@@ -20,6 +20,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
@@ -238,12 +239,12 @@ func (s *store) readManifestLocked() manifestRead {
 		if info, serr := os.Stat(s.manifestPath); serr == nil && !info.Mode().IsRegular() {
 			return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
 		}
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ReduceOSError(err))}
+		return manifestRead{kind: SeenUnreadable, err: oserr.Failure(manifestFile, err)}
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ReduceOSError(err))}
+		return manifestRead{kind: SeenUnreadable, err: oserr.Failure(manifestFile, err)}
 	}
 	if !info.Mode().IsRegular() {
 		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("%s: %w", manifestFile, filesafe.ErrNotRegular)}
@@ -253,7 +254,7 @@ func (s *store) readManifestLocked() manifestRead {
 		return manifestRead{kind: SeenUnreadable, oversize: true, err: fmt.Errorf("%s: %w", manifestFile, invalidManifest(fmt.Errorf("read: %w", err)))}
 	}
 	if err != nil {
-		return manifestRead{kind: SeenUnreadable, err: fmt.Errorf("read %s: %w", manifestFile, filesafe.ReduceOSError(err))}
+		return manifestRead{kind: SeenUnreadable, err: oserr.Failure("read "+manifestFile, err)}
 	}
 	m, err := ParseManifest(data)
 	if err != nil {
@@ -411,11 +412,12 @@ var publishFile = filesafe.WriteFile
 
 // atomicWrite publishes one engine-owned file, logging filesafe's warnings to
 // log. A published write returns durable false with no error when a directory
-// on its path could not be flushed.
+// on its path could not be flushed. Its error names no path: the caller names
+// the file.
 func atomicWrite(ctx context.Context, log *slog.Logger, path string, data []byte) (durable bool, err error) {
 	res, err := publishFile(ctx, path, data,
 		filesafe.WithMode(engineFileMode), filesafe.WithMkdirMode(engineDirMode), filesafe.WithLogger(log))
-	return res.Durable, err
+	return res.Durable, oserr.Reduce(err)
 }
 
 // engineFileMode and engineDirMode are enforced on everything the engine
@@ -441,7 +443,7 @@ var probeWritable = filesafe.ProbeWritable
 func verifyConfigWritable(log *slog.Logger, configDir string) error {
 	res, err := probeWritable(context.Background(), configDir, filesafe.WithMode(engineFileMode), filesafe.WithLogger(log))
 	if err != nil {
-		return err
+		return oserr.Failure("probe ConfigDir", err)
 	}
 	if res.OK() {
 		return nil
@@ -451,7 +453,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) error {
 			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", slogx.Reason(res.Err))
 		return nil
 	}
-	return fmt.Errorf("config dir %s is not writable (%s failed): %w", res.Dir, res.Phase, res.Err)
+	return fmt.Errorf("ConfigDir is not writable (%s failed): %w", res.Phase, oserr.Reduce(res.Err))
 }
 
 // LoadManifest reads the manifest file under the store lock and returns a
@@ -527,19 +529,19 @@ func (s *store) readStateLocked() (State, error) {
 		return State{Tools: map[string]ToolStatus{}}, nil
 	}
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %w", ErrStateUnreadable, oserr.Failure(stateFile, err)))
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %w", ErrStateUnreadable, oserr.Failure(stateFile, err)))
 	}
 	if !info.Mode().IsRegular() {
 		return State{}, storefault.Wrap(fmt.Errorf("%w: %s is not a regular file", ErrStateUnreadable, stateFile))
 	}
 	data, err := filesafe.ReadBoundedFile(context.Background(), f, maxStoreFileBytes)
 	if err != nil {
-		return State{}, storefault.Wrap(fmt.Errorf("%w: read %s: %w", ErrStateUnreadable, stateFile, filesafe.ReduceOSError(err)))
+		return State{}, storefault.Wrap(fmt.Errorf("%w: %w", ErrStateUnreadable, oserr.Failure("read "+stateFile, err)))
 	}
 	st, err := decodeState(data)
 	if err != nil {
@@ -568,10 +570,8 @@ func decodeState(data []byte) (State, error) {
 		if row == nil {
 			return State{}, errors.New("a tools row is null")
 		}
-		for _, b := range slices.Concat(row.Bins, row.PMBins) {
-			if !pathComponent(b) {
-				return State{}, errors.New("a recorded bin name is not one path component")
-			}
+		if at := invalidRecordedBin(row); at != "" {
+			return State{}, fmt.Errorf("tools[*].%s is not one path component", at)
 		}
 		st.Tools[name] = *row
 	}

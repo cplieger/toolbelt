@@ -27,11 +27,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -146,30 +146,43 @@ const managedDirMode os.FileMode = 0o755
 // chmod'ed; a pre-existing one is left alone. dir lies under toolsDir,
 // which the refusal names it relative to.
 func ensureManagedDir(toolsDir, dir string) error {
+	name := managedName(pathinside.Root(toolsDir), dir)
 	if err := os.MkdirAll(filepath.Dir(dir), managedDirMode); err != nil {
-		return err
+		return oserr.Failure("create the parent of "+name, err)
 	}
 	if mkErr := os.Mkdir(dir, managedDirMode); mkErr != nil {
 		if !errors.Is(mkErr, os.ErrExist) {
-			return mkErr
+			return oserr.Failure("create "+name, mkErr)
 		}
 		// Mirror os.MkdirAll's acceptance test: a name occupied by a
 		// regular file still fails rather than reading as established.
 		fi, statErr := os.Stat(dir)
 		if statErr != nil {
-			return statErr
+			return oserr.Failure("inspect "+name, statErr)
 		}
 		if !fi.IsDir() {
-			rel, _ := filepath.Rel(toolsDir, dir)
-			return fmt.Errorf("%s exists and is not a directory", rel)
+			return fmt.Errorf("%s exists and is not a directory", name)
 		}
 		return nil
 	}
 	if err := enforceDirMode(dir, managedDirMode); err != nil {
-		rel, _ := filepath.Rel(toolsDir, dir)
-		return fmt.Errorf("%s: %w", rel, filesafe.ReduceOSError(err))
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
+}
+
+// managedName is how an error names file, which lies under the tools root:
+// its path relative to the root, ToolsDir for the root itself, and its base
+// name for a file outside it.
+func managedName(toolsDir pathinside.Root, file string) string {
+	rel, err := filepath.Rel(string(toolsDir), file)
+	switch {
+	case err != nil || !filepath.IsLocal(rel):
+		return filepath.Base(file)
+	case rel == ".":
+		return "ToolsDir"
+	}
+	return rel
 }
 
 // ensureManagedDirs establishes several levels, outermost first, so each
@@ -268,7 +281,7 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 
 	tmp, err := os.MkdirTemp(in.toolsDir, ".dl-"+name+"-*")
 	if err != nil {
-		return nil, "", err
+		return nil, "", oserr.Failure("create the download directory", err)
 	}
 	defer os.RemoveAll(tmp)
 
@@ -279,12 +292,12 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 	}
 	f, err := os.Open(dl)
 	if err != nil {
-		return nil, "", err
+		return nil, "", oserr.Failure("open the download", err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, "", err
+		return nil, "", oserr.Failure("inspect the download", err)
 	}
 	// One descriptor for the digest and the extraction: what is unpacked is
 	// what was verified, whatever happens to the name in between.
@@ -408,7 +421,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		}
 	}
 	if err := os.RemoveAll(staging); err != nil {
-		return nil, err
+		return nil, oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), staging), err)
 	}
 	// The mode certified on staging carries across: the publish is a
 	// rename of this same inode.
@@ -427,7 +440,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, err
 	}
 	if err := syncTree(staging); err != nil {
-		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, filesafe.ReduceOSError(err))
+		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
 }
@@ -446,15 +459,15 @@ func (in *installer) publishStaged(name, version, staging, versDir string) error
 		return fmt.Errorf("recover the previous install of %s %s: %w", name, version, err)
 	}
 	if err := os.RemoveAll(backup); err != nil {
-		return err
+		return oserr.Failure(fmt.Sprintf("clear the backup of %s %s", name, version), err)
 	}
 	if _, err := os.Stat(versDir); err == nil {
 		if err := os.Rename(versDir, backup); err != nil {
-			return err
+			return oserr.Failure(fmt.Sprintf("move the installed %s %s aside", name, version), err)
 		}
 	}
 	if err := os.Rename(staging, versDir); err != nil {
-		return errors.Join(err, restoreBackup(versDir, backup))
+		return errors.Join(oserr.Failure(fmt.Sprintf("publish %s %s", name, version), err), restoreBackup(versDir, backup))
 	}
 	if err := fsyncDir(filepath.Dir(versDir)); err != nil {
 		// The rename is visible but not committed: undo it so the
@@ -482,7 +495,7 @@ func restoreBackup(versDir, backup string) error {
 		return nil
 	}
 	if err := os.Rename(backup, versDir); err != nil {
-		return fmt.Errorf("restore the previous version directory: %w", err)
+		return oserr.Failure("restore the previous version directory", err)
 	}
 	return nil
 }
@@ -509,7 +522,7 @@ func (r fileRef) fail(op string, err error) error {
 	if err == nil {
 		return errors.New(msg)
 	}
-	return fmt.Errorf("%s: %w", msg, filesafe.ReduceOSError(err))
+	return oserr.Failure(msg, err)
 }
 
 // resolveDeclaredFiles locates each declared binary inside tree, proves it
@@ -671,7 +684,7 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 		return nil
 	})
 	if err != nil {
-		return nil, nil, fmt.Errorf("search the install tree: %w", filesafe.ReduceOSError(err))
+		return nil, nil, oserr.Failure("search the install tree", err)
 	}
 	return named, executable, nil
 }
@@ -736,7 +749,7 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 	}
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
-		return err
+		return oserr.Failure("create the download file", err)
 	}
 	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1)}
 	n, err := io.Copy(f, body)
@@ -747,7 +760,7 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 		return requestError("read artifact", body.err)
 	}
 	if err != nil {
-		return fmt.Errorf("write artifact: %w", err)
+		return oserr.Failure("write artifact", err)
 	}
 	if n > maxArtifactSize {
 		return httpclient.Permanent(fmt.Errorf("artifact exceeds %d byte cap", int64(maxArtifactSize)))
@@ -966,7 +979,7 @@ func (in *installer) pruneOldVersions(name, version string, keep int) {
 	victims = append(victims, retain.Victims(entries, current, keep, func(string) retain.Role { return retain.Fallback })...)
 	for _, victim := range victims {
 		if err := os.RemoveAll(filepath.Join(root, victim)); err != nil {
-			in.logf("could not prune %s/%s: %v", name, victim, err)
+			in.logf("could not prune %s/%s: %v", name, victim, oserr.Reduce(err))
 			continue
 		}
 		in.logf("pruned old version %s/%s", name, victim)
@@ -996,7 +1009,7 @@ func (in *installer) claimBin(name string) error {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil
 	case err != nil:
-		return fmt.Errorf("look up the bin/ entry: %w", filesafe.ReduceOSError(err))
+		return oserr.Failure("look up the bin/ entry", err)
 	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir()):
 		return nil
 	}
@@ -1039,7 +1052,7 @@ func (in *installer) linkBin(name, target string) error {
 		} else {
 			_ = os.Remove(link)
 		}
-		return fmt.Errorf("commit bin link %s: %w", textsafe.SanitizeSingleLine(name), filesafe.ReduceOSError(err))
+		return oserr.Failure("commit bin link "+textsafe.SanitizeSingleLine(name), err)
 	}
 	return nil
 }
@@ -1048,11 +1061,11 @@ func (in *installer) linkBin(name, target string) error {
 func swapLink(link, target string) error {
 	tmp := filepath.Join(filepath.Dir(link), "."+filepath.Base(link)+"."+rand.Text()+".tmp")
 	if err := os.Symlink(target, tmp); err != nil {
-		return fmt.Errorf("create the link: %w", filesafe.ReduceOSError(err))
+		return oserr.Failure("create the link", err)
 	}
 	if err := os.Rename(tmp, link); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("rename the link into place: %w", filesafe.ReduceOSError(err))
+		return oserr.Failure("rename the link into place", err)
 	}
 	return nil
 }
@@ -1071,7 +1084,7 @@ func (in *installer) retireLinks(name string, prev, cur []string) {
 			continue
 		}
 		if err := os.Remove(link); err != nil {
-			in.logf("could not remove %s's old command %s: %v", name, b, err)
+			in.logf("could not remove %s's old command %s: %v", name, b, oserr.Reduce(err))
 			continue
 		}
 		in.logf("removed %s's old command %s", name, b)
@@ -1249,15 +1262,6 @@ func loggedReason(err error) any {
 		return oe
 	}
 	return verdict.Reason(err)
-}
-
-// withOSReason is class followed by err's operating-system reason, when it
-// has one.
-func withOSReason(class string, err error) string {
-	if r := verdict.Reason(err); r != "" {
-		return class + ": " + r
-	}
-	return class
 }
 
 // binDiff snapshots dir before fn and returns entries added by fn.
@@ -1501,7 +1505,7 @@ func (in *installer) removeBins(bins []string) error {
 		case err == nil:
 			in.logf("removed %s", b)
 		case !errors.Is(err, fs.ErrNotExist):
-			return err
+			return oserr.Failure("remove bin/"+b, err)
 		}
 	}
 	return nil
@@ -1521,11 +1525,11 @@ func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string,
 	case SourcePip:
 		own = append(own, in.pythonDir())
 	}
+	if at := invalidRecordedBin(st); at != "" {
+		return nil, fmt.Errorf("recorded %s of %s is not named by one path component", at, name)
+	}
 	var keep []string
-	for i, b := range slices.Concat(st.Bins, st.PMBins) {
-		if !pathComponent(b) {
-			return nil, fmt.Errorf("recorded bin %d of %s is not named by one path component", i, name)
-		}
+	for _, b := range slices.Concat(st.Bins, st.PMBins) {
 		link := filepath.Join(in.binDir(), b)
 		info, err := os.Lstat(link)
 		switch {
@@ -1576,7 +1580,7 @@ func (in *installer) uninstall(ctx context.Context, name string, t *Tool, st *To
 		return errors.Join(err, backendErr)
 	}
 	if err := os.RemoveAll(filepath.Join(in.optDir(), name)); err != nil {
-		return errors.Join(err, backendErr)
+		return errors.Join(oserr.Failure("remove opt/"+name, err), backendErr)
 	}
 	if backendErr != nil {
 		return backendErr

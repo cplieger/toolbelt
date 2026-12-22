@@ -67,7 +67,7 @@ The engine never repairs dpkg. When apt refuses an install because an earlier dp
 
 A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. An archive that fails to decompress adds the start of the decompressor's error output. A job that fails to install several tools lists each tool with its error.
 
-This text can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer inherits your server's environment, as [Processes the engine starts](#processes-the-engine-starts) says, so a script that prints a secret puts the secret in the job.
+The text an installer prints can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer inherits your server's environment, as [Processes the engine starts](#processes-the-engine-starts) says, so a script that prints a secret puts the secret in the job.
 
 The engine delivers and keeps that text in these places:
 
@@ -85,7 +85,7 @@ The engine's logger never receives an installer's output. A failed command's log
 
 Toolbelt's own lines and errors leave out URLs beyond their scheme and host, and credential provider errors. An error that refuses a value from a request, the catalog, a registry, a release or an archive names where the value failed, such as `checksum.algorithm`, `declared file files[0]` or `entry 12`, never the value. A value that passed its own check, such as a tool name, a version or a package name, can be named, and so can a value your app set in `Config` or `pin.Config`. The engine removes control bytes and terminal escapes from catalog text, from each output line and from the command output in its errors.
 
-The engine's log lines name a file by its base name or by its path relative to `ToolsDir`, `ConfigDir` or the pin root, never by an absolute path. They name an operating-system failure by its reason, such as `permission denied`.
+The engine's own errors, install-check reasons, job messages and log lines name a file by its base name or by its path relative to `ToolsDir`, `ConfigDir` or the pin root, never by an absolute path. They name an operating-system failure by its reason, such as `permission denied`. A failure on a file in an error your code reads through `Job.Err`, `EnsureInstalled` or another method matches its errno and its sentinels with `errors.Is`. `errors.As` reaches the `syscall.Errno` of the failure its text names, when it has one, but neither a path error nor a filesafe refusal that holds a name.
 
 ## Binaries the engine runs
 

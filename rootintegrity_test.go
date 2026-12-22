@@ -35,12 +35,29 @@ func quietLogger() *slog.Logger { return slog.New(&logCapture{}) }
 // follows a space, an opening parenthesis or a quote.
 var absolutePath = regexp.MustCompile(`(^|[\s("'])/`)
 
+// findingName is the name a finding gives path: ConfigDir and ToolsDir by
+// those names, a directory beneath ToolsDir relative to it.
+func findingName(t *testing.T, configDir, toolsDir, path string) string {
+	t.Helper()
+	switch path {
+	case configDir:
+		return "ConfigDir"
+	case toolsDir:
+		return "ToolsDir"
+	}
+	rel, err := filepath.Rel(toolsDir, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		t.Fatalf("fixture path %s is not beneath ToolsDir %s", path, toolsDir)
+	}
+	return rel
+}
+
 // assertFindings checks every expectation against err: the class
 // (errors.Is), the detail (errors.AsType), that each wanted path appears
-// with the wanted reason, and that no reason names a path, which only Path
-// does. Reported, not fatal, so one bad fixture does not hide the rest of
-// the table.
-func assertFindings(t *testing.T, err error, want []wantFinding) {
+// by its finding name with the wanted reason, and that neither a finding
+// nor the message names an absolute path. Reported, not fatal, so one bad
+// fixture does not hide the rest of the table.
+func assertFindings(t *testing.T, err error, configDir, toolsDir string, want []wantFinding) {
 	t.Helper()
 	if err == nil {
 		t.Fatalf("New accepted an unfit root; wanted findings %+v", want)
@@ -56,24 +73,31 @@ func assertFindings(t *testing.T, err error, want []wantFinding) {
 		t.Errorf("error %q is not prefixed at the New boundary", err)
 	}
 	for _, got := range detail.Findings {
-		if absolutePath.MatchString(got.Reason) {
-			t.Errorf("the reason for %s names a path: %q", got.Path, got.Reason)
+		if absolutePath.MatchString(got.Reason) || filepath.IsAbs(got.Path) {
+			t.Errorf("the finding for %s names a path: %q", got.Path, got.Reason)
 		}
 	}
+	if absolutePath.MatchString(err.Error()) {
+		t.Errorf("error message names an absolute path: %v", err)
+	}
 	for _, w := range want {
-		hit := false
-		for _, got := range detail.Findings {
-			if got.Path == w.path && strings.Contains(got.Reason, w.reason) {
-				hit = true
+		name := findingName(t, configDir, toolsDir, w.path)
+		var hit *RootIntegrityFinding
+		for i, got := range detail.Findings {
+			if got.Path == name && strings.Contains(got.Reason, w.reason) {
+				hit = &detail.Findings[i]
 				break
 			}
 		}
-		if !hit {
-			t.Errorf("no finding for %s carrying %q; got %+v", w.path, w.reason, detail.Findings)
+		if hit == nil {
+			t.Errorf("no finding for %s carrying %q; got %+v", name, w.reason, detail.Findings)
+			continue
 		}
-		// Every finding must also reach the operator through the message.
-		if !strings.Contains(err.Error(), w.path) {
-			t.Errorf("error message omits %s: %v", w.path, err)
+		// Every finding must also reach the operator through the message,
+		// as one whole entry of its list.
+		entries := strings.Split(strings.TrimPrefix(err.Error(), "toolbelt: managed root failed the integrity check: "), "; ")
+		if line := hit.Path + " " + hit.Reason; !slices.Contains(entries, line) {
+			t.Errorf("error message has no entry %q: %v", line, err)
 		}
 	}
 }
@@ -256,7 +280,7 @@ func TestNew_VerifyRootIntegrityRefusesUnfitRoots(t *testing.T) {
 			if e != nil {
 				t.Cleanup(func() { shutdownForTest(t, e) })
 			}
-			assertFindings(t, err, want)
+			assertFindings(t, err, configDir, toolsDir, want)
 		})
 	}
 }
@@ -505,7 +529,7 @@ func TestNew_VerifyRootIntegrityJudgesTheRootsItCreates(t *testing.T) {
 				shutdownForTest(t, e)
 				t.Fatal("New returned an Engine over a root it created group-writable")
 			}
-			assertFindings(t, err, []wantFinding{{path: widened, reason: "mode 0770, can be modified by gid"}})
+			assertFindings(t, err, configDir, toolsDir, []wantFinding{{path: widened, reason: "mode 0770, can be modified by gid"}})
 		})
 	}
 }
@@ -633,8 +657,8 @@ func TestNew_VerifyRootIntegrityHonoursTrustedUIDs(t *testing.T) {
 	} {
 		_, err = New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, TrustedUIDs: tc.trusted, Logger: quietLogger()})
 		detail, ok := errors.AsType[*RootIntegrityError](err)
-		if !ok || len(detail.Findings) != 1 || detail.Findings[0].Path != toolsDir || detail.Findings[0].Reason != tc.reason {
-			t.Errorf("New with TrustedUIDs %v = %v, want one finding for %s reading %q", tc.trusted, err, toolsDir, tc.reason)
+		if !ok || len(detail.Findings) != 1 || detail.Findings[0].Path != "ToolsDir" || detail.Findings[0].Reason != tc.reason {
+			t.Errorf("New with TrustedUIDs %v = %v, want one finding for ToolsDir reading %q", tc.trusted, err, tc.reason)
 		}
 	}
 
@@ -684,7 +708,7 @@ func TestNew_VerifyRootIntegrityReportsOneFindingPerRoot(t *testing.T) {
 	if !ok {
 		t.Fatalf("New = %v, want a *RootIntegrityError", err)
 	}
-	bin := filepath.Join(toolsDir, "python", "bin")
+	bin := filepath.Join("python", "bin")
 	var reasons []string
 	for _, f := range detail.Findings {
 		if f.Path == bin {
