@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 )
 
@@ -41,7 +42,7 @@ func (m *Manager) selfContained(dir *os.Root, name string) (bool, error) {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	case err != nil:
-		return false, filesafe.ReduceOSError(err)
+		return false, oserr.Reduce(err)
 	}
 	return executableFile(fi), nil
 }
@@ -100,17 +101,14 @@ func (m *Manager) versionDirComplete(dir *os.Root, version string) (bool, error)
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
 	case err != nil:
-		return false, osFailure("its completion sentinel could not be examined", err)
+		return false, oserr.Failure("its completion sentinel could not be examined", err)
 	case !fi.Mode().IsRegular():
 		return false, nil
 	}
 	raw, err := m.readSentinel(dir)
 	switch {
-	case errors.Is(err, filesafe.ErrRaced):
-		// Reducing the error keeps only the open's errno, so the race goes beside it.
-		return false, fmt.Errorf("its completion sentinel could not be read: %w: %w", filesafe.ErrRaced, filesafe.ReduceOSError(err))
 	case err != nil:
-		return false, osFailure("its completion sentinel could not be read", err)
+		return false, oserr.Failure("its completion sentinel could not be read", err)
 	case len(raw) > sentinelMaxBytes, strings.TrimSpace(string(raw)) != version:
 		return false, nil
 	}
@@ -246,7 +244,7 @@ func (m *Manager) completeVersions() (inventory, error) {
 	inv := inventory{unknown: map[string]error{}, shared: map[string]error{}}
 	entries, err := m.readDir(m.versionsDir)
 	if err != nil {
-		return inv, osFailure("the installation root could not be listed", err)
+		return inv, oserr.Failure("the installation root could not be listed", err)
 	}
 	for _, e := range entries {
 		name := e.Name()
@@ -292,12 +290,12 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 	path := m.versionDir(version)
 	dir, err := m.openVersion(path)
 	if err != nil {
-		return inspection{}, osFailure("it could not be opened", err)
+		return inspection{}, oserr.Failure("it could not be opened", err)
 	}
 	defer dir.Close()
 	opened, err := m.lstatIn(dir, ".")
 	if err != nil {
-		return inspection{}, osFailure("it could not be examined", err)
+		return inspection{}, oserr.Failure("it could not be examined", err)
 	}
 	complete, err := m.versionDirComplete(dir, version)
 	switch {
@@ -312,7 +310,7 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 	now, err := m.lstat(path)
 	switch {
 	case err != nil:
-		return inspection{}, osFailure("it could not be examined again", err)
+		return inspection{}, oserr.Failure("it could not be examined again", err)
 	case !os.SameFile(now, opened):
 		return inspection{}, errReplaced
 	}
@@ -363,7 +361,7 @@ func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
 	}
 	entries, err := m.readDir(dir)
 	if err != nil {
-		return "", nil, osFailure("the directory could not be listed", err)
+		return "", nil, oserr.Failure("the directory could not be listed", err)
 	}
 	judgedPrimary := false
 	for _, e := range entries {
@@ -557,7 +555,7 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 		"package", m.cfg.Name, "removed", removed, "active", active, "retain", retainPredecessors)
 	if err := m.syncDir(m.versionsDir); err != nil {
 		m.log.Warn("failed to sync the installation root after pruning",
-			"package", m.cfg.Name, "reason", osReason(err))
+			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 	}
 }
 
@@ -589,7 +587,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root for pruning",
-			"package", m.cfg.Name, "reason", osReason(err))
+			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return 0
 	}
 	defer root.Close()
@@ -597,7 +595,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	for _, name := range names {
 		if err := root.RemoveAll(name); err != nil {
 			m.log.Warn("failed to remove an install directory",
-				"package", m.cfg.Name, "entry", name, "reason", osReason(err))
+				"package", m.cfg.Name, "entry", name, "reason", oserr.Reduce(err).Error())
 			continue
 		}
 		removed++

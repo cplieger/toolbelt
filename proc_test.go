@@ -1011,6 +1011,9 @@ func TestEndGroup_ScanDoubtIsNotGone(t *testing.T) {
 			if !gone || !errors.Is(err, tc.cause) {
 				t.Errorf("endGroup = %v, %v; want the leader gone and an error wrapping %v", gone, err, tc.cause)
 			}
+			if err != nil && strings.Contains(err.Error(), root) {
+				t.Errorf("endGroup error %q names the proc path %s", err, root)
+			}
 		})
 	}
 }

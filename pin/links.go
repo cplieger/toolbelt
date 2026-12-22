@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // publishConvenienceLinks republishes <Root>/<LinkDir>/<Name> into sel's directory
@@ -24,7 +26,7 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	root, err := os.OpenRoot(m.cfg.Root)
 	if err != nil {
 		m.log.Warn("failed to open the root to publish the convenience symlinks",
-			"package", m.cfg.Name, "reason", osReason(err))
+			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return
 	}
 	defer root.Close()
@@ -76,14 +78,14 @@ func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
 	dir, err := m.openLinkDir(root, m.cfg.LinkDir, true)
 	if err != nil {
 		m.log.Warn("not publishing the convenience symlinks: the link dir could not be created, judged or opened",
-			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", osReason(err))
+			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 		return nil
 	}
 	defer dir.Close()
 	info, err := dir.Stat(".")
 	if err != nil {
 		m.log.Warn("not publishing the convenience symlinks: the link dir could not be examined",
-			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", osReason(err))
+			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 		return nil
 	}
 	// Selection proved the primary is a self-contained executable.
@@ -94,7 +96,7 @@ func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
 	}
 	if err := m.syncDir(filepath.Join(m.cfg.Root, m.cfg.LinkDir)); err != nil {
 		m.log.Warn("failed to sync the link dir after republishing the convenience symlinks",
-			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", osReason(err))
+			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 	}
 	return info
 }
@@ -114,7 +116,7 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 	}
 	if err != nil {
 		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be judged or opened, so it may resolve to the link dir",
-			"package", m.cfg.Name, "path", name, "reason", osReason(err))
+			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return
 	}
 	defer dir.Close()
@@ -122,7 +124,7 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 	switch {
 	case err != nil:
 		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be examined, so it may resolve to the link dir",
-			"package", m.cfg.Name, "path", name, "reason", osReason(err))
+			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return
 	case linkDir != nil && os.SameFile(info, linkDir):
 		m.log.Debug("not retracting the convenience symlinks in a former link dir that resolves to LinkDir",
@@ -134,7 +136,7 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 	}
 	if err := m.syncDir(filepath.Join(m.cfg.Root, name)); err != nil {
 		m.log.Warn("failed to sync a former link dir after retracting its convenience symlinks",
-			"package", m.cfg.Name, "path", name, "reason", osReason(err))
+			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 	}
 }
 
@@ -156,13 +158,13 @@ func (m *Manager) publishLink(dir *os.Root, name, target string) bool {
 	// absolute version-directory path an operator's shell will resolve.
 	if err := dir.Symlink(target, staged); err != nil {
 		m.log.Warn("failed to stage a convenience symlink",
-			"package", m.cfg.Name, "path", filepath.Join(m.cfg.LinkDir, staged), "reason", osReason(err))
+			"package", m.cfg.Name, "path", filepath.Join(m.cfg.LinkDir, staged), "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	if err := m.rename(dir, staged, name); err != nil {
 		_ = dir.Remove(staged)
 		m.log.Warn("failed to publish a convenience symlink; the link keeps its previous target or stays absent, the primary path is unaffected",
-			"package", m.cfg.Name, "path", link, "reason", osReason(err))
+			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	m.log.Debug("published a convenience symlink",
@@ -180,7 +182,7 @@ func (m *Manager) slotWritable(dir *os.Root, entry, artifact string, removeOwn b
 	switch {
 	case err != nil:
 		m.log.Warn("not publishing a convenience symlink: an entry at its name could not be examined",
-			"package", m.cfg.Name, "path", path, "reason", osReason(err))
+			"package", m.cfg.Name, "path", path, "reason", oserr.Reduce(err).Error())
 		return false
 	case !free && !own:
 		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
@@ -189,7 +191,7 @@ func (m *Manager) slotWritable(dir *os.Root, entry, artifact string, removeOwn b
 	case own && removeOwn:
 		if err := dir.Remove(entry); err != nil {
 			m.log.Warn("not publishing a convenience symlink: its stale staged link could not be removed",
-				"package", m.cfg.Name, "path", path, "reason", osReason(err))
+				"package", m.cfg.Name, "path", path, "reason", oserr.Reduce(err).Error())
 			return false
 		}
 	}
@@ -206,7 +208,7 @@ func (m *Manager) retractOwnLinks(dir *os.Root, name string, keepPrimary bool) b
 	entries, err := listDir(dir)
 	if err != nil {
 		m.log.Warn("failed to list a link dir to retract stale convenience symlinks",
-			"package", m.cfg.Name, "path", name, "reason", osReason(err))
+			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	changed := false
@@ -259,7 +261,7 @@ func (m *Manager) retractLink(dir *os.Root, name, entry, artifact string) bool {
 	_, own, err := m.linkSlot(dir, entry, artifact)
 	if err != nil {
 		m.log.Warn("not retracting a convenience symlink: it could not be examined; it may dangle",
-			"package", m.cfg.Name, "path", link, "reason", osReason(err))
+			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	if !own {
@@ -267,7 +269,7 @@ func (m *Manager) retractLink(dir *os.Root, name, entry, artifact string) bool {
 	}
 	if err := dir.Remove(entry); err != nil {
 		m.log.Warn("failed to retract a convenience symlink; it may dangle",
-			"package", m.cfg.Name, "path", link, "reason", osReason(err))
+			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	m.log.Debug("retracted a convenience symlink",

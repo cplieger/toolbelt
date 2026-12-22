@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // checkCustody judges the versions directory itself and records the verdict,
@@ -24,7 +25,7 @@ func (m *Manager) checkCustody() {
 	case errors.Is(err, filesafe.ErrNoCustody):
 		m.refuseCustody(err)
 	case err != nil:
-		m.setCustody(osFailure("creating the installation root", err))
+		m.setCustody(oserr.Failure("creating the installation root", err))
 	default:
 		m.setCustody(nil)
 	}

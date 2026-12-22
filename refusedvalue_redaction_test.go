@@ -48,8 +48,8 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 		_, err := safeJoin(pathinside.Root(t.TempDir()), rel)
 		return err
 	}
-	removable := func(bin string) error {
-		_, err := in.removableBins("tool", SourceAqua, &ToolStatus{Bins: []string{"ok", bin}})
+	removable := func(st *ToolStatus) error {
+		_, err := in.removableBins("tool", SourceAqua, st)
 		return err
 	}
 	httpRoot := &AquaPackage{Type: aquaTypeHTTP, URL: "https://h.invalid/a.zip"}
@@ -93,7 +93,8 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 			declared(&InstallSpec{Files: []AquaFile{{Name: "tool", Src: m + "/tool"}}, SearchFiles: true}),
 			"the artifact contains none of the 1 declared executables",
 		},
-		"recorded bin":        {removable(m + "/x"), "recorded bin 1 of tool is not named by one path component"},
+		"recorded bin":        {removable(&ToolStatus{Bins: []string{"ok", m + "/x"}}), "recorded bins[1] of tool is not named by one path component"},
+		"recorded pm bin":     {removable(&ToolStatus{Bins: []string{"ok"}, PMBins: []string{"ok2", m + "/x"}}), "recorded pm_bins[1] of tool is not named by one path component"},
 		"release asset shape": {chosen(m + ".json"), "no installable asset among 1 files"},
 		"release asset OS":    {chosen(m + "-darwin-amd64.tar.gz"), "every installable asset of the 1 files names another OS"},
 		"release asset arch":  {chosen(m + "-linux-arm64.tar.gz"), "no asset for linux/amd64 among the 1 candidates"},

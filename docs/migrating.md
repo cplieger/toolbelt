@@ -2,6 +2,39 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Errors name no absolute path
+
+The engine's errors, install-check reasons and job messages no longer name a file by its absolute path. They name the step that failed and the file by its path relative to `ToolsDir`, `ConfigDir` or the pin root, then the operating system's reason. The engine installs, refuses and removes the same things as before.
+
+- An install step that fails on a file reads as the step, such as `create the download directory: no space left on device`, `publish jq 1.8.1: not a directory` or `create opt/jq: permission denied`. These texts used to quote the system call and its absolute path, such as `rename /data/tools/opt/jq/.1.8.1.staging /data/tools/opt/jq/1.8.1: not a directory`. The steps are these:
+  - downloading: `create the download directory`, `create the download file`, `write artifact`, `open the download`, `inspect the download`, `open the extraction directory`.
+  - managed directories: `create <dir>`, `create the parent of <dir>`, `inspect <dir>`, `clear <dir>`.
+  - publishing a version: `clear the backup of <tool> <version>`, `move the installed <tool> <version> aside`, `publish <tool> <version>`, `restore the previous version directory`.
+  - flushing to disk, under `flush staged install of <tool> <version>:` or `commit install of <tool> <version>:`: `walk the tree`, `open the file to sync it`, `fsync`, `resolve the directory` and `sync the directory`. A flush that is not durable reads `commit not durable: fsync failed` with no directory.
+  - removing: `remove bin/<name>`, `remove opt/<tool>`.
+- A command that fails to start reads `<command> failed: start: <reason>`, and an install check that cannot start its binary reads `cannot execute: start: <reason>`. Both used to quote `fork/exec` and the binary's absolute path.
+- An install check names its binary by its `bin/` entry. Its reasons read `cannot resolve bin/jq: <reason>`, `cannot stat the file bin/jq resolves to: <reason>`, `bin/jq does not resolve to an executable file` and `probe target bin/jq unusable: <reason>`. A `pip:` tool's interpreter check reads `venv interpreter python/tools/<venv>/bin/python is missing`, `venv interpreter home named in python/tools/<venv>/pyvenv.cfg is missing` or `venv interpreter is outside python/interpreters`. An npm package check reads `the package.json of <package> cannot be read: <reason>`. Each reaches `last_error` when it fails an install.
+- `New` refuses a config directory it cannot write with `ConfigDir is not writable (<phase> failed): <reason>`, and a probe that cannot start with `probe ConfigDir: <reason>`. The first used to name the directory.
+- A process group the engine cannot prove ended names its processes by their numbers, such as `read the stat of process 1234: permission denied`.
+- A recorded bin name in `tools-state.json` that is not one path component is named by its field and index, such as `recorded bins[1] of jq is not named by one path component`. It read `recorded bin 1 of jq`, which counted `bins` and `pm_bins` as one list.
+- The job output lines `could not prune <tool>/<version>: <reason>` and `could not remove <tool>'s old command <name>: <reason>` give the reason alone.
+- `RootIntegrityFinding.Path` names `ConfigDir` and `ToolsDir` by those words and a directory beneath `ToolsDir` by its path relative to it, such as `npm/lib`. It used to hold the absolute path. The error's text names each finding the same way.
+- An error your code reads from `Job.Err`, `EnsureInstalled`, `ReplaceManifest`, `WriteManifest`, `SyncManifest` or a `pin` method still matches its errno and its sentinels with `errors.Is`, and `errors.As` still finds its `syscall.Errno`. `errors.As` no longer reaches a `*fs.PathError`, an `*os.LinkError`, an `*os.SyscallError` or a filesafe type, and `filesafe.FailedName` finds no name. A filesafe refusal under such an error, such as `filesafe: target is a symlink`, keeps its own text.
+
+Steps:
+
+1. If your code, a test or an alert matches one of these errors by the path it quoted, match the new text instead. A match on its errno, its sentinel or the start of the text still holds.
+2. If your code read a path through `errors.As` or `filesafe.FailedName` on an error from the engine or `pin`, use the path you passed, or the relative name in the text.
+3. If your code reads `RootIntegrityFinding.Path`, join a relative one to your `ToolsDir` to get the directory, and read `ConfigDir` and `ToolsDir` as your own settings.
+
+## A forge list that cannot say where it goes on fails the read
+
+The module now takes `github.com/cplieger/forgeapi/v3` `v3.0.0-dev.94`. A forge list whose answer cannot say where the list goes on now fails that read as an upstream failure, matching `ErrUpstream`, where forgeapi used to end the list quietly. One example is a GitLab release list whose paging headers are missing or disagree. A version check or an install that reads such a list fails, and a later run reads the list again.
+
+Steps:
+
+1. Expect a version check or a `release:` install to fail, rather than settle on a short list, when a forge or a proxy in front of it drops the list's paging headers.
+
 ## The module builds for Linux only
 
 The `pin` package's files no longer carry a `//go:build linux` constraint, which left out every one of them in a build for another system. Every package of the module is built and tested for Linux only. The API on Linux is unchanged.

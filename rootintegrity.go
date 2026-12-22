@@ -11,6 +11,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // Root integrity: an opt-in prerequisite check (Config.VerifyRootIntegrity).
@@ -25,8 +26,9 @@ import (
 // RootIntegrityFinding is one managed root that failed the integrity
 // check, and why.
 type RootIntegrityFinding struct {
-	// Path is the offending directory as the check inspected it:
-	// ConfigDir, ToolsDir, or one of the directories beneath ToolsDir.
+	// Path names the offending directory: "ConfigDir" or "ToolsDir" for
+	// those roots, or a directory beneath ToolsDir by its path relative to
+	// ToolsDir, such as "bin". It is never an absolute path.
 	Path string
 	// Reason states the first thing that disqualified it, in operator
 	// terms ("is a symlink", "fails the custody check: filesafe: not under
@@ -63,13 +65,6 @@ func findingLines(findings []RootIntegrityFinding) []string {
 	return lines
 }
 
-// rootFinding is a finding with the name the log gives its path: "ConfigDir",
-// "ToolsDir" or a path relative to ToolsDir.
-type rootFinding struct {
-	RootIntegrityFinding
-	logPath string
-}
-
 // verifyRootIntegrity inspects the managed roots and, when any of them
 // is unfit, logs the refusal where an operator will see it and returns
 // the *RootIntegrityError naming every one. Nil means every root that
@@ -80,30 +75,24 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust fil
 	if len(found) == 0 {
 		return nil
 	}
-	findings := make([]RootIntegrityFinding, 0, len(found))
-	logged := make([]string, 0, len(found))
-	for _, f := range found {
-		findings = append(findings, f.RootIntegrityFinding)
-		logged = append(logged, f.logPath+" "+f.Reason)
-	}
 	log.Error("toolbelt: REFUSING to start: a managed root is not fit to execute from",
-		"finding_count", len(found), "findings", strings.Join(logged, "; "))
-	return &RootIntegrityError{Findings: findings}
+		"finding_count", len(found), "findings", strings.Join(findingLines(found), "; "))
+	return &RootIntegrityError{Findings: found}
 }
 
 // inspectRoots judges every managed root, ConfigDir, ToolsDir and the
 // managedDirs beneath it, and reports at most one finding per root: the first
 // leg it fails. ConfigDir is exempt from the containment leg alone (it is
 // legitimately outside ToolsDir).
-func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFinding {
-	var out []rootFinding
-	add := func(path, logPath, reason string) {
+func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegrityFinding {
+	var out []RootIntegrityFinding
+	add := func(name, reason string) {
 		if reason != "" {
-			out = append(out, rootFinding{RootIntegrityFinding{Path: path, Reason: reason}, logPath})
+			out = append(out, RootIntegrityFinding{Path: name, Reason: reason})
 		}
 	}
 	configReason, _ := inspectRootDir(configDir, trust)
-	add(configDir, "ConfigDir", configReason)
+	add("ConfigDir", configReason)
 	toolsReason, toolsIsDir := inspectRootDir(toolsDir, trust)
 
 	// Judged against the RESOLVED ToolsDir: a volume may sit behind a
@@ -118,18 +107,17 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []rootFindin
 			toolsRoot, contained = pathinside.Root(resolved), true
 		}
 	}
-	add(toolsDir, "ToolsDir", toolsReason)
+	add("ToolsDir", toolsReason)
 
 	for _, path := range managedDirs(toolsDir) {
 		reason, isDir := inspectRootDir(path, trust)
 		if reason == "" && isDir && contained {
 			reason = inspectContainment(toolsRoot, path)
 		}
-		rel, _ := filepath.Rel(toolsDir, path)
-		add(path, rel, reason)
+		add(managedName(toolsDir, path), reason)
 	}
 
-	slices.SortFunc(out, func(a, b rootFinding) int {
+	slices.SortFunc(out, func(a, b RootIntegrityFinding) int {
 		if c := strings.Compare(a.Path, b.Path); c != 0 {
 			return c
 		}
@@ -182,7 +170,7 @@ func inspectContainment(toolsRoot pathinside.Root, path string) (reason string) 
 }
 
 // osReason is class followed by err's operating-system reason, with the path
-// its text holds taken out (filesafe.ReduceOSError).
+// its text holds taken out (oserr.Failure).
 func osReason(class string, err error) string {
-	return class + ": " + filesafe.ReduceOSError(err).Error()
+	return oserr.Failure(class, err).Error()
 }

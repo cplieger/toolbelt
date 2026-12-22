@@ -2,13 +2,13 @@ package toolbelt
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
 // Durability barriers for the publish path. Both are package vars so
@@ -37,38 +37,40 @@ var errNotDurable = errors.New("commit not durable: fsync failed")
 
 // syncDir flushes dir's entry list, which commits a rename made in it.
 // The final symlink is resolved first because filesafe.SyncDir refuses
-// one and a symlinked bin/ is a supported layout.
+// one and a symlinked bin/ is a supported layout. Its errors name no
+// directory: the caller's step does.
 func syncDir(dir string) error {
 	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return err
+		return oserr.Failure("resolve the directory", err)
 	}
 	abs, err := filepath.Abs(resolved)
 	if err != nil {
-		return err
+		return oserr.Failure("resolve the directory", err)
 	}
 	res, err := flushDir(abs)
 	if err != nil {
-		return err
+		return oserr.Failure("sync the directory", err)
 	}
 	if !res.Durable {
-		return fmt.Errorf("sync %s: %w", dir, errNotDurable)
+		return errNotDurable
 	}
 	return nil
 }
 
 // syncPath opens path and fsyncs it, which flushes a regular file's
-// contents. A read-only descriptor is sufficient.
+// contents. A read-only descriptor is sufficient. Its errors name no file:
+// the caller's step does.
 func syncPath(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return oserr.Failure("open the file to sync it", err)
 	}
 	if serr := f.Sync(); serr != nil {
 		f.Close()
-		return fmt.Errorf("fsync %s: %w", path, serr)
+		return oserr.Failure("fsync", serr)
 	}
-	return f.Close()
+	return oserr.Reduce(f.Close())
 }
 
 // syncTree flushes a freshly staged tree: every regular file's contents
@@ -83,7 +85,7 @@ func syncTree(root string) error {
 	var dirs []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			return walkErr
+			return oserr.Failure("walk the tree", walkErr)
 		}
 		switch {
 		case d.IsDir():

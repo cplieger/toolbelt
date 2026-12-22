@@ -21,6 +21,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -440,14 +441,14 @@ func (m *Manager) markActivated(version string) {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		m.log.Warn("failed to open the installation root to record the activation",
-			"package", m.cfg.Name, "reason", osReason(err))
+			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return
 	}
 	defer root.Close()
 	now := m.now()
 	if err := root.Chtimes(version, now, now); err != nil {
 		m.log.Warn("failed to record the activation time; retention may keep an older predecessor",
-			"package", m.cfg.Name, "version", version, "reason", osReason(err))
+			"package", m.cfg.Name, "version", version, "reason", oserr.Reduce(err).Error())
 	}
 }
 
@@ -641,13 +642,13 @@ func (m *Manager) commandEnv(bin string) []string {
 }
 
 // runArtifact runs bin with args. A failed start names bin's absolute path,
-// so its error is reduced (filesafe.ReduceOSError), and stays a [startError].
+// so its error is reduced (oserr.Reduce), and stays a [startError].
 func (m *Manager) runArtifact(ctx context.Context, bin string, args []string, timeout time.Duration) ([]byte, error) {
 	out, err := m.run(ctx, &command{Path: bin, Env: m.commandEnv(bin), Args: args, Timeout: timeout})
 	if se, ok := errors.AsType[*startError](err); ok {
-		return out, &startError{err: filesafe.ReduceOSError(se.err)}
+		return out, &startError{err: oserr.Reduce(se.err)}
 	}
-	return out, filesafe.ReduceOSError(err)
+	return out, oserr.Reduce(err)
 }
 
 // applyAssertions runs every configured assertion against bin. A required
