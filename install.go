@@ -146,7 +146,7 @@ const managedDirMode os.FileMode = 0o755
 // chmod'ed; a pre-existing one is left alone. dir lies under toolsDir,
 // which the refusal names it relative to.
 func ensureManagedDir(toolsDir, dir string) error {
-	name := managedName(toolsDir, dir)
+	name := managedName(pathinside.Root(toolsDir), dir)
 	if err := os.MkdirAll(filepath.Dir(dir), managedDirMode); err != nil {
 		return oserr.Failure("create the parent of "+name, err)
 	}
@@ -171,10 +171,11 @@ func ensureManagedDir(toolsDir, dir string) error {
 	return nil
 }
 
-// managedName is how an error names path, which lies under toolsDir: its
-// path relative to toolsDir, and ToolsDir for toolsDir itself.
-func managedName(toolsDir, path string) string {
-	rel, err := filepath.Rel(toolsDir, path)
+// managedName is how an error names path, which lies under the tools root:
+// its path relative to the root, ToolsDir for the root itself, and its base
+// name for a path outside it.
+func managedName(toolsDir pathinside.Root, path string) string {
+	rel, err := filepath.Rel(string(toolsDir), path)
 	switch {
 	case err != nil || !filepath.IsLocal(rel):
 		return filepath.Base(path)
@@ -420,7 +421,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		}
 	}
 	if err := os.RemoveAll(staging); err != nil {
-		return nil, oserr.Failure("clear "+managedName(in.toolsDir, staging), err)
+		return nil, oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), staging), err)
 	}
 	// The mode certified on staging carries across: the publish is a
 	// rename of this same inode.
@@ -1524,15 +1525,11 @@ func (in *installer) removableBins(name, kind string, st *ToolStatus) ([]string,
 	case SourcePip:
 		own = append(own, in.pythonDir())
 	}
+	if at := invalidRecordedBin(st); at != "" {
+		return nil, fmt.Errorf("recorded %s of %s is not named by one path component", at, name)
+	}
 	var keep []string
-	for i, b := range slices.Concat(st.Bins, st.PMBins) {
-		if !pathComponent(b) {
-			field, at := "bins", i
-			if i >= len(st.Bins) {
-				field, at = "pm_bins", i-len(st.Bins)
-			}
-			return nil, fmt.Errorf("recorded %s[%d] of %s is not named by one path component", field, at, name)
-		}
+	for _, b := range slices.Concat(st.Bins, st.PMBins) {
 		link := filepath.Join(in.binDir(), b)
 		info, err := os.Lstat(link)
 		switch {

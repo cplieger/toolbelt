@@ -102,7 +102,7 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegr
 	if toolsIsDir {
 		resolved, err := filepath.EvalSymlinks(toolsDir)
 		if err != nil && toolsReason == "" {
-			toolsReason = osReason("cannot be resolved", err)
+			toolsReason = oserr.Failure("cannot be resolved", err).Error()
 		} else if err == nil {
 			toolsRoot, contained = pathinside.Root(resolved), true
 		}
@@ -114,7 +114,7 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegr
 		if reason == "" && isDir && contained {
 			reason = inspectContainment(toolsRoot, path)
 		}
-		add(managedName(toolsDir, path), reason)
+		add(managedName(pathinside.Root(toolsDir), path), reason)
 	}
 
 	slices.SortFunc(out, func(a, b RootIntegrityFinding) int {
@@ -139,7 +139,7 @@ func inspectRootDir(path string, trust filesafe.Trust) (reason string, isDir boo
 		// Nothing to judge: a fresh volume has almost none of these yet.
 		return "", false
 	case err != nil:
-		return osReason("cannot be inspected", err), false
+		return oserr.Failure("cannot be inspected", err).Error(), false
 	case fi.Mode()&os.ModeSymlink != 0:
 		return "is a symlink", false
 	case !fi.IsDir():
@@ -161,16 +161,10 @@ func inspectRootDir(path string, trust filesafe.Trust) (reason string, isDir boo
 func inspectContainment(toolsRoot pathinside.Root, path string) (reason string) {
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return osReason("cannot be resolved", err)
+		return oserr.Failure("cannot be resolved", err).Error()
 	}
 	if !toolsRoot.Contains(resolved) {
 		return "resolves outside the tool tree"
 	}
 	return ""
-}
-
-// osReason is class followed by err's operating-system reason, with the path
-// its text holds taken out (oserr.Failure).
-func osReason(class string, err error) string {
-	return oserr.Failure(class, err).Error()
 }

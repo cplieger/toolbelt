@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/keyenc"
+	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
@@ -217,7 +218,7 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 	want := s.InstalledVersion
 	fingerprint, err := probeFingerprint(target, want, t.VersionArgs)
 	if err != nil {
-		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("probe target "+managedName(e.toolsDir, target)+" unusable", err).Error()}
+		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("probe target "+managedName(pathinside.Root(e.toolsDir), target)+" unusable", err).Error()}
 	}
 	if interpreter != "" {
 		fingerprint = keyenc.Join(fingerprint, interpreter)
@@ -240,18 +241,9 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 // runs. ok is false with the failed verdict when the interpreter is missing
 // or unmanaged; otherwise identity is pipInterpreter's.
 func (e *Engine) probePipInterpreter(ref string) (identity string, failed probeVerdict, ok bool) {
-	identity, missing, foreign := pipInterpreter(e.toolsDir, ref)
-	switch {
-	case missing != "":
-		return "", probeVerdict{
-			OK: false, Mode: probeModePresence,
-			Reason: "venv interpreter " + missing + " is missing",
-		}, false
-	case foreign:
-		return "", probeVerdict{
-			OK: false, Mode: probeModePresence,
-			Reason: "venv interpreter is outside " + managedName(e.toolsDir, pythonInterpreterDir(e.toolsDir)),
-		}, false
+	identity, reason := pipInterpreter(e.toolsDir, ref)
+	if reason != "" {
+		return "", probeVerdict{OK: false, Mode: probeModePresence, Reason: reason}, false
 	}
 	return identity, probeVerdict{}, true
 }
@@ -366,31 +358,31 @@ func pipVenvName(ref string) string {
 // pipInterpreter inspects the interpreter of the uv venv behind a pip: ref:
 // the pyvenv.cfg home directory and the file bin/python resolves to. Both
 // live outside the venv, so the launcher's fingerprint cannot see them
-// change. missing names the first one gone, relative to toolsDir; else
-// foreign reports a resolved interpreter outside pythonInterpreterDir, a
-// tree the engine does not manage and so cannot keep alive; otherwise
-// identity is the resolved interpreter's fileIdentity. All are empty when
-// there is no pyvenv.cfg or a venv path leaves the tool dir.
-func pipInterpreter(toolsDir, ref string) (identity, missing string, foreign bool) {
+// change. reason names the first one gone, or a resolved interpreter outside
+// pythonInterpreterDir, a tree the engine does not manage and so cannot keep
+// alive; otherwise identity is the resolved interpreter's fileIdentity. Both
+// are empty when there is no pyvenv.cfg or a venv path leaves the tool dir.
+func pipInterpreter(toolsDir, ref string) (identity, reason string) {
+	tools := pathinside.Root(toolsDir)
 	toolDir := pythonToolDir(toolsDir)
 	root, err := os.OpenRoot(toolDir)
 	if err != nil {
-		return "", "", false
+		return "", ""
 	}
 	defer func() { _ = root.Close() }()
 	venv := pipVenvName(ref)
 	f, err := root.Open(filepath.Join(venv, "pyvenv.cfg"))
 	if err != nil {
-		return "", "", false
+		return "", ""
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, pyvenvCap))
 	if err != nil {
-		return "", "", false
+		return "", ""
 	}
 	if home := pyvenvHome(string(data)); home != "" {
 		if _, statErr := os.Stat(home); errors.Is(statErr, fs.ErrNotExist) {
-			return "", "home named in " + managedName(toolsDir, filepath.Join(toolDir, venv, "pyvenv.cfg")), false
+			return "", "venv interpreter home named in " + managedName(tools, filepath.Join(toolDir, venv, "pyvenv.cfg")) + " is missing"
 		}
 	}
 	python := filepath.Join(venv, "bin", "python")
@@ -399,25 +391,25 @@ func pipInterpreter(toolsDir, ref string) (identity, missing string, foreign boo
 	// interpreter outside the tool dir.
 	if _, err = root.Lstat(python); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", managedName(toolsDir, full), false
+			return "", "venv interpreter " + managedName(tools, full) + " is missing"
 		}
-		return "", "", false
+		return "", ""
 	}
 	resolved, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return "", managedName(toolsDir, full), false
+			return "", "venv interpreter " + managedName(tools, full) + " is missing"
 		}
-		return "", "", false
+		return "", ""
 	}
 	if !underDir(resolved, pythonInterpreterDir(toolsDir)) {
-		return "", "", true
+		return "", "venv interpreter is outside " + managedName(tools, pythonInterpreterDir(toolsDir))
 	}
 	parts, err := fileIdentity(resolved)
 	if err != nil {
-		return "", "", false
+		return "", ""
 	}
-	return keyenc.Join(parts...), "", false
+	return keyenc.Join(parts...), ""
 }
 
 // fileIdentity is the stat identity of the file at resolved, as key parts.
@@ -559,7 +551,7 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 // exitCouldNotExecute). When the version shape is declared, the output
 // must carry the recorded version.
 func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
-	bin := managedName(e.toolsDir, target)
+	bin := managedName(pathinside.Root(e.toolsDir), target)
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("cannot resolve "+bin, err).Error()}
@@ -624,7 +616,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	// A signal death (ExitCode -1) is no answer: main may never have run.
 	if err != nil && (!isExit || exit.ExitCode() < 0) {
-		return out.String(), fmt.Errorf("%w: %w", errCannotExecute, err)
+		return out.String(), fmt.Errorf("%w %s: %w", errCannotExecute, managedName(pathinside.Root(e.toolsDir), target), err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.

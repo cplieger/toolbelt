@@ -142,7 +142,7 @@ func TestProbeVerdictNamesNoServerPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct{ body, reason string }{
-		"cannot execute": {"not a program\n", "cannot execute: start: exec format error"},
+		"cannot execute": {"not a program\n", "cannot execute bin/cannot-execute: start: exec format error"},
 		"missing target": {"", "cannot resolve bin/missing-target: no such file or directory"},
 		"not executable": {"-", "bin/not-executable does not resolve to an executable file"},
 	} {

@@ -448,7 +448,7 @@ func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	pipes.closeChildEnds()
 	if err != nil {
 		pipes.closeAll()
-		// A failed start names the program's absolute path.
+		// A fork/exec error names the program by its path.
 		return oserr.Failure("start", err)
 	}
 	g := &ownedGroup{

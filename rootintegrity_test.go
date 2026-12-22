@@ -82,19 +82,21 @@ func assertFindings(t *testing.T, err error, configDir, toolsDir string, want []
 	}
 	for _, w := range want {
 		name := findingName(t, configDir, toolsDir, w.path)
-		hit := false
-		for _, got := range detail.Findings {
+		var hit *RootIntegrityFinding
+		for i, got := range detail.Findings {
 			if got.Path == name && strings.Contains(got.Reason, w.reason) {
-				hit = true
+				hit = &detail.Findings[i]
 				break
 			}
 		}
-		if !hit {
+		if hit == nil {
 			t.Errorf("no finding for %s carrying %q; got %+v", name, w.reason, detail.Findings)
+			continue
 		}
-		// Every finding must also reach the operator through the message.
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("error message omits %s: %v", name, err)
+		// Every finding must also reach the operator through the message,
+		// as its whole line.
+		if line := hit.Path + " " + hit.Reason; !strings.Contains(err.Error(), line) {
+			t.Errorf("error message omits %q: %v", line, err)
 		}
 	}
 }

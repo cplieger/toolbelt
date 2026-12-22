@@ -570,10 +570,8 @@ func decodeState(data []byte) (State, error) {
 		if row == nil {
 			return State{}, errors.New("a tools row is null")
 		}
-		for _, b := range slices.Concat(row.Bins, row.PMBins) {
-			if !pathComponent(b) {
-				return State{}, errors.New("a recorded bin name is not one path component")
-			}
+		if at := invalidRecordedBin(row); at != "" {
+			return State{}, fmt.Errorf("tools[*].%s is not one path component", at)
 		}
 		st.Tools[name] = *row
 	}

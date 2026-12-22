@@ -1,7 +1,5 @@
 // Package oserr reduces a failure on a file before the module wraps it in an
-// error it returns. An error from this module never names a path on the
-// server, in its text or through errors.As, while errors.Is still matches
-// the errno and the sentinels under it.
+// error it returns, so neither its text nor errors.As reaches a path.
 package oserr
 
 import (
@@ -15,36 +13,39 @@ import (
 )
 
 // Reduce returns err, as the call that failed returned it, with no way to a
-// path. An error holding no path error and no filesafe refusal about a name
-// comes back unchanged, and nil stays nil. Otherwise the result renders a
-// filesafe refusal's own text, which never names the file, or else the
-// reason filesafe.ReduceOSError gives for the first path error. It matches
-// with errors.Is whatever err matched, and errors.As reaches only its
-// syscall.Errno: no path error, and nothing filesafe.FailedName reads.
+// path; an err holding no path error and no filesafe refusal of a name comes
+// back unchanged, nil included. The result renders the first such refusal's
+// own text, else filesafe.ReduceOSError's reason for the first path error,
+// matches with errors.Is whatever err matched, and unwraps to the errno of
+// the failure it renders alone.
 func Reduce(err error) error {
-	_, named := filesafe.FailedName(err)
-	if !named && !pathBearing(err) {
+	var shown error
+	if refusal, ok := errors.AsType[namedRefusal](err); ok {
+		shown = refusal
+	} else if pathBearing(err) {
+		shown = filesafe.ReduceOSError(err)
+	} else {
 		return err
 	}
-	text := err.Error()
-	if !named {
-		text = filesafe.ReduceOSError(err).Error()
-	}
-	r := &reduced{text: text, is: func(target error) bool { return errors.Is(err, target) }}
-	if errno, ok := errors.AsType[syscall.Errno](err); ok {
+	r := &reduced{text: shown.Error(), is: func(target error) bool { return errors.Is(err, target) }}
+	if errno, ok := errors.AsType[syscall.Errno](shown); ok {
 		r.errno = errno
 	}
 	return r
 }
 
-// Failure is step followed by Reduce(err): a failed step on a file, named
-// by the step's own words.
+// Failure is step followed by Reduce(err).
 func Failure(step string, err error) error {
 	return fmt.Errorf("%s: %w", step, Reduce(err))
 }
 
-// pathBearing reports whether err's tree holds one of the standard library's
-// path-rendering errors.
+// namedRefusal is a filesafe refusal of a name: its text never holds the
+// name, which Name returns.
+type namedRefusal interface {
+	error
+	Name() string
+}
+
 func pathBearing(err error) bool {
 	_, p := errors.AsType[*fs.PathError](err)
 	_, l := errors.AsType[*os.LinkError](err)
@@ -52,8 +53,7 @@ func pathBearing(err error) bool {
 	return p || l || s
 }
 
-// reduced is a failure with its path out of reach: only its matcher holds
-// the original, and Unwrap gives its errno alone.
+// reduced holds the original failure only in its matcher.
 type reduced struct {
 	errno error
 	is    func(error) bool

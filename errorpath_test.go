@@ -94,8 +94,8 @@ func TestInstallFailuresNameNoServerPath(t *testing.T) {
 				"last_error": mustState(t, e.store).Tools["tool"].LastError,
 			}
 			for where, text := range surfaces {
-				if strings.Contains(text, root) {
-					t.Errorf("%s names the server path %s: %q", where, root, text)
+				if !strings.Contains(text, tc.wantErr) || strings.Contains(text, root) {
+					t.Errorf("%s = %q, want %q and not the server path %s", where, text, tc.wantErr, root)
 				}
 			}
 			cause := final.Err()
@@ -105,7 +105,20 @@ func TestInstallFailuresNameNoServerPath(t *testing.T) {
 			if pe, ok := errors.AsType[*fs.PathError](cause); ok {
 				t.Errorf("Job.Err reaches the path error %v", pe)
 			}
+			if le, ok := errors.AsType[*os.LinkError](cause); ok {
+				t.Errorf("Job.Err reaches the link error %v", le)
+			}
 		})
+	}
+}
+
+// TestStateReadNamesARecordedBinByField pins that a state file whose recorded
+// bin is not one path component is refused naming the field and its index,
+// with the tool's key out of the text.
+func TestStateReadNamesARecordedBinByField(t *testing.T) {
+	_, err := decodeState([]byte(`{"tools":{"MARKER":{"bins":["ok"],"pm_bins":["ok","MARKER/x"]}}}`))
+	if err == nil || err.Error() != "tools[*].pm_bins[1] is not one path component" {
+		t.Errorf("decodeState = %v, want the field and index named, no key or value", err)
 	}
 }
 
@@ -118,8 +131,8 @@ func TestWriteManifestRefusalNamesNoPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := WriteManifest(dir, []byte(`{"version":2,"tools":{}}`))
-	if !errors.Is(err, filesafe.ErrSymlinkTarget) {
-		t.Fatalf("WriteManifest over a symlink = %v, want errors.Is filesafe.ErrSymlinkTarget", err)
+	if !errors.Is(err, filesafe.ErrSymlinkTarget) || !strings.Contains(err.Error(), filesafe.ErrSymlinkTarget.Error()) {
+		t.Fatalf("WriteManifest over a symlink = %v, want errors.Is filesafe.ErrSymlinkTarget and its text", err)
 	}
 	if strings.Contains(err.Error(), dir) {
 		t.Errorf("error names the path: %q", err)

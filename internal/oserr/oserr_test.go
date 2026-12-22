@@ -1,7 +1,6 @@
 package oserr
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -73,7 +72,7 @@ func TestReduceFilesafeRefusalKeepsItsTextAndMatches(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, raw := filesafe.ReadBounded(context.Background(), tc.path, 16)
+			_, raw := filesafe.ReadBounded(t.Context(), tc.path, 16)
 			if _, named := filesafe.FailedName(raw); !named {
 				t.Fatalf("precondition: filesafe returned no named refusal: %v", raw)
 			}
@@ -86,5 +85,31 @@ func TestReduceFilesafeRefusalKeepsItsTextAndMatches(t *testing.T) {
 				t.Errorf("errors.Is(%v) = false for %q", tc.want, err)
 			}
 		})
+	}
+}
+
+// TestReduceRendersOnlyTheFailureItChose pins that a tree joining a filesafe
+// refusal with a raw path error elsewhere renders the refusal's own text
+// alone, unwraps to that refusal's errno, and still matches both branches.
+func TestReduceRendersOnlyTheFailureItChose(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), marker)
+	_, refusal := filesafe.ReadBounded(t.Context(), filepath.Join(dir, "absent"), 16)
+	if _, named := filesafe.FailedName(refusal); !named {
+		t.Fatalf("precondition: filesafe returned no named refusal: %v", refusal)
+	}
+	sibling := &os.LinkError{Op: "rename", Old: dir + "/a", New: dir + "/b", Err: syscall.EXDEV}
+	err := Reduce(errors.Join(sibling, refusal))
+	noPath(t, err)
+	if err.Error() != refusal.Error() {
+		t.Errorf("text = %q, want the refusal's own %q", err, refusal)
+	}
+	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, syscall.EXDEV) {
+		t.Errorf("errors.Is lost a branch: %v", err)
+	}
+	if errno, ok := errors.AsType[syscall.Errno](err); !ok || errno != syscall.ENOENT {
+		t.Errorf("errors.As reaches errno %v, %v; want the rendered refusal's ENOENT", errno, ok)
+	}
+	if _, ok := errors.AsType[*os.LinkError](err); ok {
+		t.Errorf("errors.As reaches the sibling's *os.LinkError through %q", err)
 	}
 }
