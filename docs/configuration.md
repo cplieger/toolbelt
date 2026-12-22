@@ -43,6 +43,8 @@ The check only reports. It changes no mode, owner or list, and creates or repair
 
 The error matches `ErrRootIntegrity` with `errors.Is`, and `errors.As` gives a `*RootIntegrityError` naming each directory that failed and the first reason it failed. A finding's `Path` names `ConfigDir` and `ToolsDir` by those words and a directory beneath `ToolsDir` by its path relative to it, such as `npm/lib`. It never holds an absolute path, and the findings are sorted by it. The error's text names each directory the same way.
 
+Each root is judged by its path once cleaned, so a symlink at the end of the cleaned path is refused however the path is written. For example, `/data/tools/` and `/data/tools/.` are both judged as `/data/tools`. When `ConfigDir` cleans to the same path as `ToolsDir`, that directory is judged once and named `ToolsDir`. Two different paths that reach one directory are each judged, since each passes through its own directories.
+
 A reason names no path. A custody reason locates the refused directory by its depth, the number of components below `/` of the directory the check had reached with every symlink followed. An example is `fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 2, mode 0775, can be modified by gid 1001`. When the refused owner or writer is a user and `TrustedUIDs` is empty, the reason ends with a hint that names no setting. The hint reads `If that user is already privileged on this host, declare the user as trusted`. A failure in a directory above the tree is reported on every path beneath it. Turn it on when the tools tree lives on a volume someone else controls and your server runs privileged.
 
 ## Catalog refresh helpers

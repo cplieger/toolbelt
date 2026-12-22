@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Each root is judged by its cleaned path
+
+`VerifyRootIntegrity` now judges `ConfigDir` and `ToolsDir` by their paths once cleaned. When `ConfigDir` cleans to the same path as `ToolsDir`, such as `/data/tools` and `/data/tools/`, the check judges that directory once and names its finding `ToolsDir`. It used to report the directory twice with the same reason, once for each setting. Two different paths that reach one directory, such as one through a symlinked parent, are still judged apart.
+
+A root that ends in `/` or `/.` is now refused when it is a symlink. Such an ending used to make the check judge the directory the link points to.
+
+Steps:
+
+1. If your code removes a repeated finding when `ConfigDir` and `ToolsDir` clean to the same path, delete that code, and match the one finding named `ToolsDir`.
+2. With `VerifyRootIntegrity` set, if a root you pass ends in `/` or `/.` and is a symlink, point the setting at the real directory. `New` now refuses it, as it already refused the same path without that ending.
+
 ## Errors name no absolute path
 
 The engine's errors, install-check reasons and job messages no longer name a file by its absolute path. They name the step that failed and the file by its path relative to `ToolsDir`, `ConfigDir` or the pin root, then the operating system's reason. The engine installs, refuses and removes the same things as before.

@@ -720,6 +720,87 @@ func TestNew_VerifyRootIntegrityReportsOneFindingPerRoot(t *testing.T) {
 	}
 }
 
+// TestNew_VerifyRootIntegrityJudgesEachRootByItsCleanedPath pins inspectRoots'
+// cleaned-path rule through New.
+func TestNew_VerifyRootIntegrityJudgesEachRootByItsCleanedPath(t *testing.T) {
+	wantOnly := func(t *testing.T, configDir, toolsDir, name, reason string) {
+		t.Helper()
+		e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
+		if e != nil {
+			t.Cleanup(func() { shutdownForTest(t, e) })
+		}
+		detail, ok := errors.AsType[*RootIntegrityError](err)
+		if !ok {
+			t.Fatalf("New = %v, want a *RootIntegrityError", err)
+		}
+		if got := detail.Findings; len(got) != 1 || got[0].Path != name || !strings.Contains(got[0].Reason, reason) {
+			t.Errorf("findings = %+v, want one, %s %s", got, name, reason)
+		}
+	}
+
+	for form, spell := range map[string]func(dir string) string{
+		"the same path":    func(dir string) string { return dir },
+		"a trailing slash": func(dir string) string { return dir + "/" },
+		"a dot component":  func(dir string) string { return filepath.Dir(dir) + "/./" + filepath.Base(dir) },
+	} {
+		t.Run("ConfigDir is ToolsDir written as "+form, func(t *testing.T) {
+			toolsDir := filepath.Join(t.TempDir(), "tools")
+			mkdirs(t, toolsDir)
+			chmod(t, toolsDir, 0o775)
+			wantOnly(t, spell(toolsDir), toolsDir, "ToolsDir", "mode 0775, can be modified by gid")
+		})
+	}
+
+	for slashed, roots := range map[string]func(link string) (configDir, toolsDir string){
+		"ConfigDir": func(link string) (string, string) { return link + "/", link },
+		"ToolsDir":  func(link string) (string, string) { return link, link + "/" },
+		"both":      func(link string) (string, string) { return link + "/", link + "/" },
+	} {
+		t.Run("a shared symlinked root with a trailing slash on "+slashed, func(t *testing.T) {
+			root := t.TempDir()
+			mkdirs(t, filepath.Join(root, "real"))
+			link := filepath.Join(root, "tools")
+			symlink(t, filepath.Join(root, "real"), link)
+			configDir, toolsDir := roots(link)
+			wantOnly(t, configDir, toolsDir, "ToolsDir", "is a symlink")
+		})
+	}
+
+	for _, setting := range []string{"ConfigDir", "ToolsDir"} {
+		for _, ending := range []string{"/", "/."} {
+			t.Run("a symlinked "+setting+" ending in "+ending, func(t *testing.T) {
+				root := t.TempDir()
+				target, link, other := filepath.Join(root, "real"), filepath.Join(root, "link"), filepath.Join(root, "other")
+				mkdirs(t, target)
+				symlink(t, target, link)
+				configDir, toolsDir := link+ending, other
+				if setting == "ToolsDir" {
+					configDir, toolsDir = other, link+ending
+				}
+				wantOnly(t, configDir, toolsDir, setting, "is a symlink")
+
+				// The first check refused, before New wrote anything.
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+					t.Errorf("the link's target holds %v (read error %v) after the refusal, want it untouched", entries, err)
+				}
+				if _, err := os.Lstat(other); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("Lstat(the other root) = %v after the refusal, want it never created", err)
+				}
+			})
+		}
+	}
+
+	t.Run("two paths to one directory", func(t *testing.T) {
+		root := t.TempDir()
+		toolsDir := filepath.Join(root, "real", "tools")
+		open := filepath.Join(root, "open")
+		mkdirs(t, toolsDir, open)
+		chmod(t, open, 0o777)
+		symlink(t, filepath.Join(root, "real"), filepath.Join(open, "link"))
+		wantOnly(t, filepath.Join(open, "link", "tools"), toolsDir, "ConfigDir", "mode 0777, can be modified by")
+	})
+}
+
 func TestNew_RefusesANegativeTrustedUID(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(&Config{
