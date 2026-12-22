@@ -720,30 +720,66 @@ func TestNew_VerifyRootIntegrityReportsOneFindingPerRoot(t *testing.T) {
 	}
 }
 
-// TestNew_VerifyRootIntegrityJudgesASharedRootOnce pins one finding for a
-// ConfigDir that is ToolsDir's path, however it is spelled, and keeps two
-// paths to one directory judged apart: the one that passes a directory others
-// can write is refused on its own.
+// TestNew_VerifyRootIntegrityJudgesASharedRootOnce pins that each root is
+// judged by its cleaned path: a ConfigDir that cleans to ToolsDir gets one
+// finding, named ToolsDir; a symlinked root written with a trailing slash is
+// still a symlink; and two paths to one directory are judged apart, so the one
+// that passes a directory others can write is refused on its own.
 func TestNew_VerifyRootIntegrityJudgesASharedRootOnce(t *testing.T) {
+	wantOnly := func(t *testing.T, configDir, toolsDir, name, reason string) {
+		t.Helper()
+		e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
+		if e != nil {
+			t.Cleanup(func() { shutdownForTest(t, e) })
+		}
+		detail, ok := errors.AsType[*RootIntegrityError](err)
+		if !ok {
+			t.Fatalf("New = %v, want a *RootIntegrityError", err)
+		}
+		if got := detail.Findings; len(got) != 1 || got[0].Path != name || !strings.Contains(got[0].Reason, reason) {
+			t.Errorf("findings = %+v, want one, %s %s", got, name, reason)
+		}
+	}
+
 	for form, spell := range map[string]func(dir string) string{
 		"the same path":    func(dir string) string { return dir },
 		"a trailing slash": func(dir string) string { return dir + "/" },
 		"a dot component":  func(dir string) string { return filepath.Dir(dir) + "/./" + filepath.Base(dir) },
 	} {
-		t.Run(form, func(t *testing.T) {
+		t.Run("ConfigDir is ToolsDir written as "+form, func(t *testing.T) {
 			toolsDir := filepath.Join(t.TempDir(), "tools")
 			mkdirs(t, toolsDir)
 			chmod(t, toolsDir, 0o775)
+			wantOnly(t, spell(toolsDir), toolsDir, "ToolsDir", "mode 0775, can be modified by gid")
+		})
+	}
 
-			_, err := New(&Config{ConfigDir: spell(toolsDir), ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
-			detail, ok := errors.AsType[*RootIntegrityError](err)
-			if !ok {
-				t.Fatalf("New = %v, want a *RootIntegrityError", err)
-			}
-			if len(detail.Findings) != 1 || detail.Findings[0].Path != "ToolsDir" ||
-				!strings.Contains(detail.Findings[0].Reason, "mode 0775, can be modified by gid") {
-				t.Errorf("findings = %+v, want one, ToolsDir's group-writable leg", detail.Findings)
-			}
+	for slashed, roots := range map[string]func(link string) (configDir, toolsDir string){
+		"ConfigDir": func(link string) (string, string) { return link + "/", link },
+		"ToolsDir":  func(link string) (string, string) { return link, link + "/" },
+		"both":      func(link string) (string, string) { return link + "/", link + "/" },
+	} {
+		t.Run("a shared symlinked root with a trailing slash on "+slashed, func(t *testing.T) {
+			root := t.TempDir()
+			mkdirs(t, filepath.Join(root, "real"))
+			link := filepath.Join(root, "tools")
+			symlink(t, filepath.Join(root, "real"), link)
+			configDir, toolsDir := roots(link)
+			wantOnly(t, configDir, toolsDir, "ToolsDir", "is a symlink")
+		})
+	}
+
+	for name, roots := range map[string]func(root, link string) (configDir, toolsDir string){
+		"ConfigDir": func(root, link string) (string, string) { return link + "/", filepath.Join(root, "tools") },
+		"ToolsDir":  func(root, link string) (string, string) { return filepath.Join(root, "config"), link + "/" },
+	} {
+		t.Run("a symlinked "+name+" with a trailing slash", func(t *testing.T) {
+			root := t.TempDir()
+			mkdirs(t, filepath.Join(root, "real"))
+			link := filepath.Join(root, "link")
+			symlink(t, filepath.Join(root, "real"), link)
+			configDir, toolsDir := roots(root, link)
+			wantOnly(t, configDir, toolsDir, name, "is a symlink")
 		})
 	}
 
@@ -754,13 +790,7 @@ func TestNew_VerifyRootIntegrityJudgesASharedRootOnce(t *testing.T) {
 		mkdirs(t, toolsDir, open)
 		chmod(t, open, 0o777)
 		symlink(t, filepath.Join(root, "real"), filepath.Join(open, "link"))
-		configDir := filepath.Join(open, "link", "tools")
-
-		findings := inspectRoots(configDir, toolsDir, filesafe.Trust{})
-		if len(findings) != 1 || findings[0].Path != "ConfigDir" ||
-			!strings.Contains(findings[0].Reason, "mode 0777, can be modified by") {
-			t.Errorf("findings = %+v, want ConfigDir alone, refused for the open directory its path passes", findings)
-		}
+		wantOnly(t, filepath.Join(open, "link", "tools"), toolsDir, "ConfigDir", "mode 0777, can be modified by")
 	})
 }
 
