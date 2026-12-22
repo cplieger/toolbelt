@@ -6,15 +6,17 @@ This page covers what the catalog holds, how the engine refreshes it while runni
 
 The catalog is one JSON file that tells the engine how to install each tool by name. For each tool it holds the source, download templates, checksum location and dependencies. The published catalog holds about 900 tools that run on Linux, compiled from the mise and aqua registries. It also lists the tools it knows and cannot install, each with the reason, so a search can say why a tool is missing. It carries both registries' MIT license texts and a `generated` timestamp.
 
-An aqua package becomes an `aqua:` entry when it downloads an artifact. Those are aqua's `github_release`, `http`, `github_content` and `github_archive` types. A `go_install` package becomes a `go:` entry and a `cargo` package a `cargo:` entry, when one package path or crate covers every version. Any other type is listed as unavailable with the type in its reason, such as `aqua type go_build (needs a source build)`.
+The compiler takes the first of a tool's mise backends that the engine can install from. An aqua package becomes an `aqua:` entry when it downloads an artifact. Those are aqua's `github_release`, `http`, `github_content` and `github_archive` types. A `go_install` package becomes a `go:` entry and a `cargo` package a `cargo:` entry, when one package path or crate covers every version.
 
-A definition is also listed as unavailable when a version or platform names something the engine does not implement, such as a checksum algorithm or archive format. So is a definition with no version that installs on Linux. The compiler lists a tool that installs on at least one supported Linux architecture, so an amd64-only definition stays an entry. `verify -require` checks that every required tool installs on both amd64 and arm64, and names the missing architecture, as [the toolcatalog command](#the-toolcatalog-command) describes.
+The compiler skips an aqua package of any other type. It also skips a definition with a version or platform that names something the engine does not implement, such as a checksum algorithm or archive format. It skips one with no version that installs on Linux too. A tool with no backend left is listed as unavailable, with the first reason found, such as `aqua type go_build (needs a source build)`.
+
+The compiler lists a tool that installs on at least one supported Linux architecture, so an amd64-only definition stays an entry. `verify -require` checks that every required tool installs on both amd64 and arm64, and names the missing architecture, as [the toolcatalog command](#the-toolcatalog-command) describes.
 
 An aqua definition that builds a GitHub URL needs a `repo_owner` and a `repo_name` that are each one GitHub name. Such a name holds only ASCII letters, digits, `.`, `-` and `_`, is not `.` or `..`, and does not start with `-`. The engine refuses a version lookup or a download that would put another value into a GitHub URL.
 
 The compiler checks these names in downloads only, with the install check it runs on every registry definition. It skips a registry definition whose download needs another value, and an overlay that names such a definition fails the compile. It does not check a definition an overlay embeds, beyond its structure, or the names a version lookup reads. `verify -require` runs the download check on the tools it requires.
 
-The engine publishes an artifact, npm or pip command as a symbolic link in `bin/`, where aqua and mise run the file at its real path. A script that finds its helper files next to its own path without resolving the link, such as adr-tools, looks for them in `bin/`. Its install check then fails.
+The engine publishes an artifact, npm or pip command as a symbolic link in `bin/`. Aqua and mise instead run the file at its real path. A script that finds its helper files next to its own path without resolving the link, such as adr-tools, looks for them in `bin/`. Its install check then fails.
 
 ## Runtime refresh
 
@@ -38,9 +40,9 @@ At start, the engine reads the baked catalog at `Config.CatalogPath`. It takes a
 
 With `Config.Refresh` set, the engine loads the cached catalog instead, unless the baked one has a newer `generated` timestamp. A valid timestamp counts as newer than a missing or invalid one, and a tie goes to the cache. The engine also keeps the baked one when the cached one is missing, cannot be read or parsed, or fails the checks above.
 
-`CatalogInfo()` reports the registry tags (`refs`) and the commit each named (`commits`), the `generated` timestamp, the entry count, the last refresh error and whether a refresh schedule is set. The error is the one the latest refresh returned. A refresh that ends with no error clears it and sets the fetch time. That includes a refresh that keeps the live catalog or fails only its save.
+`CatalogInfo()` reports each registry's tag in `refs` and the commit it named in `commits`. It also reports the `generated` timestamp, the entry count, the last refresh error and whether a refresh schedule is set. The error is the one the latest refresh returned. A refresh that ends with no error clears it and sets the fetch time. That includes a refresh that keeps the live catalog or fails only its save.
 
-The source field says where the live catalog came from. It is `baked`, `cached` or `remote`. It is `none` when the baked file had no entries and no cache or download was taken, even if your overlays add entries.
+The source field says where the live catalog came from: `baked`, `cached`, `remote` or `none`. It is `none` when the baked file had no entries and no cache or download was taken, even if your overlays add entries.
 
 ## The toolcatalog command
 
@@ -59,18 +61,20 @@ go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
 
 Compiling requires `-mise <dir>` and `-aqua <dir>`. It also takes any number of `-overlay <file>`, plus `-refs name=<tag>@<commit>,...` and `-out <file>`, which defaults to `tool-catalog.json`. The compiler has no curated tool set of its own. Your bundled tools reach the catalog through `-overlay`, or at run time through `Config.CatalogOverlays`.
 
-`-refs` gives each registry's tag, written into `refs`, and the commit it named, written into `commits` as 4 to 64 hex digits. A malformed or repeated pair, or whitespace in one, stops the compile. The engine refuses a catalog whose commit is not such hex or names no ref.
+`-refs` gives each registry's tag, written into `refs`, and the commit it named, written into `commits` as 4 to 64 hex digits. The compiler trims whitespace around each pair. A malformed pair, a repeated name or whitespace inside a pair stops the compile. The engine refuses a catalog whose commit is not such hex or names no ref.
 
 The compiler reads each registry's `LICENSE` from the directory above the one you name. It stops when one is missing, so the MIT notice travels with every copy.
 
-`verify` takes `-catalog <file>`, `-require <file>` and any number of `-overlay <file>`, applied before the check. It exits non-zero when a required name is missing from the catalog. It also exits non-zero when the `-catalog` file itself carries a command that [Runtime refresh](#runtime-refresh) refuses in a download. An overlay may carry one. It also fails when a required entry cannot install on Linux amd64 and arm64, for example with no source or a template it cannot read.
+`verify` takes `-catalog <file>`, which defaults to `tool-catalog.json`, the required `-require <file>` and any number of `-overlay <file>`. It first checks the `-catalog` file as the engine loads one, and refuses it when it carries a command that [Runtime refresh](#runtime-refresh) refuses in a download. An overlay may carry one. Then it applies the overlays and checks the required names.
 
-For an `aqua:` entry, `verify` resolves the root and every version override of the definition on both architectures, each with its platform override. Where an override names a `libc` variant, it resolves it under glibc and musl. It uses the code an install uses, without fetching anything.
+It fails when a required name is missing from the catalog. It also fails when a required entry cannot install on Linux amd64 and arm64, for example with no source or a template it cannot read.
 
-It fails when any of them names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement. It also fails on a `version_prefix` that forms no version an install accepts. The error names the override, such as `(version_overrides[2] on linux/arm64)`. It also fails when no version of the definition installs on one of the two architectures, and names that architecture.
+For an `aqua:` entry, `verify` resolves the root definition and every version override a version can select, on both architectures. Each resolution applies the first platform override that matches. Where a platform override names a `libc` variant, it resolves under glibc and musl. It uses the code an install uses, without fetching anything.
+
+It fails when one of these resolutions names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement. It also fails on a `version_prefix` that forms no version an install accepts. The error names the override, such as `(version_overrides[2] on linux/arm64)`. It also fails when no version of the definition installs on one of the two architectures, and names that architecture.
 
 `verify` skips a version range upstream fences off with `no_asset`, `error_message` or `supported_envs`. It also skips a version or platform override that switches to a package type the `aqua:` source does not install, such as an old `go_install` range. Registry changes then show up when you publish or build an image, not in a boot job.
 
 Overlays merge with `ApplyOverlay`, as at run time. Two checks differ. `verify` fails on a display patch for a tool the catalog lacks, where the engine skips it with a warning. It also skips the 400-entry floor that the compiler and the engine apply. Pin the command to the toolbelt version your server uses with `@vX.Y.Z`.
 
-The command names a file you passed by its file name alone, without the directory you gave it in, and an operating-system failure by its reason. A missing overlay, for example, reads `toolcatalog: overlay overlays.json: no such file or directory`.
+The command names a file you passed by its file name alone, without the directory you gave it in. It names an operating-system failure by its reason. A missing overlay, for example, reads `toolcatalog: overlay overlays.json: no such file or directory`.
