@@ -216,14 +216,14 @@ func TestTerminalOutputCarriesNoControlByteOrResolverCause(t *testing.T) {
 			}
 		})
 	}
-	t.Run("verify read failure names a sanitized path", func(t *testing.T) {
+	t.Run("verify read failure names no absolute path", func(t *testing.T) {
 		dir := t.TempDir()
 		req := writeFile(t, dir, "req.txt", "jq\n")
 		stdout, stderr, code := runMain(t, "verify", "-catalog", filepath.Join(dir, "cat"+esc+"[2J\u202e.json"), "-require", req)
-		clean(t, stdout, stderr)
+		clean(t, stdout, stderr, dir)
 		wantCode(t, code, 1)
-		if !strings.Contains(stderr, "read catalog") {
-			t.Errorf("stderr = %q, want the read failure", stderr)
+		if !strings.Contains(stderr, "read catalog cat [2J .json: no such file or directory") {
+			t.Errorf("stderr = %q, want the read failure naming the file and its reason", stderr)
 		}
 	})
 	t.Run("verify keeps catalog reason prose sanitized", func(t *testing.T) {
@@ -238,23 +238,35 @@ func TestTerminalOutputCarriesNoControlByteOrResolverCause(t *testing.T) {
 			t.Errorf("stderr = %q, want the reason prose kept", stderr)
 		}
 	})
-	t.Run("verify success names a sanitized path", func(t *testing.T) {
+	t.Run("verify success names the catalog by its base name", func(t *testing.T) {
 		dir := t.TempDir()
 		cat := writeFile(t, dir, "cat"+esc+"[2J.json", `{"entries":{"jq":{"name":"jq","source":"npm:jq"}}}`)
 		req := writeFile(t, dir, "req.txt", "jq\n")
 		stdout, stderr, code := runMain(t, "verify", "-catalog", cat, "-require", req)
-		clean(t, stdout, stderr)
+		clean(t, stdout, stderr, dir)
 		wantCode(t, code, 0)
-		if !strings.Contains(stdout, "1 required tools resolve") {
-			t.Errorf("stdout = %q, want the success line", stdout)
+		if !strings.Contains(stdout, "1 required tools resolve in cat [2J.json, which has 1 entries") {
+			t.Errorf("stdout = %q, want the success line naming the catalog file", stdout)
 		}
 	})
-	t.Run("compile overlay read failure names a sanitized path", func(t *testing.T) {
+	t.Run("compile overlay read failure names the overlay by its base name", func(t *testing.T) {
 		root, miseDir, aquaDir := registries(t)
 		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir,
 			"-overlay", filepath.Join(root, "ov"+esc+"[2J.json"), "-out", filepath.Join(root, "out.json"))
-		clean(t, stdout, stderr)
+		clean(t, stdout, stderr, root)
 		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "toolcatalog: overlay ov [2J.json: no such file or directory") {
+			t.Errorf("stderr = %q, want the overlay's file name and the reason", stderr)
+		}
+	})
+	t.Run("compile overlay of the filesystem root names no path", func(t *testing.T) {
+		root, miseDir, aquaDir := registries(t)
+		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-overlay", "/", "-out", filepath.Join(root, "out.json"))
+		clean(t, stdout, stderr, root)
+		wantCode(t, code, 1)
+		if !strings.Contains(stderr, "toolcatalog: overlay the filesystem root: is a directory") {
+			t.Errorf("stderr = %q, want the root named by its role", stderr)
+		}
 	})
 	for name, def := range map[string]string{
 		"missing definition":             "",
@@ -288,7 +300,7 @@ func TestTerminalOutputCarriesNoControlByteOrResolverCause(t *testing.T) {
 			t.Errorf("stderr = %q, want the drift failure", stderr)
 		}
 	})
-	t.Run("compile success names a sanitized out path", func(t *testing.T) {
+	t.Run("compile success names the output by its base name", func(t *testing.T) {
 		root, miseDir, aquaDir := registries(t)
 		for i := range 400 {
 			writeFile(t, miseDir, fmt.Sprintf("tool%d.toml", i), fmt.Sprintf("backends = [\"npm:tool%d\"]\n", i))
@@ -298,8 +310,11 @@ func TestTerminalOutputCarriesNoControlByteOrResolverCause(t *testing.T) {
 		}
 		out := filepath.Join(root, "out"+esc+"[2J.json")
 		stdout, stderr, code := runMain(t, "-mise", miseDir, "-aqua", aquaDir, "-out", out)
-		clean(t, stdout, stderr)
+		clean(t, stdout, stderr, root)
 		wantCode(t, code, 0)
+		if !strings.Contains(stdout, "toolcatalog: 400 tools, 0 of them aqua-backed, 50 unavailable, 0 non-linux, written to out [2J.json") {
+			t.Errorf("stdout = %q, want the summary naming the output file", stdout)
+		}
 		data, err := os.ReadFile(out)
 		if err != nil {
 			t.Fatalf("compiled catalog not written: %v\nstderr: %q", err, stderr)
@@ -352,6 +367,8 @@ func TestToolcatalogNeverPrintsTheBackendString(t *testing.T) {
 	for _, tc := range []struct{ backend, want string }{
 		{"aqua:o/r[url=https://h.invalid/" + marker + "]", "aqua:o/r"},
 		{"vfox:https://h.invalid/" + marker, "vfox backend with an unprintable ref"},
+		{"aqua:/" + marker + "/x", "aqua backend with an unprintable ref"},
+		{"aqua:owner/../" + marker, "aqua backend with an unprintable ref"},
 		{"https://h.invalid/" + marker + ":x", "unsupported backend"},
 		{"asdf:gone", "asdf:gone"},
 	} {

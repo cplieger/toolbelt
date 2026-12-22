@@ -34,6 +34,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
+	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"go.yaml.in/yaml/v4"
 	"golang.org/x/mod/module"
 )
@@ -110,10 +111,10 @@ func runCompile(args []string) {
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {
-			fatalf("toolcatalog: overlay %s: %v", ov, err)
+			fatalf("toolcatalog: overlay %s: %v", fileName(ov), oserr.Reduce(err))
 		}
 		if err := toolbelt.ApplyOverlay(catalog, data, resolver); err != nil {
-			fatalf("toolcatalog: overlay %s: %v", ov, err)
+			fatalf("toolcatalog: overlay %s: %v", fileName(ov), err)
 		}
 	}
 
@@ -132,7 +133,7 @@ func loadRegistryLicenses(miseDir, aquaDir string) map[string]string {
 	for name, dir := range map[string]string{"mise": miseDir, "aqua-registry": aquaDir} {
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Clean(dir)), "LICENSE"))
 		if err != nil {
-			fatalf("toolcatalog: %s LICENSE: %v (MIT notices must travel with the compiled catalog)", name, err)
+			fatalf("toolcatalog: %s LICENSE: %v (MIT notices must travel with the compiled catalog)", name, oserr.Reduce(err))
 		}
 		out[name] = string(data)
 	}
@@ -151,12 +152,12 @@ func runVerify(args []string) {
 	}
 	catalog := readCatalog(*catalogPath)
 	if err := toolbelt.VerifyPublished(catalog); err != nil {
-		fatalf("toolcatalog verify: %s: %v", *catalogPath, err)
+		fatalf("toolcatalog verify: %s: %v", fileName(*catalogPath), err)
 	}
 	// The engine loads the document as published, before any overlay, so
 	// an overlay must not be able to repair what it would refuse.
 	if errs := toolbelt.VerifyCatalog(catalog, nil); len(errs) > 0 {
-		fatalf("toolcatalog verify: %s: %v", *catalogPath, errors.Join(errs...))
+		fatalf("toolcatalog verify: %s: %v", fileName(*catalogPath), errors.Join(errs...))
 	}
 	// A nil aqua resolver: this gate judges the catalog the engine will
 	// actually hold at runtime, so a bundled tool with a bare aqua:
@@ -164,10 +165,10 @@ func runVerify(args []string) {
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {
-			fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
+			fatalf("toolcatalog verify: bundled tools %s: %v", fileName(ov), oserr.Reduce(err))
 		}
 		if err := toolbelt.ApplyOverlay(catalog, data, nil); err != nil {
-			fatalf("toolcatalog verify: bundled tools %s: %v", ov, err)
+			fatalf("toolcatalog verify: bundled tools %s: %v", fileName(ov), err)
 		}
 	}
 	names := readRequirements(*requirePath)
@@ -178,20 +179,20 @@ func runVerify(args []string) {
 		os.Exit(1)
 	}
 	fmt.Fprintf(stdout, "toolcatalog verify: %d required tools resolve in %s, which has %d entries\n",
-		len(names), *catalogPath, len(catalog.Entries))
+		len(names), fileName(*catalogPath), len(catalog.Entries))
 }
 
 func readCatalog(path string) *toolbelt.Catalog {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fatalf("toolcatalog verify: read catalog: %v", err)
+		fatalf("toolcatalog verify: read catalog %s: %v", fileName(path), oserr.Reduce(err))
 	}
 	var c toolbelt.Catalog
 	if err := json.Unmarshal(data, &c); err != nil {
-		fatalf("toolcatalog verify: parse catalog: %v", err)
+		fatalf("toolcatalog verify: parse catalog %s: %v", fileName(path), err)
 	}
 	if c.Entries == nil {
-		log.Fatal("toolcatalog verify: catalog has no entries")
+		fatalf("toolcatalog verify: catalog %s has no entries", fileName(path))
 	}
 	return &c
 }
@@ -199,7 +200,7 @@ func readCatalog(path string) *toolbelt.Catalog {
 func readRequirements(path string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		fatalf("toolcatalog verify: read requirements: %v", err)
+		fatalf("toolcatalog verify: read requirements %s: %v", fileName(path), oserr.Reduce(err))
 	}
 	var names []string
 	// A leading byte-order mark is not a name: an editor may save one.
@@ -211,7 +212,7 @@ func readRequirements(path string) []string {
 		names = append(names, line)
 	}
 	if len(names) == 0 {
-		log.Fatal("toolcatalog verify: requirements file lists no tools")
+		fatalf("toolcatalog verify: requirements file %s lists no tools", fileName(path))
 	}
 	return names
 }
@@ -232,7 +233,7 @@ func compileMiseEntries(catalog *toolbelt.Catalog, miseDir, aquaDir string) comp
 	var stats compileStats
 	entries, err := os.ReadDir(miseDir)
 	if err != nil {
-		fatalf("toolcatalog: read mise registry: %v", err)
+		fatalf("toolcatalog: read mise registry: %v", oserr.Reduce(err))
 	}
 	for _, de := range entries {
 		if de.IsDir() || !strings.HasSuffix(de.Name(), ".toml") {
@@ -313,10 +314,10 @@ func writeCatalog(catalog *toolbelt.Catalog, outPath string, stats compileStats)
 		fatalf("toolcatalog: marshal: %v", err)
 	}
 	if err := os.WriteFile(outPath, data, 0o600); err != nil {
-		fatalf("toolcatalog: write: %v", err)
+		fatalf("toolcatalog: write %s: %v", fileName(outPath), oserr.Reduce(err))
 	}
 	fmt.Fprintf(stdout, "toolcatalog: %d tools, %d of them aqua-backed, %d unavailable, %d non-linux, written to %s (%d KB)\n",
-		stats.tools, stats.aquaBacked, stats.unavailable, stats.foreign, outPath, len(data)/1024)
+		stats.tools, stats.aquaBacked, stats.unavailable, stats.foreign, fileName(outPath), len(data)/1024)
 }
 
 // parseFlags parses args as flag.ExitOnError does.
@@ -335,6 +336,15 @@ func parseFlags(fl *flag.FlagSet, args []string) {
 	fmt.Fprintln(stderr, "toolcatalog: invalid flag or missing flag argument")
 	fl.Usage()
 	os.Exit(2)
+}
+
+// fileName names a file the developer passed by its last element, never by
+// the directory it was given in.
+func fileName(path string) string {
+	if name := filepath.Base(path); name != string(filepath.Separator) {
+		return name
+	}
+	return "the filesystem root"
 }
 
 // fatalf exits with the formatted line on one line of stderr.
@@ -515,7 +525,7 @@ func backendLabel(backend string) string {
 	if i := strings.IndexByte(ref, '['); i >= 0 {
 		ref = ref[:i]
 	}
-	if ref == "" || len(ref) > 128 || strings.ContainsFunc(ref, notRefRune) {
+	if ref == "" || len(ref) > 128 || strings.ContainsFunc(ref, notRefRune) || strings.HasPrefix(ref, "/") || slices.Contains(strings.Split(ref, "/"), "..") {
 		return kind + " backend with an unprintable ref"
 	}
 	return kind + ":" + ref
