@@ -26,7 +26,7 @@ require (
 
 require (
 	github.com/cplieger/go/health/v2 v2.1.0-dev.14 // indirect
-	github.com/cplieger/go/httpcache v1.2.0-dev.18 // indirect
+	github.com/cplieger/go/httpcache v1.2.0-dev.19 // indirect
 	github.com/cplieger/go/masked v1.1.0-dev.3 // indirect
 	github.com/cplieger/go/sealed/v2 v2.0.0-dev.14 // indirect
 	github.com/cplieger/go/urlform v1.3.0-dev.2 // indirect
