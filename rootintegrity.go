@@ -28,7 +28,8 @@ import (
 type RootIntegrityFinding struct {
 	// Path names the offending directory: "ConfigDir" or "ToolsDir" for
 	// those roots, or a directory beneath ToolsDir by its path relative to
-	// ToolsDir, such as "bin". It is never an absolute path.
+	// ToolsDir, such as "bin". It is never an absolute path. A ConfigDir
+	// that is the same path as ToolsDir is judged once and named "ToolsDir".
 	Path string
 	// Reason states the first thing that disqualified it, in operator
 	// terms ("is a symlink", "fails the custody check: filesafe: not under
@@ -83,7 +84,9 @@ func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust fil
 // inspectRoots judges every managed root, ConfigDir, ToolsDir and the
 // managedDirs beneath it, and reports at most one finding per root: the first
 // leg it fails. ConfigDir is exempt from the containment leg alone (it is
-// legitimately outside ToolsDir).
+// legitimately outside ToolsDir). A ConfigDir whose cleaned path is ToolsDir's
+// takes the same route, so ToolsDir's judgment is its own; two different paths
+// to one directory are judged apart, since each passes its own directories.
 func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegrityFinding {
 	var out []RootIntegrityFinding
 	add := func(name, reason string) {
@@ -91,8 +94,10 @@ func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegr
 			out = append(out, RootIntegrityFinding{Path: name, Reason: reason})
 		}
 	}
-	configReason, _ := inspectRootDir(configDir, trust)
-	add("ConfigDir", configReason)
+	if filepath.Clean(configDir) != filepath.Clean(toolsDir) {
+		configReason, _ := inspectRootDir(configDir, trust)
+		add("ConfigDir", configReason)
+	}
 	toolsReason, toolsIsDir := inspectRootDir(toolsDir, trust)
 
 	// Judged against the RESOLVED ToolsDir: a volume may sit behind a

@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A ConfigDir that is ToolsDir is judged once
+
+When `ConfigDir` is the same path as `ToolsDir`, `VerifyRootIntegrity` now judges that directory once and names its finding `ToolsDir`. It used to report the directory twice with the same reason, once for each setting. The paths count as the same when they are written alike once cleaned, such as `/data/tools` and `/data/tools/`. Two different paths that reach one directory, such as one through a symlinked parent, are still judged apart.
+
+Steps:
+
+1. If your code drops the second finding of a root that is both settings, delete that step: such a root now has one finding, named `ToolsDir`.
+
 ## Errors name no absolute path
 
 The engine's errors, install-check reasons and job messages no longer name a file by its absolute path. They name the step that failed and the file by its path relative to `ToolsDir`, `ConfigDir` or the pin root, then the operating system's reason. The engine installs, refuses and removes the same things as before.

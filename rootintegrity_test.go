@@ -720,6 +720,50 @@ func TestNew_VerifyRootIntegrityReportsOneFindingPerRoot(t *testing.T) {
 	}
 }
 
+// TestNew_VerifyRootIntegrityJudgesASharedRootOnce pins one finding for a
+// ConfigDir that is ToolsDir's path, however it is spelled, and keeps two
+// paths to one directory judged apart: the one that passes a directory others
+// can write is refused on its own.
+func TestNew_VerifyRootIntegrityJudgesASharedRootOnce(t *testing.T) {
+	for form, spell := range map[string]func(dir string) string{
+		"the same path":    func(dir string) string { return dir },
+		"a trailing slash": func(dir string) string { return dir + "/" },
+		"a dot component":  func(dir string) string { return filepath.Dir(dir) + "/./" + filepath.Base(dir) },
+	} {
+		t.Run(form, func(t *testing.T) {
+			toolsDir := filepath.Join(t.TempDir(), "tools")
+			mkdirs(t, toolsDir)
+			chmod(t, toolsDir, 0o775)
+
+			_, err := New(&Config{ConfigDir: spell(toolsDir), ToolsDir: toolsDir, VerifyRootIntegrity: true, Logger: quietLogger()})
+			detail, ok := errors.AsType[*RootIntegrityError](err)
+			if !ok {
+				t.Fatalf("New = %v, want a *RootIntegrityError", err)
+			}
+			if len(detail.Findings) != 1 || detail.Findings[0].Path != "ToolsDir" ||
+				!strings.Contains(detail.Findings[0].Reason, "mode 0775, can be modified by gid") {
+				t.Errorf("findings = %+v, want one, ToolsDir's group-writable leg", detail.Findings)
+			}
+		})
+	}
+
+	t.Run("two paths to one directory", func(t *testing.T) {
+		root := t.TempDir()
+		toolsDir := filepath.Join(root, "real", "tools")
+		open := filepath.Join(root, "open")
+		mkdirs(t, toolsDir, open)
+		chmod(t, open, 0o777)
+		symlink(t, filepath.Join(root, "real"), filepath.Join(open, "link"))
+		configDir := filepath.Join(open, "link", "tools")
+
+		findings := inspectRoots(configDir, toolsDir, filesafe.Trust{})
+		if len(findings) != 1 || findings[0].Path != "ConfigDir" ||
+			!strings.Contains(findings[0].Reason, "mode 0777, can be modified by") {
+			t.Errorf("findings = %+v, want ConfigDir alone, refused for the open directory its path passes", findings)
+		}
+	})
+}
+
 func TestNew_RefusesANegativeTrustedUID(t *testing.T) {
 	root := t.TempDir()
 	_, err := New(&Config{
