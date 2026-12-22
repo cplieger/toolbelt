@@ -40,7 +40,8 @@ func Failure(step string, err error) error {
 }
 
 // namedRefusal is a filesafe refusal of a name: its text never holds the
-// name, which Name returns.
+// name, which Name returns. No other error type in the module has a Name
+// method.
 type namedRefusal interface {
 	error
 	Name() string

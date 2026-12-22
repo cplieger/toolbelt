@@ -226,18 +226,19 @@ func TestInstallCheckStartFailureLogsTheError(t *testing.T) {
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
 	job, err := e.Add(t.Context(), &AddRequest{
-		Name: "nostart", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"},
-		Install: `printf '#!/nonexistent/interpreter\n' > "$BIN/nostart"; chmod +x "$BIN/nostart"`,
+		Name: "nostart", Source: SourceManual, Version: "1.0.0", VersionArgs: []string{"--version"}, Probe: "nostart-launcher",
+		Install: `printf '#!/nonexistent/interpreter\n' > "$BIN/nostart-launcher"; chmod +x "$BIN/nostart-launcher"`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, "cannot execute") {
-		t.Fatalf("job = %s (%q), want failed on the start error", final.State, final.Error)
+	const want = "cannot execute bin/nostart-launcher: start: no such file or directory"
+	if final := waitJob(t, e, job.ID); final.State != JobFailed || !strings.Contains(final.Error, want) || strings.Contains(final.Error, dir) {
+		t.Fatalf("job = %s (%q), want failed on %q naming no server path", final.State, final.Error, want)
 	}
 	deliverEveryView(e)
 	logged := logged(logs)
-	if !strings.Contains(logged, "reason=cannot execute") || strings.Contains(logged, "class=did not complete") {
+	if !strings.Contains(logged, "reason="+want) || strings.Contains(logged, "class=did not complete") {
 		t.Errorf("logger got %q, want the start error's own text", logged)
 	}
 }

@@ -113,12 +113,17 @@ func TestInstallFailuresNameNoServerPath(t *testing.T) {
 }
 
 // TestStateReadNamesARecordedBinByField pins that a state file whose recorded
-// bin is not one path component is refused naming the field and its index,
-// with the tool's key out of the text.
+// bin is not one path component is refused as unreadable, naming the field
+// and its index, with the tool's key and the value out of the text.
 func TestStateReadNamesARecordedBinByField(t *testing.T) {
-	_, err := decodeState([]byte(`{"tools":{"MARKER":{"bins":["ok"],"pm_bins":["ok","MARKER/x"]}}}`))
-	if err == nil || err.Error() != "tools[*].pm_bins[1] is not one path component" {
-		t.Errorf("decodeState = %v, want the field and index named, no key or value", err)
+	e := newTestEngine(t, nil)
+	doc := `{"tools":{"MARKER":{"bins":["ok"],"pm_bins":["ok","MARKER/x"]}}}`
+	if err := os.WriteFile(filepath.Join(e.configDir, stateFile), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.store.State()
+	if !errors.Is(err, ErrStateUnreadable) || !strings.HasSuffix(err.Error(), ": tools[*].pm_bins[1] is not one path component") || strings.Contains(err.Error(), "MARKER") {
+		t.Errorf("State = %v, want ErrStateUnreadable naming the field and index, no key or value", err)
 	}
 }
 

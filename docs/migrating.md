@@ -19,14 +19,14 @@ The engine's errors, install-check reasons and job messages no longer name a fil
 - A `tools-state.json` whose recorded bin name is not one path component is refused naming the field and index, such as `tools[*].pm_bins[1] is not one path component`. It read `a recorded bin name is not one path component`. The uninstall check names it the same way, as `recorded bins[1] of jq is not named by one path component`, where it read `recorded bin 1 of jq`.
 - The job output lines `could not prune <tool>/<version>: <reason>` and `could not remove <tool>'s old command <name>: <reason>` give the reason alone.
 - `RootIntegrityFinding.Path` names `ConfigDir` and `ToolsDir` by those words and a directory beneath `ToolsDir` by its path relative to it, such as `npm/lib`. It used to hold the absolute path. The findings are sorted by these names, and the error's text names each finding the same way.
-- A failure on a file under an error your code reads from `Job.Err`, `EnsureInstalled`, `ReplaceManifest`, `WriteManifest`, `SyncManifest` or a `pin` method still matches its errno and its sentinels with `errors.Is`. `errors.As` still finds its `syscall.Errno`, but no longer a `*fs.PathError`, an `*os.LinkError`, an `*os.SyscallError` or a filesafe refusal of a name, and `filesafe.FailedName` finds no name. Such a refusal, such as `filesafe: target is a symlink`, keeps its own text. A failed install check is text in the error, as before.
+- A failure on a file under an error your code reads from `Job.Err`, `EnsureInstalled`, `ReplaceManifest`, `WriteManifest`, `SyncManifest` or a `pin` method still matches its errno and its sentinels with `errors.Is`. `errors.As` still finds the `syscall.Errno` of the failure the text names, when it has one, but no longer a `*fs.PathError`, an `*os.LinkError`, an `*os.SyscallError` or a filesafe refusal of a name. `filesafe.FailedName` finds no name. Such a refusal, such as `filesafe: target is a symlink`, keeps its own text. An install check's reason reaches the error as text, as before.
 
 Steps:
 
-1. If your code, a test or an alert matches one of these errors by the path it quoted, match the new text instead. A match on its errno, its sentinel or the start of the text still holds.
+1. If your code, a test or an alert matches one of these errors by its text, match the new text instead, since the start of a text can change too, such as `rename` to `publish`. A match on its errno or its sentinel with `errors.Is` still holds.
 2. If your code read a path through `errors.As` or `filesafe.FailedName` on an error from the engine or `pin`, use the path you passed, or the relative name in the text.
 3. If your code reads `RootIntegrityFinding.Path`, join a relative one to your `ToolsDir` to get the directory, and read `ConfigDir` and `ToolsDir` as your own settings.
-4. A `last_error` that an earlier version stored can still name an absolute path until the tool's next install clears or replaces it. Run an install or a reconcile of that tool to replace it.
+4. A `last_error` that an earlier version stored can still name an absolute path until the tool's next install job clears or replaces it. Run an install of that tool, and check that the old text is gone. An install that finds the tool already installed clears it too.
 
 ## A forge list that cannot say where it goes on fails the read
 

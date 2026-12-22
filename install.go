@@ -171,14 +171,14 @@ func ensureManagedDir(toolsDir, dir string) error {
 	return nil
 }
 
-// managedName is how an error names path, which lies under the tools root:
+// managedName is how an error names file, which lies under the tools root:
 // its path relative to the root, ToolsDir for the root itself, and its base
-// name for a path outside it.
-func managedName(toolsDir pathinside.Root, path string) string {
-	rel, err := filepath.Rel(string(toolsDir), path)
+// name for a file outside it.
+func managedName(toolsDir pathinside.Root, file string) string {
+	rel, err := filepath.Rel(string(toolsDir), file)
 	switch {
 	case err != nil || !filepath.IsLocal(rel):
-		return filepath.Base(path)
+		return filepath.Base(file)
 	case rel == ".":
 		return "ToolsDir"
 	}

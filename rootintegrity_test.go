@@ -94,9 +94,10 @@ func assertFindings(t *testing.T, err error, configDir, toolsDir string, want []
 			continue
 		}
 		// Every finding must also reach the operator through the message,
-		// as its whole line.
-		if line := hit.Path + " " + hit.Reason; !strings.Contains(err.Error(), line) {
-			t.Errorf("error message omits %q: %v", line, err)
+		// as one whole entry of its list.
+		entries := strings.Split(strings.TrimPrefix(err.Error(), "toolbelt: managed root failed the integrity check: "), "; ")
+		if line := hit.Path + " " + hit.Reason; !slices.Contains(entries, line) {
+			t.Errorf("error message has no entry %q: %v", line, err)
 		}
 	}
 }
