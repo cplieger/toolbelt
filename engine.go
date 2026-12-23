@@ -159,9 +159,16 @@ func DefaultBackends() map[string]string {
 
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job. Once
-// Shutdown has begun it returns an error matching ErrShuttingDown instead,
-// since a check Shutdown cut short would read as not installed.
+// Shutdown has begun it returns an error matching ErrShuttingDown without
+// reading anything, and a call under way that finds Shutdown begun when its
+// reads end returns that error rather than rows, since a check Shutdown cut
+// short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	defer done()
 	ctx := context.Background()
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -521,7 +528,13 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	}
 	// Checked before resolution, so a known name never costs a lookup or
 	// answers with its failure; the locked check below covers a racing Add.
+	// Released before the lookup, which ends with ctx rather than Shutdown.
+	release, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
 	m, err := e.store.LoadManifest()
+	release()
 	if err != nil {
 		return nil, err
 	}
@@ -963,6 +976,11 @@ func cascadeOf(idx map[string][]string, name string) []string {
 // install-missing). Installing a disabled template is refused with
 // ErrDisabled: install is policy-neutral, enabling rides Patch.
 func (e *Engine) Install(name string) (*Job, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -1132,6 +1150,11 @@ func (e *Engine) ReconcileAndUpdate() (reconcile, update *Job, err error) {
 // reconcile enqueues the reconcile job, or returns nil with a nil error when
 // the manifest is empty and no state row exists.
 func (e *Engine) reconcile() (*Job, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -1154,26 +1177,10 @@ func (e *Engine) reconcile() (*Job, error) {
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
-	// The fast path judges rows as the install job would, after hydration.
-	done, err := e.admit()
+	row, ready, err := e.ensureVerdict(ctx, name)
 	if err != nil {
 		return err
 	}
-	err = e.hydrateStatic()
-	done()
-	if err != nil {
-		return err
-	}
-	m, err := e.store.LoadManifest()
-	if err != nil {
-		return err
-	}
-	st, err := e.store.State()
-	if err != nil {
-		return err
-	}
-	t, inManifest := m.Tools[name]
-	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, &st, name)
 	// A ctx that ended, before or during the probe, proves nothing either
 	// way: return the cancellation, never nil or an install.
 	if cerr := ctx.Err(); cerr != nil {
@@ -1182,7 +1189,7 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if ready {
 		return nil
 	}
-	jv, err := e.ensureJob(ctx, name, &t, inManifest)
+	jv, err := e.ensureJob(ctx, name, row)
 	if err != nil {
 		return err
 	}
@@ -1199,10 +1206,36 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	return nil
 }
 
-// ensureJob picks the mutation EnsureInstalled needs: enable a disabled
-// template, retry an existing entry, or add from the catalog.
-func (e *Engine) ensureJob(ctx context.Context, name string, t *Tool, inManifest bool) (*Job, error) {
-	if inManifest && t.Disabled {
+// ensureVerdict judges name as the install job would, after hydration: its
+// manifest row, nil when there is none, and whether the row and its
+// dependencies are ready.
+func (e *Engine) ensureVerdict(ctx context.Context, name string) (row *Tool, ready bool, err error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, false, err
+	}
+	defer done()
+	err = e.hydrateStatic()
+	if err != nil {
+		return nil, false, err
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return nil, false, err
+	}
+	st, err := e.store.State()
+	if err != nil {
+		return nil, false, err
+	}
+	t, ok := m.Tools[name]
+	if !ok {
+		return nil, false, nil
+	}
+	return &t, !t.Disabled && e.closureConverged(ctx, m, &st, name), nil
+}
+
+func (e *Engine) ensureJob(ctx context.Context, name string, row *Tool) (*Job, error) {
+	if row != nil && row.Disabled {
 		f := false
 		jv, err := e.Patch(name, PatchRequest{Disabled: &f})
 		if err != nil {
@@ -1214,7 +1247,7 @@ func (e *Engine) ensureJob(ctx context.Context, name string, t *Tool, inManifest
 		// Already installed at enable time: no job was needed.
 		return nil, errors.New("enable produced no install job")
 	}
-	if inManifest {
+	if row != nil {
 		return e.Install(name)
 	}
 	return e.Add(ctx, &AddRequest{Name: name})

@@ -29,6 +29,8 @@ type aptIndex struct {
 	updateErr error
 	fetched   time.Time
 
+	// No log call runs under mu: a handler may call into the engine, whose
+	// Shutdown takes mu while it holds the engine's admission lock.
 	mu         sync.RWMutex
 	refreshing sync.WaitGroup
 	// updateOnce guards the one `apt-get update` this process runs. Both
@@ -234,9 +236,9 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.names = names
 	a.fetched = time.Now()
+	a.mu.Unlock()
 	a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
 	return nil
 }
@@ -309,17 +311,19 @@ func (a *aptIndex) refresh(ctx context.Context) {
 // apt cannot install (updated false) is no fault: images ship without a list.
 func (a *aptIndex) finishRefresh(names map[string]string, err error, updated bool) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.loading = false
-	if err != nil {
-		if !a.closed && updated {
-			a.log.Warn("toolbelt: apt package index refresh failed", "reason", loggedReason(err))
-		}
-		return
+	if err == nil {
+		a.names = names
+		a.fetched = time.Now()
 	}
-	a.names = names
-	a.fetched = time.Now()
-	a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
+	closed := a.closed
+	a.mu.Unlock()
+	switch {
+	case err == nil:
+		a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
+	case !closed && updated:
+		a.log.Warn("toolbelt: apt package index refresh failed", "reason", loggedReason(err))
+	}
 }
 
 // stop refuses later refreshes; the one in flight ends with its ctx.

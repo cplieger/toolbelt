@@ -189,7 +189,7 @@ type Engine struct {
 	probes   probeCache
 	catState catalogState
 	// active counts the catalog schedule, every bound scope and every
-	// admitted manifest change; lifeMu orders their Add before Shutdown's Wait.
+	// admitted call; lifeMu orders their Add before Shutdown's Wait.
 	active       sync.WaitGroup
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
@@ -345,19 +345,21 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Shutdown stops admitting jobs and manifest changes and signals every
-// participant: the refresh schedule, an apt index refresh, the job worker (its
-// jobs get CancelCause CancelShutdown) and in-flight probes and apt reads (they
-// return ErrShuttingDown). It returns nil once they, a manifest write already
-// begun and the delivery of every job view queued so far to OnJobChanged are
-// done. If ctx ends first, it SIGKILLs each command's process group and returns
-// ctx.Err(); a stop inside apt's 2-minute grace may leave dpkg interrupted
-// (ErrDpkgInterrupted). A later call waits for the same cleanup under its ctx.
+// Shutdown stops admitting jobs, Inventory calls and manifest changes, and
+// cancels the refresh schedule, an apt index refresh, the job worker (its jobs
+// get CancelCause CancelShutdown) and in-flight probes and apt reads. It
+// returns nil once they, the admitted part of each call under way and the
+// delivery of every job view queued so far to OnJobChanged are done. If ctx
+// ends first, it SIGKILLs each command's process group and returns ctx.Err();
+// inside apt's 2-minute grace that may leave dpkg interrupted
+// (ErrDpkgInterrupted). A later call waits likewise under its own ctx.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
+		// Under lifeMu, so no callback of a stopped job's view is admitted
+		// between the queue's stop and the end of life.
+		e.lifeMu.Lock()
 		e.queue.stop()
 		e.aptIdx.stop()
-		e.lifeMu.Lock()
 		e.endLife(ErrShuttingDown)
 		e.lifeMu.Unlock()
 		go func() {
@@ -406,9 +408,9 @@ func (e *Engine) bound(parent context.Context, d time.Duration) (ctx context.Con
 	}
 }
 
-// admit counts a manifest change in active until done is called, so Shutdown
-// returns only after its write and job publication; ErrShuttingDown once
-// Shutdown has begun.
+// admit registers a call until done is called, so Shutdown waits for it, and
+// returns ErrShuttingDown once Shutdown has begun. A call takes it before its
+// first store read: a read before it is neither refused nor waited for.
 func (e *Engine) admit() (done func(), err error) {
 	e.lifeMu.Lock()
 	defer e.lifeMu.Unlock()
