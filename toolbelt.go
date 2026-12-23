@@ -345,20 +345,22 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Shutdown stops admitting jobs and every call that reads or changes the store,
-// and signals every participant: the refresh schedule, an apt index refresh,
-// the job worker (its jobs get CancelCause CancelShutdown) and in-flight probes
-// and apt reads (they return ErrShuttingDown). It returns nil once they, every
-// call admitted before it and the delivery of every job view queued so far to
-// OnJobChanged are done. If ctx ends first, it SIGKILLs each command's process
-// group and returns ctx.Err(); a stop inside apt's 2-minute grace may leave
-// dpkg interrupted (ErrDpkgInterrupted). A later call waits for the same
-// cleanup under its ctx.
+// Shutdown stops admitting jobs, Inventory calls and manifest changes, and
+// signals every participant: the refresh schedule, an apt index refresh, the
+// job worker (its jobs get CancelCause CancelShutdown) and in-flight probes and
+// apt reads (they return ErrShuttingDown). It returns nil once they, the
+// admitted part of every call already under way (not Add's version lookup) and
+// the delivery of every job view queued so far to OnJobChanged are done. If ctx
+// ends first, it SIGKILLs each command's process group and returns ctx.Err(); a
+// stop inside apt's 2-minute grace may leave dpkg interrupted
+// (ErrDpkgInterrupted). A later call waits for the same cleanup under its ctx.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
+		// Under lifeMu, so no call is admitted between the queue's stop and the
+		// end of life: a view the stopping worker delivers finds the gate closed.
+		e.lifeMu.Lock()
 		e.queue.stop()
 		e.aptIdx.stop()
-		e.lifeMu.Lock()
 		e.endLife(ErrShuttingDown)
 		e.lifeMu.Unlock()
 		go func() {
@@ -409,9 +411,10 @@ func (e *Engine) bound(parent context.Context, d time.Duration) (ctx context.Con
 
 // admit counts a call in active until done is called, so Shutdown returns
 // only after its store reads, writes and job publication; ErrShuttingDown once
-// Shutdown has begun. Every exported call takes it before its first store
-// read, so no read outlives a Shutdown that returned nil or starts after one
-// began.
+// Shutdown has begun. Inventory and every call that changes the manifest or
+// starts a job take it before their first store read, so once Shutdown has
+// begun they read nothing, and a Shutdown that returned nil leaves none
+// reading.
 func (e *Engine) admit() (done func(), err error) {
 	e.lifeMu.Lock()
 	defer e.lifeMu.Unlock()

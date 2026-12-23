@@ -279,102 +279,199 @@ func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 	}
 }
 
-// hookStoreOpen routes every store file open of e through hook.
-func hookStoreOpen(e *Engine, hook func(path string)) {
-	e.store.mu.Lock()
-	defer e.store.mu.Unlock()
-	e.store.open = func(path string) (*os.File, error) {
-		hook(path)
-		return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+// within returns what ch yields, failing t when nothing comes within 30s.
+func within[T any](t *testing.T, what string, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no %s within 30s", what)
+		var zero T
+		return zero
 	}
 }
 
-// TestShutdown_RefusesReadsAtEntry: once Shutdown has begun, a call that
-// reads the store refuses before its first read, so a call made during a
-// consumer's own stop never waits on a stalled volume. A search still
-// answers from the catalog, unfiltered as when tools.json cannot be read.
-func TestShutdown_RefusesReadsAtEntry(t *testing.T) {
+// newEngineWithTool is newTestEngine with one enabled manual entry, "tool".
+func newEngineWithTool(t *testing.T) *Engine {
+	t.Helper()
+	e := newTestEngine(t, nil)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["tool"] = Tool{Source: SourceManual, Version: "1", Install: "true"}
+		return nil
+	}); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	return e
+}
+
+// holdFirstOpen holds the first open of file in e's store until release is
+// called, and closes reading when that open begins. A cleanup releases it and
+// waits for finished, so the held call is done before t's directories go.
+func holdFirstOpen(t *testing.T, e *Engine, file string, finished <-chan struct{}) (reading <-chan struct{}, release func()) {
+	t.Helper()
+	began, gate := make(chan struct{}), make(chan struct{})
+	var blocked, released sync.Once
+	release = func() { released.Do(func() { close(gate) }) }
+	e.store.mu.Lock()
+	e.store.open = func(path string) (*os.File, error) {
+		if filepath.Base(path) == file {
+			blocked.Do(func() { close(began); <-gate })
+		}
+		return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	}
+	e.store.mu.Unlock()
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-finished:
+		case <-time.After(30 * time.Second):
+			t.Error("the held call did not return within 30s of its release")
+		}
+	})
+	return began, release
+}
+
+// TestShutdown_RefusesReadsOnceBegun: from the moment Shutdown begins, while
+// it still waits for an Inventory that holds the store in a read, Inventory
+// and every call that starts a job refuse before their first store read, so
+// a call made during a consumer's own stop never waits on a stalled volume.
+func TestShutdown_RefusesReadsOnceBegun(t *testing.T) {
 	t.Parallel()
-	e := newSearchEngine(t, probeCatalog(1, 0, false), "zqx-01")
-	shutdownForTest(t, e)
-	var opened atomic.Int32
-	hookStoreOpen(e, func(string) { opened.Add(1) })
+	e := newEngineWithTool(t)
+	held, finished := make(chan error, 1), make(chan struct{})
+	reading, release := holdFirstOpen(t, e, manifestFile, finished)
+	go func() {
+		defer close(finished)
+		_, err := e.Inventory()
+		held <- err
+	}()
+	within(t, "first read of the held Inventory", reading)
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.Shutdown(context.Background()) }()
+	within(t, "end of the engine's life", e.life.Done())
 	for name, call := range map[string]func() error{
 		"Inventory":          func() error { _, err := e.Inventory(); return err },
-		"Install":            func() error { _, err := e.Install("zqx-01"); return err },
+		"Install":            func() error { _, err := e.Install("tool"); return err },
 		"Reconcile":          func() error { _, _, err := e.Reconcile(ReconcileMissing); return err },
 		"ReconcileAndUpdate": func() error { _, _, err := e.ReconcileAndUpdate(); return err },
-		"Add":                func() error { _, err := e.Add(t.Context(), &AddRequest{Name: "zqx-01"}); return err },
+		"Add":                func() error { _, err := e.Add(t.Context(), &AddRequest{Name: "tool"}); return err },
+		"EnsureInstalled":    func() error { return e.EnsureInstalled(t.Context(), "tool") },
 	} {
-		if err := call(); !errors.Is(err, ErrShuttingDown) {
-			t.Errorf("%s after Shutdown = %v, want ErrShuttingDown", name, err)
+		// A call that reads the store waits on the held read.
+		res := make(chan error, 1)
+		go func() { res <- call() }()
+		err, ok := returnsWithin(res, 5*time.Second)
+		if !ok {
+			t.Errorf("%s once Shutdown began waited on the store", name)
+			continue
 		}
-		if n := opened.Swap(0); n != 0 {
-			t.Errorf("%s after Shutdown opened %d store files, want none", name, n)
+		if !errors.Is(err, ErrShuttingDown) {
+			t.Errorf("%s once Shutdown began = %v, want ErrShuttingDown", name, err)
 		}
 	}
-	if got := entryNames(e.SearchWithCounts("zqx").Installable); !slices.Equal(got, []string{"zqx-01"}) {
-		t.Errorf("SearchWithCounts after Shutdown found %v, want the unfiltered [zqx-01]", got)
+	select {
+	case err := <-stopped:
+		t.Fatalf("Shutdown = %v while an Inventory was reading", err)
+	default:
 	}
-	if n := opened.Load(); n != 0 {
-		t.Errorf("SearchWithCounts after Shutdown opened %d store files, want none", n)
+	release()
+	if err := within(t, "return of Shutdown", stopped); err != nil {
+		t.Fatalf("Shutdown = %v, want nil", err)
+	}
+	if err := within(t, "return of the held Inventory", held); !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("Inventory under way at Shutdown = %v, want ErrShuttingDown", err)
 	}
 }
 
 // TestShutdown_WaitsForAReadInFlight: a Shutdown that begins while a call
-// reads the store returns only once that call is done, so a consumer that
-// joins its own readers after Shutdown returns nil waits for nothing more.
+// reads the store for a job returns only once that call is done, so a
+// consumer that joins its own callers after Shutdown returns nil waits for
+// nothing more.
 func TestShutdown_WaitsForAReadInFlight(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
-		file string // the store file whose first open blocks
+		file string // the store file whose first open is held
 		call func(e *Engine) error
-		want error
 	}{
-		{name: "Inventory", file: manifestFile, want: ErrShuttingDown,
-			call: func(e *Engine) error { _, err := e.Inventory(); return err }},
-		{name: "Install", file: manifestFile, want: ErrShuttingDown,
-			call: func(e *Engine) error { _, err := e.Install("zqx-01"); return err }},
-		{name: "Reconcile", file: stateFile, want: ErrShuttingDown,
-			call: func(e *Engine) error { _, _, err := e.Reconcile(ReconcileMissing); return err }},
-		{name: "Add", file: manifestFile, want: ErrShuttingDown,
+		{
+			name: "Install", file: manifestFile,
+			call: func(e *Engine) error { _, err := e.Install("tool"); return err },
+		},
+		{
+			name: "Reconcile", file: stateFile,
+			call: func(e *Engine) error { _, _, err := e.Reconcile(ReconcileMissing); return err },
+		},
+		{
+			name: "Add", file: manifestFile,
 			call: func(e *Engine) error {
-				_, err := e.Add(context.Background(), &AddRequest{Name: "zqx-02", Source: SourceManual, Version: "1", Install: "true"})
+				_, err := e.Add(context.Background(), &AddRequest{Name: "other", Source: SourceManual, Version: "1", Install: "true"})
 				return err
-			}},
-		{name: "EnsureInstalled", file: stateFile, want: ErrShuttingDown,
-			call: func(e *Engine) error { return e.EnsureInstalled(context.Background(), "zqx-01") }},
-		{name: "SearchWithCounts", file: manifestFile,
-			call: func(e *Engine) error { e.SearchWithCounts("zqx"); return nil }},
+			},
+		},
+		{
+			// Its first state read comes after hydration, which reads only the manifest.
+			name: "EnsureInstalled", file: stateFile,
+			call: func(e *Engine) error { return e.EnsureInstalled(context.Background(), "tool") },
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := newSearchEngine(t, probeCatalog(2, 0, false), "zqx-01")
-			reading, release := make(chan struct{}), make(chan struct{})
-			var blocked, released sync.Once
-			t.Cleanup(func() { released.Do(func() { close(release) }) })
-			hookStoreOpen(e, func(path string) {
-				if filepath.Base(path) == tc.file {
-					blocked.Do(func() { close(reading); <-release })
-				}
-			})
-			returned := make(chan error, 1)
-			go func() { returned <- tc.call(e) }()
-			<-reading
+			e := newEngineWithTool(t)
+			returned, finished := make(chan error, 1), make(chan struct{})
+			reading, release := holdFirstOpen(t, e, tc.file, finished)
+			go func() {
+				defer close(finished)
+				returned <- tc.call(e)
+			}()
+			within(t, "held read", reading)
 			stopped := make(chan error, 1)
 			go func() { stopped <- e.Shutdown(context.Background()) }()
 			if err, ok := returnsWithin(stopped, 300*time.Millisecond); ok {
 				t.Fatalf("Shutdown = %v while %s was reading %s", err, tc.name, tc.file)
 			}
-			released.Do(func() { close(release) })
-			if err, ok := returnsWithin(stopped, 30*time.Second); !ok || err != nil {
-				t.Fatalf("Shutdown = %v (returned %v), want nil", err, ok)
+			release()
+			if err := within(t, "return of Shutdown", stopped); err != nil {
+				t.Fatalf("Shutdown = %v, want nil", err)
 			}
-			if err := <-returned; !errors.Is(err, tc.want) {
-				t.Errorf("%s = %v, want %v", tc.name, err, tc.want)
+			if err := within(t, "return of "+tc.name, returned); !errors.Is(err, ErrShuttingDown) {
+				t.Errorf("%s = %v, want ErrShuttingDown", tc.name, err)
 			}
 		})
+	}
+}
+
+// TestShutdown_ClosesTheGateWithTheQueueStop: the cancel view the stopping
+// worker delivers finds Inventory refused, even while Shutdown is still
+// stopping the engine. Holding the apt index's lock stops Shutdown between
+// the queue's stop and the end of the engine's life.
+func TestShutdown_ClosesTheGateWithTheQueueStop(t *testing.T) {
+	t.Parallel()
+	e := newSearchEngine(t, nil)
+	inventory := make(chan error, 1)
+	var once sync.Once
+	e.queue.onChanged = func(j *Job) {
+		if j.State == JobCancelled {
+			once.Do(func() { _, err := e.Inventory(); inventory <- err })
+		}
+	}
+	if _, err := e.Add(t.Context(), &AddRequest{Name: "slow", Source: SourceManual, Version: "1", Install: "sleep 600"}); err != nil {
+		t.Fatal(err)
+	}
+	e.aptIdx.mu.Lock()
+	stopped := make(chan error, 1)
+	go func() { stopped <- e.Shutdown(context.Background()) }()
+	err, ok := returnsWithin(inventory, 300*time.Millisecond)
+	e.aptIdx.mu.Unlock()
+	if !ok {
+		err = within(t, "Inventory of the cancel callback", inventory)
+	}
+	if !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("Inventory from the cancel callback = %v, want ErrShuttingDown", err)
+	}
+	if err := within(t, "return of Shutdown", stopped); err != nil {
+		t.Errorf("Shutdown = %v, want nil", err)
 	}
 }
