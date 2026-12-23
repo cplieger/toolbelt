@@ -1480,3 +1480,63 @@ func TestInspect_RunsNoHookItDoesNotNeed(t *testing.T) {
 		t.Errorf("ForgeRateLimitOf ran %d As and %d Is calls past the first limit, want none", later.as.Load(), later.is.Load())
 	}
 }
+
+// TestAnonymousForge_AsksTheProxyWithNoLockHeld: Config.Proxy is the app's
+// code, so the engine asks it holding none of its locks.
+func TestAnonymousForge_AsksTheProxyWithNoLockHeld(t *testing.T) {
+	var f *forge
+	asked, free := false, false
+	f = newForge(forgeapi.FamilyGitHub, nil, func(*http.Request) (*url.URL, error) {
+		asked = true
+		if f.mu.TryLock() {
+			free = true
+			f.mu.Unlock()
+		}
+		return nil, nil
+	}, slog.New(slog.DiscardHandler))
+	if _, err := f.reader(t.Context()); err != nil {
+		t.Fatalf("reader = %v", err)
+	}
+	if !asked || !free {
+		t.Errorf("proxy asked %v with the forge lock free %v, want asked with it free", asked, free)
+	}
+}
+
+// TestAnonymousForge_TwoFirstReadsKeepOneClient: two first reads ask the
+// proxy at once, neither waiting on the other, and both get the client kept.
+func TestAnonymousForge_TwoFirstReadsKeepOneClient(t *testing.T) {
+	var entered sync.WaitGroup
+	entered.Add(2)
+	both := make(chan struct{})
+	go func() { entered.Wait(); close(both) }()
+	f := newForge(forgeapi.FamilyGitHub, nil, func(*http.Request) (*url.URL, error) {
+		entered.Done()
+		select {
+		case <-both:
+			return nil, nil
+		case <-time.After(10 * time.Second):
+			return nil, errors.New("the other first read did not ask the proxy within 10s")
+		}
+	}, slog.New(slog.DiscardHandler))
+	type answer struct {
+		r   ForgeReader
+		err error
+	}
+	answers := make(chan answer, 2)
+	for range 2 {
+		go func() {
+			r, err := f.reader(t.Context())
+			answers <- answer{r, err}
+		}()
+	}
+	a, b := within(t, "a first read", answers), within(t, "the other first read", answers)
+	if a.err != nil || b.err != nil {
+		t.Fatalf("first reads = %v and %v, want both to open", a.err, b.err)
+	}
+	if a.r != b.r {
+		t.Error("two first reads got two clients, want both the one kept")
+	}
+	if again, _ := f.reader(t.Context()); again != a.r {
+		t.Error("a later read got another client, want the one kept")
+	}
+}

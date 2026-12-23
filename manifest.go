@@ -154,7 +154,7 @@ const (
 
 // store owns tools.json (user intent) and tools-state.json (machine
 // state). It is the ONLY writer of both files; every read-modify-write
-// runs under mu. The manifest is re-read on each access, so a valid
+// runs under mu (lock). The manifest is re-read on each access, so a valid
 // out-of-band hand edit is picked up on the next operation; an absent or
 // unreadable one is answered from applied until SyncManifest adopts it.
 type store struct {
@@ -168,7 +168,10 @@ type store struct {
 	// applied is the read the store last wrote or adopted; its zero kind
 	// means none (a store New did not initialise).
 	applied manifestRead
-	mu      sync.Mutex
+	// held is the logger of code under mu: lock sets it, and what it
+	// records reaches log once mu is free.
+	held *slog.Logger
+	mu   sync.Mutex
 	// foreign marks an engine write whose base was valid bytes the store had
 	// not written, so SyncManifest applies the result although applied holds it.
 	foreign bool
@@ -183,13 +186,25 @@ func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
 	}
 }
 
+// lock takes mu and returns its release, which frees mu and then hands what
+// was logged under it to log: no log handler runs while the store is locked.
+func (s *store) lock() (unlock func()) {
+	s.mu.Lock()
+	held := &heldLog{}
+	s.held = slog.New(&heldHandler{log: held})
+	return func() {
+		s.held = nil
+		s.mu.Unlock()
+		held.replay(s.log)
+	}
+}
+
 // initFiles adopts the first read of the manifest: a valid file as it is,
 // an absent one as the seed, written. An unreadable or wrong-version
 // manifest is an error (the engine refuses to guess at or rewrite user
 // intent), surfaced from New. Called once at engine start.
 func (s *store) initFiles() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	r := s.readManifestLocked()
 	switch r.kind {
 	case SeenAbsent:
@@ -390,7 +405,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 // commitManifestLocked writes data as tools.json and makes it the applied
 // read. It is every engine write of the manifest.
 func (s *store) commitManifestLocked(data []byte) error {
-	durable, err := atomicWrite(context.Background(), s.log, s.manifestPath, data)
+	durable, err := atomicWrite(context.Background(), s.held, s.manifestPath, data)
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
@@ -400,7 +415,7 @@ func (s *store) commitManifestLocked(data []byte) error {
 		// per operation), so a non-durable manifest commit is reported
 		// rather than failed — unlike the state file below, which gates
 		// pruning and must never claim more than it can stand behind.
-		s.log.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
+		s.held.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
 	}
 	return nil
 }
@@ -464,8 +479,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) error {
 // Named for the file it loads, beside MutateManifest. An absent or
 // unreadable file answers as store.base gives it, never as an empty manifest.
 func (s *store) LoadManifest() (*Manifest, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	r := s.readManifestLocked()
 	m, err := s.base(&r, false)
 	if err != nil {
@@ -489,8 +503,7 @@ func baseError(err error) error {
 // and persists the result atomically, all under the store lock. fn
 // returning an error aborts without writing.
 func (s *store) MutateManifest(fn func(*Manifest) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	r := s.readManifestLocked()
 	m, err := s.base(&r, true)
 	if err != nil {
@@ -511,8 +524,7 @@ func (s *store) MutateManifest(fn func(*Manifest) error) error {
 // empty; any other failure matches ErrStateUnreadable and is a storefault, so
 // the REST handler answers it 500 with fixed text.
 func (s *store) State() (State, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	return s.readStateLocked()
 }
 
@@ -585,8 +597,7 @@ func decodeState(data []byte) (State, error) {
 // ERROR the caller must fail on, not a warning. Failing here leaves the
 // previous state file intact (filesafe publishes by rename).
 func (s *store) MutateState(fn func(*State)) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	st, err := s.readStateLocked()
 	if err != nil {
 		return err
@@ -596,7 +607,7 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	durable, err := atomicWrite(context.Background(), s.log, s.statePath, append(data, '\n'))
+	durable, err := atomicWrite(context.Background(), s.held, s.statePath, append(data, '\n'))
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}

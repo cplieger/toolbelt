@@ -193,8 +193,7 @@ func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) er
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	r := s.readManifestLocked()
 	if err := r.checkWith(check); err != nil {
 		return err
@@ -214,8 +213,7 @@ func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) er
 }
 
 func (s *store) sync(seen []byte, kind SeenKind) (changed bool, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.lock()()
 	r := s.readManifestLocked()
 	if !r.same(&manifestRead{kind: kind, data: seen}) {
 		return false, nil

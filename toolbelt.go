@@ -93,7 +93,8 @@ type Config struct {
 	// they open, again only after an open that failed, and tunnel by host
 	// name. Installer children read HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
-	// Logger receives engine-level log lines. Nil means slog.Default().
+	// Logger receives engine-level log lines. Nil means slog.Default(). The
+	// engine holds none of its locks while a line reaches it.
 	Logger *slog.Logger
 	// Seed is the manifest written when none exists: by New on a fresh
 	// volume, and by SyncManifest when it adopts a removed tools.json.

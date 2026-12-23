@@ -505,10 +505,13 @@ func TestQueueRefusals(t *testing.T) {
 		if got := rec.Header().Get("Retry-After"); got != "30" {
 			t.Errorf("GET search after Shutdown Retry-After = %q, want 30", got)
 		}
-		for _, rt := range Routes() {
-			if rt.Name == "tools.search" && !slices.Contains(rt.Codes, Code{Code: "tool_shutting_down", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}) {
-				t.Errorf("Routes() tools.search codes = %+v, want tool_shutting_down, 503, a 30s retry", rt.Codes)
-			}
+		routes := Routes()
+		i := slices.IndexFunc(routes, func(rt Route) bool { return rt.Name == "tools.search" })
+		if i < 0 {
+			t.Fatal("Routes() has no tools.search route")
+		}
+		if codes := routes[i].Codes; !slices.Contains(codes, Code{Code: "tool_shutting_down", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}) {
+			t.Errorf("Routes() tools.search codes = %+v, want tool_shutting_down, 503, a 30s retry", codes)
 		}
 	})
 }
