@@ -89,12 +89,14 @@ type Config struct {
 	// httpclient.ProxyFunc returns; nil dials direct. It decides on the URL
 	// alone and must be safe for concurrent use. The address-checked fetches
 	// ask it per new connection with only scheme://host:port/ and tunnel to the
-	// checked address; the anonymous GitHub and GitLab clients ask it when
-	// they open, again only after an open that failed, and tunnel by host
-	// name. Installer children read HTTP_PROXY and friends themselves.
+	// checked address; the anonymous GitHub and GitLab clients ask it at each
+	// open (after a failed one, or by first reads that overlap) and tunnel by
+	// host name. Installer children read HTTP_PROXY and friends themselves.
 	Proxy func(*http.Request) (*url.URL, error)
 	// Logger receives engine-level log lines. Nil means slog.Default(). The
-	// engine holds none of its locks while a line reaches it.
+	// engine holds none of its locks while a line reaches it, so a handler may
+	// call Inventory, Jobs, SearchWithCounts and CatalogInfo. One that calls
+	// Shutdown, Wait or EnsureInstalled may wait on the call that logged.
 	Logger *slog.Logger
 	// Seed is the manifest written when none exists: by New on a fresh
 	// volume, and by SyncManifest when it adopts a removed tools.json.

@@ -48,20 +48,23 @@ func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
 			})
 			inventory := make(chan error, 1)
 			var got error
-			var answered, logged bool
+			var answered bool
+			matched := 0
 			e.store.log = slog.New(callOnLog(func(r slog.Record) {
-				if logged || r.Message != tc.message {
+				if r.Message != tc.message {
 					return
 				}
-				logged = true
+				if matched++; matched > 1 {
+					return
+				}
 				go func() { _, err := e.Inventory(); inventory <- err }()
 				got, answered = returnsWithin(inventory, 30*time.Second)
 			}))
 			if err := tc.write(e.store); err != nil {
 				t.Fatalf("store write = %v", err)
 			}
-			if !logged {
-				t.Fatalf("the store logged no %q", tc.message)
+			if matched != 1 {
+				t.Fatalf("the store logged %q %d times, want once", tc.message, matched)
 			}
 			if !answered {
 				t.Error("Inventory from the log handler still waited on the store lock after 30s")

@@ -15,10 +15,10 @@ type heldLog struct {
 	mu      sync.Mutex
 }
 
-// heldRecord is one record and the attrs and groups its logger added, in order.
 type heldRecord struct {
-	rec   slog.Record
+	ctx   context.Context
 	scope []heldScope
+	rec   slog.Record
 }
 
 // heldScope is one WithGroup step (group set) or WithAttrs step.
@@ -36,10 +36,10 @@ type heldHandler struct {
 
 func (*heldHandler) Enabled(context.Context, slog.Level) bool { return true }
 
-func (h *heldHandler) Handle(_ context.Context, r slog.Record) error {
+func (h *heldHandler) Handle(ctx context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler's own signature
 	h.log.mu.Lock()
 	defer h.log.mu.Unlock()
-	h.log.records = append(h.log.records, heldRecord{rec: r.Clone(), scope: h.scope})
+	h.log.records = append(h.log.records, heldRecord{ctx: ctx, scope: h.scope, rec: r.Clone()})
 	return nil
 }
 
@@ -63,18 +63,18 @@ func (l *heldLog) replay(to *slog.Logger) {
 	records := l.records
 	l.records = nil
 	l.mu.Unlock()
-	ctx := context.Background()
-	for _, hr := range records {
+	for i := range records {
+		hr := &records[i]
 		h := to.Handler()
 		for _, s := range hr.scope {
 			if s.group != "" {
 				h = h.WithGroup(s.group)
 			} else {
-				h = h.WithAttrs(s.attrs)
+				h = h.WithAttrs(slices.Clone(s.attrs))
 			}
 		}
-		if h.Enabled(ctx, hr.rec.Level) {
-			_ = h.Handle(ctx, hr.rec)
+		if h.Enabled(hr.ctx, hr.rec.Level) {
+			_ = h.Handle(hr.ctx, hr.rec)
 		}
 	}
 }

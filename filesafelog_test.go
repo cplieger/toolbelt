@@ -69,6 +69,19 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 	engineLogs, defaultLogs := &logCapture{}, &logCapture{}
 	capture.SwapDefault(t, slog.New(defaultLogs))
 	written := recordWrites(t)
+	onePerWrite := func(step string) {
+		t.Helper()
+		_, writes := written()
+		warned := 0
+		for _, line := range engineLogs.all() {
+			if strings.Contains(line, privateFileWarning) {
+				warned++
+			}
+		}
+		if warned != writes {
+			t.Errorf("after %s the engine's logger holds %d %q lines for %d writes, want one per write", step, warned, privateFileWarning, writes)
+		}
+	}
 
 	dir := t.TempDir()
 	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(engineLogs)})
@@ -76,9 +89,11 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 		t.Fatalf("Setup: New: %v", err)
 	}
 	shutdownForTest(t, e)
+	onePerWrite("New")
 	if err := e.store.MutateState(func(*State) {}); err != nil {
 		t.Fatalf("Setup: MutateState: %v", err)
 	}
+	onePerWrite("MutateState")
 	// The production client refuses loopback, so the cache write runs on a
 	// refresh engine built with the same logger.
 	cacheDir := t.TempDir()
@@ -91,21 +106,13 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 		t.Fatalf("Setup: refresh job = %s (%s)", final.State, final.Error)
 	}
 
-	paths, writes := written()
+	paths, _ := written()
 	for _, path := range []string{e.store.manifestPath, e.store.statePath, filepath.Join(cacheDir, cachedCatalogName)} {
 		if !paths[path] {
 			t.Errorf("%s was never written", filepath.Base(path))
 		}
 	}
-	warned := 0
-	for _, line := range engineLogs.all() {
-		if strings.Contains(line, privateFileWarning) {
-			warned++
-		}
-	}
-	if warned != writes {
-		t.Errorf("the engine's logger holds %d %q lines for %d writes, want one per write", warned, privateFileWarning, writes)
-	}
+	onePerWrite("the refresh")
 	if defaultLogs.has(privateFileWarning) {
 		t.Errorf("slog.Default logs = %q, want no filesafe warning", defaultLogs.all())
 	}

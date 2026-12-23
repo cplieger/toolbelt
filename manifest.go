@@ -160,6 +160,8 @@ const (
 type store struct {
 	seed *Manifest
 	log  *slog.Logger
+	// held is the logger of code under mu, set by lock.
+	held *slog.Logger
 	// open, when set under mu, replaces the manifest's open, so a test can
 	// fail a read of a regular file as a broken mount does.
 	open         func(path string) (*os.File, error)
@@ -168,10 +170,7 @@ type store struct {
 	// applied is the read the store last wrote or adopted; its zero kind
 	// means none (a store New did not initialise).
 	applied manifestRead
-	// held is the logger of code under mu: lock sets it, and what it
-	// records reaches log once mu is free.
-	held *slog.Logger
-	mu   sync.Mutex
+	mu      sync.Mutex
 	// foreign marks an engine write whose base was valid bytes the store had
 	// not written, so SyncManifest applies the result although applied holds it.
 	foreign bool
@@ -186,8 +185,8 @@ func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
 	}
 }
 
-// lock takes mu and returns its release, which frees mu and then hands what
-// was logged under it to log: no log handler runs while the store is locked.
+// lock takes mu and returns its release, which frees mu and then replays to
+// log what was logged under it (heldLog).
 func (s *store) lock() (unlock func()) {
 	s.mu.Lock()
 	held := &heldLog{}

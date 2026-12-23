@@ -1505,12 +1505,12 @@ func TestAnonymousForge_AsksTheProxyWithNoLockHeld(t *testing.T) {
 // TestAnonymousForge_TwoFirstReadsKeepOneClient: two first reads ask the
 // proxy at once, neither waiting on the other, and both get the client kept.
 func TestAnonymousForge_TwoFirstReadsKeepOneClient(t *testing.T) {
-	var entered sync.WaitGroup
-	entered.Add(2)
+	var arrived atomic.Int32
 	both := make(chan struct{})
-	go func() { entered.Wait(); close(both) }()
 	f := newForge(forgeapi.FamilyGitHub, nil, func(*http.Request) (*url.URL, error) {
-		entered.Done()
+		if arrived.Add(1) == 2 {
+			close(both)
+		}
 		select {
 		case <-both:
 			return nil, nil
@@ -1530,13 +1530,13 @@ func TestAnonymousForge_TwoFirstReadsKeepOneClient(t *testing.T) {
 		}()
 	}
 	a, b := within(t, "a first read", answers), within(t, "the other first read", answers)
-	if a.err != nil || b.err != nil {
+	if a.err != nil || b.err != nil || a.r == nil {
 		t.Fatalf("first reads = %v and %v, want both to open", a.err, b.err)
 	}
 	if a.r != b.r {
 		t.Error("two first reads got two clients, want both the one kept")
 	}
-	if again, _ := f.reader(t.Context()); again != a.r {
-		t.Error("a later read got another client, want the one kept")
+	if again, err := f.reader(t.Context()); err != nil || again != a.r {
+		t.Errorf("a later read = %v, want the client kept", err)
 	}
 }
