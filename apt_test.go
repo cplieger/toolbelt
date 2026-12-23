@@ -705,7 +705,7 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 		// the case holds either way.
 		useSystemBins(t, t.TempDir(), nil)
 
-		sc := e.SearchWithCounts("gcc")
+		sc := search(t, e, "gcc")
 		if sc.AptState != AptStateUnavailable {
 			t.Errorf("AptState = %q, want %q", sc.AptState, AptStateUnavailable)
 		}
@@ -723,7 +723,7 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 
 		// A cold engine has parsed nothing, and the first search starts the
 		// read rather than waiting for it.
-		if sc := e.SearchWithCounts("gcc"); sc.AptState != AptStateIndexing {
+		if sc := search(t, e, "gcc"); sc.AptState != AptStateIndexing {
 			t.Errorf("AptState on a cold engine = %q, want %q", sc.AptState, AptStateIndexing)
 		} else {
 			assertAgree(t, sc)
@@ -732,7 +732,7 @@ func TestSearchWithCounts_StatesWhyTheAptCorpusDidNotAnswer(t *testing.T) {
 		if err := e.aptIdx.ensure(t.Context()); err != nil {
 			t.Skipf("no package index available here: %v", err)
 		}
-		sc := e.SearchWithCounts("gcc")
+		sc := search(t, e, "gcc")
 		if sc.AptState != AptStateAvailable {
 			t.Errorf("AptState with the index read = %q, want %q", sc.AptState, AptStateAvailable)
 		}
@@ -756,7 +756,7 @@ func TestSearchWithCounts_FillsTheCandidateForTheCappedSet(t *testing.T) {
 	if err := e.aptIdx.ensure(t.Context()); err != nil {
 		t.Skipf("no package index available here: %v", err)
 	}
-	sc := e.SearchWithCounts("bash")
+	sc := search(t, e, "bash")
 	hits := sc.Apt
 	if !sc.AptAvailable {
 		t.Fatal("the package corpus reported unavailable after a successful load")

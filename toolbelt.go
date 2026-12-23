@@ -345,14 +345,14 @@ func New(cfg *Config) (*Engine, error) {
 	return e, nil
 }
 
-// Shutdown stops admitting jobs, Inventory calls and manifest changes, and
-// cancels the refresh schedule, an apt index refresh, the job worker (its jobs
-// get CancelCause CancelShutdown) and in-flight probes and apt reads. It
-// returns nil once they, the admitted part of each call under way and the
-// delivery of every job view queued so far to OnJobChanged are done. If ctx
-// ends first, it SIGKILLs each command's process group and returns ctx.Err();
-// inside apt's 2-minute grace that may leave dpkg interrupted
-// (ErrDpkgInterrupted). A later call waits likewise under its own ctx.
+// Shutdown stops admitting jobs, Inventory and SearchWithCounts calls and
+// manifest changes, and cancels the refresh schedule, an apt index refresh, the
+// job worker (its jobs get CancelCause CancelShutdown) and in-flight probes and
+// apt reads. It returns nil once they, the admitted part of each call under way
+// and the delivery of every job view queued so far to OnJobChanged are done. If
+// ctx ends first, it SIGKILLs each command's process group and returns
+// ctx.Err(); inside apt's 2-minute grace that may leave dpkg interrupted
+// (ErrDpkgInterrupted). A later call waits likewise.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
 		// Under lifeMu, so no callback of a stopped job's view is admitted

@@ -42,6 +42,15 @@ func newSearchEngine(t *testing.T, cat *Catalog, installed ...string) *Engine {
 	return e
 }
 
+func search(t *testing.T, e *Engine, query string) SearchCounts {
+	t.Helper()
+	sc, err := e.SearchWithCounts(query)
+	if err != nil {
+		t.Fatalf("SearchWithCounts(%q): %v", query, err)
+	}
+	return sc
+}
+
 func entryNames(entries []CatalogEntry) []string {
 	names := make([]string, 0, len(entries))
 	for i := range entries {
@@ -100,7 +109,7 @@ func TestSearchWithCounts_CountsAfterTheFilterBeforeTheCut(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newSearchEngine(t, tc.catalog, tc.installed...)
-			sc := e.SearchWithCounts(tc.query)
+			sc := search(t, e, tc.query)
 			got := want{
 				installable:        len(sc.Installable),
 				installableMatched: sc.InstallableMatched,
