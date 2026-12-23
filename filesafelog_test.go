@@ -22,42 +22,32 @@ import (
 
 const privateFileWarning = "filesafe: private file is not shown owner-only"
 
-// replayWarns replays opts, recorded from an engine write, through a real
-// write: the appended group-readable mode makes filesafe warn on the logger
-// the options carry, and only there.
-func replayWarns(t *testing.T, opts []filesafe.WriteOption, logs *logCapture) bool {
+// recordWrites replaces publishFile with a real write that also replays the
+// write's options on a group-readable file, which makes filesafe warn on the
+// logger they carry at the moment of the write. It returns the paths written
+// and the number of writes.
+func recordWrites(t *testing.T) func() (paths map[string]bool, writes int) {
 	t.Helper()
-	warned := func() int {
-		n := 0
-		for _, line := range logs.all() {
-			if strings.Contains(line, privateFileWarning) {
-				n++
-			}
-		}
-		return n
-	}
-	before := warned()
-	replay := append(slices.Clone(opts), filesafe.WithMode(0o640))
-	if _, err := filesafe.WriteFile(t.Context(), filepath.Join(t.TempDir(), "replay"), []byte("x"), replay...); err != nil {
-		t.Fatalf("Setup: replay write: %v", err)
-	}
-	return warned() > before
-}
-
-func recordWrites(t *testing.T) func() map[string][]filesafe.WriteOption {
-	t.Helper()
+	replay := filepath.Join(t.TempDir(), "replay")
 	var mu sync.Mutex
-	got := map[string][]filesafe.WriteOption{}
+	got, n := map[string]bool{}, 0
 	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
+		res, err := filesafe.WriteFile(ctx, path, data, opts...)
+		if err != nil {
+			return res, err
+		}
+		if _, err := filesafe.WriteFile(ctx, replay, []byte("x"), append(slices.Clone(opts), filesafe.WithMode(0o640))...); err != nil {
+			return res, err
+		}
 		mu.Lock()
-		got[path] = opts
+		got[path], n = true, n+1
 		mu.Unlock()
-		return filesafe.WriteFile(ctx, path, data, opts...)
+		return res, nil
 	})
-	return func() map[string][]filesafe.WriteOption {
+	return func() (map[string]bool, int) {
 		mu.Lock()
 		defer mu.Unlock()
-		return maps.Clone(got)
+		return maps.Clone(got), n
 	}
 }
 
@@ -71,14 +61,27 @@ func serveCatalog(t *testing.T, c *Catalog) string {
 	return srv.URL
 }
 
-// TestEngineFileWritesLogOnTheEngineLogger: the options of the writes of
-// tools.json, the state file and the catalog cache, replayed, warn on the
-// engine's logger and never on slog.Default. Not parallel: it replaces
-// publishFile and slog.Default.
+// TestEngineFileWritesLogOnTheEngineLogger: the writes of tools.json, the
+// state file and the catalog cache warn on the engine's logger, once per
+// write, and never on slog.Default. Not parallel: it replaces publishFile and
+// slog.Default.
 func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 	engineLogs, defaultLogs := &logCapture{}, &logCapture{}
 	capture.SwapDefault(t, slog.New(defaultLogs))
 	written := recordWrites(t)
+	onePerWrite := func(step string) {
+		t.Helper()
+		_, writes := written()
+		warned := 0
+		for _, line := range engineLogs.all() {
+			if strings.Contains(line, privateFileWarning) {
+				warned++
+			}
+		}
+		if warned != writes {
+			t.Errorf("after %s the engine's logger holds %d %q lines for %d writes, want one per write", step, warned, privateFileWarning, writes)
+		}
+	}
 
 	dir := t.TempDir()
 	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(engineLogs)})
@@ -86,9 +89,11 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 		t.Fatalf("Setup: New: %v", err)
 	}
 	shutdownForTest(t, e)
+	onePerWrite("New")
 	if err := e.store.MutateState(func(*State) {}); err != nil {
 		t.Fatalf("Setup: MutateState: %v", err)
 	}
+	onePerWrite("MutateState")
 	// The production client refuses loopback, so the cache write runs on a
 	// refresh engine built with the same logger.
 	cacheDir := t.TempDir()
@@ -101,17 +106,13 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 		t.Fatalf("Setup: refresh job = %s (%s)", final.State, final.Error)
 	}
 
-	got := written()
+	paths, _ := written()
 	for _, path := range []string{e.store.manifestPath, e.store.statePath, filepath.Join(cacheDir, cachedCatalogName)} {
-		opts, ok := got[path]
-		if !ok {
+		if !paths[path] {
 			t.Errorf("%s was never written", filepath.Base(path))
-			continue
-		}
-		if !replayWarns(t, opts, engineLogs) {
-			t.Errorf("replaying %s's write options logged no %q on the engine's logger", filepath.Base(path), privateFileWarning)
 		}
 	}
+	onePerWrite("the refresh")
 	if defaultLogs.has(privateFileWarning) {
 		t.Errorf("slog.Default logs = %q, want no filesafe warning", defaultLogs.all())
 	}

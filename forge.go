@@ -80,15 +80,18 @@ func newForge(family forgeapi.Family, passed ForgeReader, proxy func(*http.Reque
 }
 
 // reader is the app's reader, or the engine's anonymous client, opened now
-// when no read has opened it. A failed open fails only this read.
+// when no read has opened it. A failed open fails only this read. It asks
+// Config.Proxy and opens holding no lock, so two first reads may both open:
+// the first client kept is the one both get, and the other is closed.
 func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	if f.passed != nil {
 		return f.passed, nil
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.anon != nil {
-		return f.anon, nil
+	kept := f.anon
+	f.mu.Unlock()
+	if kept != nil {
+		return kept, nil
 	}
 	conn := f.conn
 	if f.proxy != nil {
@@ -105,8 +108,16 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	if err != nil {
 		return nil, f.failure(ctx, err)
 	}
-	f.anon = c
-	return c, nil
+	f.mu.Lock()
+	if f.anon == nil {
+		f.anon = c
+	}
+	kept = f.anon
+	f.mu.Unlock()
+	if kept != c {
+		c.Close()
+	}
+	return kept, nil
 }
 
 func (f *forge) askProxy(ctx context.Context) (string, error) {
