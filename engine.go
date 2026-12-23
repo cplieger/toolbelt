@@ -160,9 +160,8 @@ func DefaultBackends() map[string]string {
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job. Once
 // Shutdown has begun it returns an error matching ErrShuttingDown without
-// reading anything. A call under way when Shutdown begins returns that error
-// rather than rows, since a check Shutdown cut short would read as not
-// installed.
+// reading anything. A call under way when Shutdown begins returns no rows,
+// since a check Shutdown cut short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
 	done, err := e.admit()
 	if err != nil {
@@ -1208,8 +1207,7 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 
 // ensureVerdict judges name as the install job would, after hydration: its
 // manifest row, nil when there is none, and whether the row and its
-// dependencies are ready. It runs admitted, so Shutdown waits for its reads
-// and its install check.
+// dependencies are ready.
 func (e *Engine) ensureVerdict(ctx context.Context, name string) (row *Tool, ready bool, err error) {
 	done, err := e.admit()
 	if err != nil {
@@ -1235,8 +1233,6 @@ func (e *Engine) ensureVerdict(ctx context.Context, name string) (row *Tool, rea
 	return &t, !t.Disabled && e.closureConverged(ctx, m, &st, name), nil
 }
 
-// ensureJob picks the mutation EnsureInstalled needs: enable a disabled
-// template, retry an existing entry, or add from the catalog when row is nil.
 func (e *Engine) ensureJob(ctx context.Context, name string, row *Tool) (*Job, error) {
 	if row != nil && row.Disabled {
 		f := false

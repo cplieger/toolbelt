@@ -346,18 +346,17 @@ func New(cfg *Config) (*Engine, error) {
 }
 
 // Shutdown stops admitting jobs, Inventory calls and manifest changes, and
-// signals every participant: the refresh schedule, an apt index refresh, the
-// job worker (its jobs get CancelCause CancelShutdown) and in-flight probes and
-// apt reads (they return ErrShuttingDown). It returns nil once they, the
-// admitted part of every call already under way (not Add's version lookup) and
-// the delivery of every job view queued so far to OnJobChanged are done. If ctx
-// ends first, it SIGKILLs each command's process group and returns ctx.Err(); a
-// stop inside apt's 2-minute grace may leave dpkg interrupted
-// (ErrDpkgInterrupted). A later call waits for the same cleanup under its ctx.
+// signals the refresh schedule, an apt index refresh, the job worker (its jobs
+// get CancelCause CancelShutdown) and in-flight probes and apt reads (they
+// return ErrShuttingDown). It returns nil once they, the admitted part of each
+// call under way (not Add's version lookup) and the delivery of every job view
+// queued so far to OnJobChanged are done. Past ctx it SIGKILLs each command's
+// process group and returns ctx.Err(), which inside apt's 2-minute grace may
+// leave dpkg interrupted (ErrDpkgInterrupted). A later call waits likewise.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.shutdownOnce.Do(func() {
-		// Under lifeMu, so no call is admitted between the queue's stop and the
-		// end of life: a view the stopping worker delivers finds the gate closed.
+		// Under lifeMu: a callback a stopped job's view reaches waits in admit
+		// until the life has ended, then is refused.
 		e.lifeMu.Lock()
 		e.queue.stop()
 		e.aptIdx.stop()
@@ -409,12 +408,10 @@ func (e *Engine) bound(parent context.Context, d time.Duration) (ctx context.Con
 	}
 }
 
-// admit counts a call in active until done is called, so Shutdown returns
-// only after its store reads, writes and job publication; ErrShuttingDown once
-// Shutdown has begun. Inventory and every call that changes the manifest or
-// starts a job take it before their first store read, so once Shutdown has
-// begun they read nothing, and a Shutdown that returned nil leaves none
-// reading.
+// admit counts a call in active until done is called, so Shutdown waits for
+// what the call does in between, and returns ErrShuttingDown once Shutdown has
+// begun. A call takes it before its first store read: a read before it is
+// neither refused nor waited for.
 func (e *Engine) admit() (done func(), err error) {
 	e.lifeMu.Lock()
 	defer e.lifeMu.Unlock()

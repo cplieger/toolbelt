@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -473,5 +474,79 @@ func TestShutdown_ClosesTheGateWithTheQueueStop(t *testing.T) {
 	}
 	if err := within(t, "return of Shutdown", stopped); err != nil {
 		t.Errorf("Shutdown = %v, want nil", err)
+	}
+}
+
+// callOnLog runs for each record on the goroutine that logs it, as an app's
+// synchronous log handler does.
+type callOnLog func(slog.Record)
+
+func (callOnLog) Enabled(context.Context, slog.Level) bool { return true }
+func (h callOnLog) WithAttrs([]slog.Attr) slog.Handler     { return h }
+func (h callOnLog) WithGroup(string) slog.Handler          { return h }
+
+func (h callOnLog) Handle(_ context.Context, r slog.Record) error {
+	h(r)
+	return nil
+}
+
+// TestShutdown_ALogHandlerMayCallTheEngine: a log handler that calls Inventory
+// when the apt index records a parsed list, while a Shutdown begins, gets
+// ErrShuttingDown at once: the index logs holding no lock Shutdown takes. Not
+// parallel: the ensure case stubs apt.
+func TestShutdown_ALogHandlerMayCallTheEngine(t *testing.T) {
+	cases := map[string]func(t *testing.T, a *aptIndex){
+		"refresh": func(_ *testing.T, a *aptIndex) {
+			a.finishRefresh(map[string]string{"jq": "JSON processor"}, nil, true)
+		},
+		"ensure": func(t *testing.T, a *aptIndex) {
+			s := stubApt(t)
+			dump := "#!/bin/sh\nprintf 'Package: jq\\nDescription: JSON processor\\n\\n'\n"
+			if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte(dump), 0o755); err != nil {
+				t.Fatalf("Setup: %v", err)
+			}
+			fakeAptHost(t, 0)
+			if err := a.ensure(t.Context()); err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+		},
+	}
+	for name, load := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, nil)
+			stopped, inventory := make(chan error, 1), make(chan error, 1)
+			var got error
+			var answered, logged bool
+			e.aptIdx = newAptIndex(slog.New(callOnLog(func(r slog.Record) {
+				if logged || r.Message != "toolbelt: apt package index loaded" {
+					return
+				}
+				logged = true
+				go func() { stopped <- e.Shutdown(context.Background()) }()
+				waitFor(t, "Shutdown to begin", func() bool {
+					if e.shuttingDown() || !e.lifeMu.TryLock() {
+						return true
+					}
+					e.lifeMu.Unlock()
+					return false
+				})
+				go func() { _, err := e.Inventory(); inventory <- err }()
+				got, answered = returnsWithin(inventory, 5*time.Second)
+			})))
+			load(t, e.aptIdx)
+			if !logged {
+				t.Fatal("the apt index logged no parsed list")
+			}
+			if !answered {
+				t.Error("Inventory from the log handler still waited on Shutdown after 5s")
+				got = within(t, "return of the handler's Inventory", inventory)
+			}
+			if !errors.Is(got, ErrShuttingDown) {
+				t.Errorf("Inventory from the log handler = %v, want ErrShuttingDown", got)
+			}
+			if err := within(t, "return of Shutdown", stopped); err != nil {
+				t.Errorf("Shutdown = %v, want nil", err)
+			}
+		})
 	}
 }
