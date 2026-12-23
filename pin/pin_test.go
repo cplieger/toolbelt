@@ -808,9 +808,6 @@ func assertNoWorkingDirectoryOnPATH(t *testing.T, overlay []string) {
 
 // The operation slot has two halves and neither is sufficient alone: WAITING for
 // it honours the caller's context, and a Rescan's ADMITTED work does not.
-// Consumers were compensating for the absence of both with their own admission
-// gates plus a context.WithoutCancel wrapper, which is library knowledge that
-// nothing kept in step (one of two consumers had neither).
 
 // TestOperationWaitIsCancellable pins that a caller giving up while queued returns
 // promptly instead of holding a goroutine until an operation it never started ends.

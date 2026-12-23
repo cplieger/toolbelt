@@ -94,7 +94,9 @@ type Config struct {
 	MaxAttempts int
 	// Logger receives every log line. Nil uses [slog.Default] as it is when
 	// [New] runs. A line logged while Ensure or Rescan holds its turn on the
-	// tree reaches it once that turn ends, so a handler may call the manager.
+	// tree reaches it once that turn ends, from that goroutine or one already
+	// delivering, so a handler may call the manager. It must not hold a lock its
+	// own Handle takes while it does: the call's lines can reach it first.
 	Logger *slog.Logger
 	// Proxy picks the proxy for the archive download, the http.Transport.Proxy
 	// shape httpclient.ProxyFunc returns; nil dials direct. It is asked once

@@ -221,17 +221,43 @@ func (p panicky) Handle(_ context.Context, r slog.Record) error {
 func (p panicky) WithAttrs([]slog.Attr) slog.Handler { return p }
 func (p panicky) WithGroup(string) slog.Handler      { return p }
 
-// TestGate_APanickingDestinationLeavesTheGateWorking: after a destination
-// panics, and the caller recovers, the next record is still delivered.
+// TestGate_APanickingDestinationLeavesTheGateWorking: when a destination
+// panics on a record and the caller recovers, that record is dropped, the
+// one queued behind it stays, and both it and the next record are delivered.
 func TestGate_APanickingDestinationLeavesTheGateWorking(t *testing.T) {
 	var got []string
-	l, _ := New(slog.New(panicky{got: &got}))
+	l, g := New(slog.New(panicky{got: &got}))
+	g.Hold()
+	l.Info("boom")
+	l.Info("kept")
 	func() {
 		defer func() { _ = recover() }()
-		l.Info("boom")
+		g.Release()
 	}()
 	l.Info("after")
-	if want := []string{"after"}; !slices.Equal(got, want) {
+	if want := []string{"kept", "after"}; !slices.Equal(got, want) {
 		t.Errorf("delivered = %q, want %q", got, want)
+	}
+}
+
+// TestGate_AHoldStartedDuringDeliveryStopsIt: a hold that starts while a
+// record is being delivered keeps the records behind it queued until that
+// hold's Release.
+func TestGate_AHoldStartedDuringDeliveryStopsIt(t *testing.T) {
+	var got []string
+	var g *Gate
+	dest := serial{mu: &sync.Mutex{}, got: &got}
+	dest.onFirst = func() { g.Hold() }
+	l, g := New(slog.New(dest))
+	g.Hold()
+	l.Info("first")
+	l.Info("second")
+	g.Release()
+	if want := []string{"first"}; !slices.Equal(got, want) {
+		t.Fatalf("delivered under the new hold = %q, want %q", got, want)
+	}
+	g.Release()
+	if want := []string{"first", "second"}; !slices.Equal(got, want) {
+		t.Errorf("delivered once it ended = %q, want %q", got, want)
 	}
 }

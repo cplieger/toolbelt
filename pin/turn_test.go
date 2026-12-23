@@ -47,11 +47,10 @@ type rescanResult struct {
 }
 
 // rescanWithin calls m.Rescan from another goroutine and waits up to d for
-// its answer. On a timeout it cancels the call and waits up to d again for it
-// to end: a call stuck behind the slot ends, a deadlocked one cannot.
+// its answer. On a timeout it cancels the call and returns, so the handler
+// calling it can unwind, and the test's cleanup waits up to d for the call.
 func rescanWithin(t *testing.T, m *Manager, d time.Duration) rescanResult {
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	done := make(chan rescanResult, 1)
 	go func() {
 		ok, err := m.Rescan(ctx)
@@ -59,13 +58,17 @@ func rescanWithin(t *testing.T, m *Manager, d time.Duration) rescanResult {
 	}()
 	select {
 	case r := <-done:
+		cancel()
 		return r
 	case <-time.After(d):
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(d):
-		}
+		t.Cleanup(func() {
+			select {
+			case <-done:
+			case <-time.After(d):
+				t.Error("the timed-out Rescan had not ended by the test's end")
+			}
+		})
 		return rescanResult{}
 	}
 }
@@ -214,6 +217,7 @@ func TestEnsureInstallsNoDownloadThePinNoLongerNeeds(t *testing.T) {
 func TestEnsureFetchesNothingAfterACustodyRefusal(t *testing.T) {
 	env := newFakeEnv(t)
 	var fired atomic.Bool
+	results := make(chan rescanResult, 1)
 	var m *Manager
 	m = env.manager(func(c *Config) {
 		c.Logger = newSerialLog(func(r slog.Record) {
@@ -221,13 +225,21 @@ func TestEnsureFetchesNothingAfterACustodyRefusal(t *testing.T) {
 				if err := os.Chmod(env.versionsRoot(), 0o777); err != nil {
 					t.Errorf("Chmod: %v", err)
 				}
-				_, _ = m.Rescan(t.Context())
+				results <- rescanWithin(t, m, 10*time.Second)
 			}
 		})
 	})
 	err := m.Ensure(t.Context())
 	if !refusedForCustody(err) || env.fetchCount() != 0 {
 		t.Errorf("Ensure = %v with %d fetches, want the custody refusal and no fetch", err, env.fetchCount())
+	}
+	select {
+	case r := <-results:
+		if !r.answered || r.ok || !refusedForCustody(r.err) {
+			t.Errorf("Rescan from the log handler = %+v, want an answer refusing custody", r)
+		}
+	default:
+		t.Fatal("no line \"installing\" reached the log handler")
 	}
 }
 
@@ -240,9 +252,9 @@ func TestACancelDuringTheDownloadChangesNothing(t *testing.T) {
 	m := env.manager()
 	run := m.run
 	m.run = func(ctx context.Context, c *command) ([]byte, error) {
-		// As exec does: a command does not start on an ended context.
+		// As execRunner does: a command does not start on an ended context.
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, &startError{err: err}
 		}
 		return run(ctx, c)
 	}

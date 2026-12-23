@@ -347,11 +347,6 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	// Outside the slot: the fetch asks Config.Proxy, the app's code, which may
 	// call back into the manager.
 	m.downloadArchive(ctx, dl)
-	// A caller gone during the download changes nothing more: the second pass
-	// would probe and assert with its ended context.
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	_, err = m.ensurePass(ctx, dl)
 	return err
 }
@@ -370,6 +365,12 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		return nil, err
 	}
 	defer release()
+	// A caller gone since the download changes nothing more: the second pass
+	// would probe and assert with its ended context, which acquireOp admits
+	// when the slot is free.
+	if dl != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 
 	// Custody first, and nothing but the versions directory's own creation, under
 	// a clean verdict on its nearest ancestor, touches the tree before it. A

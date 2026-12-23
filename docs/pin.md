@@ -24,7 +24,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 `Rescan` repeats steps 1, 3 and 5 without downloading, so a version an operator restored by hand is picked up without a restart. On a first start it creates the versions directory too.
 
-`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager.
+`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one finds it usable in its second pass and installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager. A handler must not hold a lock its own `Handle` takes while it calls the manager, since the call's own lines can reach it before the call returns.
 
 ## Assertions
 
@@ -66,7 +66,7 @@ A directory whose `.complete` file, binary or listing cannot be read is kept and
 
 Retention keeps the active version and the most recently activated other version that would still be selected, so a bad pin falls back to the version that ran before it. A failed install removes no version that could still serve, and a directory `pin` could not inspect is never removed. Every activation sets its directory's modification time, which is the order retention reads.
 
-The versions directory also holds `.state.json`, a record for an operator of the active version, the pin, the last error and whether the assertions passed. It is written after each operation the check passed and never read back. Neither it nor its temps live directly in `Root`.
+The versions directory also holds `.state.json`, a record for an operator of the active version, the pin, the last error and whether the assertions passed. It is written after each operation the check passed and never read back. An `Ensure` whose caller gives up during the download leaves it as it was. Neither it nor its temps live directly in `Root`.
 
 The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for an operator using a shell. Before `pin` reads or changes anything in `LinkDir` or a former directory, it checks that directory and every directory above it as it checks the versions directory. A link directory another user can write is refused even when it is sticky, because a name planted there would resolve in an operator's shell. When the check refuses one, its links are neither published nor removed, and a warning names it.
 

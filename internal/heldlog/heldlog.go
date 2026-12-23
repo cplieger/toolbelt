@@ -13,9 +13,10 @@ import (
 
 // Gate stands between a logger and its destination. A record is queued while
 // a holder of a lock the gate serves is between Hold and Release, or while
-// another goroutine delivers; otherwise its goroutine delivers the queue, in
-// the order the records were logged. A handler that logs again, or calls
-// code that does, finds its records queued behind the one it handles.
+// another goroutine delivers, so a caller may return before its lines are
+// delivered; otherwise its goroutine delivers the queue, oldest first. A
+// handler that logs again, or calls code that does, finds those records
+// queued behind the one it handles.
 type Gate struct {
 	to       *slog.Logger
 	queue    []record
@@ -58,11 +59,12 @@ func (g *Gate) Release() {
 	g.drain()
 }
 
-// drain delivers the queue until it is empty or a hold starts, unless a hold
-// is on or another goroutine delivers. It is entered with mu held and
-// releases it.
+// drain delivers the queue, oldest first, until it is empty or a hold is on,
+// unless another goroutine delivers. It is entered with mu held and releases
+// it. A record a destination panics on is dropped, and the rest stay queued
+// for the next Handle or Release.
 func (g *Gate) drain() {
-	if g.holds > 0 || g.draining {
+	if g.draining {
 		g.mu.Unlock()
 		return
 	}
@@ -76,13 +78,11 @@ func (g *Gate) drain() {
 			g.mu.Unlock()
 		}
 	}()
-	for len(g.queue) > 0 && g.holds == 0 {
-		batch := g.queue
-		g.queue = nil
+	for g.holds == 0 && len(g.queue) > 0 {
+		r := g.queue[0]
+		g.queue = g.queue[1:]
 		g.mu.Unlock()
-		for i := range batch {
-			g.deliver(&batch[i])
-		}
+		g.deliver(&r)
 		g.mu.Lock()
 	}
 	g.draining, done = false, true

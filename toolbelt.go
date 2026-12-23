@@ -96,7 +96,9 @@ type Config struct {
 	// Logger receives engine-level log lines. Nil means slog.Default(). The
 	// engine holds none of its locks while a line reaches it, so a handler may
 	// call Inventory, Jobs, SearchWithCounts and CatalogInfo. One that calls
-	// Shutdown, Wait or EnsureInstalled may wait on the call that logged.
+	// Shutdown, Wait or EnsureInstalled may wait on the call that logged. A
+	// handler must not hold a lock its own Handle takes while it calls the
+	// engine: the call's own lines can reach it before the call returns.
 	Logger *slog.Logger
 	// Seed is the manifest written when none exists: by New on a fresh
 	// volume, and by SyncManifest when it adopts a removed tools.json.
