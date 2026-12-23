@@ -101,7 +101,7 @@ type Config struct {
 	// per new connection with only scheme://host:port/, so it decides on the
 	// URL alone, and the proxy gets a CONNECT to the checked IP address. The
 	// download runs outside Ensure's turns on the tree, so it may call the
-	// manager.
+	// manager, and Ensure calls that overlap may ask it at once.
 	Proxy func(*http.Request) (*url.URL, error)
 
 	// goarch selects the architecture in tests. Empty resolves runtime.GOARCH.

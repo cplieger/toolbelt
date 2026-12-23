@@ -24,7 +24,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 `Rescan` repeats steps 1, 3 and 5 without downloading, so a version an operator restored by hand is picked up without a restart. On a first start it creates the versions directory too.
 
-`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive, and the later one installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager.
+`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager.
 
 ## Assertions
 

@@ -188,15 +188,14 @@ func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
 	}
 }
 
-// lock takes mu and returns its release, which frees mu and then delivers
-// what log took under it (heldlog).
+// lock takes mu and returns its release, which frees mu and then lets the
+// gate deliver what log took under it (heldlog).
 func (s *store) lock() (unlock func()) {
 	s.mu.Lock()
 	s.gate.Hold()
 	return func() {
-		deliver := s.gate.Release()
 		s.mu.Unlock()
-		deliver()
+		s.gate.Release()
 	}
 }
 

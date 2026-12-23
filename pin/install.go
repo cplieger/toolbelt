@@ -442,6 +442,12 @@ func (m *Manager) downloadArchive(ctx context.Context, d *download) {
 		_ = d.file.Close()
 		d.err = err
 	}
+	// A custody refusal recorded since the first pass, by a Rescan run from a
+	// log handler say, ends the attempt before a byte is fetched.
+	if err := m.custodyVerdict(); err != nil {
+		fail(err)
+		return
+	}
 	sum := sha256.New()
 	// Digest the bytes as they land, so a large archive is read once.
 	if err := m.fetch(ctx, m.archiveURL, io.MultiWriter(d.file, sum)); err != nil {

@@ -325,9 +325,8 @@ func (m *Manager) acquireOp(ctx context.Context) (release func(), err error) {
 	}
 	m.gate.Hold()
 	return func() {
-		deliver := m.gate.Release()
 		<-m.opSem
-		deliver()
+		m.gate.Release()
 	}, nil
 }
 
@@ -336,8 +335,9 @@ func (m *Manager) acquireOp(ctx context.Context) (release func(), err error) {
 // assertion. The order is the design: custody, the partial sweep, a selection
 // that probes each candidate, the install only when the pin is not activatable
 // and was inspected, the assertions against what was selected, the links, and
-// only then pruning. The download runs outside the slot, between two passes of
-// that order, and the second installs it only where the pin still needs it.
+// only then pruning. The download runs outside the slot, between two passes:
+// the first sweeps the partials, and the second installs the download only
+// where the pin still needs it.
 func (m *Manager) Ensure(ctx context.Context) error {
 	dl, err := m.ensurePass(ctx, nil)
 	if dl == nil {
@@ -347,6 +347,11 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	// Outside the slot: the fetch asks Config.Proxy, the app's code, which may
 	// call back into the manager.
 	m.downloadArchive(ctx, dl)
+	// A caller gone during the download changes nothing more: the second pass
+	// would probe and assert with its ended context.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	_, err = m.ensurePass(ctx, dl)
 	return err
 }
@@ -375,18 +380,7 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 	if m.custodyVerdict() != nil {
 		return nil, m.recordUnavailable(nil)
 	}
-	var c choice
-	if dl == nil {
-		// One scan feeds the sweep and the selection, so a read that failed is
-		// neither swept nor lost to a second read.
-		inv, scanErr := m.completeVersions()
-		if scanErr == nil {
-			m.prunePartials(&inv)
-		}
-		c = m.selectFrom(ctx, &inv, scanErr)
-	} else {
-		c = m.reselect(ctx, dl.unknown)
-	}
+	c := m.passSelection(ctx, dl)
 	var installErr error
 	switch {
 	case c.ok && c.sel.version == m.cfg.Version:
@@ -396,34 +390,59 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		installErr = c.pinErr
 		m.log.Warn("not reinstalling the pinned version: its directory could not be inspected, and an install replaces it",
 			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
+	case dl == nil:
+		file, fileErr := m.archiveFile()
+		if fileErr == nil {
+			return &download{file: file, unknown: c.unknown}, nil
+		}
+		installErr = m.installFailed(fileErr)
 	default:
-		if dl == nil {
-			var file *os.File
-			if file, installErr = m.archiveFile(); installErr == nil {
-				return &download{file: file, unknown: c.unknown}, nil
-			}
-		} else {
-			installErr = m.install(ctx, dl)
-		}
-		switch {
-		case installErr == nil:
-			c = m.reselect(ctx, c.unknown)
-			// Success means the pin just published serves, never an older version:
-			// otherwise the answer is the pin's inspection failure, or that it was
-			// not selected.
-			if !c.ok || c.sel.version != m.cfg.Version {
-				installErr = cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
-			}
-		case m.custodyVerdict() == nil:
-			// A custody refusal keeps nothing: finish ends the operation on it.
-			m.log.Warn("install failed; keeping any previously complete version",
-				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
-		}
+		installErr = m.installDownload(ctx, dl, &c)
 	}
 	if !c.ok {
 		return nil, m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
 	}
 	return nil, m.finish(ctx, &c, installErr)
+}
+
+// passSelection is what a pass of Ensure acts on. The first scans, sweeps the
+// partials and selects: one scan feeds both, so a read that failed is neither
+// swept nor lost to a second read. The second selects again as after an
+// install, so what the first could not inspect stays uninspected.
+func (m *Manager) passSelection(ctx context.Context, dl *download) choice {
+	if dl != nil {
+		return m.reselect(ctx, dl.unknown)
+	}
+	inv, scanErr := m.completeVersions()
+	if scanErr == nil {
+		m.prunePartials(&inv)
+	}
+	return m.selectFrom(ctx, &inv, scanErr)
+}
+
+// installDownload installs dl and selects again into c. Success means the pin
+// just published serves, never an older version: otherwise the answer is the
+// pin's inspection failure, or that it was not selected.
+func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) error {
+	if err := m.install(ctx, dl); err != nil {
+		return m.installFailed(err)
+	}
+	*c = m.reselect(ctx, c.unknown)
+	if !c.ok || c.sel.version != m.cfg.Version {
+		return cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
+	}
+	return nil
+}
+
+// installFailed warns that an install attempt failed and the complete versions
+// stay, and returns err. A custody refusal keeps nothing, so it is not warned
+// here: finish ends the operation on it.
+func (m *Manager) installFailed(err error) error {
+	if m.custodyVerdict() == nil {
+		m.log.Warn("install failed; keeping any previously complete version",
+			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
+	}
+	return err
 }
 
 // reselect selects again later in the operation, after the download or an

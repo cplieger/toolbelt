@@ -7,46 +7,86 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// callOnLog is a log handler that calls fn with each record before it
-// returns, as an app's own handler may.
-type callOnLog func(r slog.Record)
+// serialLog is a log handler that calls fn with each record while it holds
+// its own mutex, as slog's own handlers hold theirs while they write.
+type serialLog struct {
+	mu *sync.Mutex
+	fn func(r slog.Record)
+}
 
-func (callOnLog) Enabled(context.Context, slog.Level) bool { return true }
+func newSerialLog(fn func(r slog.Record)) *slog.Logger {
+	return slog.New(serialLog{mu: &sync.Mutex{}, fn: fn})
+}
 
-func (f callOnLog) Handle(_ context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler's own signature
-	f(r)
+func (serialLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (s serialLog) Handle(_ context.Context, r slog.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fn(r)
 	return nil
 }
 
-func (f callOnLog) WithAttrs([]slog.Attr) slog.Handler { return f }
-func (f callOnLog) WithGroup(string) slog.Handler      { return f }
+func (s serialLog) WithAttrs([]slog.Attr) slog.Handler { return s }
+func (s serialLog) WithGroup(string) slog.Handler      { return s }
 
-// rescanWithin calls m.Rescan from another goroutine and reports whether it
-// answered within d.
-func rescanWithin(t *testing.T, m *Manager, d time.Duration) bool {
-	done := make(chan struct{})
+// rescanResult is what a Rescan run from app code answered, and whether it
+// answered within its window.
+type rescanResult struct {
+	err      error
+	answered bool
+	ok       bool
+}
+
+// rescanWithin calls m.Rescan from another goroutine and waits up to d for
+// its answer. On a timeout it cancels the call and waits up to d again for it
+// to end: a call stuck behind the slot ends, a deadlocked one cannot.
+func rescanWithin(t *testing.T, m *Manager, d time.Duration) rescanResult {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan rescanResult, 1)
 	go func() {
-		defer close(done)
-		_, _ = m.Rescan(t.Context())
+		ok, err := m.Rescan(ctx)
+		done <- rescanResult{ok: ok, err: err, answered: true}
 	}()
 	select {
-	case <-done:
-		return true
+	case r := <-done:
+		return r
 	case <-time.After(d):
-		return false
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(d):
+		}
+		return rescanResult{}
 	}
 }
 
-// TestALogHandlerMayCallRescan: a log handler that calls Rescan when a line
-// logged in the operation slot reaches it gets its answer at once, for a line
-// of Ensure's first pass, of its second pass and of a Rescan: each reaches
-// the logger once the slot is free.
+// wantActivated fails t unless r is a Rescan that answered and activated a
+// version.
+func wantActivated(t *testing.T, who string, r rescanResult) {
+	t.Helper()
+	switch {
+	case !r.answered:
+		t.Errorf("Rescan from the %s did not answer within 10s", who)
+	case !r.ok || r.err != nil:
+		t.Errorf("Rescan from the %s = %v, %v, want a version activated", who, r.ok, r.err)
+	}
+}
+
+// TestALogHandlerMayCallRescan: a log handler that holds its own mutex and
+// calls Rescan when a line logged in the operation slot reaches it gets its
+// answer at once, for a line of Ensure's first pass, of its second pass and
+// of a Rescan: each reaches the logger once the slot is free, and the nested
+// Rescan's own lines wait behind the one being handled.
 func TestALogHandlerMayCallRescan(t *testing.T) {
 	for _, tc := range []struct {
 		name, message string
@@ -58,15 +98,16 @@ func TestALogHandlerMayCallRescan(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newFakeEnv(t)
+			env.placeVersion(prevVersion)
 			var armed, fired atomic.Bool
-			answered := make(chan bool, 1)
+			results := make(chan rescanResult, 1)
 			var m *Manager
 			m = env.manager(func(c *Config) {
-				c.Logger = slog.New(callOnLog(func(r slog.Record) {
+				c.Logger = newSerialLog(func(r slog.Record) {
 					if armed.Load() && r.Message == tc.message && fired.CompareAndSwap(false, true) {
-						answered <- rescanWithin(t, m, 10*time.Second)
+						results <- rescanWithin(t, m, 10*time.Second)
 					}
-				}))
+				})
 			})
 			armed.Store(!tc.byRescan)
 			if err := m.Ensure(t.Context()); err != nil {
@@ -79,10 +120,8 @@ func TestALogHandlerMayCallRescan(t *testing.T) {
 				}
 			}
 			select {
-			case ok := <-answered:
-				if !ok {
-					t.Error("Rescan from the log handler still waited on the operation slot after 10s")
-				}
+			case r := <-results:
+				wantActivated(t, "log handler", r)
 			default:
 				t.Fatalf("no line %q reached the log handler", tc.message)
 			}
@@ -96,13 +135,14 @@ func TestALogHandlerMayCallRescan(t *testing.T) {
 func TestAProxyFuncMayCallRescan(t *testing.T) {
 	resolveTo(t, publicAddr)
 	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
 	var fired atomic.Bool
-	answered := make(chan bool, 1)
+	results := make(chan rescanResult, 1)
 	var m *Manager
 	m, err := New(env.config(func(c *Config) {
 		c.Proxy = func(*http.Request) (*url.URL, error) {
 			if fired.CompareAndSwap(false, true) {
-				answered <- rescanWithin(t, m, 10*time.Second)
+				results <- rescanWithin(t, m, 10*time.Second)
 			}
 			return nil, errors.New("no proxy")
 		}
@@ -110,14 +150,15 @@ func TestAProxyFuncMayCallRescan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fetch := m.fetch
+	env.wire(m)
+	m.fetch = fetch
 	if err := m.Ensure(t.Context()); err == nil {
 		t.Fatal("Ensure through a refusing proxy function succeeded")
 	}
 	select {
-	case ok := <-answered:
-		if !ok {
-			t.Error("Rescan from the proxy function still waited on the operation slot after 10s")
-		}
+	case r := <-results:
+		wantActivated(t, "proxy function", r)
 	default:
 		t.Fatal("the download never asked the proxy function")
 	}
@@ -163,5 +204,60 @@ func TestEnsureInstallsNoDownloadThePinNoLongerNeeds(t *testing.T) {
 	}
 	if got := logs.messages(slog.LevelWarn); slices.Contains(got, "install failed; keeping any previously complete version") {
 		t.Errorf("warnings = %q, want no failed install", got)
+	}
+}
+
+// TestEnsureFetchesNothingAfterACustodyRefusal: a custody refusal recorded
+// once the first pass ended, here by a Rescan a log handler runs on the
+// install's first line, ends the attempt before a byte is fetched, and
+// Ensure answers the refusal.
+func TestEnsureFetchesNothingAfterACustodyRefusal(t *testing.T) {
+	env := newFakeEnv(t)
+	var fired atomic.Bool
+	var m *Manager
+	m = env.manager(func(c *Config) {
+		c.Logger = newSerialLog(func(r slog.Record) {
+			if r.Message == "installing" && fired.CompareAndSwap(false, true) {
+				if err := os.Chmod(env.versionsRoot(), 0o777); err != nil {
+					t.Errorf("Chmod: %v", err)
+				}
+				_, _ = m.Rescan(t.Context())
+			}
+		})
+	})
+	err := m.Ensure(t.Context())
+	if !refusedForCustody(err) || env.fetchCount() != 0 {
+		t.Errorf("Ensure = %v with %d fetches, want the custody refusal and no fetch", err, env.fetchCount())
+	}
+}
+
+// TestACancelDuringTheDownloadChangesNothing: an Ensure whose caller gives up
+// during the download returns the context's error and leaves the version a
+// Rescan activated serving, instead of selecting again with a dead context.
+func TestACancelDuringTheDownloadChangesNothing(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	run := m.run
+	m.run = func(ctx context.Context, c *command) ([]byte, error) {
+		// As exec does: a command does not start on an ended context.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return run(ctx, c)
+	}
+	if ok, err := m.Rescan(t.Context()); !ok || err != nil {
+		t.Fatalf("Rescan = %v, %v", ok, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	env.onFetch = func(io.Writer) error {
+		cancel()
+		return ctx.Err()
+	}
+	if err := m.Ensure(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Ensure = %v, want context.Canceled", err)
+	}
+	if ready, why := m.Ready(); !ready || m.Version() != prevVersion {
+		t.Errorf("Ready() = (%v, %v), Version() = %q, want %q still serving", ready, why, m.Version(), prevVersion)
 	}
 }
