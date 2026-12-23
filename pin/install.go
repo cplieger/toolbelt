@@ -346,42 +346,42 @@ type stageTree struct {
 	versionDir string
 }
 
-// install performs one complete installation attempt. Custody of the
-// installation root is proved before a byte is fetched and again before the
-// first staging write, and the archive's bytes go from one unlinked descriptor
-// through the digest check into the extraction.
-func (m *Manager) install(ctx context.Context) error {
+// archiveFile starts an install attempt in the operation slot: it logs it,
+// proves custody of the installation root, and creates the unlinked file
+// [Manager.downloadArchive] fetches the archive into outside the slot.
+func (m *Manager) archiveFile() (*os.File, error) {
 	m.log.Info("installing", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
 	if m.cfg.Notice != "" {
 		m.log.Info(m.cfg.Notice, "package", m.cfg.Name, "version", m.cfg.Version)
 	}
-
 	if err := m.requireCustody(); err != nil {
-		return err
+		return nil, err
 	}
+	return m.anonymousFile()
+}
 
-	archive, dlErr := m.downloadArchive(ctx)
-	if dlErr != nil {
-		return dlErr
+// install publishes one downloaded archive, or returns why the download
+// failed. Custody of the installation root is judged again before the first
+// staging write, and the archive's bytes go from one unlinked descriptor
+// through the digest check into the extraction.
+func (m *Manager) install(ctx context.Context, dl *download) error {
+	if dl.err != nil {
+		return dl.err
 	}
-	// Closed as soon as the extraction is done; the defer only covers the failure
-	// paths between here and there. Closing twice is harmless.
-	defer func() { _ = archive.close() }()
-
 	stage, stageErr := m.newStage()
 	if stageErr != nil {
 		return stageErr
 	}
 	defer os.RemoveAll(stage.root)
 
-	if err := m.extract(ctx, archive, stage); err != nil {
+	if err := m.extract(ctx, dl.archive, stage); err != nil {
 		return err
 	}
 	// The archive's blocks are the caller's disk, and nothing after the extraction
 	// reads them. Release them before the gates and the publish run,
 	// rather than holding a copy of the download alongside the extracted tree and
 	// the version directory for the rest of the install.
-	if err := archive.close(); err != nil {
+	if err := dl.archive.close(); err != nil {
 		return oserr.Failure("closing the archive", err)
 	}
 	staged, err := m.stageArtifact(stage)
@@ -419,40 +419,52 @@ func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *
 	return nil
 }
 
-// downloadArchive fetches the pinned archive and proves it is the artifact the
-// pin names; nothing downstream re-checks the digest. The file is created in the
-// installation root, whose custody was just proved, and unlinked at once, so its
-// bytes have no name another principal could repoint and nothing to clean up. It
-// returns the archive still open: the descriptor that was hashed is the one the
-// unpacker reads, so the proof and the extraction are about the same bytes.
-func (m *Manager) downloadArchive(ctx context.Context) (*verifiedArchive, error) {
-	f, err := m.anonymousFile()
-	if err != nil {
-		return nil, err
+// download is the archive Ensure fetches outside the slot, between its two
+// passes: the unlinked file it lands in, the verified archive or why there is
+// none, and what the first pass could not inspect.
+type download struct {
+	file    *os.File
+	archive *verifiedArchive
+	err     error
+	unknown map[string]error
+}
+
+// close releases the file. Closing twice is harmless.
+func (d *download) close() { _ = d.file.Close() }
+
+// downloadArchive fetches the pinned archive into d's file and proves it is
+// the artifact the pin names; nothing downstream re-checks the digest. The
+// archive stays open: the descriptor that was hashed is the one the unpacker
+// reads, so the proof and the extraction are about the same bytes. It runs
+// outside the operation slot.
+func (m *Manager) downloadArchive(ctx context.Context, d *download) {
+	fail := func(err error) {
+		_ = d.file.Close()
+		d.err = err
 	}
 	sum := sha256.New()
 	// Digest the bytes as they land, so a large archive is read once.
-	if fetchErr := m.fetch(ctx, m.archiveURL, io.MultiWriter(f, sum)); fetchErr != nil {
-		_ = f.Close()
-		return nil, fetchErr
+	if err := m.fetch(ctx, m.archiveURL, io.MultiWriter(d.file, sum)); err != nil {
+		fail(err)
+		return
 	}
 	// The verified length is the descriptor's own write offset, not a stat of the
 	// path: it counts the bytes that went through the hash, so the reader handed
 	// out below cannot reach past what was proved.
-	size, err := f.Seek(0, io.SeekCurrent)
+	size, err := d.file.Seek(0, io.SeekCurrent)
 	if err != nil {
-		_ = f.Close()
-		return nil, oserr.Failure("measuring the archive that was written", err)
+		fail(oserr.Failure("measuring the archive that was written", err))
+		return
 	}
 	got := hex.EncodeToString(sum.Sum(nil))
 	if got != m.digest {
-		_ = f.Close()
-		return nil, fmt.Errorf("archive SHA-256 mismatch: arch=%s expected=%s actual=%s. Bump the version and every digest literal together",
-			m.cfg.goarch, m.digest, got)
+		fail(fmt.Errorf("archive SHA-256 mismatch: arch=%s expected=%s actual=%s. Bump the version and every digest literal together",
+			m.cfg.goarch, m.digest, got))
+		return
 	}
 	m.log.Info("archive SHA-256 verified against the pinned digest",
 		"package", m.cfg.Name, "arch", m.cfg.goarch, "sha256", got)
-	return &verifiedArchive{file: f, size: size}, nil
+	d.archive = &verifiedArchive{file: d.file, size: size}
 }
 
 // anonymousFile returns an open, writable file under the installation root that

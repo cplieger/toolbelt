@@ -93,12 +93,15 @@ type Config struct {
 	// MaxAttempts bounds [Manager.EnsureWithRetry]. Zero or less uses 4.
 	MaxAttempts int
 	// Logger receives every log line. Nil uses [slog.Default] as it is when
-	// [New] runs.
+	// [New] runs. A line logged while Ensure or Rescan holds its turn on the
+	// tree reaches it once that turn ends, so a handler may call the manager.
 	Logger *slog.Logger
 	// Proxy picks the proxy for the archive download, the http.Transport.Proxy
 	// shape httpclient.ProxyFunc returns; nil dials direct. It is asked once
 	// per new connection with only scheme://host:port/, so it decides on the
-	// URL alone, and the proxy gets a CONNECT to the checked IP address.
+	// URL alone, and the proxy gets a CONNECT to the checked IP address. The
+	// download runs outside Ensure's turns on the tree, so it may call the
+	// manager.
 	Proxy func(*http.Request) (*url.URL, error)
 
 	// goarch selects the architecture in tests. Empty resolves runtime.GOARCH.

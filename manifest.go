@@ -20,6 +20,7 @@ import (
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
@@ -160,8 +161,8 @@ const (
 type store struct {
 	seed *Manifest
 	log  *slog.Logger
-	// held is the logger of code under mu, set by lock.
-	held *slog.Logger
+	// gate holds what log takes while mu is held (lock).
+	gate *heldlog.Gate
 	// open, when set under mu, replaces the manifest's open, so a test can
 	// fail a read of a regular file as a broken mount does.
 	open         func(path string) (*os.File, error)
@@ -177,24 +178,25 @@ type store struct {
 }
 
 func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
+	log, gate := heldlog.New(log)
 	return &store{
 		seed:         seed,
 		log:          log,
+		gate:         gate,
 		manifestPath: filepath.Join(configDir, manifestFile),
 		statePath:    filepath.Join(configDir, stateFile),
 	}
 }
 
-// lock takes mu and returns its release, which frees mu and then replays to
-// log what was logged under it (heldLog).
+// lock takes mu and returns its release, which frees mu and then delivers
+// what log took under it (heldlog).
 func (s *store) lock() (unlock func()) {
 	s.mu.Lock()
-	held := &heldLog{}
-	s.held = slog.New(&heldHandler{log: held})
+	s.gate.Hold()
 	return func() {
-		s.held = nil
+		deliver := s.gate.Release()
 		s.mu.Unlock()
-		held.replay(s.log)
+		deliver()
 	}
 }
 
@@ -404,7 +406,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 // commitManifestLocked writes data as tools.json and makes it the applied
 // read. It is every engine write of the manifest.
 func (s *store) commitManifestLocked(data []byte) error {
-	durable, err := atomicWrite(context.Background(), s.held, s.manifestPath, data)
+	durable, err := atomicWrite(context.Background(), s.log, s.manifestPath, data)
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
@@ -414,7 +416,7 @@ func (s *store) commitManifestLocked(data []byte) error {
 		// per operation), so a non-durable manifest commit is reported
 		// rather than failed — unlike the state file below, which gates
 		// pruning and must never claim more than it can stand behind.
-		s.held.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
+		s.log.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
 	}
 	return nil
 }
@@ -606,7 +608,7 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	durable, err := atomicWrite(context.Background(), s.held, s.statePath, append(data, '\n'))
+	durable, err := atomicWrite(context.Background(), s.log, s.statePath, append(data, '\n'))
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}

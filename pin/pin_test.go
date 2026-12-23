@@ -825,14 +825,18 @@ func TestOperationWaitIsCancellable(t *testing.T) {
 		m := env.manager()
 
 		// Occupy the slot exactly as a running operation would.
-		if err := m.acquireOp(t.Context()); err != nil {
+		release, err := m.acquireOp(t.Context())
+		if err != nil {
 			t.Fatalf("acquireOp: %v", err)
 		}
-		defer m.releaseOp()
+		defer release()
 
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- m.acquireOp(ctx) }()
+		go func() {
+			_, err := m.acquireOp(ctx)
+			done <- err
+		}()
 
 		// It must still be waiting: the slot is taken.
 		synctest.Wait()
@@ -866,7 +870,8 @@ func TestRescanQueuedCallerCanAbandon(t *testing.T) {
 	}
 	readyBefore, _ := m.Ready()
 
-	if err := m.acquireOp(t.Context()); err != nil {
+	release, err := m.acquireOp(t.Context())
+	if err != nil {
 		t.Fatalf("acquireOp: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -885,7 +890,7 @@ func TestRescanQueuedCallerCanAbandon(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("an abandoned queued Rescan never returned")
 	}
-	m.releaseOp()
+	release()
 
 	if ready, why := m.Ready(); ready != readyBefore {
 		t.Errorf("Ready() = (%v, %v) after an abandoned rescan, want it unchanged (%v)", ready, why, readyBefore)
