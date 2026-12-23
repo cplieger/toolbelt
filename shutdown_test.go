@@ -278,3 +278,103 @@ func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 		})
 	}
 }
+
+// hookStoreOpen routes every store file open of e through hook.
+func hookStoreOpen(e *Engine, hook func(path string)) {
+	e.store.mu.Lock()
+	defer e.store.mu.Unlock()
+	e.store.open = func(path string) (*os.File, error) {
+		hook(path)
+		return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	}
+}
+
+// TestShutdown_RefusesReadsAtEntry: once Shutdown has begun, a call that
+// reads the store refuses before its first read, so a call made during a
+// consumer's own stop never waits on a stalled volume. A search still
+// answers from the catalog, unfiltered as when tools.json cannot be read.
+func TestShutdown_RefusesReadsAtEntry(t *testing.T) {
+	t.Parallel()
+	e := newSearchEngine(t, probeCatalog(1, 0, false), "zqx-01")
+	shutdownForTest(t, e)
+	var opened atomic.Int32
+	hookStoreOpen(e, func(string) { opened.Add(1) })
+	for name, call := range map[string]func() error{
+		"Inventory":          func() error { _, err := e.Inventory(); return err },
+		"Install":            func() error { _, err := e.Install("zqx-01"); return err },
+		"Reconcile":          func() error { _, _, err := e.Reconcile(ReconcileMissing); return err },
+		"ReconcileAndUpdate": func() error { _, _, err := e.ReconcileAndUpdate(); return err },
+		"Add":                func() error { _, err := e.Add(t.Context(), &AddRequest{Name: "zqx-01"}); return err },
+	} {
+		if err := call(); !errors.Is(err, ErrShuttingDown) {
+			t.Errorf("%s after Shutdown = %v, want ErrShuttingDown", name, err)
+		}
+		if n := opened.Swap(0); n != 0 {
+			t.Errorf("%s after Shutdown opened %d store files, want none", name, n)
+		}
+	}
+	if got := entryNames(e.SearchWithCounts("zqx").Installable); !slices.Equal(got, []string{"zqx-01"}) {
+		t.Errorf("SearchWithCounts after Shutdown found %v, want the unfiltered [zqx-01]", got)
+	}
+	if n := opened.Load(); n != 0 {
+		t.Errorf("SearchWithCounts after Shutdown opened %d store files, want none", n)
+	}
+}
+
+// TestShutdown_WaitsForAReadInFlight: a Shutdown that begins while a call
+// reads the store returns only once that call is done, so a consumer that
+// joins its own readers after Shutdown returns nil waits for nothing more.
+func TestShutdown_WaitsForAReadInFlight(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		file string // the store file whose first open blocks
+		call func(e *Engine) error
+		want error
+	}{
+		{name: "Inventory", file: manifestFile, want: ErrShuttingDown,
+			call: func(e *Engine) error { _, err := e.Inventory(); return err }},
+		{name: "Install", file: manifestFile, want: ErrShuttingDown,
+			call: func(e *Engine) error { _, err := e.Install("zqx-01"); return err }},
+		{name: "Reconcile", file: stateFile, want: ErrShuttingDown,
+			call: func(e *Engine) error { _, _, err := e.Reconcile(ReconcileMissing); return err }},
+		{name: "Add", file: manifestFile, want: ErrShuttingDown,
+			call: func(e *Engine) error {
+				_, err := e.Add(context.Background(), &AddRequest{Name: "zqx-02", Source: SourceManual, Version: "1", Install: "true"})
+				return err
+			}},
+		{name: "EnsureInstalled", file: stateFile, want: ErrShuttingDown,
+			call: func(e *Engine) error { return e.EnsureInstalled(context.Background(), "zqx-01") }},
+		{name: "SearchWithCounts", file: manifestFile,
+			call: func(e *Engine) error { e.SearchWithCounts("zqx"); return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSearchEngine(t, probeCatalog(2, 0, false), "zqx-01")
+			reading, release := make(chan struct{}), make(chan struct{})
+			var blocked, released sync.Once
+			t.Cleanup(func() { released.Do(func() { close(release) }) })
+			hookStoreOpen(e, func(path string) {
+				if filepath.Base(path) == tc.file {
+					blocked.Do(func() { close(reading); <-release })
+				}
+			})
+			returned := make(chan error, 1)
+			go func() { returned <- tc.call(e) }()
+			<-reading
+			stopped := make(chan error, 1)
+			go func() { stopped <- e.Shutdown(context.Background()) }()
+			if err, ok := returnsWithin(stopped, 300*time.Millisecond); ok {
+				t.Fatalf("Shutdown = %v while %s was reading %s", err, tc.name, tc.file)
+			}
+			released.Do(func() { close(release) })
+			if err, ok := returnsWithin(stopped, 30*time.Second); !ok || err != nil {
+				t.Fatalf("Shutdown = %v (returned %v), want nil", err, ok)
+			}
+			if err := <-returned; !errors.Is(err, tc.want) {
+				t.Errorf("%s = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}

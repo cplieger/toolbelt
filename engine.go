@@ -159,9 +159,15 @@ func DefaultBackends() map[string]string {
 
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job. Once
-// Shutdown has begun it returns an error matching ErrShuttingDown instead,
-// since a check Shutdown cut short would read as not installed.
+// Shutdown has begun it returns an error matching ErrShuttingDown without
+// reading anything. A call under way when Shutdown begins returns that error
+// too, since a check Shutdown cut short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	defer done()
 	ctx := context.Background()
 	m, err := e.store.LoadManifest()
 	if err != nil {
@@ -364,7 +370,8 @@ func cutSearch(hits []CatalogEntry) (cut []CatalogEntry, matched int) {
 // filterInstalled drops hits already present in the manifest. An
 // unreadable manifest returns the hits unfiltered rather than nothing: a
 // search that silently goes empty is worse than one that offers a tool
-// the user already has, and the Add path refuses a duplicate anyway.
+// the user already has, and the Add path refuses a duplicate anyway. Once
+// Shutdown has begun it reads nothing and returns the hits unfiltered too.
 //
 // It filters in place over the caller's slice, which aliases nothing the
 // catalog owns because Catalog.Search allocated it.
@@ -372,6 +379,11 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	if len(hits) == 0 {
 		return hits
 	}
+	done, err := e.admit()
+	if err != nil {
+		return hits
+	}
+	defer done()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "reason", slogx.Reason(err))
@@ -521,7 +533,13 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	}
 	// Checked before resolution, so a known name never costs a lookup or
 	// answers with its failure; the locked check below covers a racing Add.
+	// Released before the lookup, which ends with ctx rather than Shutdown.
+	release, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
 	m, err := e.store.LoadManifest()
+	release()
 	if err != nil {
 		return nil, err
 	}
@@ -963,6 +981,11 @@ func cascadeOf(idx map[string][]string, name string) []string {
 // install-missing). Installing a disabled template is refused with
 // ErrDisabled: install is policy-neutral, enabling rides Patch.
 func (e *Engine) Install(name string) (*Job, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -1132,6 +1155,11 @@ func (e *Engine) ReconcileAndUpdate() (reconcile, update *Job, err error) {
 // reconcile enqueues the reconcile job, or returns nil with a nil error when
 // the manifest is empty and no state row exists.
 func (e *Engine) reconcile() (*Job, error) {
+	done, err := e.admit()
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -1154,26 +1182,10 @@ func (e *Engine) reconcile() (*Job, error) {
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
-	// The fast path judges rows as the install job would, after hydration.
-	done, err := e.admit()
+	t, inManifest, ready, err := e.ensureVerdict(ctx, name)
 	if err != nil {
 		return err
 	}
-	err = e.hydrateStatic()
-	done()
-	if err != nil {
-		return err
-	}
-	m, err := e.store.LoadManifest()
-	if err != nil {
-		return err
-	}
-	st, err := e.store.State()
-	if err != nil {
-		return err
-	}
-	t, inManifest := m.Tools[name]
-	ready := inManifest && !t.Disabled && e.closureConverged(ctx, m, &st, name)
 	// A ctx that ended, before or during the probe, proves nothing either
 	// way: return the cancellation, never nil or an install.
 	if cerr := ctx.Err(); cerr != nil {
@@ -1197,6 +1209,31 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 		return fmt.Errorf("install %s: %s", name, orDefault(final.Error, final.State))
 	}
 	return nil
+}
+
+// ensureVerdict is EnsureInstalled's fast path: it judges name's row as the
+// install job would, after hydration, and reports the row, whether the
+// manifest holds it and whether it and its dependencies are ready. It runs
+// admitted, so Shutdown waits for its reads and its probe.
+func (e *Engine) ensureVerdict(ctx context.Context, name string) (t Tool, inManifest, ready bool, err error) {
+	done, err := e.admit()
+	if err != nil {
+		return Tool{}, false, false, err
+	}
+	defer done()
+	if err = e.hydrateStatic(); err != nil {
+		return Tool{}, false, false, err
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return Tool{}, false, false, err
+	}
+	st, err := e.store.State()
+	if err != nil {
+		return Tool{}, false, false, err
+	}
+	t, inManifest = m.Tools[name]
+	return t, inManifest, inManifest && !t.Disabled && e.closureConverged(ctx, m, &st, name), nil
 }
 
 // ensureJob picks the mutation EnsureInstalled needs: enable a disabled
