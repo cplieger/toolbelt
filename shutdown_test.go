@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -293,12 +294,18 @@ func within[T any](t *testing.T, what string, ch <-chan T) T {
 	}
 }
 
-// newEngineWithTool is newTestEngine with one enabled manual entry, "tool".
+// newEngineWithTool is newTestEngine with one enabled manual entry, "tool",
+// and a package index. A search for "zqx" finds two installable and two
+// uninstallable catalog entries, of which the manifest holds zqx-01 and
+// zqx-u01, disabled.
 func newEngineWithTool(t *testing.T) *Engine {
 	t.Helper()
-	e := newTestEngine(t, nil)
+	e := newTestEngine(t, probeCatalog(2, 2, false))
+	e.aptIdx = newAptIndex(slog.Default())
 	if err := e.store.MutateManifest(func(m *Manifest) error {
 		m.Tools["tool"] = Tool{Source: SourceManual, Version: "1", Install: "true"}
+		m.Tools["zqx-01"] = Tool{Source: "npm:zqx-01", Version: "1.0.0", Disabled: true}
+		m.Tools["zqx-u01"] = Tool{Source: "npm:zqx-u01", Version: "1.0.0", Disabled: true}
 		return nil
 	}); err != nil {
 		t.Fatalf("Setup: %v", err)
@@ -358,6 +365,13 @@ func TestShutdown_RefusesReadsOnceBegun(t *testing.T) {
 		"ReconcileAndUpdate": func() error { _, _, err := e.ReconcileAndUpdate(); return err },
 		"Add":                func() error { _, err := e.Add(t.Context(), &AddRequest{Name: "tool"}); return err },
 		"EnsureInstalled":    func() error { return e.EnsureInstalled(t.Context(), "tool") },
+		"SearchWithCounts": func() error {
+			sc, err := e.SearchWithCounts("zqx")
+			if !reflect.ValueOf(sc).IsZero() {
+				return fmt.Errorf("a result with the refusal: %+v", sc)
+			}
+			return err
+		},
 	} {
 		// A call that reads the store waits on the held read.
 		res := make(chan error, 1)
@@ -395,17 +409,18 @@ func TestShutdown_WaitsForAReadInFlight(t *testing.T) {
 		name string
 		file string // the store file whose first open is held
 		call func(e *Engine) error
+		want error
 	}{
 		{
-			name: "Install", file: manifestFile,
+			name: "Install", file: manifestFile, want: ErrShuttingDown,
 			call: func(e *Engine) error { _, err := e.Install("tool"); return err },
 		},
 		{
-			name: "Reconcile", file: stateFile,
+			name: "Reconcile", file: stateFile, want: ErrShuttingDown,
 			call: func(e *Engine) error { _, _, err := e.Reconcile(ReconcileMissing); return err },
 		},
 		{
-			name: "Add", file: manifestFile,
+			name: "Add", file: manifestFile, want: ErrShuttingDown,
 			call: func(e *Engine) error {
 				_, err := e.Add(context.Background(), &AddRequest{Name: "other", Source: SourceManual, Version: "1", Install: "true"})
 				return err
@@ -413,8 +428,25 @@ func TestShutdown_WaitsForAReadInFlight(t *testing.T) {
 		},
 		{
 			// Its first state read comes after hydration, which reads only the manifest.
-			name: "EnsureInstalled", file: stateFile,
+			name: "EnsureInstalled", file: stateFile, want: ErrShuttingDown,
 			call: func(e *Engine) error { return e.EnsureInstalled(context.Background(), "tool") },
+		},
+		{
+			// A search under way finishes with its filter and returns its result.
+			name: "SearchWithCounts", file: manifestFile,
+			call: func(e *Engine) error {
+				sc, err := e.SearchWithCounts("zqx")
+				if err != nil {
+					return err
+				}
+				if got := entryNames(sc.Installable); !slices.Equal(got, []string{"zqx-02"}) || sc.InstallableMatched != 1 {
+					return fmt.Errorf("Installable = %q (%d matched), want zqx-02 alone", got, sc.InstallableMatched)
+				}
+				if got := entryNames(sc.Unavailable); !slices.Equal(got, []string{"zqx-u02"}) || sc.UnavailableMatched != 1 {
+					return fmt.Errorf("Unavailable = %q (%d matched), want zqx-u02 alone", got, sc.UnavailableMatched)
+				}
+				return nil
+			},
 		},
 	}
 	for _, tc := range cases {
@@ -437,25 +469,30 @@ func TestShutdown_WaitsForAReadInFlight(t *testing.T) {
 			if err := within(t, "return of Shutdown", stopped); err != nil {
 				t.Fatalf("Shutdown = %v, want nil", err)
 			}
-			if err := within(t, "return of "+tc.name, returned); !errors.Is(err, ErrShuttingDown) {
-				t.Errorf("%s = %v, want ErrShuttingDown", tc.name, err)
+			if err := within(t, "return of "+tc.name, returned); !errors.Is(err, tc.want) {
+				t.Errorf("%s = %v, want %v", tc.name, err, tc.want)
 			}
 		})
 	}
 }
 
 // TestShutdown_ClosesTheGateWithTheQueueStop: the cancel view the stopping
-// worker delivers finds Inventory refused, even while Shutdown is still
-// stopping the engine. Holding the apt index's lock stops Shutdown between
-// the queue's stop and the end of the engine's life.
+// worker delivers finds Inventory and SearchWithCounts refused, even while
+// Shutdown is still stopping the engine. Holding the apt index's lock stops
+// Shutdown between the queue's stop and the end of the engine's life.
 func TestShutdown_ClosesTheGateWithTheQueueStop(t *testing.T) {
 	t.Parallel()
 	e := newSearchEngine(t, nil)
-	inventory := make(chan error, 1)
+	inventory, search := make(chan error, 1), make(chan error, 1)
 	var once sync.Once
 	e.queue.onChanged = func(j *Job) {
 		if j.State == JobCancelled {
-			once.Do(func() { _, err := e.Inventory(); inventory <- err })
+			once.Do(func() {
+				_, err := e.Inventory()
+				inventory <- err
+				_, err = e.SearchWithCounts("")
+				search <- err
+			})
 		}
 	}
 	if _, err := e.Add(t.Context(), &AddRequest{Name: "slow", Source: SourceManual, Version: "1", Install: "sleep 600"}); err != nil {
@@ -471,6 +508,9 @@ func TestShutdown_ClosesTheGateWithTheQueueStop(t *testing.T) {
 	}
 	if !errors.Is(err, ErrShuttingDown) {
 		t.Errorf("Inventory from the cancel callback = %v, want ErrShuttingDown", err)
+	}
+	if err := within(t, "search of the cancel callback", search); !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("SearchWithCounts from the cancel callback = %v, want ErrShuttingDown", err)
 	}
 	if err := within(t, "return of Shutdown", stopped); err != nil {
 		t.Errorf("Shutdown = %v, want nil", err)

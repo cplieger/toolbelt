@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## SearchWithCounts returns an error
+
+`Engine.SearchWithCounts` now returns `(SearchCounts, error)`. A search made once `Shutdown` has begun returns an error matching `ErrShuttingDown` and an empty result, and it reads nothing. That is its only error. A search already running when `Shutdown` begins returns its result, and `Shutdown` waits for it. A search request that reaches the engine once it is shutting down gets `503 tool_shutting_down` with `Retry-After: 30` from `GET {prefix}/search`, as `GET {prefix}` answers.
+
+Steps:
+
+1. Change each `sc := e.SearchWithCounts(q)` to `sc, err := e.SearchWithCounts(q)`. When `errors.Is(err, toolbelt.ErrShuttingDown)`, the engine is stopping: drop the search, as you drop an `Inventory` that returns it.
+2. In an `OnJobChanged` callback that searches, check the error the same way: a search made while `Shutdown` delivers the changes of the jobs it cancels returns it.
+3. In an HTTP client of the search route, read `503 tool_shutting_down` as you read the one from `GET {prefix}`, and retry no sooner than its `Retry-After`.
+
 ## Each root is judged by its cleaned path
 
 `VerifyRootIntegrity` now judges `ConfigDir` and `ToolsDir` by their paths once cleaned. When `ConfigDir` cleans to the same path as `ToolsDir`, such as `/data/tools` and `/data/tools/`, the check judges that directory once and names its finding `ToolsDir`. It used to report the directory twice with the same reason, once for each setting. Two different paths that reach one directory, such as one through a symlinked parent, are still judged apart.

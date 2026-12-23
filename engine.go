@@ -331,13 +331,18 @@ type SearchCounts struct {
 	AptAvailable bool
 }
 
-// SearchWithCounts answers one query from every corpus at once. It is
-// what a consumer building one reply calls, so the per-package work behind
-// Apt (see aptHitsWithCandidate) runs once per request. The first search
-// starts a background refresh of the package list and answers from what is
-// loaded, nothing on a cold engine, so a search never blocks on the network
-// and a consumer that never searches never fetches the index.
-func (e *Engine) SearchWithCounts(query string) SearchCounts {
+// SearchWithCounts answers one query from every corpus at once. It never
+// waits on the network: the first search starts the package index's refresh
+// and answers from what is loaded, nothing on a cold engine; where apt cannot
+// install, it waits for the one read of the list on disk. Once Shutdown has
+// begun it returns an error matching ErrShuttingDown, its only error, without
+// reading anything; Shutdown waits for a search under way.
+func (e *Engine) SearchWithCounts(query string) (SearchCounts, error) {
+	done, err := e.admit()
+	if err != nil {
+		return SearchCounts{}, fmt.Errorf("search: %w", err)
+	}
+	defer done()
 	var sc SearchCounts
 	sc.Installable, sc.InstallableMatched = e.searchInstallable(query)
 	sc.Unavailable, sc.UnavailableMatched = e.searchUnavailable(query)
@@ -347,7 +352,7 @@ func (e *Engine) SearchWithCounts(query string) SearchCounts {
 		sc.AptReason = AptUnavailableReason()
 		sc.AptUnavailable, sc.AptUnavailableMatched = e.searchAptUnavailable(query)
 	}
-	return sc
+	return sc, nil
 }
 
 func (e *Engine) searchInstallable(query string) (hits []CatalogEntry, matched int) {
@@ -404,8 +409,8 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 type AptState string
 
 // The states, ordered by how much the corpus can ever say. There is no
-// name for the zero value: no search returns it, and it exists on the
-// wire only as the absence a consumer reads from an older engine.
+// name for the zero value: no search that answers returns it, and it exists
+// on the wire only as the absence a consumer reads from an older engine.
 const (
 	// AptStateUnavailable means apt cannot install here (see
 	// [AptUnavailableReason]), so no search offers an installable package.

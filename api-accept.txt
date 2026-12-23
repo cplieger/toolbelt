@@ -37,3 +37,5 @@ github.com/cplieger/toolbelt/v3: GitHubRateLimit: removed
 github.com/cplieger/toolbelt/v3: GitHubRateLimitError: removed
 github.com/cplieger/toolbelt/v3: Job.RateLimit: changed from *GitHubRateLimit to *ForgeRateLimit
 github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: changed from github.com/cplieger/toolbelt/v3.GitHubRateLimit to github.com/cplieger/toolbelt/v3.ForgeRateLimit
+# SearchWithCounts returns an error once Shutdown has begun.
+github.com/cplieger/toolbelt/v3: (*Engine).SearchWithCounts: changed from func(string) SearchCounts to func(string) (SearchCounts, error)

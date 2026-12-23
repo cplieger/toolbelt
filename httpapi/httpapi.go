@@ -331,7 +331,8 @@ var routes = []route{
 	},
 	{
 		method: http.MethodGet, suffix: "/search", name: "tools.search", h: getSearch,
-		query: reflect.TypeFor[SearchQuery](), response: reflect.TypeFor[SearchResponse](), status: http.StatusOK,
+		query: reflect.TypeFor[SearchQuery](), response: reflect.TypeFor[SearchResponse](),
+		codes: []Code{codeShuttingDown}, status: http.StatusOK,
 	},
 	{
 		method: http.MethodGet, suffix: "/jobs", name: "jobs.list", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getJobs(s.e, w) },
@@ -480,9 +481,12 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 const searchUnavailableParam = "unavailable"
 
 func getSearch(s *server, w http.ResponseWriter, r *http.Request) {
-	e := s.e
 	q := r.URL.Query().Get("q")
-	sc := e.SearchWithCounts(q)
+	sc, err := s.e.SearchWithCounts(q)
+	if err != nil {
+		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, err.Error())
+		return
+	}
 	httpserver.WriteJSON(w, searchReply(&sc, q, searchWantsUnavailable(r)))
 }
 

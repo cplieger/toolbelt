@@ -167,7 +167,7 @@ func TestAptUnavailable_SearchListsPackagesAsUnavailable(t *testing.T) {
 
 				replies := make([]SearchCounts, 0, 5)
 				for range 5 {
-					replies = append(replies, e.SearchWithCounts("jq"))
+					replies = append(replies, search(t, e, "jq"))
 				}
 
 				wantListed := 0

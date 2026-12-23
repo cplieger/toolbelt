@@ -491,6 +491,25 @@ func TestQueueRefusals(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusServiceUnavailable || body.Code != "tool_shutting_down" {
 			t.Errorf("GET inventory after Shutdown = %d %q (%v), want 503 tool_shutting_down", rec.Code, body.Code, err)
 		}
+		if _, err := e.SearchWithCounts("x"); !errors.Is(err, toolbelt.ErrShuttingDown) {
+			t.Errorf("SearchWithCounts after Shutdown = %v, want ErrShuttingDown", err)
+		}
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/tools/search?q=x", http.NoBody))
+		var refused struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &refused); err != nil || rec.Code != http.StatusServiceUnavailable || refused.Code != "tool_shutting_down" {
+			t.Errorf("GET search after Shutdown = %d %q (%v), want 503 tool_shutting_down", rec.Code, refused.Code, err)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "30" {
+			t.Errorf("GET search after Shutdown Retry-After = %q, want 30", got)
+		}
+		for _, rt := range Routes() {
+			if rt.Name == "tools.search" && !slices.Contains(rt.Codes, Code{Code: "tool_shutting_down", Status: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}) {
+				t.Errorf("Routes() tools.search codes = %+v, want tool_shutting_down, 503, a 30s retry", rt.Codes)
+			}
+		}
 	})
 }
 
