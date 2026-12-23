@@ -160,8 +160,9 @@ func DefaultBackends() map[string]string {
 // Inventory assembles the full read-side snapshot: every manifest entry
 // joined with install state, the system group, and the active job. Once
 // Shutdown has begun it returns an error matching ErrShuttingDown without
-// reading anything. A call under way when Shutdown begins returns no rows,
-// since a check Shutdown cut short would read as not installed.
+// reading anything, and a call under way that finds Shutdown begun when its
+// reads end returns that error rather than rows, since a check Shutdown cut
+// short would read as not installed.
 func (e *Engine) Inventory() (*Inventory, error) {
 	done, err := e.admit()
 	if err != nil {
