@@ -34,8 +34,6 @@ func (m *Manager) checkCustody() {
 // refuseCustody records a custody refusal of the installation tree and warns.
 func (m *Manager) refuseCustody(err error) {
 	err = fmt.Errorf("the installation root fails the custody check: %w", err)
-	// Recorded before it is logged: a log handler that blocks must not keep the
-	// refused tree's version in readers' hands.
 	m.setCustody(err)
 	m.log.Warn("this process does not exclusively control the installation tree, so a completion sentinel there is not evidence; nothing there is activated, executed or changed until the custody check passes",
 		"package", m.cfg.Name, "root", m.rootRel(m.versionsDir), "reason", err.Error())

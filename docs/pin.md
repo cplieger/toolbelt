@@ -15,7 +15,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 3. It picks the version to run. That is the pinned version when its directory is complete, else the most recently activated other complete version. Each candidate's binary must answer `ProbeArgs` with the version its directory claims. A directory whose binary answers another version was replaced after it was installed, so it is logged as an error and removed.
 
    A directory `pin` cannot inspect is logged and neither activated, replaced nor removed. That is one where a read fails, unless a lookup in the directory itself finds the file absent, or where the system refuses to start its binary. A binary the system rejects as not executable (`ENOEXEC`) has answered, so its directory is excluded like one whose probe fails.
-4. When the pinned version is not usable, it installs it. When the pinned version's directory could not be inspected, nothing is installed over it, a usable older version serves and `Ensure` returns the failure. The archive is downloaded to an unlinked file, its SHA-256 is checked against `Digests`, and it is unpacked from that same file.
+4. When the pinned version is not usable, it installs it. When the pinned version's directory could not be inspected, nothing is installed over it, a usable older version serves and `Ensure` returns the failure. The archive is downloaded to an unlinked file, its SHA-256 is checked against `Digests`, and it is unpacked from that same file. The download runs outside the steps, so `Rescan` does not wait for it. Once it ends, `Ensure` checks the versions directory again and picks again, as in steps 1 and 3, and installs the download only when the pinned version is still not usable. A directory it could not inspect before the download stays uninspected.
 
    Nothing in the unpacked archive runs. The binary is first moved into the new version directory, which must pass the same check with every directory above it, and the binary itself must be private to the process. There, with only the binary in its directory, it must answer the probe with the pinned version and pass every `Required` assertion. Only then is the directory renamed into place, and `Ensure` succeeds only when that version is the one selected next.
 5. It runs every assertion against the selected binary, publishes the convenience link in `LinkDir` and removes old versions.
@@ -23,6 +23,8 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 `Ready` is true only when a version is active and this process ran every `Required` assertion against that binary. An assertion's effect lives in the program's own settings, so a result remembered from an earlier start does not count. `Ready` returns a `Reason` when it is false, and the wording you show your users is yours.
 
 `Rescan` repeats steps 1, 3 and 5 without downloading, so a version an operator restored by hand is picked up without a restart. On a first start it creates the versions directory too.
+
+`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one finds it usable in its second pass and installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager. A handler must not hold a lock its own `Handle` takes while it calls the manager, since the call's own lines can reach it before the call returns.
 
 ## Assertions
 
@@ -64,7 +66,7 @@ A directory whose `.complete` file, binary or listing cannot be read is kept and
 
 Retention keeps the active version and the most recently activated other version that would still be selected, so a bad pin falls back to the version that ran before it. A failed install removes no version that could still serve, and a directory `pin` could not inspect is never removed. Every activation sets its directory's modification time, which is the order retention reads.
 
-The versions directory also holds `.state.json`, a record for an operator of the active version, the pin, the last error and whether the assertions passed. It is written after each operation the check passed and never read back. Neither it nor its temps live directly in `Root`.
+The versions directory also holds `.state.json`, a record for an operator of the active version, the pin, the last error and whether the assertions passed. It is written after each operation the check passed and never read back. An `Ensure` whose caller gives up during the download leaves it as it was. Neither it nor its temps live directly in `Root`.
 
 The convenience link `<Root>/<LinkDir>/<Name>` points at the active binary for an operator using a shell. Before `pin` reads or changes anything in `LinkDir` or a former directory, it checks that directory and every directory above it as it checks the versions directory. A link directory another user can write is refused even when it is sticky, because a name planted there would resolve in an operator's shell. When the check refuses one, its links are neither published nor removed, and a warning names it.
 

@@ -21,6 +21,7 @@ import (
 
 	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -150,8 +151,10 @@ type selection struct {
 }
 
 // Manager installs, activates and maintains one pinned release. It is safe for
-// concurrent use: [Manager.Ensure] and [Manager.Rescan] serialise against each
-// other, while the readers never block behind an install.
+// concurrent use: [Manager.Ensure] and [Manager.Rescan] take turns on the
+// installation tree, and the readers never block behind them. Ensure's
+// download runs between two of its turns, so a Rescan does not wait for it,
+// and two Ensure calls that overlap may each download the archive.
 //
 //nolint:govet // fieldalignment: the field order IS this struct's lock-ownership documentation (seams, then the resolved facts, then each lock immediately above what it guards). Packing it for the ~48 bytes fieldalignment can reclaim separates both mutexes from the fields they protect, which is the wrong trade for a struct allocated exactly once per manager.
 type Manager struct {
@@ -198,10 +201,13 @@ type Manager struct {
 	primary     string
 	versionsDir string
 
-	// opSem serialises Ensure and Rescan and is held across I/O, so readers never
-	// take it. A buffered channel rather than a mutex because the wait must be
-	// cancellable: a parked HTTP handler driving Rescan must be able to give up.
+	// opSem is the turn Ensure and Rescan take on the tree. It is held across
+	// I/O, never across the download, so readers never take it. A buffered
+	// channel rather than a mutex because the wait must be cancellable: a
+	// parked HTTP handler driving Rescan must be able to give up.
 	opSem chan struct{}
+	// gate holds what log takes while opSem is held (acquireOp).
+	gate *heldlog.Gate
 
 	// mu guards active, state, custodyErr, phase, assertionsOK, and is
 	// never held across I/O.
@@ -266,9 +272,10 @@ func New(cfg *Config) (*Manager, error) {
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = defaultMaxAttempts
 	}
-	log := cmp.Or(c.Logger, slog.Default())
+	log, gate := heldlog.New(cmp.Or(c.Logger, slog.Default()))
 	return &Manager{
 		opSem: make(chan struct{}, 1),
+		gate:  gate,
 		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
 			return httpFetch(ctx, u, dst, c.Proxy, log)
 		},
@@ -299,42 +306,71 @@ func New(cfg *Config) (*Manager, error) {
 	}, nil
 }
 
-// acquireOp waits for the single operation slot, honouring ctx while waiting,
-// and returns ctx.Err() with nothing acquired if the caller gave up. The free
-// slot is probed first, non-blocking: a select with both cases ready picks at
-// random, so an expired deadline would otherwise fail an uncontended operation.
-func (m *Manager) acquireOp(ctx context.Context) error {
+// acquireOp waits for the operation slot, honouring ctx while waiting, and
+// returns ctx.Err() with nothing acquired if the caller gave up. The free slot
+// is probed first, non-blocking: a select with both cases ready picks at
+// random, so an expired deadline would otherwise fail an uncontended
+// operation. What the slot's holder logs reaches the app's logger through
+// release, once the slot is free: a log handler may call back into the
+// manager, and one called in the slot would wait on it forever.
+func (m *Manager) acquireOp(ctx context.Context) (release func(), err error) {
 	select {
 	case m.opSem <- struct{}{}:
-		return nil
 	default:
+		select {
+		case m.opSem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	select {
-	case m.opSem <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	m.gate.Hold()
+	return func() {
+		<-m.opSem
+		m.gate.Release()
+	}, nil
 }
-
-// releaseOp frees the operation slot. Only a caller whose acquireOp returned nil
-// may call it.
-func (m *Manager) releaseOp() { <-m.opSem }
 
 // Ensure brings the pinned version online and is idempotent: a start that
 // already has the pin activatable downloads nothing and still re-asserts every
 // assertion. The order is the design: custody, the partial sweep, a selection
 // that probes each candidate, the install only when the pin is not activatable
 // and was inspected, the assertions against what was selected, the links, and
-// only then pruning.
+// only then pruning. The download runs outside the slot, between two passes:
+// the first sweeps the partials, and the second installs the download only
+// where the pin still needs it.
 func (m *Manager) Ensure(ctx context.Context) error {
+	dl, err := m.ensurePass(ctx, nil)
+	if dl == nil {
+		return err
+	}
+	defer dl.close()
+	// Outside the slot: the fetch asks Config.Proxy, the app's code, which may
+	// call back into the manager.
+	m.downloadArchive(ctx, dl)
+	_, err = m.ensurePass(ctx, dl)
+	return err
+}
+
+// ensurePass runs Ensure's order once in the operation slot. The first pass,
+// with no download, ends where it would install and returns the download to
+// fetch. The second selects again as after an install, so what the first
+// could not inspect stays uninspected, and installs the download only where
+// the pin still needs it.
+func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, error) {
 	// Cancellable wait, then the work keeps the caller's context: Ensure is
 	// driven by boot and shutdown, where cancelling a long download is exactly
 	// what a caller wants. Rescan is the one that detaches (see there).
-	if err := m.acquireOp(ctx); err != nil {
-		return err
+	release, err := m.acquireOp(ctx)
+	if err != nil {
+		return nil, err
 	}
-	defer m.releaseOp()
+	defer release()
+	// A caller gone since the download changes nothing more: the second pass
+	// would probe and assert with its ended context, which acquireOp admits
+	// when the slot is free.
+	if dl != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 
 	// Custody first, and nothing but the versions directory's own creation, under
 	// a clean verdict on its nearest ancestor, touches the tree before it. A
@@ -343,15 +379,9 @@ func (m *Manager) Ensure(ctx context.Context) error {
 	// to disclaim.
 	m.checkCustody()
 	if m.custodyVerdict() != nil {
-		return m.recordUnavailable(nil)
+		return nil, m.recordUnavailable(nil)
 	}
-	// One scan feeds the sweep and the selection, so a read that failed is
-	// neither swept nor lost to a second read.
-	inv, scanErr := m.completeVersions()
-	if scanErr == nil {
-		m.prunePartials(&inv)
-	}
-	c := m.selectFrom(ctx, &inv, scanErr)
+	c := m.passSelection(ctx, dl)
 	var installErr error
 	switch {
 	case c.ok && c.sel.version == m.cfg.Version:
@@ -361,30 +391,63 @@ func (m *Manager) Ensure(ctx context.Context) error {
 		installErr = c.pinErr
 		m.log.Warn("not reinstalling the pinned version: its directory could not be inspected, and an install replaces it",
 			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
-	default:
-		installErr = m.install(ctx)
-		switch {
-		case installErr == nil:
-			c = m.reselect(ctx, c.unknown)
-			// Success means the pin just published serves, never an older version:
-			// otherwise the answer is the pin's inspection failure, or that it was
-			// not selected.
-			if !c.ok || c.sel.version != m.cfg.Version {
-				installErr = cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
-			}
-		case m.custodyVerdict() == nil:
-			// A custody refusal keeps nothing: finish ends the operation on it.
-			m.log.Warn("install failed; keeping any previously complete version",
-				"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
+	case dl == nil:
+		file, fileErr := m.archiveFile()
+		if fileErr == nil {
+			return &download{file: file, unknown: c.unknown}, nil
 		}
+		installErr = m.installFailed(fileErr)
+	default:
+		installErr = m.installDownload(ctx, dl, &c)
 	}
 	if !c.ok {
-		return m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
+		return nil, m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
 	}
-	return m.finish(ctx, &c, installErr)
+	return nil, m.finish(ctx, &c, installErr)
 }
 
-// reselect selects again after an install. Every version directory the
+// passSelection is what a pass of Ensure acts on. The first scans, sweeps the
+// partials and selects: one scan feeds both, so a read that failed is neither
+// swept nor lost to a second read. The second selects again as after an
+// install, so what the first could not inspect stays uninspected.
+func (m *Manager) passSelection(ctx context.Context, dl *download) choice {
+	if dl != nil {
+		return m.reselect(ctx, dl.unknown)
+	}
+	inv, scanErr := m.completeVersions()
+	if scanErr == nil {
+		m.prunePartials(&inv)
+	}
+	return m.selectFrom(ctx, &inv, scanErr)
+}
+
+// installDownload installs dl and selects again into c. Success means the pin
+// just published serves, never an older version: otherwise the answer is the
+// pin's inspection failure, or that it was not selected.
+func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) error {
+	if err := m.install(ctx, dl); err != nil {
+		return m.installFailed(err)
+	}
+	*c = m.reselect(ctx, c.unknown)
+	if !c.ok || c.sel.version != m.cfg.Version {
+		return cmp.Or(c.pinErr, fmt.Errorf("the pinned version %s was installed, but selection did not activate it", m.cfg.Version))
+	}
+	return nil
+}
+
+// installFailed warns that an install attempt failed and the complete versions
+// stay, and returns err. A custody refusal keeps nothing, so it is not warned
+// here: finish ends the operation on it.
+func (m *Manager) installFailed(err error) error {
+	if m.custodyVerdict() == nil {
+		m.log.Warn("install failed; keeping any previously complete version",
+			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
+	}
+	return err
+}
+
+// reselect selects again later in the operation, after the download or an
+// install. Every version directory the
 // operation's first selection could not inspect stays uninspected for the rest
 // of the operation, so it is neither activated, removed nor pruned: a later read
 // that succeeds says nothing about the first one's failure.
@@ -511,10 +574,11 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 	// not: a failed probe sweep records the release unavailable, so a caller that
 	// cancels mid-rescan would turn a healthy manager unready. Each probe is bounded
 	// by probeTimeout, so detaching cannot hang.
-	if err := m.acquireOp(ctx); err != nil {
+	release, err := m.acquireOp(ctx)
+	if err != nil {
 		return false, err
 	}
-	defer m.releaseOp()
+	defer release()
 	ctx = context.WithoutCancel(ctx)
 
 	m.checkCustody()
@@ -523,11 +587,11 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 		c = m.selectActive(ctx)
 	}
 	if !c.ok {
-		err := m.recordUnavailable(c.inspectErr())
+		err = m.recordUnavailable(c.inspectErr())
 		m.settlePhase()
 		return false, err
 	}
-	err := m.finish(ctx, &c, nil)
+	err = m.finish(ctx, &c, nil)
 	m.settlePhase()
 	return err == nil, err
 }
