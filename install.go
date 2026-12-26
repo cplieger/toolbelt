@@ -212,13 +212,13 @@ const maxArtifactSize = 1 << 30
 // Transient names inside a tool's opt dir: the extraction target
 // (staged before an atomic swap) and the previous tree held during that
 // swap, each "."+version+suffix, and the links an install check runs through,
-// named without the version, which a program printing its own path would
-// answer with. A version cannot start with a dot (grammarTag), so none shares
-// a name with a version tree.
+// named for the bin/ they stand in for: a program printing its own path would
+// answer with a version in it. A version cannot start with a dot (grammarTag),
+// so none shares a name with a version tree.
 const (
 	stagingSuffix = ".staging"
 	backupSuffix  = ".old"
-	checkPrefix   = ".check."
+	checkPrefix   = ".bin."
 )
 
 // residue is the transient name of version under its tool's opt dir.

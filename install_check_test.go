@@ -53,26 +53,32 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 		update      string
 		versionArgs []string
 		wantReason  string
+		wantLog     string
 	}{
 		"a missing library": {
 			update:     "#!/bin/sh\necho \"$0: error while loading shared libraries: libfoo.so.1\" >&2; exit 127",
 			wantReason: "cannot execute: bin/tool: error while loading shared libraries: libfoo.so.1",
+			wantLog:    "the probe did not run",
 		},
 		"another processor": {
 			update:     "\x7fELF",
 			wantReason: "cannot execute bin/tool",
+			wantLog:    "cannot execute bin/tool: ",
 		},
 		"its own path for an answer": {
 			update: "#!/bin/sh\necho \"$0: unknown flag\"", versionArgs: []string{"--version"},
 			wantReason: `recorded version is "v2.0.0"`,
+			wantLog:    "the probe did not report the recorded version",
 		},
 		"its own folder for an answer": {
 			update: "#!/bin/sh\nd=${0%/*}\necho \"${d##*/}\"", versionArgs: []string{"--version"},
 			wantReason: `recorded version is "v2.0.0"`,
+			wantLog:    "the probe did not report the recorded version",
 		},
 		"another version": {
 			update: "#!/bin/sh\necho tool 9.9.9", versionArgs: []string{"--version"},
 			wantReason: `reported "tool 9.9.9"`,
+			wantLog:    "the probe did not report the recorded version",
 		},
 	}
 	for name, tc := range cases {
@@ -94,7 +100,7 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			if got := runTool(e, "tool"); got != "tool 1.0.0" {
 				t.Errorf("bin/tool answers %q, want the version that worked", got)
 			}
-			if want := `version not installed" tool=tool version=v2.0.0 reason=`; !strings.Contains(logged.String(), want) {
+			if want := `version not installed" tool=tool version=v2.0.0 reason="` + tc.wantLog; !strings.Contains(logged.String(), want) {
 				t.Errorf("log = %q, want a line with %q", logged.String(), want)
 			}
 			st := mustState(t, e.store).Tools["tool"]

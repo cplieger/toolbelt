@@ -607,7 +607,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
 	// A program can print the path it was started by. A staged one's is
 	// transient, and a long one hides the rest of the line that is reported.
-	answer := strings.ReplaceAll(out.String(), filepath.Dir(target), "bin")
+	answer := strings.ReplaceAll(out.String(), target, probeName(target))
 	if cerr := ctx.Err(); cerr != nil {
 		return answer, cerr
 	}
