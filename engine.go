@@ -1847,7 +1847,8 @@ func installClosure(m *Manifest, c *Catalog, names []string) map[string]bool {
 // crash or a full disk never leaves a pruned predecessor beside an unwritten
 // state file. verifyInstalled sits between the two, so an install the probe
 // does not read as installed fails with the predecessor still on disk. A
-// downloaded version passes the same check before it is published.
+// downloaded version passes the same check before it is published, unless
+// its row probes another tool's command.
 func (e *Engine) installTool(ctx context.Context, name string, output func(string)) (err error) {
 	t, err := e.resolveInstallTarget(ctx, name, output)
 	if err != nil || t == nil {

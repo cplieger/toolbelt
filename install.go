@@ -461,11 +461,11 @@ func (in *installer) checkStaged(ctx context.Context, staging, dir string, decla
 		return nil
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return oserr.Failure("clear the install check directory", err)
+		return oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), dir), err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	if err := os.Mkdir(dir, managedDirMode); err != nil {
-		return oserr.Failure("create the install check directory", err)
+	if err := ensureManagedDirs(in.toolsDir, dir); err != nil {
+		return err
 	}
 	bins := make([]string, 0, len(declared))
 	for _, b := range declared {
@@ -1130,10 +1130,11 @@ func (in *installer) retireLinks(name string, prev, cur []string) {
 var pmEnvDropped = []string{"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_NO_MANAGED_PYTHON"}
 
 // pmEnv builds the environment for package-manager subprocesses: the
-// engine's bin dir leads PATH so freshly installed runtimes resolve.
-func (in *installer) pmEnv() []string {
+// engine's bin dir leads PATH so freshly installed runtimes resolve, behind
+// any dir in lead.
+func (in *installer) pmEnv(lead ...string) []string {
 	set := []string{
-		"PATH=" + in.binDir() + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH=" + strings.Join(append(lead, in.binDir(), os.Getenv("PATH")), string(os.PathListSeparator)),
 		"GOBIN=" + in.binDir(),
 		"GOPATH=" + filepath.Join(in.toolsDir, "go"),
 		"NPM_CONFIG_PREFIX=" + in.npmDir(),
