@@ -1,0 +1,125 @@
+package toolbelt
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// releaseFixture serves tool's releases as raw scripts, keyed on version, and
+// answers the highest version as the latest.
+func releaseFixture(t *testing.T, scripts map[string]string, versionArgs ...string) (*http.Client, *Catalog) {
+	t.Helper()
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := filepath.Base(r.URL.Path)
+		if base == "latest" {
+			fmt.Fprintf(w, `{"tag_name":%q}`, slices.Max(slices.Collect(maps.Keys(scripts))))
+			return
+		}
+		script, ok := scripts["v"+strings.TrimSuffix(strings.TrimPrefix(base, "tool_"), ".raw")]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("#!/bin/sh\n" + script + "\n"))
+	}))
+	return srv.Client(), &Catalog{Entries: map[string]CatalogEntry{"tool": {
+		Name: "tool", Source: "aqua:o/tool", VersionArgs: versionArgs,
+		Aqua: &AquaPackage{
+			Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "tool",
+			Asset: "tool_{{trimV .Version}}.raw", Format: formatRaw, Files: []AquaFile{{Name: "tool"}},
+		},
+	}}}
+}
+
+func runTool(e *Engine, name string) string {
+	out, err := exec.Command(filepath.Join(e.binDir(), name), "--version").CombinedOutput()
+	if err != nil {
+		return err.Error() + ": " + string(out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T) {
+	cases := map[string]struct {
+		update      string
+		versionArgs []string
+		wantReason  string
+	}{
+		"a missing library": {
+			update:     "echo 'tool: error while loading shared libraries: libfoo.so.1' >&2; exit 127",
+			wantReason: "libfoo.so.1",
+		},
+		"another version": {
+			update: "echo tool 9.9.9", versionArgs: []string{"--version"},
+			wantReason: `reported "tool 9.9.9"`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			client, cat := releaseFixture(t, map[string]string{"v1.0.0": "echo tool 1.0.0", "v2.0.0": tc.update}, tc.versionArgs...)
+			e := newTestEngineClient(t, cat, client, nil)
+			addFixtureTool(t, e, "tool", "v1.0.0", false)
+
+			jv, err := e.Update()
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if final := waitJob(t, e, jv.ID); final.State != JobFailed || !strings.Contains(final.Error, tc.wantReason) {
+				t.Errorf("update job = %s %q, want failed with %q", final.State, final.Error, tc.wantReason)
+			}
+
+			if got := runTool(e, "tool"); got != "tool 1.0.0" {
+				t.Errorf("bin/tool answers %q, want the version that worked", got)
+			}
+			st := mustState(t, e.store).Tools["tool"]
+			if st.InstalledVersion != "v1.0.0" || !strings.Contains(st.LastError, tc.wantReason) {
+				t.Errorf("state = %s, last_error %q, want v1.0.0 and %q", st.InstalledVersion, st.LastError, tc.wantReason)
+			}
+			trees, err := os.ReadDir(filepath.Join(e.inst.optDir(), "tool"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(trees) != 1 || trees[0].Name() != "v1.0.0" {
+				t.Errorf("opt/tool holds %v, want v1.0.0 alone", trees)
+			}
+		})
+	}
+}
+
+// A multi-call program picks its command by the name it is started as, so the
+// check before publishing must start it as bin/ will.
+func TestInstall_TheStagedCheckStartsAProgramByItsPublishedName(t *testing.T) {
+	archive := tarGz(t, map[string]string{"tool-linux": "#!/bin/sh\n[ \"${0##*/}\" = tool ] || exit 127\necho tool 1.0.0\n"})
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) }))
+	cat := &Catalog{Entries: map[string]CatalogEntry{"tool": {Name: "tool", Source: "aqua:o/tool", Aqua: &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "tool",
+		Asset: "tool.tar.gz", Format: "tar.gz", Files: []AquaFile{{Name: "tool", Src: "tool-linux"}},
+	}}}}
+	e := newTestEngineClient(t, cat, srv.Client(), nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if got := runTool(e, "tool"); got != "tool 1.0.0" {
+		t.Errorf("bin/tool answers %q, want tool 1.0.0", got)
+	}
+}
+
+// A probe can name a command another tool publishes, which no staged tree holds.
+func TestInstall_AProbeOutsideTheVersionIsLeftToTheLastCheck(t *testing.T) {
+	client, cat := releaseFixture(t, map[string]string{"v1.0.0": "echo tool 1.0.0"})
+	e := newTestEngineClient(t, cat, client, nil)
+	addManual(t, e, "helper", nil)
+	job, err := e.Add(t.Context(), &AddRequest{Name: "tool", Version: "v1.0.0", Probe: "helper"})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Errorf("install = %s %q, want done", final.State, final.Error)
+	}
+}

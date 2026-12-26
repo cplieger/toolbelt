@@ -635,6 +635,37 @@ func probeFailureDetail(out string) string {
 	return "exit status " + strconv.Itoa(exitCouldNotExecute) + ", no output"
 }
 
+// checkStaged is the install check of a downloaded version that is not
+// published yet, so one that cannot run never replaces one that does. A probe
+// name the version does not declare lies elsewhere in bin/, which only
+// verifyInstalled can judge.
+func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir string, bins []string) error {
+	bin := probeBin(name, t, bins)
+	if !slices.Contains(bins, bin) {
+		return nil
+	}
+	args := t.VersionArgs
+	if len(args) == 0 {
+		args = defaultVersionArgs
+	}
+	v := e.runProbe(ctx, filepath.Join(dir, bin), args, t.Version, len(t.VersionArgs) > 0)
+	if v.OK {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
+}
+
+// installCheckError is a failed install check's error, classed by its probe.
+func installCheckError(text string, v *probeVerdict) error {
+	if v.failure == nil {
+		return errors.New(text)
+	}
+	return &outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}
+}
+
 // recordedBins is the presence set: the tool's recorded bins, or the
 // derived probe name before the first status write (so a pre-seeded
 // volume still reads as installed when the binary is there and runs).
