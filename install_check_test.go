@@ -98,6 +98,30 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 	}
 }
 
+// An interrupted reinstall can leave the only copy of a version in its backup.
+func TestInstall_ARefusedReinstallRecoversTheBackup(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1.0.0"}
+	client, cat := releaseFixture(t, files)
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	live := filepath.Join(e.inst.optDir(), "tool", "v1.0.0")
+	if err := os.Rename(live, residue(live, backupSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	files["v1.0.0"] = "#!/bin/sh\nexit 127"
+
+	job, err := e.Install("tool")
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobFailed {
+		t.Errorf("install = %s, want failed", final.State)
+	}
+	if got := runTool(e, "tool"); got != "tool 1.0.0" {
+		t.Errorf("bin/tool answers %q, want the version the backup held", got)
+	}
+}
+
 // A multi-call program picks its command by the name it is started as, so the
 // check before publishing must start it as bin/ will.
 func TestInstall_TheStagedCheckStartsAProgramByItsPublishedName(t *testing.T) {

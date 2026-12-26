@@ -216,7 +216,7 @@ const maxArtifactSize = 1 << 30
 // name with a version tree.
 const (
 	stagingSuffix = ".staging"
-	checkSuffix   = ".check"
+	checkSuffix   = ".check."
 	backupSuffix  = ".old"
 )
 
@@ -405,13 +405,17 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 		}
 	}
 	if err == nil {
-		err = in.checkStaged(ctx, staging, residue(versDir, checkSuffix), declared)
+		err = in.checkStaged(ctx, staging, residue(versDir, checkSuffix+rand.Text()), declared)
 	}
 	if err == nil {
 		err = in.publishStaged(name, version, staging, versDir)
 	}
 	if err != nil {
 		_ = os.RemoveAll(staging)
+		// An interrupted reinstall's backup can be the only copy left.
+		if rerr := restoreBackup(versDir, residue(versDir, backupSuffix)); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
 		return "", nil, err
 	}
 	return versDir, declared, nil
@@ -455,13 +459,11 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 
 // checkStaged runs in.check on a staged tree through links in dir: a program
 // can depend on the name and the place it is started by, so the check must see
-// what bin/ will hold.
+// what bin/ will hold. dir is new each time, so nothing a program left in an
+// earlier one can stop the next check.
 func (in *installer) checkStaged(ctx context.Context, staging, dir string, declared []declaredBin) error {
 	if in.check == nil {
 		return nil
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		return oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), dir), err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	if err := ensureManagedDirs(in.toolsDir, dir); err != nil {
