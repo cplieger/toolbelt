@@ -210,14 +210,15 @@ func (in *installer) logf(format string, args ...any) {
 const maxArtifactSize = 1 << 30
 
 // Transient names inside a tool's opt dir: the extraction target
-// (staged before an atomic swap), the links its install check runs through
-// and the previous tree held during that swap, each "."+version+suffix. A
-// version cannot start with a dot (grammarTag), so residue never shares a
-// name with a version tree.
+// (staged before an atomic swap) and the previous tree held during that
+// swap, each "."+version+suffix, and the links an install check runs through,
+// named without the version, which a program printing its own path would
+// answer with. A version cannot start with a dot (grammarTag), so none shares
+// a name with a version tree.
 const (
 	stagingSuffix = ".staging"
-	checkSuffix   = ".check."
 	backupSuffix  = ".old"
+	checkPrefix   = ".check."
 )
 
 // residue is the transient name of version under its tool's opt dir.
@@ -405,7 +406,7 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 		}
 	}
 	if err == nil {
-		err = in.checkStaged(ctx, staging, residue(versDir, checkSuffix+rand.Text()), declared)
+		err = in.checkStaged(ctx, staging, filepath.Join(filepath.Dir(versDir), checkPrefix+rand.Text()), declared)
 	}
 	if err == nil {
 		err = in.publishStaged(name, version, staging, versDir)

@@ -605,9 +605,9 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	}
 	var out cappedBuffer
 	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
-	// A program can print the path it was started by, and a staged one's holds
-	// the version, which would answer for the program.
-	answer := strings.ReplaceAll(out.String(), filepath.Dir(target), e.binDir())
+	// A program can print the path it was started by. A staged one's is
+	// transient, and a long one hides the rest of the line that is reported.
+	answer := strings.ReplaceAll(out.String(), filepath.Dir(target), "bin")
 	if cerr := ctx.Err(); cerr != nil {
 		return answer, cerr
 	}
@@ -668,7 +668,8 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	e.logVerdict(name, v)
+	e.log.Warn("toolbelt: install check failed; version not installed",
+		"tool", name, "version", t.Version, "reason", cmp.Or(v.LogReason, v.Reason))
 	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
 }
 
