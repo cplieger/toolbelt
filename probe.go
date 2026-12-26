@@ -605,29 +605,32 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	}
 	var out cappedBuffer
 	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
+	// A program can print the path it was started by. A staged one's is
+	// transient, and a long one hides the rest of the line that is reported.
+	answer := strings.ReplaceAll(out.String(), target, probeName(target))
 	if cerr := ctx.Err(); cerr != nil {
-		return out.String(), cerr
+		return answer, cerr
 	}
 	if pctx.Err() != nil && e.shuttingDown() {
-		return out.String(), fmt.Errorf("probe stopped: %w", ErrShuttingDown)
+		return answer, fmt.Errorf("probe stopped: %w", ErrShuttingDown)
 	}
 	if pctx.Err() != nil {
-		return out.String(), fmt.Errorf("%w within %s", errProbeTimeout, probeTimeout)
+		return answer, fmt.Errorf("%w within %s", errProbeTimeout, probeTimeout)
 	}
 	if errors.Is(err, errOutputCut) {
-		return out.String(), errOutputCut
+		return answer, errOutputCut
 	}
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	// A signal death (ExitCode -1) is no answer: main may never have run.
 	if err != nil && (!isExit || exit.ExitCode() < 0) {
-		return out.String(), fmt.Errorf("%w %s: %w", errCannotExecute, probeName(target), err)
+		return answer, fmt.Errorf("%w %s: %w", errCannotExecute, probeName(target), err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.
 	if isExit && exit.ExitCode() == exitCouldNotExecute {
-		return out.String(), &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(out.String()), cause: exit}
+		return answer, &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(answer), cause: exit}
 	}
-	return out.String(), nil
+	return answer, nil
 }
 
 // probeName names a probed command by its bin/ entry, the one a staged command
@@ -665,6 +668,8 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	e.log.Warn("toolbelt: install check failed; version not installed",
+		"tool", name, "version", t.Version, "reason", cmp.Or(v.LogReason, v.Reason))
 	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
 }
 
