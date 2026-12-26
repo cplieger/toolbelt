@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,10 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			update:     "\x7fELF",
 			wantReason: "cannot execute bin/tool",
 		},
+		"its own path for an answer": {
+			update: "#!/bin/sh\necho \"$0: unknown flag\"", versionArgs: []string{"--version"},
+			wantReason: `recorded version is "v2.0.0"`,
+		},
 		"another version": {
 			update: "#!/bin/sh\necho tool 9.9.9", versionArgs: []string{"--version"},
 			wantReason: `reported "tool 9.9.9"`,
@@ -71,6 +76,8 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			client, cat := releaseFixture(t, map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1.0.0", "v2.0.0": tc.update}, tc.versionArgs...)
 			e := newTestEngineClient(t, cat, client, nil)
 			addFixtureTool(t, e, "tool", "v1.0.0", false)
+			var logged strings.Builder
+			e.log = slog.New(slog.NewTextHandler(&logged, nil))
 
 			jv, err := e.Update()
 			if err != nil {
@@ -82,6 +89,9 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 
 			if got := runTool(e, "tool"); got != "tool 1.0.0" {
 				t.Errorf("bin/tool answers %q, want the version that worked", got)
+			}
+			if !strings.Contains(logged.String(), "install probe failed") || !strings.Contains(logged.String(), "tool=tool") {
+				t.Errorf("log = %q, want the failed check with its tool", logged.String())
 			}
 			st := mustState(t, e.store).Tools["tool"]
 			if st.InstalledVersion != "v1.0.0" || !strings.Contains(st.LastError, tc.wantReason) {
