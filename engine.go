@@ -1809,7 +1809,9 @@ func installClosure(m *Manifest, c *Catalog, names []string) map[string]bool {
 // pruned only after the new tree and its state record are both durable, so a
 // crash or a full disk never leaves a pruned predecessor beside an unwritten
 // state file. verifyInstalled sits between the two, so an install the probe
-// does not read as installed fails with the predecessor still on disk.
+// does not read as installed fails with the predecessor still on disk. A
+// downloaded version passes the same check before it is published, unless
+// its row probes another tool's command.
 func (e *Engine) installTool(ctx context.Context, name string, output func(string)) (err error) {
 	t, err := e.resolveInstallTarget(ctx, name, output)
 	if err != nil || t == nil {
@@ -1828,6 +1830,10 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		return e.clearRecordedFailure(name, &st)
 	}
 	output(fmt.Sprintf("installing %s %s from %s", name, t.Version, t.Source))
+	e.inst.check = func(ctx context.Context, dir string, bins []string) error {
+		return e.checkStaged(ctx, name, t, dir, bins)
+	}
+	defer func() { e.inst.check = nil }()
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
 		if serr := e.recordFailure(name, err); serr != nil {
@@ -2030,10 +2036,7 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
-		err := fmt.Errorf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason)
-		if v.failure != nil {
-			err = &outputError{op: "install check", text: err.Error(), cause: v.failure, class: v.failure.class}
-		}
+		err := installCheckError(fmt.Sprintf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason), &v)
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
 		if serr := e.recordFailure(name, err); serr != nil {
 			e.log.Error("toolbelt: verification failure not recorded", "tool", name, "error", serr)
