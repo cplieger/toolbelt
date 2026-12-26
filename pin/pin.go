@@ -152,8 +152,6 @@ type selection struct {
 // Manager installs, activates and maintains one pinned release. It is safe for
 // concurrent use: [Manager.Ensure] and [Manager.Rescan] serialise against each
 // other, while the readers never block behind an install.
-//
-//nolint:govet // fieldalignment: the field order IS this struct's lock-ownership documentation (seams, then the resolved facts, then each lock immediately above what it guards). Packing it for the ~48 bytes fieldalignment can reclaim separates both mutexes from the fields they protect, which is the wrong trade for a struct allocated exactly once per manager.
 type Manager struct {
 	// Seams the tests replace; a consumer configures behaviour through Config.
 	fetch    func(ctx context.Context, u weburl.URL, dst io.Writer) error

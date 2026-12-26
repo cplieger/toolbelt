@@ -752,8 +752,6 @@ type patchOutcome struct {
 // apt is available, or a requires change naming a dependency with no enabled
 // row; a footprint uninstall on disable. Returns nil without a job. To change
 // a tool's source, remove it and add it again.
-//
-//nolint:gocritic // hugeParam: v3 takes a value; a pointer breaks the API.
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 	var (
 		out patchOutcome
