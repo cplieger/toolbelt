@@ -55,7 +55,10 @@ type installer struct {
 	// oracle before any apt-get install (see installer.aptKnownName).
 	// Nil, or not yet loaded, degrades to the expansion-character
 	// fallback rather than to no check at all.
-	aptIdx   *aptIndex
+	aptIdx *aptIndex
+	// check is the running install's check of a staged version, given a
+	// directory of links named as bin/ names them. Nil skips it.
+	check    func(ctx context.Context, dir string, bins []string) error
 	toolsDir string
 }
 
@@ -207,11 +210,13 @@ func (in *installer) logf(format string, args ...any) {
 const maxArtifactSize = 1 << 30
 
 // Transient names inside a tool's opt dir: the extraction target
-// (staged before an atomic swap) and the previous tree held during that
-// swap, each "."+version+suffix. A version cannot start with a dot
-// (grammarTag), so residue never shares a name with a version tree.
+// (staged before an atomic swap), the links its install check runs through
+// and the previous tree held during that swap, each "."+version+suffix. A
+// version cannot start with a dot (grammarTag), so residue never shares a
+// name with a version tree.
 const (
 	stagingSuffix = ".staging"
+	checkSuffix   = ".check."
 	backupSuffix  = ".old"
 )
 
@@ -377,10 +382,10 @@ func (in *installer) refuseUnverified(name, version string, cause error) error {
 // extractAndSwap extracts the artifact into a staging dir, resolves the
 // declared executables there, and only then swaps the tree in as the live
 // version dir, returning it and the executables to publish. An artifact
-// missing a declared file is refused while the previous version is still
-// live, and the staging tree is removed on every pre-publish failure,
-// including a declared name whose bin/ entry claimBin refuses.
-// publishStaged owns the swap and its window.
+// missing a declared file, or one that fails the install check, is refused
+// while the previous version is still live, and the staging tree is removed
+// on every pre-publish failure, including a declared name whose bin/ entry
+// claimBin refuses. publishStaged owns the swap and its window.
 func (in *installer) extractAndSwap(ctx context.Context, name, version string, spec *InstallSpec, artifact *io.SectionReader) (string, []declaredBin, error) {
 	// Asserting the encoded name is one path component is what stops a value
 	// the encoding misses reaching the join.
@@ -400,10 +405,17 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 		}
 	}
 	if err == nil {
+		err = in.checkStaged(ctx, staging, residue(versDir, checkSuffix+rand.Text()), declared)
+	}
+	if err == nil {
 		err = in.publishStaged(name, version, staging, versDir)
 	}
 	if err != nil {
 		_ = os.RemoveAll(staging)
+		// An interrupted reinstall's backup can be the only copy left.
+		if rerr := restoreBackup(versDir, residue(versDir, backupSuffix)); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
 		return "", nil, err
 	}
 	return versDir, declared, nil
@@ -443,6 +455,28 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// checkStaged runs in.check on a staged tree through links in dir: a program
+// can depend on the name and the place it is started by, so the check must see
+// what bin/ will hold. dir is new each time, so nothing a program left in an
+// earlier one can stop the next check.
+func (in *installer) checkStaged(ctx context.Context, staging, dir string, declared []declaredBin) error {
+	if in.check == nil {
+		return nil
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := ensureManagedDirs(in.toolsDir, dir); err != nil {
+		return err
+	}
+	bins := make([]string, 0, len(declared))
+	for _, b := range declared {
+		if err := swapLink(filepath.Join(dir, b.name), filepath.Join(staging, b.rel)); err != nil {
+			return b.file.fail("could not be linked for its install check", err)
+		}
+		bins = append(bins, b.name)
+	}
+	return in.check(ctx, dir, bins)
 }
 
 // publishStaged swaps the staged tree in as the live version directory and
@@ -1098,10 +1132,11 @@ func (in *installer) retireLinks(name string, prev, cur []string) {
 var pmEnvDropped = []string{"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_NO_MANAGED_PYTHON"}
 
 // pmEnv builds the environment for package-manager subprocesses: the
-// engine's bin dir leads PATH so freshly installed runtimes resolve.
-func (in *installer) pmEnv() []string {
+// engine's bin dir leads PATH so freshly installed runtimes resolve, behind
+// any dir in lead.
+func (in *installer) pmEnv(lead ...string) []string {
 	set := []string{
-		"PATH=" + in.binDir() + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"PATH=" + strings.Join(append(lead, in.binDir(), os.Getenv("PATH")), string(os.PathListSeparator)),
 		"GOBIN=" + in.binDir(),
 		"GOPATH=" + filepath.Join(in.toolsDir, "go"),
 		"NPM_CONFIG_PREFIX=" + in.npmDir(),

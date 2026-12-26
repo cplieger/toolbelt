@@ -30,7 +30,7 @@ import (
 
 // probeTimeout bounds one probe execution: generous enough for a
 // JVM-class tool's cold start on a loaded volume (the verdict is cached
-// per binary, so this is paid once per install, not per read), short
+// per binary, so an install pays for it and a read does not), short
 // enough that a wedged tool cannot stall an inventory read.
 // probeGrace is the probe's stop grace, runOwned's time from the group
 // SIGTERM to its SIGKILL, kept short because a version probe writes nothing.
@@ -551,7 +551,7 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 // exitCouldNotExecute). When the version shape is declared, the output
 // must carry the recorded version.
 func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
-	bin := managedName(pathinside.Root(e.toolsDir), target)
+	bin := probeName(target)
 	resolved, err := filepath.EvalSymlinks(target)
 	if err != nil {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("cannot resolve "+bin, err).Error()}
@@ -599,6 +599,10 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	defer release()
 	cmd := exec.CommandContext(pctx, target, args...)
 	cmd.Env = e.inst.pmEnv()
+	if dir := filepath.Dir(target); dir != e.binDir() {
+		// A staged command calls the other commands of its own version.
+		cmd.Env = e.inst.pmEnv(dir)
+	}
 	var out cappedBuffer
 	err := runOwned(pctx, cmd, procIO{stdout: &out, stderr: &out, grace: probeGrace})
 	if cerr := ctx.Err(); cerr != nil {
@@ -616,7 +620,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	exit, isExit := errors.AsType[*exec.ExitError](err)
 	// A signal death (ExitCode -1) is no answer: main may never have run.
 	if err != nil && (!isExit || exit.ExitCode() < 0) {
-		return out.String(), fmt.Errorf("%w %s: %w", errCannotExecute, managedName(pathinside.Root(e.toolsDir), target), err)
+		return out.String(), fmt.Errorf("%w %s: %w", errCannotExecute, probeName(target), err)
 	}
 	// The loader's own diagnostic (stderr) is the only description of
 	// why the binary would not run.
@@ -626,6 +630,12 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (s
 	return out.String(), nil
 }
 
+// probeName names a probed command by its bin/ entry, the one a staged command
+// is about to take.
+func probeName(target string) string {
+	return filepath.Join("bin", filepath.Base(target))
+}
+
 // probeFailureDetail is the reportable head of a failed probe's output,
 // falling back to the exit status when the tool said nothing at all.
 func probeFailureDetail(out string) string {
@@ -633,6 +643,37 @@ func probeFailureDetail(out string) string {
 		return line
 	}
 	return "exit status " + strconv.Itoa(exitCouldNotExecute) + ", no output"
+}
+
+// checkStaged is the install check of a downloaded version that is not
+// published yet, so one that cannot run never replaces one that does. A probe
+// name the version does not declare is another tool's command, which says
+// nothing about a staged version, so verifyInstalled alone judges that row.
+func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir string, bins []string) error {
+	bin := probeBin(name, t, bins)
+	if !slices.Contains(bins, bin) {
+		return nil
+	}
+	args := t.VersionArgs
+	if len(args) == 0 {
+		args = defaultVersionArgs
+	}
+	v := e.runProbe(ctx, filepath.Join(dir, bin), args, t.Version, len(t.VersionArgs) > 0)
+	if v.OK {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
+}
+
+// installCheckError is a failed install check's error, classed by its probe.
+func installCheckError(text string, v *probeVerdict) error {
+	if v.failure == nil {
+		return errors.New(text)
+	}
+	return &outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}
 }
 
 // recordedBins is the presence set: the tool's recorded bins, or the
