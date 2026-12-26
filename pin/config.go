@@ -18,8 +18,6 @@ import (
 // Config is one pinned release and its deployment: the profile of the package,
 // then the pin, the root and local policy. The zero value is not usable; call
 // [New].
-//
-//nolint:govet // fieldalignment: the field order is a reading order (the release, then the deployment), and a Config is allocated once per manager.
 type Config struct {
 	// Name is the package identity and its primary artifact's file name. It
 	// fixes the versions root (<Root>/<Name>-versions), which holds the state

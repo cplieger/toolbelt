@@ -36,7 +36,7 @@ type heldHandler struct {
 
 func (*heldHandler) Enabled(context.Context, slog.Level) bool { return true }
 
-func (h *heldHandler) Handle(ctx context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler's own signature
+func (h *heldHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.log.mu.Lock()
 	defer h.log.mu.Unlock()
 	h.log.records = append(h.log.records, heldRecord{ctx: ctx, scope: h.scope, rec: r.Clone()})
