@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,52 @@ func TestInstallerEnv_LeavesTheServersOwnVariablesOut(t *testing.T) {
 				t.Errorf("%s: %s is missing", name, k)
 			}
 		}
+	}
+}
+
+// The list is what a started program gets, not only what pmEnv answers.
+func TestInstallerEnv_IsWhatAProgramSees(t *testing.T) {
+	t.Setenv("MY_APP_SETTING", "a-value")
+	t.Setenv("GOPROXY", "https://proxy.example.com")
+	e := newTestEngine(t, nil)
+	seen := filepath.Join(t.TempDir(), "seen")
+	starts := map[string]func() error{
+		"a manual script": func() error {
+			job, err := e.Add(t.Context(), &AddRequest{Name: "hello", Source: SourceManual, Version: "1", Install: "env > '" + seen + "'\n" + binStub("hello")})
+			if err != nil {
+				return err
+			}
+			if final := waitJob(t, e, job.ID); final.State != JobDone {
+				return errors.New(final.Error)
+			}
+			return nil
+		},
+		"a package manager": func() error { return e.inst.runPM(t.Context(), "dump-env") },
+		"an install check": func() error {
+			_, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "dump-env"), nil)
+			return err
+		},
+	}
+	if err := os.WriteFile(filepath.Join(e.binDir(), "dump-env"), []byte("#!/bin/sh\nenv > '"+seen+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, start := range starts {
+		t.Run(name, func(t *testing.T) {
+			if err := start(); err != nil {
+				t.Fatal(err)
+			}
+			env, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := envNames(strings.Split(string(env), "\n"))
+			if slices.Contains(names, "MY_APP_SETTING") || !slices.Contains(names, "GOPROXY") {
+				t.Errorf("names = %q, want GOPROXY and no MY_APP_SETTING", names)
+			}
+			if err := os.Remove(seen); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
