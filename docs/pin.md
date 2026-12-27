@@ -44,7 +44,7 @@ pin needs the right to create, rename and delete in the folder. Without it, an i
 
 ## Versions on disk
 
-Each version lives in `<Root>/<Name>-versions/<version>/`, holding the binary and a `.complete` file written last. The file names the version. A directory that holds only one of the two, or nothing, is what an interrupted removal leaves, and is removed at the next start. Any other directory that is no complete version is kept, with a warning that names it, such as your own copy of a version under another name. If it has the pinned version's name, an install moves it to `.kept-<version>-<time>` beside it, with a warning that names both. pin never reads or removes a `.kept-` directory, so delete it yourself once you have what you need.
+Each version lives in `<Root>/<Name>-versions/<version>/`, holding the binary and a `.complete` file written last. The file names the version. A directory that holds only `.complete`, or nothing, is what an interrupted removal leaves, and is removed at the next start. Any other directory that is no complete version is kept, with a warning that names it, such as your own copy of a version under another name. If it has the pinned version's name, an install moves it into a new `.kept-` directory beside it, with a warning that names both. pin never reads or removes a `.kept-` directory, so delete it yourself once you have what you need. Keep no files of your own in a complete version's directory: they go when pin removes that version.
 
 A directory whose name is not a valid `Version`, such as one holding `:`, is not a version, so it is never probed, activated or removed. The exception is a `.stage-` directory, which is pin's own staging tree and is removed at the next start too.
 

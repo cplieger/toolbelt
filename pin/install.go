@@ -647,7 +647,7 @@ func (m *Manager) publish(stage *stageTree) error {
 
 // clearPin frees the pin's name in root, the versions directory. What an install
 // or its cut-short removal left is removed. Anything else is a person's, and is
-// moved to a dot-prefixed name, which no scan reads.
+// moved into a new dot-prefixed directory, which no scan reads.
 func (m *Manager) clearPin(root *os.Root) error {
 	version := m.cfg.Version
 	info, err := root.Lstat(version)
@@ -662,10 +662,14 @@ func (m *Manager) clearPin(root *os.Root) error {
 			return err
 		}
 		if !found.foreign {
-			return root.RemoveAll(version)
+			return m.removeVersion(root, version)
 		}
 	}
-	kept := keptPrefix + version + m.now().UTC().Format("-20060102-150405")
+	dir, err := os.MkdirTemp(m.versionsDir, keptPrefix+"*")
+	if err != nil {
+		return err
+	}
+	kept := filepath.Join(filepath.Base(dir), version)
 	if err := m.rename(root, version, kept); err != nil {
 		return err
 	}

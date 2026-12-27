@@ -291,11 +291,11 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 	if complete {
 		return inspection{complete: true, activated: opened.ModTime()}, nil
 	}
-	// Publish is one rename, so only a cut-short removal leaves an incomplete
-	// directory, with at most one of an install's two files. Any other is a
+	// Publish is one rename and a removal takes the artifact first (removeVersion),
+	// so all this package leaves of a version is its sentinel. Anything else is a
 	// person's, such as a copy whose sentinel names the version it was made of.
-	foreign := len(entries) > 1 || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return !e.Type().IsRegular() || (e.Name() != m.primary && e.Name() != sentinelName)
+	foreign := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return e.Name() != sentinelName || !e.Type().IsRegular()
 	})
 	return inspection{foreign: foreign}, nil
 }
@@ -478,7 +478,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	defer root.Close()
 	removed := 0
 	for _, name := range names {
-		if err := root.RemoveAll(name); err != nil {
+		if err := m.removeVersion(root, name); err != nil {
 			m.log.Warn("failed to remove an install directory",
 				"package", m.cfg.Name, "entry", name, "reason", oserr.Reduce(err).Error())
 			continue
@@ -486,4 +486,14 @@ func (m *Manager) removeUnderRoot(names []string) int {
 		removed++
 	}
 	return removed
+}
+
+// removeVersion removes the directory name in root, a version or a staging
+// tree, its artifact first: a removal cut short after it leaves a directory
+// that inspectVersion tells from a person's.
+func (m *Manager) removeVersion(root *os.Root, name string) error {
+	if err := root.Remove(filepath.Join(name, m.primary)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return root.RemoveAll(name)
 }

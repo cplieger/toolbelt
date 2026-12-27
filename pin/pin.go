@@ -50,7 +50,7 @@ const (
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
 	stagePrefix = ".stage-"
-	// keptPrefix leads the name an install moves a person's directory to.
+	// keptPrefix leads the name of a directory an install moves a person's into.
 	keptPrefix = ".kept-"
 
 	// dirMode and fileMode are what this package REQUESTS. Nothing reads them
@@ -778,6 +778,9 @@ func (m *Manager) recordUnavailable(cause error) error {
 	m.mu.Lock()
 	m.active = selection{}
 	m.assertionsOK = false
+	if m.phase == phaseIdle {
+		m.phase = phaseFailed
+	}
 	m.state.ActiveVersion = ""
 	m.state.Dir = ""
 	m.state.Pinned = m.cfg.Version

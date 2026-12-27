@@ -112,8 +112,8 @@ func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
 		t.Errorf("installation root holds %q, want no candidate and no staging tree on a digest mismatch, only the state record", got)
 	}
-	if ready, why := m.Ready(); ready || why != ReasonInstalling {
-		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
 	}
 }
 
@@ -317,8 +317,8 @@ func TestEnsureFailedInstallWithNoPreviousVersionIsUnready(t *testing.T) {
 	if err := m.Ensure(t.Context()); err == nil {
 		t.Fatal("Ensure returned nil although the archive held no artifact")
 	}
-	if ready, why := m.Ready(); ready || why != ReasonInstalling {
-		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
 	}
 	if got := m.Path(); got != "" {
 		t.Errorf("Path() = %q, want empty when nothing is active", got)
