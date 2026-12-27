@@ -234,7 +234,11 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		v.InstalledAt = unixMilli(s.InstalledAt)
 		v.UpdatedAt = unixMilli(s.UpdatedAt)
 	}
-	if latest := e.versions.Cached(t, e.aquaDef(t.Source)); latest != "" && latest != t.Version {
+	latest := e.cat().heldVersion(name, t)
+	if latest == "" {
+		latest = e.versions.Cached(t, e.aquaDef(t.Source))
+	}
+	if latest != t.Version {
 		v.Latest = latest
 	}
 	return v
@@ -828,14 +832,14 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	if err := validatePatch(&t, req); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
-	var deps []string
-	if req.Disabled != nil && *req.Disabled && !t.Disabled {
-		deps = enabledDependents(m, dependentsIndex(m, c), name)
-		if len(deps) > 0 && !req.Force {
-			return &DependentsError{Dependents: deps}
-		}
+	deps, err := disablesUnder(m, c, name, &t, req)
+	if err != nil {
+		return err
 	}
 	*out = applyPatch(&t, req)
+	if out.disabledChanged && req.Version == nil {
+		t.Version = cmp.Or(c.heldVersion(name, &t), t.Version)
+	}
 	if err := validatePatched(c, name, &t, out); err != nil {
 		return err
 	}
@@ -852,6 +856,19 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 		}
 	}
 	return nil
+}
+
+// disablesUnder is the enabled dependents of name's row t when req disables
+// it, which is refused with them unless forced.
+func disablesUnder(m *Manifest, c *Catalog, name string, t *Tool, req *PatchRequest) ([]string, error) {
+	if req.Disabled == nil || !*req.Disabled || t.Disabled {
+		return nil, nil
+	}
+	deps := enabledDependents(m, dependentsIndex(m, c), name)
+	if len(deps) > 0 && !req.Force {
+		return nil, &DependentsError{Dependents: deps}
+	}
+	return deps, nil
 }
 
 // validatePatch refuses a version the row's source rejects and a requires
@@ -1590,7 +1607,7 @@ func (e *Engine) installOrder(ctx context.Context, m *Manifest, names []string) 
 			continue
 		}
 		mark := len(p.ordered)
-		p.stage = rootStage{root: n, tools: map[string]Tool{}, via: map[string][]string{}}
+		p.stage = rootStage{root: n, tools: map[string]Tool{}, via: map[string][]string{}, held: map[string]string{}}
 		err := p.visit(ctx, n, nil)
 		if err == nil {
 			err = p.commit()
@@ -1638,7 +1655,9 @@ type rootStage struct {
 	tools map[string]Tool
 	// via is each staged enable's ancestor path, so a commit that fails on
 	// the enable can strand the same rows a planning failure there would.
-	via     map[string][]string
+	via map[string][]string
+	// held is the version each staged enable is held at, where one is.
+	held    map[string]string
 	adopted []string
 	enabled []string
 }
@@ -1705,6 +1724,9 @@ func (s *rootStage) apply(mm *Manifest) (vanished string) {
 			return n
 		}
 		t.Disabled = false
+		if !t.Pin {
+			t.Version = cmp.Or(s.held[n], t.Version)
+		}
 		mm.Tools[n] = t
 	}
 	return ""
@@ -1773,6 +1795,10 @@ func (p *installPlan) entry(ctx context.Context, n string, stack []string) (Tool
 			return Tool{}, &dependencyError{name: n, err: err}
 		}
 		t.Disabled = false
+		if held := p.e.cat().heldVersion(n, &t); held != "" {
+			t.Version = held
+			p.stage.held[n] = held
+		}
 		p.stage.tools[n] = t
 		p.stage.enabled = append(p.stage.enabled, n)
 		p.stage.via[n] = slices.Clone(stack)
@@ -2013,7 +2039,7 @@ func (e *Engine) resolveRow(ctx context.Context, name string, t *Tool) error {
 	if t.Version != "" {
 		return nil
 	}
-	latest, err := e.versions.Latest(ctx, t, e.aquaDef(t.Source))
+	latest, err := e.updateTarget(ctx, name, t)
 	if err != nil {
 		return fmt.Errorf("resolve latest version: %w", err)
 	}
@@ -2258,7 +2284,16 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 // version check.
 var errUpdateRaced = errors.New("changed during the version check")
 
-// updateOne checks one tool for a newer upstream version and records the
+// updateTarget is the version name's row takes when it has none, and the one
+// an update brings it to.
+func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool) (string, error) {
+	if held := e.cat().heldVersion(name, t); held != "" {
+		return held, nil
+	}
+	return e.versions.Latest(ctx, t, e.aquaDef(t.Source))
+}
+
+// updateOne checks one tool for another version than its row's and records the
 // bump in the manifest, reporting whether it committed one. Disabled
 // templates stay offline; pinned tools are skipped unless explicitly named;
 // manual tools have no upstream source. lookup is the failed version check;
@@ -2274,7 +2309,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s pinned at %s, skipping", n, t.Version))
 		return false, nil, nil
 	}
-	latest, err := e.versions.Latest(ctx, &t, e.aquaDef(t.Source))
+	latest, err := e.updateTarget(ctx, n, &t)
 	if err != nil {
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
 		return false, err, nil

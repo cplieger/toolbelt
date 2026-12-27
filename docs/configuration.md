@@ -25,7 +25,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 
 Without a catalog, an entry with complete install data can still install. An entry that relies on the catalog for its source or definition fails with an error that names the missing knowledge.
 
-An overlay file is a JSON object with `entries`, keyed by tool name. A word it does not know is a mistake, which leaves the whole file out, except `_comment`, at the top or in an entry, and `upstream` in an entry, which is for a program that raises versions, such as Renovate. An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
+An overlay file is a JSON object with `entries`, keyed by tool name. A word it does not know is a mistake, which leaves the whole file out, except `_comment`, at the top or in an entry, and `upstream` in an entry, which is for a program that raises versions, such as Renovate. An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. A `version` in it holds the tool at that version: every update goes there, even from a newer one, until your next image names another. Use it where a second tool cannot work with the newest release. Write one exact version: a word such as `latest`, or a short `6`, is installed once and then never updated. It does not hold a `manual` or `apt:` tool, an entry the user has pinned, or one with another source than the catalog's. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
 
 ### The two folders
 
@@ -59,7 +59,7 @@ An entry's name, its key in `tools.json`, is one path segment of 1 to 80 ASCII l
 | Field | Purpose |
 | --- | --- |
 | `source` | Where the tool comes from, such as `aqua:cli/cli` or `npm:typescript` |
-| `version` | The version to install. Empty means the latest. A hand edit of an installed entry's version applies at its next install or reconcile. An unpinned `apt:` entry installs apt's candidate and takes its version |
+| `version` | The version to install. Empty means the one an overlay holds the tool at, or else the latest. A hand edit of an installed entry's version applies at its next install or reconcile, and lasts until the next update unless `pin` is set. An unpinned `apt:` entry installs apt's candidate and takes its version |
 | `pin` | Keep this version. Updates skip the entry. A pinned `apt:` entry installs exactly its version, downgrading if needed, and also holds the package |
 | `disabled` | Make the entry a template that installs nothing |
 | `requires` | Other tools this one needs, installed first. A name with no enabled entry is added from the catalog or enabled at the entry's next install or reconcile, including after a hand edit |

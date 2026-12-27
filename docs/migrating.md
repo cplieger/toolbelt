@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An app can hold a tool at a version
+
+`version` on an overlay entry now holds the tool there, for every source but `manual` and `apt:`. An install without a version takes it, as before, and every update goes to it too, even when the installed version is newer. An overlay patch without a `source` may carry it as well. A user who wants another version sets it with `pin` on their own entry.
+
+`typescript-language-server` needs this. It cannot work with TypeScript 7, which has not shipped `lib/tsserver.js` since July 2026, and it ends at its start with `Could not find a valid TypeScript installation`.
+
+Steps:
+
+1. If your overlay has a `typescript` entry for `typescript-language-server`, add `"version": "6.0.3"` to it. Existing installations move to it at their next update. The `tsc` command outside a project is then version 6 too, so say it in your release note.
+2. If an overlay entry of yours that is neither `manual` nor `apt:` has a `version` already, check that you want the tool held there, at one exact version. A word such as `latest`, or a short `6`, is installed once and then never updated.
+3. Check each `version` in your overlays, `manual` entries included, and in a catalog you compile yourself. One that no source would take, such as `^6` or `21 LTS`, is now a mistake: it leaves the whole overlay file out, and a baked catalog reads as empty.
+
 ## Each overlay file counts by itself, and a misspelled word in one is an error
 
 One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name and the mistake, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.

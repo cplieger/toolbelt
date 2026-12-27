@@ -275,7 +275,8 @@ func (e *Engine) applyOverlayFile(cp *Catalog, path string) error {
 }
 
 // dropUnknownPatches removes the display patches naming a tool this
-// catalog does not carry, warning once per drop. A patch WITH a source
+// catalog does not carry, and a held version the catalog's source of the tool
+// does not have, warning once per drop. A patch WITH a source
 // defines its own entry and is never unknown.
 //
 // A display patch may target either map: an unavailable entry's
@@ -285,11 +286,19 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 		if ov.Entries[name].Source != "" {
 			continue
 		}
-		_, installable := cp.Entries[name]
+		entry, installable := cp.Entries[name]
 		_, unavailable := cp.Unavailable[name]
 		if !installable && !unavailable {
 			e.log.Warn("toolbelt: overlay patches unknown tool, skipping", "overlay", filepath.Base(path), "tool", name)
 			delete(ov.Entries, name)
+			continue
+		}
+		// The published list may have moved the tool to a source with versions of
+		// another form, which is no mistake of the file.
+		if patch := ov.Entries[name]; installable && patch.Version != "" && !validVersion(entry.Source, patch.Version) {
+			e.log.Warn("toolbelt: overlay holds a tool at a version its source does not have, not holding it", "overlay", filepath.Base(path), "tool", name)
+			patch.Version = ""
+			ov.Entries[name] = patch
 		}
 	}
 }

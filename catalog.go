@@ -41,8 +41,10 @@ type CatalogEntry struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
-	// Version is the default pinned version for entries without an
-	// upstream version source (manual installs).
+	// Version is what an install without a version takes. On any source but
+	// manual and apt it also holds the tool: every update goes to it, an older
+	// one included, for a tool whose newest release another one cannot work
+	// with. A row the user pinned is not held.
 	Version   string   `json:"version,omitempty"`
 	Install   string   `json:"install,omitempty"`   // manual-source entries
 	Uninstall string   `json:"uninstall,omitempty"` // manual-source entries
@@ -213,6 +215,9 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	if err := validateSourceShape(e.Source); err != nil {
 		return &rowError{field: fieldSource, err: err}
+	}
+	if err := validateHeldVersion(e); err != nil {
+		return err
 	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
@@ -665,22 +670,9 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 	for name := range ov.Entries {
 		patch := ov.Entries[name]
 		if patch.Source == "" {
-			// A display patch targets whichever map holds the name. An
-			// unavailable entry is patchable too: its description is what a
-			// consumer shows beside the reason, and refusing here would make
-			// an overlay's currency depend on whether the registry happened
-			// to compile that tool this week.
-			if cur, ok := entries[name]; ok {
-				mergeOverlayEntry(&cur, &patch)
-				entries[name] = cur
-				continue
+			if err := mergePatch(entries, unavailable, name, &patch); err != nil {
+				return err
 			}
-			cur, ok := unavailable[name]
-			if !ok {
-				return fmt.Errorf("overlay patches unknown tool %q", name)
-			}
-			mergeOverlayEntry(&cur, &patch)
-			unavailable[name] = cur
 			continue
 		}
 		if err := overlayReplaceEntry(name, &patch, resolveAqua); err != nil {
@@ -696,6 +688,52 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 	// Overlay entries may add names and aliases; rebuild the index.
 	c.aliases = buildAliasIndex(c.Entries)
 	return nil
+}
+
+// mergePatch merges a source-less patch into whichever map holds the name. An
+// unavailable entry is patchable too: its description is what a consumer shows
+// beside the reason, and refusing here would make an overlay's currency depend
+// on whether the registry happened to compile that tool this week.
+func mergePatch(entries, unavailable map[string]CatalogEntry, name string, patch *CatalogEntry) error {
+	in := entries
+	cur, ok := in[name]
+	if !ok {
+		in = unavailable
+		if cur, ok = in[name]; !ok {
+			return fmt.Errorf("overlay patches unknown tool %q", name)
+		}
+	}
+	mergeOverlayEntry(&cur, patch)
+	if err := validateHeldVersion(&cur); err != nil {
+		return entryFailure("entries", name, err)
+	}
+	in[name] = cur
+	return nil
+}
+
+// heldVersion is the version c holds name's row t at, "" for none
+// (CatalogEntry.Version). An entry of another source than the row's says
+// nothing about it, as in mergeCatalogDefaults. A disabled or manual row has no
+// update, an unpinned apt: row follows apt's candidate, and a version the user
+// pinned is theirs.
+func (c *Catalog) heldVersion(name string, t *Tool) string {
+	kind := sourceKind(t.Source)
+	if t.Disabled || t.Pin && t.Version != "" || kind == SourceManual || kind == SourceApt {
+		return ""
+	}
+	if entry, ok := c.Lookup(name); ok && entry.Source == t.Source {
+		return entry.Version
+	}
+	return ""
+}
+
+// validateHeldVersion checks a version its entry's source would refuse, and
+// for a patch, which has none, one that every source would.
+func validateHeldVersion(e *CatalogEntry) error {
+	if e.Version == "" || validVersion(e.Source, e.Version) {
+		return nil
+	}
+	return &rowError{field: "version", err: versionRejected(e.Source)}
 }
 
 // overlayReplaceEntry finalizes a source-bearing overlay entry in
@@ -745,5 +783,8 @@ func mergeOverlayEntry(cur, patch *CatalogEntry) {
 	}
 	if patch.Probe != "" {
 		cur.Probe = patch.Probe
+	}
+	if patch.Version != "" {
+		cur.Version = patch.Version
 	}
 }
