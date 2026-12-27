@@ -220,12 +220,14 @@ func TestUpdate_AnErrorStatusIsHeldAgainstTheInstalledVersion(t *testing.T) {
 	const (
 		knows   = "#!/bin/sh\necho tool"
 		crashes = "#!/bin/sh\necho 'Error: no such module' >&2; exit 1"
+		refuses = "#!/bin/sh\n[ \"$1\" = --version ] || exit 0; echo 'unknown flag: --version' >&2; exit 2"
 	)
 	for name, tc := range map[string]struct{ old, update, want string }{
-		"the working one answers it": {old: knows, update: crashes, want: "v1.0.0"},
-		"neither knows the argument": {old: crashes, update: crashes, want: "v2.0.0"},
-		"the update answers it":      {old: crashes, update: knows, want: "v2.0.0"},
-		"both answer it":             {old: knows, update: knows, want: "v2.0.0"},
+		"the working one answers it":    {old: knows, update: crashes, want: "v1.0.0"},
+		"neither knows the argument":    {old: refuses, update: refuses, want: "v2.0.0"},
+		"the installed one crashes too": {old: crashes, update: crashes, want: "v2.0.0"},
+		"the update answers it":         {old: crashes, update: knows, want: "v2.0.0"},
+		"both answer it":                {old: knows, update: knows, want: "v2.0.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, cat := releaseFixture(t, map[string]string{"v1.0.0": tc.old, "v2.0.0": tc.update})

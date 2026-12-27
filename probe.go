@@ -672,13 +672,13 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 	}
 	v := e.runProbe(ctx, filepath.Join(dir, bin), args, t.Version, len(t.VersionArgs) > 0)
 	if v.OK && v.Mode == probeModeExec && v.exit != 0 {
-		v = e.againstInstalled(ctx, bin, args, &v)
-	}
-	if v.OK {
-		return nil
+		v = e.againstInstalled(ctx, name, bin, args, &v)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if v.OK {
+		return nil
 	}
 	e.log.Warn("toolbelt: install check failed; version not installed",
 		"tool", name, "version", t.Version, "reason", cmp.Or(v.LogReason, v.Reason))
@@ -690,14 +690,18 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 // arguments, and one that crashes on its start does it too: the installed
 // version tells them apart, so where that one answers without an error the
 // staged one is refused.
-func (e *Engine) againstInstalled(ctx context.Context, bin string, args []string, staged *probeVerdict) probeVerdict {
+func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []string, staged *probeVerdict) probeVerdict {
+	st, err := e.store.State()
+	if err != nil || !slices.Contains(st.Tools[name].Bins, bin) {
+		return *staged
+	}
 	installed := e.runProbe(ctx, filepath.Join(e.binDir(), bin), args, "", false)
 	if !installed.OK || installed.Mode != probeModeExec || installed.exit != 0 {
 		return *staged
 	}
 	return probeVerdict{
 		Mode:   probeModeExec,
-		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error", probeName(bin), strings.Join(args, " "), staged.exit),
+		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one no longer knows these arguments, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
 	}
 }
 
