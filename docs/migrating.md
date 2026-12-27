@@ -31,6 +31,9 @@ Steps:
 1. Delete the two fields from your `pin.Config`, and the call to `ParseIdentities`.
 2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure` and `Rescan`. pin itself used to ask more often: again after the download, and for each version directory and link directory it used.
 3. If your app changes the folder's permissions at its start so that pin accepts it, delete that. It can take away a right the operator gave on purpose.
+1. Delete the two fields from your `pin.Config`, and the call to `ParseIdentities`. If your app gives the same accounts to the engine, as `toolbelt.Config.TrustedUIDs`, keep its setting for that and parse it in your own code.
+2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure` and `Rescan`. pin itself used to ask more often: again after the download, and for each version directory and link directory it used.
+3. If your app changes the folder's permissions at its start so that pin accepts it, delete that. It can take away a right the operator gave on purpose. Keep it while the engine needs it, which is as long as your app sets `Config.VerifyRootIntegrity`.
 
 ## An installer sees a list of variables, not all of them
 
