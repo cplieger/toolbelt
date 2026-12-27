@@ -22,7 +22,6 @@
 package toolbelt
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +37,7 @@ import (
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -278,7 +278,10 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cmp.Or(cfg.Logger, slog.Default())
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.

@@ -37,7 +37,9 @@ type scope struct {
 	attrs []slog.Attr
 }
 
-// New returns a logger that logs to to through a new gate, and the gate.
+// New returns a logger that logs to to through a new gate, and the gate. With a
+// nil to it logs to slog.Default as that is when a record is delivered, since an
+// app may set its logger after it built what logs here.
 func New(to *slog.Logger) (*slog.Logger, *Gate) {
 	g := &Gate{to: to}
 	return slog.New(&handler{gate: g}), g
@@ -93,7 +95,11 @@ func (g *Gate) drain() {
 // judges its level now, and each WithAttrs gets its own copy of the attrs: a
 // destination may keep and change the slice it is handed.
 func (g *Gate) deliver(r *record) {
-	h := g.to.Handler()
+	to := g.to
+	if to == nil {
+		to = slog.Default()
+	}
+	h := to.Handler()
 	for _, s := range r.scope {
 		if s.group != "" {
 			h = h.WithGroup(s.group)
