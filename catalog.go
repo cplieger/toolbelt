@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -602,23 +603,44 @@ func verifyAquaEntry(e *CatalogEntry) error {
 // entry without one patches the fields mergeOverlayEntry merges onto the
 // compiled entry.
 type overlayDoc struct {
-	Entries map[string]CatalogEntry `json:"entries"`
+	Entries map[string]CatalogEntry
 }
 
 // decodeOverlay decodes an overlay document, ignoring one leading UTF-8
-// byte-order mark. A repeated tool name or member is refused, since an
-// operator's hand edit would otherwise lose one of the two silently. A
-// refusal names no byte of the document: an overlay can name private tools.
+// byte-order mark. A repeated or unknown member is refused, since a hand edit
+// would otherwise lose what it says in silence; _comment is free text at the
+// top and in an entry, and upstream is for a program that raises an entry's
+// version, such as Renovate. A refusal names no byte of the document: an
+// overlay can name private tools.
 func decodeOverlay(data []byte) (overlayDoc, error) {
-	var ov overlayDoc
-	if err := jsonx.Unmarshal(stripBOM(data), &ov, jsonx.Limits{}); err != nil {
-		return ov, jsonDecodeError(reflect.TypeFor[overlayDoc](), err)
+	type entry struct {
+		Comment  json.RawMessage `json:"_comment"`
+		Upstream json.RawMessage `json:"upstream"`
+		CatalogEntry
+	}
+	var doc struct {
+		Comment json.RawMessage  `json:"_comment"`
+		Entries map[string]entry `json:"entries"`
+	}
+	lim := jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements, RefuseUnknownFields: true}
+	if err := jsonx.Unmarshal(stripBOM(data), &doc, lim); err != nil {
+		if at, ok := errors.AsType[*jsonx.OffsetError](err); ok && errors.Is(err, jsonx.ErrUnknownField) {
+			return overlayDoc{}, fmt.Errorf("a word the overlay format does not know, at byte %d", at.Offset)
+		}
+		return overlayDoc{}, jsonDecodeError(reflect.TypeOf(doc), err)
+	}
+	if doc.Entries == nil {
+		return overlayDoc{}, errors.New("no entries object")
+	}
+	ov := overlayDoc{Entries: make(map[string]CatalogEntry, len(doc.Entries))}
+	for name := range doc.Entries {
+		ov.Entries[name] = doc.Entries[name].CatalogEntry
 	}
 	return ov, nil
 }
 
 // ApplyOverlay merges one overlay JSON document into the catalog, ignoring one
-// leading UTF-8 byte-order mark.
+// leading UTF-8 byte-order mark. An error leaves c as it was.
 //
 // resolveAqua loads the aqua definition a source-bearing `aqua:` entry does
 // not embed; pass one only with a registry checkout, as cmd/toolcatalog does.
@@ -633,11 +655,13 @@ func ApplyOverlay(c *Catalog, data []byte, resolveAqua func(ref string) (*AquaPa
 }
 
 // applyOverlayDoc is ApplyOverlay's core over a parsed document. The whole
-// document is checked before the first merge or resolver call.
+// document is checked before the first merge or resolver call, and it merges
+// into copies, so a failure changes nothing.
 func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*AquaPackage, error)) error {
 	if err := validateEntryMap("entries", ov.Entries, false); err != nil {
 		return err
 	}
+	entries, unavailable := maps.Clone(c.Entries), maps.Clone(c.Unavailable)
 	for name := range ov.Entries {
 		patch := ov.Entries[name]
 		if patch.Source == "" {
@@ -646,28 +670,29 @@ func applyOverlayDoc(c *Catalog, ov overlayDoc, resolveAqua func(ref string) (*A
 			// consumer shows beside the reason, and refusing here would make
 			// an overlay's currency depend on whether the registry happened
 			// to compile that tool this week.
-			if cur, ok := c.Entries[name]; ok {
+			if cur, ok := entries[name]; ok {
 				mergeOverlayEntry(&cur, &patch)
-				c.Entries[name] = cur
+				entries[name] = cur
 				continue
 			}
-			cur, ok := c.Unavailable[name]
+			cur, ok := unavailable[name]
 			if !ok {
 				return fmt.Errorf("overlay patches unknown tool %q", name)
 			}
 			mergeOverlayEntry(&cur, &patch)
-			c.Unavailable[name] = cur
+			unavailable[name] = cur
 			continue
 		}
 		if err := overlayReplaceEntry(name, &patch, resolveAqua); err != nil {
 			return err
 		}
-		c.Entries[name] = patch
+		entries[name] = patch
 		// An overlay-supplied source (node, go, java, rust, glab revived
 		// from mise core:/gitlab: drops) must not leave the name in BOTH
 		// maps, or Search and SearchUnavailable disagree about it.
-		delete(c.Unavailable, name)
+		delete(unavailable, name)
 	}
+	c.Entries, c.Unavailable = entries, unavailable
 	// Overlay entries may add names and aliases; rebuild the index.
 	c.aliases = buildAliasIndex(c.Entries)
 	return nil

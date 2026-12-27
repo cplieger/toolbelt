@@ -25,7 +25,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 
 Without a catalog, an entry with complete install data can still install. An entry that relies on the catalog for its source or definition fails with an error that names the missing knowledge.
 
-An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
+An overlay file is a JSON object with `entries`, keyed by tool name. A word it does not know is a mistake, which leaves the whole file out, except `_comment`, at the top or in an entry, and `upstream` in an entry, which is for a program that raises versions, such as Renovate. An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
 
 ### The two folders
 

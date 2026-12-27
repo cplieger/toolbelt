@@ -106,7 +106,8 @@ type catalogState struct {
 	source    string
 	lastError string
 	// accepted is the SHA-256 of the raw fetched document the live catalog
-	// was prepared from, zero while the baked catalog serves.
+	// was prepared from, zero while the baked catalog serves or an overlay
+	// was left out, so the next refresh reads a repaired one.
 	accepted [sha256.Size]byte
 	mu       sync.Mutex
 }
@@ -118,48 +119,53 @@ func (s *catalogState) set(fn func(*catalogState)) {
 }
 
 // initCatalog loads the boot catalog. Candidates: the image-baked file
-// (tolerant load, lenient overlay application, no floor: boot must not
-// brick) and, with Refresh configured, the refresh cache (full acceptance
-// pipeline). The baked file wins only when strictly newer (bakedIsNewer),
-// so an upgraded image is not downgraded by a stale cache; a tie goes to
-// the cache. A corrupt cache or a failed pipeline falls back to baked
-// rather than failing the boot.
+// (tolerant load, no floor: boot must not brick) and, with Refresh
+// configured, the refresh cache (full acceptance pipeline). The baked file
+// wins only when strictly newer (bakedIsNewer), so an upgraded image is not
+// downgraded by a stale cache; a tie goes to the cache. A corrupt cache or a
+// failed pipeline falls back to baked rather than failing the boot.
 func (e *Engine) initCatalog(cfg *Config) {
 	baked := loadCatalog(cfg.CatalogPath, e.log)
-	chosen := baked
-	if overlaid, err := e.overlaidCopy(baked, false); err == nil {
-		chosen = overlaid
-	} else {
-		// Transactional degrade: the ORIGINAL baked catalog, never a
-		// partially patched one.
-		e.log.Error("toolbelt: catalog overlays not applied", "error", err)
+	if cfg.Refresh != nil {
+		if cached, accepted := e.cachedCatalog(baked); cached != nil {
+			e.catalog.Store(cached)
+			e.catState.set(func(s *catalogState) { s.source, s.accepted = CatalogSourceCached, accepted })
+			return
+		}
 	}
 	source := CatalogSourceBaked
 	if len(baked.Entries) == 0 {
 		source = CatalogSourceNone
 	}
-	var accepted [sha256.Size]byte
-	if cfg.Refresh != nil {
-		if raw, cached, err := readCachedCatalog(e.cachedCatalogPath()); err == nil {
-			switch {
-			case bakedIsNewer(baked.Generated, cached.Generated):
-				e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
-					"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
-			default:
-				if prepared, perr := e.prepareCatalog(cached); perr == nil {
-					chosen, source, accepted = prepared, CatalogSourceCached, sha256.Sum256(raw)
-					e.log.Info("toolbelt: catalog loaded from refresh cache",
-						"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
-				} else {
-					e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", perr)
-				}
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			e.log.Warn("toolbelt: refresh cache unreadable, falling back to baked catalog", "error", err)
-		}
-	}
+	chosen, _ := e.overlaidCopy(baked, false)
 	e.catalog.Store(chosen)
-	e.catState.set(func(s *catalogState) { s.source, s.accepted = source, accepted })
+	e.catState.set(func(s *catalogState) { s.source = source })
+}
+
+// cachedCatalog is the refresh cache prepared for use, nil when there is none,
+// baked is newer or the cache cannot be used, with what catalogState.accepted
+// then holds.
+func (e *Engine) cachedCatalog(baked *Catalog) (prepared *Catalog, digest [sha256.Size]byte) {
+	raw, cached, err := readCachedCatalog(e.cachedCatalogPath())
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, digest
+	case err != nil:
+		e.log.Warn("toolbelt: refresh cache unreadable, falling back to baked catalog", "error", err)
+		return nil, digest
+	case bakedIsNewer(baked.Generated, cached.Generated):
+		e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
+			"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
+		return nil, digest
+	}
+	prepared, digest, err = e.prepareCatalog(cached, raw)
+	if err != nil {
+		e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", err)
+		return nil, digest
+	}
+	e.log.Info("toolbelt: catalog loaded from refresh cache",
+		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
+	return prepared, digest
 }
 
 // readCachedCatalog reads and parses the refresh cache, returning its raw
@@ -182,37 +188,38 @@ func (e *Engine) cachedCatalogPath() string {
 // returns the prepared result: the structural entry floor and
 // VerifyPublished on the RAW document (before overlays, so consumer patches
 // can neither mask a gutted publisher artifact nor be refused for their own
-// scripts), then the consumer overlays applied to a COPY (a failure leaves
-// no partial mutation behind), then the consumer's required-name
-// verification. c itself is never modified, and the copy drops c's
+// scripts), then the consumer overlays applied to a COPY, then the
+// consumer's required-name verification. c itself is never modified, and the copy drops c's
 // essential marks: only the app's own baked catalog and overlays declare one.
-func (e *Engine) prepareCatalog(c *Catalog) (*Catalog, error) {
+// accepted is raw's digest for catalogState, raw being c's document.
+func (e *Engine) prepareCatalog(c *Catalog, raw []byte) (prepared *Catalog, accepted [sha256.Size]byte, err error) {
 	if len(c.Entries) < minCatalogEntries {
-		return nil, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
+		return nil, accepted, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
 	}
 	if err := VerifyPublished(c); err != nil {
-		return nil, err
+		return nil, accepted, err
 	}
-	prepared, err := e.overlaidCopy(c, true)
-	if err != nil {
-		return nil, err
-	}
+	prepared, whole := e.overlaidCopy(c, true)
 	if e.refresh != nil {
 		if errs := verifyRequired(prepared, e.refresh.Require); len(errs) > 0 {
-			return nil, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
+			return nil, accepted, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
 		}
 	}
-	return prepared, nil
+	if whole {
+		accepted = sha256.Sum256(raw)
+	}
+	return prepared, accepted, nil
 }
 
 // overlaidCopy applies the consumer's overlay files, in order, to a
-// copied catalog; the input is never mutated, so a failure is
-// transactional. A source-less DISPLAY patch naming a vanished tool is
-// SKIPPED with a warning rather than failing the load — a cosmetic
-// patch must never veto freshness. Source-bearing entries and
-// definition-less aqua entries (no runtime registry checkout) stay strict.
-func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) {
-	cp := &Catalog{
+// copied catalog; the input is never mutated. Each file counts whole or not at
+// all, and one that does not is left out with an Error line: whether a file is
+// good depends on no catalog, so refusing the catalog for it would only take
+// away the other files and every later refresh. A source-less DISPLAY patch
+// naming a vanished tool is skipped by itself, with a warning. whole reports
+// that no file was left out.
+func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (cp *Catalog, whole bool) {
+	cp = &Catalog{
 		Refs:      c.Refs,
 		Commits:   c.Commits,
 		Licenses:  c.Licenses,
@@ -234,51 +241,48 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (*Catalog, error) 
 			}
 		}
 	}
+	whole = true
 	for _, path := range e.catalogOverlays {
-		ov, err := readOverlayDoc(path)
-		if err != nil {
-			return nil, err
-		}
-		e.dropUnknownPatches(cp, ov, path)
-		if err := applyOverlayDoc(cp, ov, nil); err != nil {
-			return nil, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
+		if err := e.applyOverlayFile(cp, path); err != nil {
+			whole = false
+			e.log.Error("toolbelt: a catalog overlay was left out", "overlay", filepath.Base(path), "error", err)
 		}
 	}
 	cp.aliases = buildAliasIndex(cp.Entries)
-	return cp, nil
+	return cp, whole
 }
 
-// readOverlayDoc loads one overlay file, naming the file by base name in
-// every error, so a malformed consumer overlay is attributable and the
-// error, which reaches the boot log and CatalogInfo, names no server path.
+// readOverlayDoc loads one overlay file. Its errors name no server path.
 func readOverlayDoc(path string) (overlayDoc, error) {
 	data, err := readCatalogDoc(path)
 	if err != nil {
-		return overlayDoc{}, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
+		return overlayDoc{}, err
 	}
-	ov, err := decodeOverlay(data)
+	return decodeOverlay(data)
+}
+
+func (e *Engine) applyOverlayFile(cp *Catalog, path string) error {
+	ov, err := readOverlayDoc(path)
 	if err != nil {
-		return overlayDoc{}, fmt.Errorf("overlay %s: %w", filepath.Base(path), err)
+		return err
 	}
-	return ov, nil
+	// Before the drop, which would hide a mistake in a patch it takes out.
+	if err := validateEntryMap("entries", ov.Entries, false); err != nil {
+		return err
+	}
+	e.dropUnknownPatches(cp, ov, path)
+	return applyOverlayDoc(cp, ov, nil)
 }
 
 // dropUnknownPatches removes the display patches naming a tool this
 // catalog does not carry, warning once per drop. A patch WITH a source
-// defines its own entry and is never unknown. A key outside the tool-name
-// grammar can name no catalog entry, so it is dropped without being echoed.
+// defines its own entry and is never unknown.
 //
 // A display patch may target either map: an unavailable entry's
 // description is what a consumer shows beside its reason.
 func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 	for name := range ov.Entries {
 		if ov.Entries[name].Source != "" {
-			continue
-		}
-		if !validToolName(name) {
-			e.log.Warn("toolbelt: overlay patches an entry whose key is not a valid tool name, skipping",
-				"overlay", filepath.Base(path))
-			delete(ov.Entries, name)
 			continue
 		}
 		_, installable := cp.Entries[name]
@@ -332,8 +336,8 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 }
 
 // runCatalogRefresh runs one refresh job on the worker goroutine. A failed
-// fetch, parse, check or overlay returns the error and keeps the live
-// catalog; a failed cache write only warns. The cache holds the RAW fetched
+// fetch, parse or check returns the error and keeps the live catalog; a
+// left-out overlay and a failed cache write only warn. The cache holds the RAW fetched
 // bytes, since the start pipeline applies the overlays again.
 func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (err error) {
 	defer func() {
@@ -374,33 +378,39 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		output(fmt.Sprintf("kept the baked catalog, generated %s, newer than the published one", cur.Generated))
 		return nil
 	}
-	prepared, err := e.prepareCatalog(fetched)
+	prepared, accepted, err := e.prepareCatalog(fetched, body)
 	if err != nil {
 		return fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
 	}
-	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
-	switch {
-	case err != nil:
-		// The prepared catalog is good; a cache-write failure only costs
-		// restart persistence, and a later refresh that passes rewrites it
-		// (the content short-circuit above misses on a divergent cache).
-		// Swap anyway, but surface it.
-		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
-		output("warning: refresh cache not persisted: " + err.Error())
-	case !durable:
-		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
+	if accepted != digest {
+		output("warning: an overlay file was left out; the engine log names it and the mistake")
 	}
+	e.persistCatalog(ctx, body, output)
 	e.catalog.Store(prepared)
 	e.catState.set(func(s *catalogState) {
 		s.source = CatalogSourceRemote
 		s.fetchedAt = time.Now()
-		s.accepted = digest
+		s.accepted = accepted
 	})
 	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, commits %v, to %d entries, refs %v, commits %v",
 		len(cur.Entries), cur.Refs, cur.Commits, len(prepared.Entries), prepared.Refs, prepared.Commits))
 	e.log.Info("toolbelt: catalog refreshed",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits, "generated", catalogStamp(prepared.Generated))
 	return nil
+}
+
+// persistCatalog writes body as the refresh cache. A failure only warns: it
+// costs restart persistence, and a later refresh that passes writes it again,
+// since the one over the same bytes misses a cache that differs.
+func (e *Engine) persistCatalog(ctx context.Context, body []byte, output func(string)) {
+	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
+	switch {
+	case err != nil:
+		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
+		output("warning: refresh cache not persisted: " + err.Error())
+	case !durable:
+		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
+	}
 }
 
 // fetchPublished fetches, parses and runs VerifyPublished on the published
