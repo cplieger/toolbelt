@@ -75,6 +75,11 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			wantReason: `recorded version is "v2.0.0"`,
 			wantLog:    "the probe did not report the recorded version",
 		},
+		"the file it crashed in for an answer": {
+			update: "#!/bin/sh\necho \"$(readlink -f \"$0\"):12\" >&2; echo 'Error: no such module' >&2; exit 1", versionArgs: []string{"--version"},
+			wantReason: `recorded version is "v2.0.0"`,
+			wantLog:    "the probe did not report the recorded version",
+		},
 		"another version": {
 			update: "#!/bin/sh\necho tool 9.9.9", versionArgs: []string{"--version"},
 			wantReason: `reported "tool 9.9.9"`,
@@ -205,5 +210,40 @@ func TestInstall_AProbeOutsideTheVersionIsLeftToTheLastCheck(t *testing.T) {
 	}
 	if final := waitJob(t, e, job.ID); final.State != JobDone {
 		t.Errorf("install = %s %q, want done", final.State, final.Error)
+	}
+}
+
+// Where no version_args are known, a version that crashes on its start and a
+// tool that never knew --version both answer with an error status; the version
+// in use tells which.
+func TestUpdate_AnErrorStatusIsHeldAgainstTheInstalledVersion(t *testing.T) {
+	const (
+		knows   = "#!/bin/sh\necho tool"
+		crashes = "#!/bin/sh\necho 'Error: no such module' >&2; exit 1"
+	)
+	for name, tc := range map[string]struct{ old, update, want string }{
+		"the working one answers it": {old: knows, update: crashes, want: "v1.0.0"},
+		"neither knows the argument": {old: crashes, update: crashes, want: "v2.0.0"},
+		"the update answers it":      {old: crashes, update: knows, want: "v2.0.0"},
+		"both answer it":             {old: knows, update: knows, want: "v2.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, cat := releaseFixture(t, map[string]string{"v1.0.0": tc.old, "v2.0.0": tc.update})
+			e := newTestEngineClient(t, cat, client, nil)
+			addFixtureTool(t, e, "tool", "v1.0.0", false)
+			jv, err := e.Update()
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			final := waitJob(t, e, jv.ID)
+			if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != tc.want {
+				t.Errorf("installed version = %s, want %s", got, tc.want)
+			}
+			if refused := tc.want == "v1.0.0"; refused != (final.State == JobFailed) {
+				t.Errorf("update job = %s %q", final.State, final.Error)
+			} else if refused && !strings.Contains(final.Error, "bin/tool --version ended with exit status 1, and the installed version ends it without an error") {
+				t.Errorf("update job error = %q, want it to compare both versions", final.Error)
+			}
+		})
 	}
 }
