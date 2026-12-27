@@ -21,7 +21,13 @@ A host that binds every route itself, with its own types and access rule per rou
 - `converging`: a repeat changes nothing once the first applied (add, patch, remove, cancel).
 - `duplicating`: a repeat queues more work (install, update, reconcile, catalog refresh).
 
-The handler has no authentication, no origin or CSRF check and no media-type check. Put your own authentication in front of every route, reads included. For browser clients, also check the request's origin and guard against CSRF on every route that changes state, the ones without a body included. A gate that accepts only loopback connections is not enough on its own: a browser on the same machine can send a page's cross-site request to a loopback port, and the handler takes a JSON body whatever its media type. A mount that serves only programs can leave out the browser checks when each request must carry a credential the program sends itself, never a cookie, or when it listens where no browser can connect, such as a Unix socket only those programs can open.
+The handler has no authentication. Put your own in front of every route, reads included.
+
+A write that a page of another site sends is refused with `403 cross_origin_refused`, so such a page cannot make a visitor's browser install a tool. The check reads the headers a browser sets, `Sec-Fetch-Site` and `Origin`. A request without both, such as one from `curl` or from your own program, passes.
+
+If your app checks the origin of every write itself, pass `httpapi.WithOwnOriginCheck()` to `Handler` or `Routes`. The check here is then off. You need this behind a proxy that rewrites the `Host` header, because an older browser, or one that reaches your app over plain HTTP, sends only `Origin`, and the check compares it with `Host`.
+
+The check does not replace a list of the host names your app answers to. Without such a list, a page can point its own name at your server's address and read and write as if it came from your app. A gate that accepts only loopback connections does not stop that either.
 
 For who may read the jobs and inventory routes, see [Job output](security-model.md#job-output).
 

@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The REST handler refuses a write from another site
+
+`httpapi.Handler` and the handlers of `httpapi.Routes` now refuse a write that a page of another site sends, with `403 cross_origin_refused`. Requests from your own page and from programs pass, as [Mounting it](http-api.md#mounting-it) describes. Each write in `Routes` lists the code.
+
+Steps:
+
+1. If your app already checks the origin of every write in front of these routes, pass `httpapi.WithOwnOriginCheck()`, so that one check decides.
+2. If your app shows error codes, `cross_origin_refused` is httpserver's, with its own remediation. A catalog built from httpserver's `CodeSpecs` has it already.
+
 ## SearchWithCounts returns an error
 
 `Engine.SearchWithCounts` now returns `(SearchCounts, error)`. A search made once `Shutdown` has begun returns an error matching `ErrShuttingDown` and an empty result, and it reads nothing. That is its only error. A search already running when `Shutdown` begins returns its result, and `Shutdown` waits for it. A search request that reaches the engine once it is shutting down gets `503 tool_shutting_down` with `Retry-After: 30` from `GET {prefix}/search`, as `GET {prefix}` answers.
