@@ -49,7 +49,7 @@ func TestChoose(t *testing.T) {
 		if offers == nil {
 			offers = listed
 		}
-		d, err := choose(tc.newest, tc.row, "", offers, 3*day, offer{}, now)
+		d, err := choose(tc.newest, tc.row, ordering{}, offers, 3*day, offer{}, now)
 		if tc.young {
 			if !errors.Is(err, errTooYoung) || !strings.Contains(err.Error(), "min_release_age_days") {
 				t.Errorf("%s: %v, want errTooYoung with the way out", name, err)
@@ -58,6 +58,36 @@ func TestChoose(t *testing.T) {
 		}
 		if err != nil || d.take != tc.take || d.waiting != tc.waiting || !d.until.Equal(tc.until) {
 			t.Errorf("%s: %+v, %v; want %s, and %q until %s", name, d, err, tc.take, tc.waiting, tc.until)
+		}
+	}
+}
+
+// Prereleases count their number as each source's own rules do, and builds of
+// one version by their date.
+func TestChoose_AmongPrereleases(t *testing.T) {
+	now := time.Date(2027, 1, 7, 10, 0, 0, 0, time.UTC)
+	ago := func(days int) time.Time { return now.Add(-time.Duration(days) * day) }
+	for name, tc := range map[string]struct {
+		by           ordering
+		newest, take string
+		offers       []offer
+	}{
+		"a counter": {
+			newest: "v2.0.0-rc11", take: "v2.0.0-rc10",
+			offers: []offer{{version: "v2.0.0-rc11", out: ago(1)}, {version: "v2.0.0-rc9", out: ago(9)}, {version: "v2.0.0-rc10", out: ago(5)}},
+		},
+		"a build named by its commit": {
+			newest: "v2.0.0-0aaaaaa-nightly", take: "v2.0.0-1bbbbbb-nightly",
+			offers: []offer{{version: "v2.0.0-0aaaaaa-nightly", out: ago(1)}, {version: "v2.0.0-fffffff-nightly", out: ago(9)}, {version: "v2.0.0-1bbbbbb-nightly", out: ago(5)}},
+		},
+		"Python's dev releases": {
+			by: ordering{python: true}, newest: "2.0.0a1", take: "2.0.0.dev10",
+			offers: []offer{{version: "2.0.0a1", out: ago(1)}, {version: "2.0.0.dev10", out: ago(5)}, {version: "2.0.0.dev9", out: ago(6)}, {version: "1.9.0.post1", out: ago(4)}},
+		},
+	} {
+		d, err := choose(tc.newest, "1.0.0", tc.by, tc.offers, 3*day, offer{}, now)
+		if err != nil || d.take != tc.take || d.waiting != tc.newest {
+			t.Errorf("%s: %+v, %v; want %s while %s waits", name, d, err, tc.take, tc.newest)
 		}
 	}
 }
@@ -78,17 +108,17 @@ func TestChoose_BySight(t *testing.T) {
 		{5 * day, "v1.3.0", "v1.1.0", "v1.3.0"},
 		{6 * day, "v1.3.0", "v1.3.0", ""},
 	} {
-		d, err := choose(step.newest, row, "", nil, 3*day, seen, start.Add(step.after))
+		d, err := choose(step.newest, row, ordering{}, nil, 3*day, seen, start.Add(step.after))
 		if err != nil || d.take != step.take || d.waiting != step.waiting {
 			t.Fatalf("after %s with %s out: %+v, %v; want %s taken and %q waiting", step.after, step.newest, d, err, step.take, step.waiting)
 		}
 		row, seen = d.take, d.seen
 	}
 	// A version seen long ago that is no longer between the row and the newest.
-	if d := chooseBySight("v2.0.0", "v1.5.0", "", 3*day, offer{version: "v1.4.0", out: start}, start.Add(30*day)); d.take != "v1.5.0" || d.seen.version != "v2.0.0" {
+	if d := chooseBySight("v2.0.0", "v1.5.0", ordering{}, 3*day, offer{version: "v1.4.0", out: start}, start.Add(30*day)); d.take != "v1.5.0" || d.seen.version != "v2.0.0" {
 		t.Errorf("a stale sight: %+v, want the wait to begin anew", d)
 	}
-	if d := chooseBySight("v2.0.0", "", "", 3*day, offer{}, start); d.take != "v2.0.0" || !d.undated {
+	if d := chooseBySight("v2.0.0", "", ordering{}, 3*day, offer{}, start); d.take != "v2.0.0" || !d.undated {
 		t.Errorf("a first install: %+v, want the newest, marked", d)
 	}
 }
@@ -97,8 +127,8 @@ func TestChoose_BySight(t *testing.T) {
 // and what is left out: drafts, foreign prereleases, withdrawn versions.
 func TestOffers_ReadsEachSourcesOwnDates(t *testing.T) {
 	routes := map[string]string{
-		"api.github.com/repos/o/r/releases": `[{"tag_name":"v3.0.0-rc.1","prerelease":true,"published_at":"2027-01-03T00:00:00Z"},
-			{"tag_name":"v2.5.0","prerelease":true,"published_at":"2027-01-03T00:00:00Z"},{"tag_name":"v9.0.0","draft":true},
+		"api.github.com/repos/o/r/releases": `[{"tag_name":"v3.0.0-rc.1","prerelease":true,"published_at":"2027-01-03T00:00:00Z","assets":[{"name":"r.gz"}]},{"tag_name":"nightly","prerelease":true,"published_at":"2027-01-03T00:00:00Z"},
+			{"tag_name":"v2.5.0","prerelease":true,"published_at":"2027-01-03T00:00:00Z","assets":[{"name":"r.gz"}]},{"tag_name":"v9.0.0","draft":true},
 			{"tag_name":"v2.0.0","created_at":"2020-01-01T00:00:00Z","published_at":"2027-01-02T00:00:00Z"}]`,
 		"api.github.com/repos/o/old/releases":             `[{"tag_name":"v1.9.0","published_at":"2027-01-01T00:00:00Z"}]`,
 		"api.github.com/repos/o/old/releases/tags/v2.0.0": `{"tag_name":"v2.0.0","published_at":"2027-01-02T00:00:00Z"}`,
@@ -129,7 +159,7 @@ func TestOffers_ReadsEachSourcesOwnDates(t *testing.T) {
 		all            []string
 	}{
 		{source: "release:github/o/r", newest: "v2.0.0", finished: []string{"v2.0.0"}, all: []string{"v2.0.0", "v2.5.0", "v3.0.0-rc.1"}},
-		{source: "aqua:o/r", aq: &AquaPackage{Type: aquaTypeGitHubRelease}, newest: "v2.0.0", finished: []string{"v2.0.0"}, all: []string{"v2.0.0", "v2.5.0", "v3.0.0-rc.1"}},
+		{source: "aqua:o/r", aq: &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.gz", Format: "gz", Files: []AquaFile{{Name: "r"}}}, newest: "v2.0.0", finished: []string{"v2.0.0"}, all: []string{"v2.0.0", "v2.5.0", "v3.0.0-rc.1"}},
 		{source: "release:github/o/old", newest: "v2.0.0", finished: []string{"v1.9.0", "v2.0.0"}, all: []string{"v1.9.0", "v2.0.0"}},
 		{source: "release:gitlab/o/r", newest: "v2.0.0", finished: []string{"v2.0.0"}, all: []string{"v2.0.0"}},
 		{source: "npm:@o/x", newest: "2.0.0", finished: []string{"1.0.0 withdrawn", "2.0.0"}, all: []string{"1.0.0 withdrawn", "2.0.0", "3.0.0-rc.1"}},
@@ -141,7 +171,7 @@ func TestOffers_ReadsEachSourcesOwnDates(t *testing.T) {
 		{source: "go:o/m", newest: "v2.0.0"},
 	} {
 		for _, pre := range []bool{false, true} {
-			got, err := newTestVersionResolver(srv.Client()).offers(t.Context(), tc.source, pre, tc.aq, tc.newest)
+			got, err := newTestVersionResolver(srv.Client()).offers(t.Context(), tc.source, pre, tc.aq, tc.newest, time.Time{})
 			if err != nil {
 				t.Errorf("%s: %v", tc.source, err)
 				continue

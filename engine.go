@@ -2325,13 +2325,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s pinned at %s, skipping", n, t.Version))
 		return false, nil, nil
 	}
-	age := m.releaseAge()
-	if explicit {
-		// A person asked for this one tool.
-		age = 0
-	}
-	d, err := e.updateTarget(ctx, n, &t, age)
-	if verdict.Is(err, errOnlyPrereleases) {
+	d, err := e.updateTarget(ctx, n, &t, m.updateAge(explicit))
+	if t.Version != "" && verdict.Is(err, errNoRelease) {
 		output(fmt.Sprintf("%s stays at %s: %v", n, t.Version, err))
 		return false, nil, nil
 	}
@@ -2379,10 +2374,10 @@ func (e *Engine) commitBump(n string, checked *Tool, latest string) error {
 	})
 }
 
-// sameRow reports whether cur still has the source, version, pin and
-// disabled flag a version check or an install read from checked.
+// sameRow reports whether cur still has the source, version, pin, prereleases
+// and disabled flag a version check or an install read from checked.
 func sameRow(cur, checked *Tool) bool {
-	return cur.Source == checked.Source && cur.Version == checked.Version && cur.Pin == checked.Pin && cur.Disabled == checked.Disabled
+	return cur.Source == checked.Source && cur.Version == checked.Version && cur.Pin == checked.Pin && cur.Prereleases == checked.Prereleases && cur.Disabled == checked.Disabled
 }
 
 // candidateUninstallable reports why a newer version must not be written

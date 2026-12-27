@@ -18,8 +18,8 @@ import (
 
 // ForgeReader is the forge reads the engine makes for its GitHub and GitLab
 // sources: a release source's latest release and the assets of the release it
-// installs, and an aqua package's latest release or tag. *forgeapi.Client
-// satisfies it. The engine never asserts it to another type, and every lookup
+// installs, an aqua package's latest release or tag, and the newest releases of
+// a tool with Tool.Prereleases. *forgeapi.Client satisfies it. The engine never asserts it to another type, and every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
 // current. An error a read returns is read once, when it fails, and stays
@@ -167,23 +167,38 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 	return rels, err
 }
 
-// newestReleases is the newest page of releases of the repository at path,
-// drafts the reader may see included.
-func (f *forge) newestReleases(ctx context.Context, path string) ([]forgeapi.Release, error) {
-	rels, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Release, *forgeapi.Move, error) {
-		page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(listPageSize))
-		switch {
-		case err != nil:
-			return nil, nil, err
-		case page.Moved != nil:
-			return nil, page.Moved, nil
-		case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
-			return nil, nil, partialList(page.Partial.Reason)
+// newestReleases gives visit the releases of the repository at path, newest
+// first, a small page at a time until visit has enough: a page of 100 can pass
+// forgeapi's limit for one answer where a release has hundreds of files. It
+// ends after newestReleasePages; drafts the reader may see are included.
+func (f *forge) newestReleases(ctx context.Context, path string, visit func([]forgeapi.Release) (enough bool)) error {
+	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
+		var after forgeapi.Cursor
+		for range newestReleasePages {
+			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
+			switch {
+			case err != nil:
+				return struct{}{}, nil, err
+			case page.Moved != nil:
+				return struct{}{}, page.Moved, nil
+			case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
+				return struct{}{}, nil, partialList(page.Partial.Reason)
+			}
+			if visit(page.Items) || page.Next == "" || page.Next == after {
+				break
+			}
+			after = page.Next
 		}
-		return page.Items, nil, nil
+		return struct{}{}, nil, nil
 	})
-	return rels, err
+	return err
 }
+
+// newestReleases reads at most 100 releases.
+const (
+	newestReleasePages    = 10
+	newestReleasePageSize = 10
+)
 
 // tags is every tag of the repository at path, in no documented order.
 func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
