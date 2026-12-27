@@ -161,7 +161,7 @@ func runVerify(args []string) {
 	}
 	// A nil aqua resolver, as at run time, so an overlay with a bare aqua:
 	// source fails here, at build time, rather than at a consumer's start,
-	// where the engine logs it and drops the overlays.
+	// where the engine logs it and leaves that file out.
 	for _, ov := range overlays {
 		data, err := os.ReadFile(ov)
 		if err != nil {

@@ -609,11 +609,13 @@ type overlayDoc struct {
 // decodeOverlay decodes an overlay document, ignoring one leading UTF-8
 // byte-order mark. A repeated or unknown member is refused, since a hand edit
 // would otherwise lose what it says in silence; _comment is free text at the
-// top and in an entry. A refusal names no byte of the document: an overlay can
-// name private tools.
+// top and in an entry, and upstream is for a program that raises an entry's
+// version, such as Renovate. A refusal names no byte of the document: an
+// overlay can name private tools.
 func decodeOverlay(data []byte) (overlayDoc, error) {
 	type entry struct {
-		Comment json.RawMessage `json:"_comment"`
+		Comment  json.RawMessage `json:"_comment"`
+		Upstream json.RawMessage `json:"upstream"`
 		CatalogEntry
 	}
 	var doc struct {
@@ -622,6 +624,9 @@ func decodeOverlay(data []byte) (overlayDoc, error) {
 	}
 	lim := jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements, RefuseUnknownFields: true}
 	if err := jsonx.Unmarshal(stripBOM(data), &doc, lim); err != nil {
+		if at, ok := errors.AsType[*jsonx.OffsetError](err); ok && errors.Is(err, jsonx.ErrUnknownField) {
+			return overlayDoc{}, fmt.Errorf("a word the overlay format does not know, at byte %d", at.Offset)
+		}
 		return overlayDoc{}, jsonDecodeError(reflect.TypeOf(doc), err)
 	}
 	if doc.Entries == nil {

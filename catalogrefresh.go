@@ -336,8 +336,8 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 }
 
 // runCatalogRefresh runs one refresh job on the worker goroutine. A failed
-// fetch, parse, check or overlay returns the error and keeps the live
-// catalog; a failed cache write only warns. The cache holds the RAW fetched
+// fetch, parse or check returns the error and keeps the live catalog; a
+// left-out overlay and a failed cache write only warn. The cache holds the RAW fetched
 // bytes, since the start pipeline applies the overlays again.
 func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (err error) {
 	defer func() {
@@ -382,18 +382,10 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	if err != nil {
 		return fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
 	}
-	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
-	switch {
-	case err != nil:
-		// The prepared catalog is good; a cache-write failure only costs
-		// restart persistence, and a later refresh that passes rewrites it
-		// (the content short-circuit above misses on a divergent cache).
-		// Swap anyway, but surface it.
-		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
-		output("warning: refresh cache not persisted: " + err.Error())
-	case !durable:
-		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
+	if accepted != digest {
+		output("warning: an overlay file was left out; the engine log names it and the mistake")
 	}
+	e.persistCatalog(ctx, body, output)
 	e.catalog.Store(prepared)
 	e.catState.set(func(s *catalogState) {
 		s.source = CatalogSourceRemote
@@ -405,6 +397,20 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	e.log.Info("toolbelt: catalog refreshed",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits, "generated", catalogStamp(prepared.Generated))
 	return nil
+}
+
+// persistCatalog writes body as the refresh cache. A failure only warns: it
+// costs restart persistence, and a later refresh that passes writes it again,
+// since the one over the same bytes misses a cache that differs.
+func (e *Engine) persistCatalog(ctx context.Context, body []byte, output func(string)) {
+	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
+	switch {
+	case err != nil:
+		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
+		output("warning: refresh cache not persisted: " + err.Error())
+	case !durable:
+		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
+	}
 }
 
 // fetchPublished fetches, parses and runs VerifyPublished on the published

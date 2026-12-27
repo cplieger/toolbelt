@@ -2,7 +2,9 @@ package toolbelt
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,5 +50,28 @@ func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
 	}
 	if got != nil {
 		t.Errorf("Inventory from the log handler = %v, want nil", got)
+	}
+}
+
+// TestStore_WritesNothingItCouldNotRead pins the reader's size limit at both
+// writes: the change is refused and the file stays as it was.
+func TestStore_WritesNothingItCouldNotRead(t *testing.T) {
+	e := newTestEngine(t, nil)
+	addManual(t, e, "hello", nil)
+	huge := strings.Repeat("x", 9<<20)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		row := m.Tools["hello"]
+		row.Description = huge
+		m.Tools["hello"] = row
+		return nil
+	}); !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("a manifest over the limit = %.200v, want ErrManifestInvalid", err)
+	}
+	if err := e.store.setToolStatus("hello", func(s *ToolStatus) { s.LastError = huge }); err == nil {
+		t.Error("a state over the limit was written")
+	}
+	inv, err := e.Inventory()
+	if err != nil || len(inv.Tools) != 1 || !inv.Tools[0].Installed || inv.Tools[0].Description != "" {
+		t.Errorf("Inventory after both refusals: %v, want the row as it was", err)
 	}
 }
