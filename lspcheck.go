@@ -2,7 +2,6 @@ package toolbelt
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,33 +86,39 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 	}
 	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
 	defer cancel()
+	first := true
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		command, v := e.serverToAsk(name, m, &st)
 		if len(command) == 0 {
 			continue
 		}
-		if wait.Err() != nil {
-			// The next job asks the rest.
-			return
-		}
 		why, answered, err := e.askServer(wait, command)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || err == nil && !answered && !first {
+			// A server that had only what the ones before it left of the wait is
+			// asked by the next job, which has their verdicts.
 			return
 		}
+		first = false
 		if err != nil {
 			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
 			e.servers.forget(name)
 			continue
 		}
-		if !answered {
-			e.log.Warn("toolbelt: a language server did not answer in time, which says nothing about it", "tool", name, "waited", lspAnswerWait)
-		}
-		if v.why = why; why != "" {
-			output(fmt.Sprintf("warning: %s is installed but cannot serve as a language server: %s", name, why))
-			// Without its words, which can hold whatever the server was given.
-			e.log.Warn("toolbelt: an installed language server cannot serve; its row and the job's output say why", "tool", name)
-		}
+		v.why = why
 		e.servers.set(name, v)
+		e.tellServer(name, why, answered, output)
+	}
+}
+
+// tellServer reports a server that cannot serve or did not say. The log gets
+// none of its words, which can hold whatever the server was given.
+func (e *Engine) tellServer(name, why string, answered bool, output func(string)) {
+	switch {
+	case !answered:
+		e.log.Warn("toolbelt: a language server did not answer in time, which says nothing about it", "tool", name, "waited", lspAnswerWait)
+	case why != "":
+		output(fmt.Sprintf("warning: %s is installed but cannot serve as a language server: %s", name, why))
+		e.log.Warn("toolbelt: an installed language server cannot serve; its row and the job's output say why", "tool", name)
 	}
 }
 
@@ -161,7 +166,11 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	if err != nil {
 		return "", false, oserr.Failure("create an empty folder", err)
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
+	defer func() {
+		if rerr := os.RemoveAll(dir); rerr != nil {
+			e.log.Warn("toolbelt: the temporary folder of a language server's check stayed", "error", oserr.Reduce(rerr))
+		}
+	}()
 	// The request is in the pipe before the start, and the write end stays open:
 	// a server ends when its input does.
 	in, ask, err := os.Pipe()
@@ -182,14 +191,17 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	// A server that is stopped leaves its own temporary files behind.
 	cmd.Env = append(e.inst.pmEnv(), "TMPDIR="+dir)
 	reply := &lspReply{done: done}
-	var said cappedBuffer
+	var said bothEnds
 	err = runOwned(wctx, cmd, procIO{stdout: reply, stderr: &said, grace: probeGrace})
 	switch {
 	// First, since a server can still answer while it is being stopped.
 	case errors.Is(wctx.Err(), context.DeadlineExceeded):
 		return "", false, nil
 	case reply.got:
-		return e.serverWords(reply.err), true, nil
+		if why = e.serverWords(reply.err); why == "" && reply.failed {
+			why = "it answered with an error"
+		}
+		return why, true, nil
 	case wctx.Err() != nil:
 		return "", false, wctx.Err()
 	case !saysSomething(err):
@@ -204,13 +216,17 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	return why, true, nil
 }
 
+// faultSignals end a program for a fault of its own; any other signal was sent
+// to it.
+var faultSignals = []syscall.Signal{syscall.SIGABRT, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGILL, syscall.SIGSEGV, syscall.SIGSYS, syscall.SIGTRAP}
+
 // saysSomething reports whether err, how a server's run ended, is about the
 // server: its own end, or a file that is missing or no program. A host out of
 // memory or file handles is not.
 func saysSomething(err error) bool {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		status, ok := exit.Sys().(syscall.WaitStatus)
-		return !ok || status.Signal() != syscall.SIGKILL
+		return !ok || !status.Signaled() || slices.Contains(faultSignals, status.Signal())
 	}
 	return err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOEXEC)
 }
@@ -226,15 +242,33 @@ func (e *Engine) serverWords(said string) string {
 	return textsafe.CapBytes(words, lspWordsCap/2) + " ... " + textsafe.CapBytesTail(words, lspWordsCap/2)
 }
 
+// bothEnds keeps the first and the last lspWordsCap bytes written to it, which
+// is all that serverWords shows.
+type bothEnds struct{ head, tail []byte }
+
+func (b *bothEnds) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := lspWordsCap - len(b.head); room > 0 {
+		b.head = append(b.head, p[:min(room, len(p))]...)
+		p = p[min(room, len(p)):]
+	}
+	b.tail = keepTail(append(b.tail, p...), lspWordsCap)
+	return n, nil
+}
+
+func (b *bothEnds) String() string { return string(b.head) + string(b.tail) }
+
 // lspReply reads a server's messages up to the answer to request 1 and calls
 // done there. Each is a header with Content-Length, an empty line and the body
 // (https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#baseProtocol).
 type lspReply struct {
 	done func()
-	err  string // the answer's error message, "" for a result
+	err  string // the answer's error message
 	buf  bytes.Buffer
 	read int
 	got  bool
+	// failed is an answer with an error, its message empty or not.
+	failed bool
 }
 
 func (r *lspReply) Write(p []byte) (int, error) {
@@ -284,7 +318,7 @@ func (r *lspReply) take(body []byte) {
 	}
 	r.got = true
 	if msg.Error != nil {
-		r.err = cmp.Or(msg.Error.Message, "it answered with an error")
+		r.err, r.failed = msg.Error.Message, true
 	}
 	r.done()
 }
