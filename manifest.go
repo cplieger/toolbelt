@@ -442,10 +442,13 @@ var publishFile = filesafe.WriteFile
 // atomicWrite publishes one engine-owned file. A published write returns
 // durable false with no error when a directory on its path could not be
 // flushed. Its error names no path: the caller names the file. filesafe's own
-// warning, that others reach the file, is dropped: New says once who can write
-// to ConfigDir.
+// lines are dropped, since New says once who else reaches ConfigDir and the
+// caller reports a write that is not durable.
 func atomicWrite(ctx context.Context, path string, data []byte) (durable bool, err error) {
-	res, err := publishFile(ctx, path, data, filesafe.WithMode(engineFileMode), filesafe.WithMkdirAll(true), noFilesafeLog)
+	if err = os.MkdirAll(filepath.Dir(path), managedDirMode); err != nil {
+		return false, oserr.Reduce(err)
+	}
+	res, err := publishFile(ctx, path, data, filesafe.WithMode(engineFileMode), noFilesafeLog)
 	return res.Durable, oserr.Reduce(err)
 }
 
@@ -464,21 +467,22 @@ var probeWritable = filesafe.ProbeWritable
 // nothing over an existing manifest, so without it a read-only volume first
 // fails at an install's state commit, after the tool is on disk with no
 // recorded owner. A teardown-only failure is a Warn: the store's writes
-// rename the temp away and never unlink it.
-func verifyConfigWritable(log *slog.Logger, configDir string) error {
+// rename the temp away and never unlink it. reach is who else can read such a
+// file, nil for nobody.
+func verifyConfigWritable(log *slog.Logger, configDir string) (reach *filesafe.Reach, err error) {
 	res, err := probeWritable(context.Background(), configDir, filesafe.WithMode(engineFileMode), noFilesafeLog)
 	if err != nil {
-		return oserr.Failure("probe ConfigDir", err)
+		return nil, oserr.Failure("probe ConfigDir", err)
 	}
 	if res.OK() {
-		return nil
+		return res.Reach, nil
 	}
 	if res.Writable() {
 		log.Warn("toolbelt: config dir accepted a probe write but its teardown failed",
 			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", slogx.Reason(res.Err))
-		return nil
+		return res.Reach, nil
 	}
-	return fmt.Errorf("ConfigDir is not writable (%s failed): %w", res.Phase, oserr.Reduce(res.Err))
+	return nil, fmt.Errorf("ConfigDir is not writable (%s failed): %w", res.Phase, oserr.Reduce(res.Err))
 }
 
 // LoadManifest reads the manifest file under the store lock and returns a

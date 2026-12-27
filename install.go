@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -144,14 +145,10 @@ func (in *installer) pythonDir() string { return pythonDir(in.toolsDir) }
 // tree, writable only by the uid the engine runs as.
 const managedDirMode os.FileMode = 0o755
 
-// ensureManagedDir creates dir and, when THIS call created it, verifies
-// the filesystem stored managedDirMode rather than assuming it did:
-// mkdir(2) takes the mode through the umask, and a group-write ACE or a
-// setgid parent can both store a wider mode than requested. bin/ is why
-// this matters — a group-writable bin/ lets any group member repoint a
-// published PATH entry. Only a directory THIS call created is
-// chmod'ed; a pre-existing one is left alone. dir lies under toolsDir,
-// which the refusal names it relative to.
+// ensureManagedDir creates dir and, when this call created it, asks for
+// managedDirMode, since mkdir(2) takes the mode through the umask. An existing
+// one is left alone. dir lies under toolsDir, which the refusal names it
+// relative to.
 func ensureManagedDir(toolsDir, dir string) error {
 	name := managedName(pathinside.Root(toolsDir), dir)
 	if err := os.MkdirAll(filepath.Dir(dir), managedDirMode); err != nil {
@@ -172,9 +169,11 @@ func ensureManagedDir(toolsDir, dir string) error {
 		}
 		return nil
 	}
-	// Mkdir's mode passes through the umask, which must not narrow the tree. A
-	// filesystem that refuses the change or stores a wider mode keeps its own.
-	_ = os.Chmod(dir, managedDirMode)
+	// A filesystem that refuses the change or stores another mode keeps its own.
+	if d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0); err == nil {
+		_ = changeMode(d, managedDirMode)
+		_ = d.Close()
+	}
 	return nil
 }
 
@@ -439,8 +438,6 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := os.RemoveAll(staging); err != nil {
 		return nil, oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), staging), err)
 	}
-	// The mode certified on staging carries across: the publish is a
-	// rename of this same inode.
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
 		return nil, err
 	}
@@ -996,6 +993,14 @@ func isHexDigest(s string, n int) bool {
 func (in *installer) pruneOldVersions(name, version string, keep int) {
 	current := versionDirName(version)
 	root := filepath.Join(in.optDir(), name)
+	resolved, err := filepath.EvalSymlinks(in.toolsDir)
+	if err != nil {
+		return
+	}
+	if reason := inspectContainment(pathinside.Root(resolved), root); reason != "" {
+		in.logf("not pruning old versions of %s: its directory %s", name, reason)
+		return
+	}
 	dirents, err := os.ReadDir(root)
 	if err != nil {
 		return

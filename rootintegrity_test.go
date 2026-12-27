@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 func mkdirs(t *testing.T, paths ...string) {
@@ -70,6 +72,25 @@ func TestNew_RefusesARootThatLeadsOut(t *testing.T) {
 			dot:   "/.",
 			want:  []RootIntegrityFinding{{Path: "ToolsDir", Reason: "cannot be inspected: " + syscall.ENOENT.Error()}},
 		},
+		"the tools dir is a file": {
+			setup: func(t *testing.T, _, toolsDir, _ string) {
+				if err := os.WriteFile(toolsDir, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: append([]RootIntegrityFinding{{Path: "ToolsDir", Reason: "is not a directory"}}, below("cannot be inspected: "+syscall.ENOTDIR.Error())...),
+		},
+		"two of them, sorted": {
+			setup: func(t *testing.T, _, toolsDir, _ string) {
+				mkdirs(t, toolsDir)
+				symlink(t, "gone", filepath.Join(toolsDir, "opt"))
+				symlink(t, "gone", filepath.Join(toolsDir, "npm"))
+			},
+			want: []RootIntegrityFinding{
+				{Path: "npm", Reason: "cannot be inspected: " + syscall.ENOENT.Error()},
+				{Path: "opt", Reason: "cannot be inspected: " + syscall.ENOENT.Error()},
+			},
+		},
 		"opt is a file": {
 			setup: func(t *testing.T, _, toolsDir, _ string) {
 				mkdirs(t, toolsDir)
@@ -115,6 +136,16 @@ func TestNew_RefusesARootThatLeadsOut(t *testing.T) {
 			}
 		})
 	}
+}
+
+// below is one finding with reason for every managed directory, sorted.
+func below(reason string) []RootIntegrityFinding {
+	var out []RootIntegrityFinding
+	for _, dir := range managedDirs("") {
+		out = append(out, RootIntegrityFinding{Path: dir, Reason: reason})
+	}
+	slices.SortFunc(out, func(a, b RootIntegrityFinding) int { return strings.Compare(a.Path, b.Path) })
+	return out
 }
 
 func treeOf(t *testing.T, root string) []string {
@@ -223,5 +254,62 @@ func TestManagedDirs_IsTheJudgedSet(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("managedDirs = %q, want %q", got, want)
+	}
+}
+
+// TestNew_NamesOneFolderForBothOnce pins the finding for an app that keeps its
+// settings and its tools in one folder.
+func TestNew_NamesOneFolderForBothOnce(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	symlink(t, "nowhere", dir)
+	_, err := newLogged(t, dir, dir+"/")
+	detail, ok := errors.AsType[*RootIntegrityError](err)
+	if want := []RootIntegrityFinding{{Path: "ToolsDir", Reason: "cannot be inspected: " + syscall.ENOENT.Error()}}; !ok || !slices.Equal(detail.Findings, want) {
+		t.Errorf("New = %v, want %+v", err, want)
+	}
+}
+
+// TestNew_WhereTheFilesystemRefusesAMode pins a share with rights of its own:
+// the engine starts and leaves them as they are.
+func TestNew_WhereTheFilesystemRefusesAMode(t *testing.T) {
+	orig := changeMode
+	t.Cleanup(func() { changeMode = orig })
+	asked := 0
+	changeMode = func(f *os.File, _ os.FileMode) error {
+		asked++
+		return &os.PathError{Op: "chmod", Path: f.Name(), Err: syscall.EPERM}
+	}
+	root := t.TempDir()
+	if _, err := newLogged(t, filepath.Join(root, "config"), filepath.Join(root, "tools")); err != nil || asked == 0 {
+		t.Errorf("New = %v after %d refused changes, want it started", err, asked)
+	}
+}
+
+// TestNew_MakesConfigDirPrivateToWrite pins the mode of a ConfigDir the engine
+// creates under a wide umask.
+func TestNew_MakesConfigDirPrivateToWrite(t *testing.T) {
+	old := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(old) })
+	root := t.TempDir()
+	if _, err := newLogged(t, filepath.Join(root, "config"), filepath.Join(root, "tools")); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(filepath.Join(root, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		t.Errorf("mode of ConfigDir = %v, want no write for others", fi.Mode())
+	}
+}
+
+// TestNew_SaysWhenOthersCanReadItsFiles pins the line for a filesystem that
+// shows tools.json to others although nobody else can write there.
+func TestNew_SaysWhenOthersCanReadItsFiles(t *testing.T) {
+	dir := seededConfigDir(t)
+	stubProbe(t, filesafe.ProbeResult{Reach: &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalEveryone}})
+	log, err := newLogged(t, dir, filepath.Join(dir, "tools"))
+	if err != nil || strings.Count(log.String(), "another account can read tools.json") != 1 {
+		t.Errorf("New = %v, logging %q; want one line on who can read", err, log)
 	}
 }

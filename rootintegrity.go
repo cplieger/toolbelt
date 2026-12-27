@@ -70,8 +70,8 @@ func verifyRoots(log *slog.Logger, configDir, toolsDir string) error {
 	return &RootIntegrityError{Findings: found}
 }
 
-// inspectRoots reports at most one finding per root. ConfigDir and ToolsDir may
-// be symlinks: that is where the operator put them.
+// inspectRoots reports at most one finding per root, for one that is both as
+// ToolsDir. The two may be symlinks: that is where the operator put them.
 func inspectRoots(configDir, toolsDir string) []RootIntegrityFinding {
 	var out []RootIntegrityFinding
 	add := func(name, reason string) {
@@ -79,14 +79,17 @@ func inspectRoots(configDir, toolsDir string) []RootIntegrityFinding {
 			out = append(out, RootIntegrityFinding{Path: name, Reason: reason})
 		}
 	}
-	add("ConfigDir", inspectDir(configDir))
+	if configDir != toolsDir {
+		add("ConfigDir", inspectDir(configDir))
+	}
 	add("ToolsDir", inspectDir(toolsDir))
 	// Containment is judged against the resolved ToolsDir: a volume may sit
 	// behind a symlink, and every child would read as leading outside otherwise.
-	resolved, err := filepath.EvalSymlinks(toolsDir)
+	// One that cannot be resolved contains nothing.
+	resolved, _ := filepath.EvalSymlinks(toolsDir)
 	for _, path := range managedDirs(toolsDir) {
 		reason := inspectDir(path)
-		if reason == "" && err == nil {
+		if reason == "" {
 			reason = inspectContainment(pathinside.Root(resolved), path)
 		}
 		add(managedName(pathinside.Root(toolsDir), path), reason)
