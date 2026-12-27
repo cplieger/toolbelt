@@ -380,6 +380,8 @@ func TestUpdateJob_ALaterRateLimitSurvivesAnEarlierFailure(t *testing.T) {
 			return forgeapi.Release{}, &forgeapi.Error{Op: "LatestRelease", Family: forgeapi.FamilyGitHub, Status: http.StatusNotFound, Kind: forgeapi.KindNotFound}
 		}
 		return forgeapi.Release{}, primaryLimit(reset)
+	}, releases: func(forgeapi.RepoRef) (forgeapi.Page[forgeapi.Release], error) {
+		return forgeapi.Page[forgeapi.Release]{}, nil
 	}}
 	e := engineReading(t, gh, releaseSeed("a", "b"))
 	jv, err := e.Update("a", "b")

@@ -187,7 +187,9 @@ type ToolInfo struct {
 	Pin            bool     `json:"pin,omitempty"`
 	// AllowScripts is Tool.AllowScripts.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
-	Disabled     bool `json:"disabled,omitempty"`
+	// Prereleases is Tool.Prereleases.
+	Prereleases bool `json:"prereleases,omitempty"`
+	Disabled    bool `json:"disabled,omitempty"`
 	// Essential marks a tool this application NEEDS: the engine
 	// refuses to remove it (ErrEssential), so a consumer renders it apart
 	// from the tools a user chose and offers no delete control. Disable

@@ -167,6 +167,24 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 	return rels, err
 }
 
+// newestReleases is the newest page of releases of the repository at path,
+// drafts the reader may see included.
+func (f *forge) newestReleases(ctx context.Context, path string) ([]forgeapi.Release, error) {
+	rels, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Release, *forgeapi.Move, error) {
+		page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(listPageSize))
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case page.Moved != nil:
+			return nil, page.Moved, nil
+		case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
+			return nil, nil, partialList(page.Partial.Reason)
+		}
+		return page.Items, nil, nil
+	})
+	return rels, err
+}
+
 // tags is every tag of the repository at path, in no documented order.
 func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
 	tags, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]forgeapi.Tag, *forgeapi.Move, error) {
@@ -365,7 +383,7 @@ func (f *forge) render(err error, fault readFault) error {
 		return &forgeReadError{msg: op + " failed", cause: err}
 	}
 	fe := fault.fe
-	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err}
+	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err, missing: fe.Status == http.StatusNotFound}
 	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {
 	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
@@ -385,6 +403,8 @@ type forgeReadError struct {
 	mark  error
 	limit *ForgeRateLimit
 	msg   string
+	// missing is a forge's 404.
+	missing bool
 }
 
 var _ verdict.Decided = (*forgeReadError)(nil)

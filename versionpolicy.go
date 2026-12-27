@@ -161,6 +161,15 @@ func validateAllowScripts(t *Tool) error {
 	return nil
 }
 
+// validatePrereleases refuses Tool.Prereleases on a source whose versions the
+// engine does not choose: Debian picks an apt: tool's, and nobody a manual one's.
+func validatePrereleases(t *Tool) error {
+	if kind := sourceKind(t.Source); t.Prereleases && (kind == SourceApt || kind == SourceManual) {
+		return errors.New("prereleases does not apply to apt: and manual sources")
+	}
+	return nil
+}
+
 // validateArgs refuses an element of the field name that execve(2) cannot
 // pass: arguments are NUL-terminated, so the command could never run.
 func validateArgs(name string, args []string) error {

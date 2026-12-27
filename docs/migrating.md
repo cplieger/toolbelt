@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool follows prereleases only when it says so
+
+Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give their prereleases too, which they did not before.
+
+- Without it, the next update moves an installed prerelease to the newest release, even a lower one.
+- A tool whose maker has published only prereleases stays where it is, and an update no longer fails for it.
+- The refusal of a lookup that finds only prereleases now ends with `set prereleases on the tool to take them`.
+
+Steps:
+
+1. If your users follow prereleases of a tool, tell them to set `"prereleases": true` on it in `tools.json`, before the first update by the new version. A pinned tool needs nothing.
+2. If your app shows tools to a person, offer a switch for it, which `PATCH {prefix}/{name}` takes.
+
 ## The engine names a language server that cannot serve
 
 An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize, once after a start and again after it, or a tool it needs, was installed anew. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.

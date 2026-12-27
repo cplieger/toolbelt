@@ -365,10 +365,12 @@ func TestLatestAqua_RuntimeResolvesFromItsOwnIndex(t *testing.T) {
 }
 
 func TestLatestGitHubTag_SkipsPrereleases(t *testing.T) {
-	cases := []struct{ name, recorded, want string }{
-		{name: "stable line skips the release candidate", recorded: "v2.8.0", want: "v2.9.0"},
-		{name: "unrecorded version skips the release candidate", recorded: "", want: "v2.9.0"},
-		{name: "prerelease line takes the release candidate", recorded: "v3.0.0-beta.1", want: "v3.0.0-rc.1"},
+	cases := []struct {
+		name, want string
+		pre        bool
+	}{
+		{name: "stable line skips the release candidate", want: "v2.9.0"},
+		{name: "prerelease line takes the release candidate", pre: true, want: "v3.0.0-rc.1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -379,13 +381,13 @@ func TestLatestGitHubTag_SkipsPrereleases(t *testing.T) {
 				fmt.Fprint(w, `[{"name":"v3.0.0-rc.1"},{"name":"v2.9.0"},{"name":"v2.8.0"}]`)
 			}))
 			v := newTestVersionResolver(srv.Client())
-			tool := &Tool{Source: "aqua:o/r", Version: tc.recorded}
+			tool := &Tool{Source: "aqua:o/r", Prereleases: tc.pre}
 			got, err := v.Latest(t.Context(), tool, &AquaPackage{VersionSource: "github_tag"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != tc.want {
-				t.Errorf("Latest(recorded %q) = %q, want %q", tc.recorded, got, tc.want)
+				t.Errorf("Latest(prereleases %v) = %q, want %q", tc.pre, got, tc.want)
 			}
 		})
 	}
@@ -395,17 +397,20 @@ func TestLatestGitHubTag_SkipsPrereleases(t *testing.T) {
 // (https://docs.gitlab.com/api/releases/#list-releases), so the engine picks
 // by version from the newest page.
 func TestLatestGitLabRelease_PicksByVersion(t *testing.T) {
-	cases := []struct{ name, body, recorded, want string }{
+	cases := []struct {
+		name, body, want string
+		pre              bool
+	}{
 		{
-			name: "skips a newer prerelease", recorded: "v1.9.9",
+			name: "skips a newer prerelease",
 			body: `[{"tag_name":"v2.1.0-rc1"},{"tag_name":"v2.0.0"},{"tag_name":"v1.9.9"}]`, want: "v2.0.0",
 		},
 		{
-			name: "prerelease line takes the prerelease", recorded: "v2.1.0-rc0",
+			name: "prerelease line takes the prerelease", pre: true,
 			body: `[{"tag_name":"v2.1.0-rc1"},{"tag_name":"v2.0.0"}]`, want: "v2.1.0-rc1",
 		},
 		{
-			name: "a back-branch patch released last is not latest", recorded: "v1.9.9",
+			name: "a back-branch patch released last is not latest",
 			body: `[{"tag_name":"v1.9.10"},{"tag_name":"v2.0.0"}]`, want: "v2.0.0",
 		},
 		{
@@ -419,7 +424,7 @@ func TestLatestGitLabRelease_PicksByVersion(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			}))
 			v := newTestVersionResolver(srv.Client())
-			got, err := v.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r", Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r", Prereleases: tc.pre}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -445,13 +450,13 @@ func fullPage(key, name string) string {
 // on any page because the order is by release date.
 func TestLatestGitLabRelease_WalksEveryPage(t *testing.T) {
 	cases := []struct {
-		name     string
-		pages    map[int]string
-		recorded string
-		want     string
+		name  string
+		pages map[int]string
+		pre   bool
+		want  string
 	}{
 		{
-			name: "a higher version on page 2 wins", recorded: "v1.0.0",
+			name: "a higher version on page 2 wins",
 			pages: map[int]string{
 				1: strings.Replace(fullPage("tag_name", "nightly"), `"nightly"`, `"v1.9.10"`, 1),
 				2: `[{"tag_name":"v2.0.0"},{"tag_name":"v1.0.0"}]`,
@@ -480,7 +485,7 @@ func TestLatestGitLabRelease_WalksEveryPage(t *testing.T) {
 				fmt.Fprint(w, body)
 			}))
 			v := newTestVersionResolver(srv.Client())
-			got, err := v.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r", Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "release:gitlab/o/r", Prereleases: tc.pre}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -599,9 +604,9 @@ func TestIsPrereleaseTag(t *testing.T) {
 	}
 }
 
-// Every list source refuses a row that is not on a prerelease line when it
-// lists only prereleases (or, for Go, only a pseudo-version), and a row
-// recorded at a prerelease follows them.
+// Every list source refuses a row without Prereleases when it lists only
+// prereleases (or, for Go, only a pseudo-version), whatever the row is recorded
+// at, and answers one that has it.
 func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 	const pseudo = "v0.0.0-20261011093844-7a2c2c0b7aa6"
 	node := &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "nodejs", RepoName: "node"}
@@ -652,16 +657,18 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 			}
 			fmt.Fprint(w, body)
 		}))
-		t.Run(tc.name+" refuses a stable row", func(t *testing.T) {
+		t.Run(tc.name+" refuses a row without the switch", func(t *testing.T) {
 			v := newTestVersionResolver(srv.Client())
-			got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: tc.stable}, tc.aq)
-			if !errors.Is(err, errOnlyPrereleases) {
-				t.Errorf("Latest(recorded %q) = %q, %v; want errOnlyPrereleases", tc.stable, got, err)
+			for _, recorded := range []string{tc.stable, tc.pre} {
+				got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: recorded}, tc.aq)
+				if !errors.Is(err, errOnlyPrereleases) {
+					t.Errorf("Latest(recorded %q) = %q, %v; want errOnlyPrereleases", recorded, got, err)
+				}
 			}
 		})
-		t.Run(tc.name+" follows a prerelease row", func(t *testing.T) {
+		t.Run(tc.name+" answers a row with it", func(t *testing.T) {
 			v := newTestVersionResolver(srv.Client())
-			got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: tc.pre}, tc.aq)
+			got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: tc.pre, Prereleases: true}, tc.aq)
 			if err != nil || got != tc.want {
 				t.Errorf("Latest(recorded %q) = %q, %v; want %q", tc.pre, got, err, tc.want)
 			}
@@ -675,8 +682,8 @@ func TestVersionCache_KeysThePrereleaseLine(t *testing.T) {
 	}))
 	v := newTestVersionResolver(srv.Client())
 	aq := &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "nodejs", RepoName: "node"}
-	stable := &Tool{Source: "aqua:nodejs/node", Version: "v26.12.1"}
-	alpha := &Tool{Source: "aqua:nodejs/node", Version: "v27.0.0-alpha.0.0.0"}
+	stable := &Tool{Source: "aqua:nodejs/node", Version: "v27.0.0-alpha.0.0.0"}
+	alpha := &Tool{Source: "aqua:nodejs/node", Version: "v26.12.1", Prereleases: true}
 	for _, tool := range []*Tool{stable, alpha} {
 		if _, err := v.Latest(t.Context(), tool, aq); err != nil {
 			t.Fatal(err)
@@ -934,9 +941,10 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 	const realMod = "module example.com/m\n\ngo 1.21\n"
 	const legacyMod = "module example.com/m\n"
 	cases := []struct {
-		name, mod, pkg, list, recorded, want string
-		routes                               map[string]string
-		wantErr                              bool
+		name, mod, pkg, list, want string
+		pre                        bool
+		routes                     map[string]string
+		wantErr                    bool
 	}{
 		{
 			name:   "a real go.mod on the highest compatible version excludes them",
@@ -988,9 +996,9 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 			want: "v28.5.2+incompatible",
 		},
 		{
-			name:     "a prerelease row follows an incompatible rc",
-			list:     "v1.13.1\nv28.5.2+incompatible\nv28.6.0-rc.1+incompatible\n",
-			recorded: "v28.6.0-rc.0+incompatible",
+			name: "a prerelease row follows an incompatible rc",
+			list: "v1.13.1\nv28.5.2+incompatible\nv28.6.0-rc.1+incompatible\n",
+			pre:  true,
 			routes: map[string]string{
 				"v1.13.1.mod":                   legacyMod,
 				"v28.5.2+incompatible.mod":      legacyMod,
@@ -1040,7 +1048,7 @@ func TestLatestGoModule_IncompatibleVersions(t *testing.T) {
 				}
 			}
 			v, asked := goProxy(t, routes)
-			got, err := v.Latest(t.Context(), &Tool{Source: "go:" + pkg, Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:" + pkg, Prereleases: tc.pre}, nil)
 			for i, p := range *asked {
 				if slices.Contains((*asked)[:i], p) {
 					t.Errorf("asked %s twice", p)
@@ -1080,11 +1088,14 @@ func TestLatestGoModule_ListBeatsALaggingLatest(t *testing.T) {
 }
 
 // The go command's "latest" is the highest release; a prerelease counts here
-// only when the recorded version is one.
+// only when the row takes them.
 func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
-	cases := []struct{ name, recorded, want string }{
-		{name: "release line", recorded: "v1.1.0", want: "v1.2.0"},
-		{name: "prerelease line", recorded: "v1.3.0-beta.1", want: "v1.3.0-rc.1"},
+	cases := []struct {
+		name, want string
+		pre        bool
+	}{
+		{name: "release line", want: "v1.2.0"},
+		{name: "prerelease line", pre: true, want: "v1.3.0-rc.1"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1093,12 +1104,12 @@ func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
 				"/example.com/m/@v/v1.2.0.mod":      "module example.com/m\n",
 				"/example.com/m/@v/v1.3.0-rc.1.mod": "module example.com/m\n",
 			})
-			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Prereleases: tc.pre}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != tc.want {
-				t.Errorf("Latest(recorded %q) = %q, want %q", tc.recorded, got, tc.want)
+				t.Errorf("Latest(prereleases %v) = %q, want %q", tc.pre, got, tc.want)
 			}
 		})
 	}
@@ -1111,9 +1122,10 @@ func TestLatestGoModule_SkipsPrereleases(t *testing.T) {
 func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 	const pseudo = "v0.0.0-20261011093844-7a2c2c0b7aa6"
 	cases := []struct {
-		name, list, latest, recorded, want string
-		mods                               map[string]string
-		wantErr                            error
+		name, list, latest, want string
+		pre                      bool
+		mods                     map[string]string
+		wantErr                  error
 	}{
 		{
 			name: "single version retracted",
@@ -1128,18 +1140,18 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			want: "v1.0.0",
 		},
 		{
-			name:     "an @latest pseudo-version that retracts itself",
-			latest:   pseudo,
-			recorded: pseudo,
-			mods:     map[string]string{pseudo: "module example.com/m\nretract " + pseudo + "\n"},
-			wantErr:  errAllRetracted,
+			name:    "an @latest pseudo-version that retracts itself",
+			latest:  pseudo,
+			pre:     true,
+			mods:    map[string]string{pseudo: "module example.com/m\nretract " + pseudo + "\n"},
+			wantErr: errAllRetracted,
 		},
 		{
-			name:     "an @latest pseudo-version that retracts nothing",
-			latest:   pseudo,
-			recorded: pseudo,
-			mods:     map[string]string{pseudo: "module example.com/m\n"},
-			want:     pseudo,
+			name:   "an @latest pseudo-version that retracts nothing",
+			latest: pseudo,
+			pre:    true,
+			mods:   map[string]string{pseudo: "module example.com/m\n"},
+			want:   pseudo,
 		},
 		{
 			name:    "every version retracted",
@@ -1148,11 +1160,11 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			wantErr: errAllRetracted,
 		},
 		{
-			name:     "every version retracted on a prerelease row",
-			list:     "v1.0.0\nv1.1.0-rc.1\n",
-			recorded: "v1.1.0-beta.1",
-			mods:     map[string]string{"v1.0.0": "module example.com/m\nretract [v1.0.0, v1.1.0-rc.1]\n"},
-			wantErr:  errAllRetracted,
+			name:    "every version retracted on a prerelease row",
+			list:    "v1.0.0\nv1.1.0-rc.1\n",
+			pre:     true,
+			mods:    map[string]string{"v1.0.0": "module example.com/m\nretract [v1.0.0, v1.1.0-rc.1]\n"},
+			wantErr: errAllRetracted,
 		},
 		{
 			name:    "only a prerelease survives on a stable row",
@@ -1173,9 +1185,9 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			wantErr: errAllRetracted,
 		},
 		{
-			name:     "a prerelease row reads the retractions of the highest release",
-			list:     "v1.0.0\nv1.1.0-rc.1\n",
-			recorded: "v1.1.0-beta.1",
+			name: "a prerelease row reads the retractions of the highest release",
+			list: "v1.0.0\nv1.1.0-rc.1\n",
+			pre:  true,
 			mods: map[string]string{
 				"v1.0.0":      "module example.com/m\nretract v1.1.0-rc.1\n",
 				"v1.1.0-rc.1": "module example.com/m\n",
@@ -1193,9 +1205,9 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 			want: "v1.0.0",
 		},
 		{
-			name:     "a prerelease row takes a release above its prereleases",
-			list:     "v1.1.0-rc.1\nv1.2.0\nv1.3.0-rc.1\n",
-			recorded: "v1.1.0-beta.1",
+			name: "a prerelease row takes a release above its prereleases",
+			list: "v1.1.0-rc.1\nv1.2.0\nv1.3.0-rc.1\n",
+			pre:  true,
 			mods: map[string]string{
 				"v1.2.0":      "module example.com/m\nretract v1.3.0-rc.1\n",
 				"v1.3.0-rc.1": "module example.com/m\n",
@@ -1213,7 +1225,7 @@ func TestLatestGoModule_SkipsRetractedVersions(t *testing.T) {
 				routes["/example.com/m/@v/"+ver+".mod"] = mod
 			}
 			v, _ := goProxy(t, routes)
-			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Prereleases: tc.pre}, nil)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Errorf("Latest = %q, %v; want %v", got, err, tc.wantErr)
@@ -1621,10 +1633,11 @@ func TestLatestGoModule_ReadsWhatItsRulesNeed(t *testing.T) {
 	const legacyMod = "module example.com/m\n"
 	const base = "/example.com/m/@"
 	cases := []struct {
-		name, pkg, recorded, want string
-		routes                    map[string]string
-		asked                     []string
-		wantErr                   error
+		name, pkg, want string
+		pre             bool
+		routes          map[string]string
+		asked           []string
+		wantErr         error
 	}{
 		{
 			name:   "a list of releases reads the highest one's go.mod",
@@ -1633,8 +1646,8 @@ func TestLatestGoModule_ReadsWhatItsRulesNeed(t *testing.T) {
 			want:   "v1.1.0",
 		},
 		{
-			name:     "a list with no tag reads @latest",
-			recorded: pseudo,
+			name: "a list with no tag reads @latest",
+			pre:  true,
 			routes: map[string]string{
 				base + "v/list":               pseudo + "\n",
 				base + "latest":               `{"Version":"` + pseudo + `","Time":"2026-10-11T09:38:44Z"}`,
@@ -1704,7 +1717,7 @@ func TestLatestGoModule_ReadsWhatItsRulesNeed(t *testing.T) {
 				pkg = tc.pkg
 			}
 			v, asked := goProxy(t, tc.routes)
-			got, err := v.Latest(t.Context(), &Tool{Source: "go:" + pkg, Version: tc.recorded}, nil)
+			got, err := v.Latest(t.Context(), &Tool{Source: "go:" + pkg, Prereleases: tc.pre}, nil)
 			if !slices.Equal(*asked, tc.asked) {
 				t.Errorf("asked %q, want %q", *asked, tc.asked)
 			}

@@ -86,6 +86,11 @@ type Tool struct {
 	// ToolStatus.SkippedScripts names the packages that had one. The catalog
 	// cannot set it. Only an npm: or not-yet-hydrated entry may carry it.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Prereleases lets an update take a version its maker marks as not
+	// finished, when it is the highest there is. Without it an update takes the
+	// newest release, a lower one too where a prerelease is installed. The
+	// catalog cannot set it. A manual or apt: entry may not carry it.
+	Prereleases bool `json:"prereleases,omitempty"`
 	// Disabled marks the entry a template: recorded intent whose
 	// install is explicitly bypassed. The reconciler uninstalls a
 	// disabled tool's engine-owned footprint and keeps the entry.
@@ -408,6 +413,9 @@ func validateTool(t *Tool) error {
 	}
 	if err := validateAllowScripts(t); err != nil {
 		return &rowError{field: "allow_scripts", err: err}
+	}
+	if err := validatePrereleases(t); err != nil {
+		return &rowError{field: "prereleases", err: err}
 	}
 	if err := validateRequires(t.Requires); err != nil {
 		return &rowError{field: "requires", err: err}

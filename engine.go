@@ -209,6 +209,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		Version:          t.Version,
 		Pin:              t.Pin,
 		AllowScripts:     t.AllowScripts,
+		Prereleases:      t.Prereleases,
 		Disabled:         t.Disabled,
 		Requires:         t.Requires,
 		Dependents:       dependents,
@@ -527,6 +528,8 @@ type AddRequest struct {
 	Pin         bool     `json:"pin,omitempty"`
 	// AllowScripts sets Tool.AllowScripts.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Prereleases sets Tool.Prereleases.
+	Prereleases bool `json:"prereleases,omitempty"`
 	// Disabled adds the entry as a template: recorded, not installed,
 	// no job enqueued (Add then returns a nil Job).
 	Disabled bool `json:"disabled,omitempty"`
@@ -606,6 +609,7 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 		Version:      strings.TrimSpace(req.Version),
 		Pin:          req.Pin,
 		AllowScripts: req.AllowScripts,
+		Prereleases:  req.Prereleases,
 		Disabled:     req.Disabled,
 		Requires:     req.Requires,
 		Description:  strings.TrimSpace(req.Description),
@@ -625,6 +629,9 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 		return t, err
 	}
 	if err := validateAllowScripts(&t); err != nil {
+		return t, err
+	}
+	if err := validatePrereleases(&t); err != nil {
 		return t, err
 	}
 	if err := validateArgs("version_args", t.VersionArgs); err != nil {
@@ -743,6 +750,9 @@ type PatchRequest struct {
 	// AllowScripts sets Tool.AllowScripts. A change on an enabled entry
 	// reinstalls it.
 	AllowScripts *bool `json:"allow_scripts,omitempty"`
+	// Prereleases sets Tool.Prereleases, taking effect at the next update with
+	// no job.
+	Prereleases *bool `json:"prereleases,omitempty"`
 	// Force permits disabling a tool that enabled entries require,
 	// cascading the disable to every enabled entry that needs it, directly
 	// or through another (the set RemoveWithDependents takes).
@@ -901,6 +911,7 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 		pinChanged:      overlay(&t.Pin, req.Pin),
 	}
 	out.nowDisabled = t.Disabled
+	overlay(&t.Prereleases, req.Prereleases)
 	if req.Description != nil {
 		t.Description = *req.Description
 	}
@@ -2320,6 +2331,10 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		return false, nil, nil
 	}
 	latest, err := e.updateTarget(ctx, n, &t)
+	if errors.Is(err, errOnlyPrereleases) {
+		output(fmt.Sprintf("%s stays at %s: %v", n, t.Version, err))
+		return false, nil, nil
+	}
 	if err != nil {
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
 		return false, err, nil
