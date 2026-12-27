@@ -10,7 +10,7 @@ This page lists each change that needs something from your code or your operator
 
 Steps:
 
-1. If your overlay has a `typescript` entry for `typescript-language-server`, add `"version": "6.0.3"` to it. Existing installations move to it at their next update.
+1. If your overlay has a `typescript` entry for `typescript-language-server`, add `"version": "6.0.3"` to it. Existing installations move to it at their next update. The `tsc` command outside a project is then version 6 too, so say it in your release note.
 2. If an overlay entry of yours that is not `manual` has a `version` already, check that you want the tool held there.
 
 ## Each overlay file counts by itself, and a misspelled word in one is an error
