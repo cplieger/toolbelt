@@ -75,7 +75,7 @@ disabled := true
 job, err = engine.Patch("gopls", toolbelt.PatchRequest{Disabled: &disabled})
 ```
 
-`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. None of them downloads until it is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. The engine refuses to replace a `bin/` entry it did not link there when it publishes an artifact, npm or pip tool; go, cargo and `manual` installers write their binaries where their own tool puts them. [Runtime refresh](docs/catalog.md#runtime-refresh) explains when the engine fetches the published catalog and which catalog it uses. To serve the engine over HTTP, mount `httpapi.Handler(engine, "/api/tools")` behind your own authentication, origin check and CSRF guard, since the handler applies none of them. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
+`DefaultSeed` writes four disabled templates on a fresh volume: `gopls`, `typescript-language-server`, `pyright` and `rust-analyzer`. None of them downloads until it is enabled. Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. The engine refuses to replace a `bin/` entry it did not link there when it publishes an artifact, npm or pip tool; go, cargo and `manual` installers write their binaries where their own tool puts them. [Runtime refresh](docs/catalog.md#runtime-refresh) explains when the engine fetches the published catalog and which catalog it uses. To serve the engine over HTTP, mount `httpapi.Mount it behind your own authentication, since the handler has none. [The REST handler](docs/http-api.md) lists its routes, and [REST refusals](#rest-refusals) lists what each one can refuse with.
 
 Without `GitHub`, the engine reads GitHub through an anonymous [forgeapi](https://github.com/cplieger/forgeapi) client of its own, and GitHub allows 60 of those requests an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable, so pass a `*forgeapi.Client` that carries your token, or an adapter of your own, to keep authenticated GitHub reads. `GitLab` does the same for gitlab.com.
 
@@ -100,6 +100,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 - `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, a member named twice, text that is not Unicode, and malformed or trailing JSON are `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`.
 - `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error; fix the file, or replace it through `ReplaceManifest`.
 - Every route that queues a job answers `503 tool_shutting_down` once the engine is shutting down, except `POST /reconcile` over an empty manifest and state, which answers `202` with a null job.
+- Every route but the `GET` ones answers `403 cross_origin_refused` to a page of another site, unless you pass `WithOwnOriginCheck()`.
 - A path no route matches is `404 not_found`, and a method its path does not serve is `405 method_not_allowed` with an `Allow` header naming the methods it does serve. Both are the standard envelope, written through `WithErrors`' writer. A host that binds `Routes` itself answers these.
 
 | Route | Refusals |
@@ -135,7 +136,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 - Removing a Debian package. Removing an `apt:` entry leaves the package installed, because other packages may need it.
 - A script that finds its helper files next to its own path without resolving the link, such as adr-tools. An artifact, npm or pip command in `bin/` is a symbolic link, so such a script fails its install check.
 - Two processes sharing one data directory. Run one engine per directory and send other processes through your server.
-- Authentication, origin checks and CSRF protection in the REST handler. Mount it behind your own middleware, which decides who may call it.
+- Authentication in the REST handler. Mount it behind your own middleware, which decides who may call it. The handler itself refuses a write that a page of another site sends.
 
 ## Documentation
 

@@ -1,6 +1,7 @@
 // Package httpapi is the HTTP projection of a toolbelt Engine: one REST
-// route per Engine method, JSON in and out, with no auth, no SSE and no
-// origin or CSRF check; docs/http-api.md says how to mount it. [Routes] lists
+// route per Engine method, JSON in and out, with no auth and no SSE;
+// docs/http-api.md says how to mount it. A write from another site's page is
+// refused, unless the host checks that itself ([WithOwnOriginCheck]). [Routes] lists
 // each route's success status and codes with their statuses and Retry-After
 // waits, and [CodeSpecs] the remediation of the codes this package adds to
 // httpserver's. Every response carries Cache-Control: no-store unless the
@@ -250,6 +251,7 @@ var (
 	codeNotFound        = codeOf("not_found")
 	codeInternal        = codeOf("internal_error")
 	codeShuttingDown    = codeOf(shuttingDownCode)
+	codeCrossOrigin     = codeOf("cross_origin_refused")
 	// engineCodes are the codes writeEngineError answers with.
 	engineCodes = []Code{
 		codeOf("tool_exists"),
@@ -276,13 +278,16 @@ var (
 // Handler serves.
 func Routes(opts ...Option) []Route {
 	out := make([]Route, 0, len(routes))
+	s := newRouteServer(nil, opts)
 	for i := range routes {
 		rt := &routes[i]
-		h := rt.h
+		codes := slices.Clone(rt.codes)
+		if s.checksOrigin(rt) {
+			codes = append(codes, codeCrossOrigin)
+		}
 		out = append(out, Route{
 			Handler: func(e *toolbelt.Engine) http.Handler {
-				s := newRouteServer(e, opts)
-				return withNoStore(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h(s, w, r) }))
+				return withNoStore(newRouteServer(e, opts).serve(rt))
 			},
 			Params:   rt.params,
 			Request:  rt.request,
@@ -292,7 +297,7 @@ func Routes(opts ...Option) []Route {
 			Suffix:   rt.suffix,
 			Name:     rt.name,
 			Resend:   rt.resend,
-			Codes:    slices.Clone(rt.codes),
+			Codes:    codes,
 			Status:   rt.status,
 		})
 	}
@@ -376,6 +381,23 @@ var routes = []route{
 	},
 }
 
+func (s *server) checksOrigin(rt *route) bool {
+	return rt.method != http.MethodGet && !s.ownOriginCheck
+}
+
+// serve is rt over s's engine, behind the origin check when rt writes.
+func (s *server) serve(rt *route) http.Handler {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.h(s, w, r) })
+	if !s.checksOrigin(rt) {
+		return h
+	}
+	check := http.NewCrossOriginProtection()
+	check.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.refuse(w, r, http.StatusForbidden, "cross_origin_refused", "the request comes from another origin than this server's")
+	}))
+	return check.Handler(h)
+}
+
 // Handler builds the projection's routes under prefix, mounted at both the exact prefix and the subtree:
 //
 //	h := httpapi.Handler(engine, "/api/tools")
@@ -389,10 +411,7 @@ func Handler(e *toolbelt.Engine, prefix string, opts ...Option) http.Handler {
 	prefix = strings.TrimSuffix(prefix, "/")
 	mux := http.NewServeMux()
 	for i := range routes {
-		h := routes[i].h
-		mux.HandleFunc(routes[i].method+" "+prefix+routes[i].suffix, func(w http.ResponseWriter, r *http.Request) {
-			h(s, w, r)
-		})
+		mux.Handle(routes[i].method+" "+prefix+routes[i].suffix, s.serve(&routes[i]))
 	}
 	return withNoStore(withEnvelopeRefusals(s, mux))
 }
