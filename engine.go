@@ -2017,7 +2017,7 @@ func (e *Engine) resolveRow(ctx context.Context, name string, t *Tool) error {
 	if t.Version != "" {
 		return nil
 	}
-	latest, err := e.versions.Latest(ctx, t, e.aquaDef(t.Source))
+	latest, err := e.updateTarget(ctx, name, t)
 	if err != nil {
 		return fmt.Errorf("resolve latest version: %w", err)
 	}
@@ -2264,15 +2264,20 @@ var errUpdateRaced = errors.New("changed during the version check")
 
 // heldVersion is the version the catalog holds name's tool at, "" for none
 // (CatalogEntry.Version). An entry of another source than the row's says
-// nothing about it, as in mergeCatalogDefaults.
+// nothing about it, as in mergeCatalogDefaults. A manual row has no update, and
+// an unpinned apt: row follows apt's candidate.
 func (e *Engine) heldVersion(name string, t *Tool) string {
-	if cat, ok := e.cat().Lookup(name); ok && cat.Source == t.Source && t.Source != SourceManual {
+	if kind := sourceKind(t.Source); t.Pin || kind == SourceManual || kind == SourceApt {
+		return ""
+	}
+	if cat, ok := e.cat().Lookup(name); ok && cat.Source == t.Source {
 		return cat.Version
 	}
 	return ""
 }
 
-// updateTarget is the version an update brings name's row to.
+// updateTarget is the version name's row takes when it has none, and the one
+// an update brings it to.
 func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool) (string, error) {
 	if held := e.heldVersion(name, t); held != "" {
 		return held, nil

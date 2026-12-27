@@ -1,6 +1,9 @@
 package toolbelt
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -54,16 +57,58 @@ func TestUpdate_GoesToTheHeldVersion(t *testing.T) {
 	}
 }
 
+// TestUpdate_APinWinsOverAHeldVersion pins that a row the user pinned is not
+// held: no update of all moves it, one by its name asks the registry as it
+// always did, and the inventory offers the held version nowhere.
 func TestUpdate_APinWinsOverAHeldVersion(t *testing.T) {
 	e, argv := heldEngine(t, "7.1.2", true)
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"version":"7.2.0"}`) }))
+	e.versions = newTestVersionResolver(srv.Client())
 	before := len(readArgv(t, argv))
-	job, err := e.Update()
+	for _, step := range []struct {
+		names []string
+		want  string
+		calls int
+	}{{nil, "7.1.2", 0}, {[]string{"x"}, "7.2.0", 1}} {
+		job, err := e.Update(step.names...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+		if got := rowOf(t, e); got.Version != step.want || got.Latest == "1.0.0" || len(readArgv(t, argv))-before != step.calls {
+			t.Errorf("Update(%q): version %s, latest %q, %d npm calls; want %s and %d", step.names, got.Version, got.Latest, len(readArgv(t, argv))-before, step.want, step.calls)
+		}
+	}
+}
+
+// TestInstall_ARowWithoutAVersionTakesTheHeldOne pins a hand-written row: it
+// never passes through the newest version first.
+func TestInstall_ARowWithoutAVersionTakesTheHeldOne(t *testing.T) {
+	e, argv := heldEngine(t, "7.1.2", false)
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		m.Tools["x"] = Tool{Source: "npm:x", AllowScripts: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := e.Install("x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitJob(t, e, job.ID)
-	if got := rowOf(t, e); got.Version != "7.1.2" || len(readArgv(t, argv)) != before {
-		t.Errorf("version = %s after %d npm calls, want the pinned 7.1.2 and none", got.Version, len(readArgv(t, argv))-before)
+	if calls := readArgv(t, argv); rowOf(t, e).Version != "1.0.0" || !strings.HasSuffix(calls[len(calls)-1], " x@1.0.0") {
+		t.Errorf("version %s after npm %q, want the held 1.0.0", rowOf(t, e).Version, calls)
+	}
+}
+
+func TestHeldVersion_NotForAptOrManual(t *testing.T) {
+	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{
+		"a": {Name: "a", Source: "apt:a", Version: "1.0-1"}, "m": {Name: "m", Source: SourceManual, Version: "1", Install: "true"},
+	}})
+	for name, source := range map[string]string{"a": "apt:a", "m": SourceManual} {
+		if got := e.heldVersion(name, &Tool{Source: source}); got != "" {
+			t.Errorf("%s is held at %q, want it free", source, got)
+		}
 	}
 }
 

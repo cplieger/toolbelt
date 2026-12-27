@@ -42,9 +42,9 @@ type CatalogEntry struct {
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
 	// Version is what an install without a version takes. On any source but
-	// manual it also holds the tool: every update goes to it, an older one
-	// included, for a tool whose newest release another one cannot work with.
-	// A user's pin wins.
+	// manual and apt it also holds the tool: every update goes to it, an older
+	// one included, for a tool whose newest release another one cannot work
+	// with. A row the user pinned is not held.
 	Version   string   `json:"version,omitempty"`
 	Install   string   `json:"install,omitempty"`   // manual-source entries
 	Uninstall string   `json:"uninstall,omitempty"` // manual-source entries
