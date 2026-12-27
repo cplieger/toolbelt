@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## tools.json is read by the rules of encoding/json/v2
+
+The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.
+
+- **A name counts as it is written.** `"Pin": true` was read as `pin` before. Now it is a word the engine does not know: the log names its place, and `ReplaceManifest` and `WriteManifest` refuse it.
+- The texts of a refusal changed, such as `wrong type at byte 48 in tools[*].disabled: want boolean, got string`. The place is now the first byte of what was refused.
+
+Steps:
+
+1. Run `go get github.com/cplieger/forgeapi/v3@v3.0.0-dev.119 github.com/cplieger/go/httpserver/v3@v3.0.0-dev.81` with this version, since the older ones do not build beside it.
+2. If your overlay files or the tool lists your app writes have a name with another letter case than in [Configuration](configuration.md), correct it.
+3. If your code or tests compare these texts, change them. Compare the error with `ErrManifestInvalid` instead.
+
 ## A tool follows prereleases only when it says so
 
 Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.

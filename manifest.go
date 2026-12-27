@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -331,7 +330,7 @@ func parseManifest(data []byte, strict bool) (*Manifest, error) {
 	data = stripBOM(data)
 	var m Manifest
 	if err := jsonx.Unmarshal(data, &m, jsonx.Limits{RefuseUnknownFields: strict}); err != nil {
-		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
+		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(err)))
 	}
 	if m.Version != ManifestVersion {
 		return nil, invalidManifest(fmt.Errorf("unsupported manifest schema version, want %d", ManifestVersion))
@@ -615,7 +614,7 @@ func decodeState(data []byte) (State, error) {
 		Tools map[string]*ToolStatus `json:"tools"`
 	}
 	if err := jsonx.Unmarshal(data, &doc, jsonx.Limits{RefuseUnknownFields: true}); err != nil {
-		return State{}, jsonDecodeError(reflect.TypeOf(doc), err)
+		return State{}, jsonDecodeError(err)
 	}
 	if doc.Tools == nil {
 		return State{}, errors.New("no tools object")
