@@ -161,12 +161,12 @@ func validateAllowScripts(t *Tool) error {
 	return nil
 }
 
-// validateVersionArgs refuses an element execve(2) cannot pass: arguments are
-// NUL-terminated, so the probe could never run the tool.
-func validateVersionArgs(args []string) error {
+// validateArgs refuses an element of the field name that execve(2) cannot
+// pass: arguments are NUL-terminated, so the command could never run.
+func validateArgs(name string, args []string) error {
 	for i, a := range args {
 		if strings.ContainsRune(a, 0) {
-			return fmt.Errorf("version_args[%d] contains a NUL byte", i)
+			return fmt.Errorf("%s[%d] contains a NUL byte", name, i)
 		}
 	}
 	return nil
