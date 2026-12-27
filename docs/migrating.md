@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The engine names a language server that cannot serve
+
+An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize after each install or update, and once after a start. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.
+
+- A pinned entry of a tool your overlay holds at a version is now offered that version, and updating that one tool goes there. Before, both named the newest release.
+- For a held tool, the inventory shows the overlay's `description`.
+
+Steps:
+
+1. Add `lsp_command` beside `lsp` to each language server in your overlay, such as `["typescript-language-server", "--stdio"]` or `["gopls"]`. Start your app once and look for `an installed language server cannot serve` in its log.
+2. If your app shows tools to a person, show `server_error` beside the tool.
+
 ## A misspelled word in tools.json is named in the log
 
 The engine passes over a word it does not know in a hand-edited `tools.json`, as before. Its log now names the place, once for each edit: `tools.json holds a word the engine does not know, which it passes over`.

@@ -230,6 +230,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	// gone.
 	if v.Installed {
 		v.Checksum = s.Checksum
+		v.ServerError = e.servers.get(name).why
 		v.Commands = e.rowCommands(t, s)
 		v.InstalledAt = unixMilli(s.InstalledAt)
 		v.UpdatedAt = unixMilli(s.UpdatedAt)
@@ -237,6 +238,9 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
 		latest = e.versions.Cached(t, e.aquaDef(t.Source))
+	} else if cat, ok := e.cat().Lookup(name); ok {
+		// The app's own words say why it is held; a row keeps those it was added with.
+		v.Description = cmp.Or(cat.Description, v.Description)
 	}
 	if latest != t.Version {
 		v.Latest = latest
@@ -837,7 +841,7 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 		return err
 	}
 	*out = applyPatch(&t, req)
-	if out.disabledChanged && req.Version == nil {
+	if out.disabledChanged && req.Version == nil && (!t.Pin || t.Version == "") {
 		t.Version = cmp.Or(c.heldVersion(name, &t), t.Version)
 	}
 	if err := validatePatched(c, name, &t, out); err != nil {
@@ -1305,6 +1309,9 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		if err := e.hydrateStatic(); err != nil {
 			return err
 		}
+		// After the job's own work, and after a failed one too: the tools that did
+		// land may have changed what a server runs on.
+		defer e.checkServers(ctx, output)
 	}
 	switch j.kind {
 	case JobKindInstall:
@@ -1724,9 +1731,7 @@ func (s *rootStage) apply(mm *Manifest) (vanished string) {
 			return n
 		}
 		t.Disabled = false
-		if !t.Pin {
-			t.Version = cmp.Or(s.held[n], t.Version)
-		}
+		t.Version = cmp.Or(s.held[n], t.Version)
 		mm.Tools[n] = t
 	}
 	return ""
@@ -1795,7 +1800,7 @@ func (p *installPlan) entry(ctx context.Context, n string, stack []string) (Tool
 			return Tool{}, &dependencyError{name: n, err: err}
 		}
 		t.Disabled = false
-		if held := p.e.cat().heldVersion(n, &t); held != "" {
+		if held := p.e.cat().heldVersion(n, &t); held != "" && (!t.Pin || t.Version == "") {
 			t.Version = held
 			p.stage.held[n] = held
 		}

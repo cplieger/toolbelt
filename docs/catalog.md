@@ -24,7 +24,7 @@ The catalog changes on its own schedule, separate from your image. With `Config.
 
 The engine never fetches at construction. Call `RefreshCatalog` once your boot work is queued, so the refresh does not run ahead of it.
 
-Each fetched catalog is parsed and checked first. A file with an install source this engine cannot read is refused whole. So is a file where an entry has the `manual` source or a nonempty `install`, `uninstall`, `probe` or `version_args`. Commands come only from the baked catalog, your manifest and your overlays, never from a downloaded catalog or its cache. `VerifyPublished` is that command check.
+Each fetched catalog is parsed and checked first. A file with an install source this engine cannot read is refused whole. So is a file where an entry has the `manual` source or a nonempty `install`, `uninstall`, `probe`, `version_args` or `lsp_command`. Commands come only from the baked catalog, your manifest and your overlays, never from a downloaded catalog or its cache. `VerifyPublished` is that command check.
 
 The refresh keeps the live catalog in two cases. In the first, the download matches both the file the live catalog was prepared from and the file in the cache. In the second, the baked catalog serves and is newer than the download, by the start rule below. Neither case applies your overlays again, but the first does not hold while an overlay file is left out. Any other download goes through these steps before it is used:
 
