@@ -112,6 +112,9 @@ type Catalog struct {
 	// inventory paths. Nil (a literal-constructed catalog) falls back
 	// to the linear scan.
 	aliases map[string]string
+	// skipped names, sorted, the entries parseCatalog moved to Unavailable
+	// because this engine does not know how they install.
+	skipped []string
 	// Generated is the compile timestamp (RFC 3339 UTC), stamped by
 	// cmd/toolcatalog.
 	Generated string `json:"generated,omitempty"`
@@ -126,13 +129,15 @@ const maxCatalogElements = maxCatalogBytes / 16
 // validateCatalog and builds the alias index. Nil entries normalize to an
 // empty map (a degraded but usable catalog); a syntactically broken or
 // invalid document errors, as does a repeated member or one past
-// maxCatalogBytes or maxCatalogElements. An unknown member is ignored: a
-// later catalog format may add fields this engine must accept.
+// maxCatalogBytes or maxCatalogElements. An unknown member is ignored, and an
+// entry with an unknown kind of source is told as one that cannot be installed
+// (leaveOutUnknown): a later catalog may add both, and this engine must accept it.
 func parseCatalog(data []byte) (*Catalog, error) {
 	var c Catalog
 	if err := jsonx.Unmarshal(data, &c, jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements}); err != nil {
 		return nil, jsonDecodeError(reflect.TypeFor[Catalog](), err)
 	}
+	leaveOutUnknown(&c)
 	if err := validateCatalog(&c); err != nil {
 		return nil, err
 	}
@@ -144,6 +149,52 @@ func parseCatalog(data []byte) (*Catalog, error) {
 	}
 	c.aliases = buildAliasIndex(c.Entries)
 	return &c, nil
+}
+
+// leaveOutUnknown moves each entry whose source is well formed and of a kind, or
+// on a release host, that this engine does not know to Unavailable, with the
+// reason, so one new entry does not cost an older engine the whole catalog. It
+// keeps the entry's other fields, which validateCatalog and VerifyPublished
+// still judge.
+func leaveOutUnknown(c *Catalog) {
+	for _, name := range slices.Sorted(maps.Keys(c.Entries)) {
+		e := c.Entries[name]
+		kind := unknownSource(e.Source)
+		if _, listed := c.Unavailable[name]; kind == "" || listed {
+			continue
+		}
+		e.Source, e.Aqua, e.Release = "", nil, nil
+		e.Reason = "its source " + kind + " needs a newer version of this app"
+		if c.Unavailable == nil {
+			c.Unavailable = map[string]CatalogEntry{}
+		}
+		c.Unavailable[name] = e
+		delete(c.Entries, name)
+		c.skipped = append(c.skipped, name)
+	}
+}
+
+// sourceWord is the grammar of a source kind and of a release host, today's and
+// any later one's.
+var sourceWord = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+
+// unknownSource is the kind of source, or the kind and host of a release, when
+// they are words this engine does not know; "" for one it knows or that is no
+// source.
+func unknownSource(source string) string {
+	kind, ref, ok := strings.Cut(source, ":")
+	_, known := sourceRefGrammars[kind]
+	switch {
+	case !ok || ref == "" || known || kind == SourceManual || !sourceWord.MatchString(kind):
+		return ""
+	case kind != SourceRelease:
+		return kind
+	}
+	host, repo, ok := strings.Cut(ref, "/")
+	if !ok || repo == "" || host == releaseHostGitHub || host == releaseHostGitLab || !sourceWord.MatchString(host) {
+		return ""
+	}
+	return kind + ":" + host
 }
 
 // commitPattern is a git object name, abbreviated or full (SHA-1 or SHA-256).
@@ -288,7 +339,24 @@ func loadCatalog(path string, log *slog.Logger) *Catalog {
 		return empty
 	}
 	log.Info("toolbelt: catalog loaded", "entries", len(c.Entries))
+	c.tellSkipped(log)
 	return c
+}
+
+// tooNew is what is left of skipped after the overlays, which can say how such
+// a tool installs.
+func (c *Catalog) tooNew() []string {
+	return slices.DeleteFunc(slices.Clone(c.skipped), func(name string) bool {
+		_, left := c.Unavailable[name]
+		return !left
+	})
+}
+
+// tellSkipped logs the entries this engine is too old for.
+func (c *Catalog) tellSkipped(log *slog.Logger) {
+	if names := c.tooNew(); len(names) > 0 {
+		log.Warn("toolbelt: the catalog has entries this engine is too old to install; the rest is used", "count", len(names), "first", names[0])
+	}
 }
 
 // buildAliasIndex maps every alias to its entry name.

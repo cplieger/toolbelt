@@ -165,6 +165,7 @@ func (e *Engine) cachedCatalog(baked *Catalog) (prepared *Catalog, digest [sha25
 	}
 	e.log.Info("toolbelt: catalog loaded from refresh cache",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
+	prepared.tellSkipped(e.log)
 	return prepared, digest
 }
 
@@ -226,6 +227,7 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (cp *Catalog, whol
 		Generated: c.Generated,
 		Backends:  c.Backends,
 		Entries:   maps.Clone(c.Entries),
+		skipped:   c.skipped,
 		// Carried explicitly. This copy enumerates fields rather than
 		// copying the struct, so a map omitted here is silently dropped on
 		// every load AND every refresh, which reads as the compiler never
@@ -331,6 +333,7 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 		Generated:   catalogStamp(c.Generated),
 		Entries:     Count(len(c.Entries)),
 		Unavailable: Count(len(c.Unavailable)),
+		Skipped:     Count(len(c.tooNew())),
 		Scheduled:   e.refresh != nil && e.refresh.Interval > 0,
 	}
 	if e.refresh != nil {
@@ -405,6 +408,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		len(cur.Entries), cur.Refs, cur.Commits, len(prepared.Entries), prepared.Refs, prepared.Commits))
 	e.log.Info("toolbelt: catalog refreshed",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits, "generated", catalogStamp(prepared.Generated))
+	prepared.tellSkipped(e.log)
 	return nil
 }
 
