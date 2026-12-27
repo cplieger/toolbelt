@@ -39,3 +39,5 @@ github.com/cplieger/toolbelt/v3: Job.RateLimit: changed from *GitHubRateLimit to
 github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: changed from github.com/cplieger/toolbelt/v3.GitHubRateLimit to github.com/cplieger/toolbelt/v3.ForgeRateLimit
 # SearchWithCounts returns an error once Shutdown has begun.
 github.com/cplieger/toolbelt/v3: (*Engine).SearchWithCounts: changed from func(string) SearchCounts to func(string) (SearchCounts, error)
+# ReplaceManifest compares a digest.
+github.com/cplieger/toolbelt/v3: (*Engine).ReplaceManifest: changed from func([]byte, func(current []byte) error) error to func([]byte, *[32]byte) error
