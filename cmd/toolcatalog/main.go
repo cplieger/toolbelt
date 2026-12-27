@@ -816,7 +816,9 @@ func readAquaDef(aquaDir, ref string) (toolbelt.AquaPackage, error) {
 	if len(doc.Packages) == 0 {
 		return toolbelt.AquaPackage{}, errors.New("aqua definition has no packages")
 	}
-	addChecksum(ref, &doc.Packages[0])
+	if !addChecksum(ref, &doc.Packages[0]) {
+		fmt.Fprintf(stderr, "toolcatalog: the checksum rule for %s fits no address of its definition any more\n", ref)
+	}
 	return doc.Packages[0], nil
 }
 
