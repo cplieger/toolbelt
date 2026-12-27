@@ -249,7 +249,7 @@ Steps:
 
 pin now acts only on what it could inspect, and a custody refusal ends the operation that finds it.
 
-- A refusal the install's own check finds, after `Ensure` had picked an older version to fall back on, ends the operation. That version is not activated and no assertion runs against it. `Ensure` returns the refusal and no version is active. `Ready` then reads as [Who may write the tree](pin.md#who-may-write-the-tree) describes. Before, the older version was activated.
+- A refusal the install's own check finds, after `Ensure` had picked an older version to fall back on, ends the operation. That version is not activated and no assertion runs against it. `Ensure` returns the refusal and no version is active. `Ready` then reads as [Who else can write to the folder](pin.md#who-else-can-write-to-the-folder) describes. Before, the older version was activated.
 - A first start no longer creates `<Root>/<Name>-versions` when the check refuses a directory above it.
 - A version directory pin cannot inspect is no longer removed as incomplete, installed over or pruned. That is one whose `.complete` file, binary or file list cannot be read for a reason other than absence, or whose binary the system refuses to start with an errno other than `ENOEXEC`. When it is the pinned version, `Ensure` installs nothing, a usable older version serves, and `Ensure` returns the failure.
 - A versions directory that cannot be listed is no longer read as empty. When nothing is usable, `Ensure` and `Rescan` return the inspection failure, where they returned `ErrNoVersion` or installed the pin again.
@@ -268,13 +268,13 @@ A custody refusal that names a user, while `TrustedUIDs` is empty, ends with fil
 
 Steps:
 
-1. If your app shows a pin custody refusal and wants to name the setting, name your own, as [Who may write the tree](pin.md#who-may-write-the-tree) describes.
+1. If your app shows a pin custody refusal and wants to name the setting, name your own.
 2. The engine's `RootIntegrityFinding.Reason` and pin's `LastError` are display text. An app that names its setting there words its own hint beside them. On engine startup, decide with `errors.Is(err, toolbelt.ErrRootIntegrity)` and the `Findings` of the `*toolbelt.RootIntegrityError`.
 3. Code that matched `in TrustedUIDs` at the end of a refusal no longer matches. Decide on a pin refusal with `errors.Is(err, filesafe.ErrNoCustody)`, never on the text.
 
 ## Custody refusals name a depth, not a path
 
-The custody check is now the one in `github.com/cplieger/go/filesafe`, and its refusals name no path. They locate the refused directory or link by its depth, as [Who may write the tree](pin.md#who-may-write-the-tree) defines it, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning as filesafe's `Trust.UIDs`. The texts change as this table shows.
+The custody check is now the one in `github.com/cplieger/go/filesafe`, and its refusals name no path. They locate the refused directory or link by its depth it, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning as filesafe's `Trust.UIDs`. The texts change as this table shows.
 
 | Where | Before | After |
 | --- | --- | --- |
