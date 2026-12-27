@@ -13,7 +13,7 @@ Steps:
 
 1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that updating one tool takes its newest version at once.
 2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
-3. To go back to an older version of your app after using it, first remove every `seen_version` and `seen_at` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+3. To go back to an older version of your app after using it, first remove every `seen_version` and `seen_at` from `tools-state.json`. An older engine refuses a state file with fields it does not know. It also drops `min_release_age_days` from `tools.json`, so set the number again when you return.
 
 ## tools.json is read by the rules of encoding/json/v2
 

@@ -120,8 +120,8 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
-	// SeenAt is when an update first saw SeenVersion, a version that waits
-	// (Manifest.MinReleaseAgeDays) and whose source does not say when it came out.
+	// SeenAt is when SeenVersion, a version that waits (Manifest.MinReleaseAgeDays),
+	// came out, or when an update first saw it where its source does not say.
 	SeenAt      time.Time `json:"seen_at,omitzero"`
 	SeenVersion string    `json:"seen_version,omitempty"`
 	// InstalledVersion is the version last installed successfully.
@@ -254,13 +254,12 @@ func (s *store) seedManifest() *Manifest {
 	if s.seed == nil {
 		return &Manifest{Version: ManifestVersion, Tools: map[string]Tool{}}
 	}
-	cp := &Manifest{
-		Version: ManifestVersion,
-		Comment: append([]string{}, s.seed.Comment...),
-		Tools:   make(map[string]Tool, len(s.seed.Tools)),
-	}
+	cp := *s.seed
+	cp.Version = ManifestVersion
+	cp.Comment = slices.Clone(s.seed.Comment)
+	cp.Tools = make(map[string]Tool, len(s.seed.Tools))
 	maps.Copy(cp.Tools, s.seed.Tools)
-	return cp
+	return &cp
 }
 
 // readManifestLocked requires the caller to hold mu. It follows a final

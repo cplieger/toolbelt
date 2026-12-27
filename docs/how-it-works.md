@@ -78,12 +78,13 @@ Without `prereleases`, an update moves an installed prerelease to the newest rel
 
 With `min_release_age_days` in `tools.json`, a new version waits that many days. An attack on a package is often found within hours, and a broken release is often replaced within a day. The wait also holds back security fixes, so an update of one tool by its name takes the newest version at once.
 
-- An update takes the newest version that has been out long enough. If that is older than the installed one, the tool stays where it is. The inventory row names what waits in `waiting_version`, and until when in `waiting_until`.
-- The day a version came out is read from the clock of its source: GitHub, GitLab, npm, PyPI, crates.io, or Node's index. A tag, a Go module and the index of go.dev give no date that their maker cannot write, so there the wait begins when the engine first sees the version. A first installation from such a source takes the newest version, and the log says so.
+- An update takes the newest version that has been out long enough and that its maker has not withdrawn. If that is older than the installed one, the tool stays where it is. The inventory row names what waits in `waiting_version`, and until when in `waiting_until`.
+- The day a version came out is read from the clock of its source: GitHub, GitLab, npm, PyPI, crates.io, or Node's index. A tag, a Go module and the index of go.dev give no date that their maker cannot write, so there the wait begins when the engine first sees the version. When its time is up, it is taken only if the source still offers it. A first installation from such a source takes the newest version, and the log says so.
+- On GitHub, a file that is replaced later begins the wait of its release again. The engine looks back over 100 releases at most. In a repository that publishes more than that within the wait, it remembers the release that is due first.
 - A first installation takes the newest version that is old enough, and fails when there is none. An `Add` with a version takes that version.
-- npm and uv get the same moment as a limit, so a package that a tool brings along waits too. cargo and the go command have no such limit.
+- npm and uv get the same moment as a limit, so a package that a tool brings along waits too. For a tool that is itself younger, the limit is six hours after its own version came out, because its maker may publish the parts it needs a little later. cargo and the go command have no such limit.
 - `apt:` and `manual` tools, tools an overlay holds at a version, and the published catalog do not wait.
-- When a source cannot say since when a version is out, the version check fails and nothing is installed.
+- When a source cannot be asked since when its versions are out, the version check fails and the tool stays where it is.
 
 A tag that is only a date, such as `2025-01-06` or `v2025-01-06`, counts as a release. A dated tag with a word before it, such as `nightly-2025-01-06`, counts as a prerelease. The node and go release indexes, GitHub tag lists, GitLab releases and the Go module proxy are read this way.
 

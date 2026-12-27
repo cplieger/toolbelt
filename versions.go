@@ -55,7 +55,8 @@ const maxGoPackagePathLen = 4096
 const versionResponseCap = 4 << 20
 
 // releaseListCap bounds the one read that streams every release of a package.
-const releaseListCap = 64 << 20
+// npm's document for renovate was 75 MiB in December 2026.
+const releaseListCap = 256 << 20
 
 // errNoRelease is a source that has no release to give: an update leaves the
 // tool where it is.
@@ -130,13 +131,11 @@ func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) decision {
 	return v.cache[key]
 }
 
-// Latest resolves the newest upstream version for the tool and caches
-// it. aq carries the catalog's aqua definition when the source is
+// Latest resolves the newest upstream version for the tool. aq carries the catalog's aqua definition when the source is
 // aqua: (for version_source/filter/prefix semantics). Without Tool.Prereleases
 // it is what the maker calls the newest, or the highest release of a source
 // that names none; with it, the highest version there is.
 func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) (string, error) {
-	key := toolLatestKey(t, aq)
 	// apt's index refresh runs under aptUpdateBudget, which is longer than
 	// this budget.
 	if !strings.HasPrefix(t.Source, SourceApt+":") {
@@ -144,16 +143,13 @@ func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		ctx, cancel = context.WithTimeout(ctx, latestResolutionBudget)
 		defer cancel()
 	}
-	latest, err := v.resolve(ctx, t.Source, key.allowPre, aq)
+	latest, err := v.resolve(ctx, t.Source, t.Prereleases, aq)
 	if err != nil {
 		return "", err
 	}
 	if !validVersion(t.Source, latest) {
 		return "", fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
-	v.mu.Lock()
-	v.cache[key] = decision{take: latest}
-	v.mu.Unlock()
 	return latest, nil
 }
 
@@ -382,9 +378,8 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 // tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
-		if allowPre && ref == "golang/go" {
-			// Without it the index holds the supported releases alone.
-			feed += "&include=all"
+		if allowPre && ref == golangGo {
+			feed += allGoVersions
 		}
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
@@ -441,42 +436,68 @@ func refRepo(ref string) (owner, repo string) {
 // the quota the feed exists to avoid.
 var runtimeVersionFeeds = map[string]string{
 	"nodejs/node": "https://nodejs.org/dist/index.json",
-	"golang/go":   "https://go.dev/dl/?mode=json",
+	golangGo:      "https://go.dev/dl/?mode=json",
 }
 
+const golangGo = "golang/go"
+
+// allGoVersions asks go.dev for more than the supported releases.
+const allGoVersions = "&include=all"
+
 func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL, aq *AquaPackage, allowPre bool) (string, error) {
-	prefix, filter := "", ""
-	if aq != nil {
-		prefix, filter = aq.VersionPrefix, aq.VersionFilter
+	candidates, err := v.feedVersions(ctx, feedURL, aq, allowPre)
+	if err != nil {
+		return "", err
 	}
+	if pick := latestTag(candidates, versionPrefix(aq), allowPre); pick != "" {
+		return pick, nil
+	}
+	return "", fmt.Errorf("%s: %w", feedURL, errOnlyPrereleases)
+}
+
+// feedVersions is every version of a runtime's index that passes the package's
+// version_filter and version_prefix.
+func (v *versionResolver) feedVersions(ctx context.Context, feedURL weburl.URL, aq *AquaPackage, allowPre bool) ([]string, error) {
 	var releases []struct {
 		Version string `json:"version"`
 	}
 	if err := v.getJSON(ctx, labelVersionFeed, feedURL, &releases); err != nil {
-		return "", err
+		return nil, err
 	}
-	var candidates []string
-	named := false
+	names := make([]string, 0, len(releases))
+	for _, r := range releases {
+		if r.Version != "" {
+			names = append(names, r.Version)
+		}
+	}
+	if len(names) == 0 {
+		return nil, weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
+	}
+	candidates := passing(names, aq, allowPre)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no version in %s passes the version filter", feedURL)
+	}
+	return candidates, nil
+}
+
+// passing is the names that aq's version_filter and version_prefix let through.
+func passing(names []string, aq *AquaPackage, allowPre bool) []string {
+	filter := ""
+	if aq != nil {
+		filter = aq.VersionFilter
+	}
 	passes := tagPasses
 	if allowPre {
 		passes = prereleasePasses
 	}
-	for _, r := range releases {
-		named = named || r.Version != ""
-		if r.Version != "" && passes(r.Version, prefix, filter) {
-			candidates = append(candidates, r.Version)
-		}
+	return slices.DeleteFunc(names, func(name string) bool { return !passes(name, versionPrefix(aq), filter) })
+}
+
+func versionPrefix(aq *AquaPackage) string {
+	if aq == nil {
+		return ""
 	}
-	switch {
-	case !named:
-		return "", weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
-	case len(candidates) == 0:
-		return "", fmt.Errorf("no version in %s passes the version filter", feedURL)
-	}
-	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
-		return pick, nil
-	}
-	return "", fmt.Errorf("%s: %w", feedURL, errOnlyPrereleases)
+	return aq.VersionPrefix
 }
 
 // listPageCap bounds a paginated version-list walk. golang/go's tag list
@@ -495,33 +516,32 @@ const listPageSize = 100
 // collects every filter-passing candidate, and picks the maximum with
 // latestTag, never trusting response order.
 func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) (string, error) {
-	prefix := ""
-	filter := ""
-	if aq != nil {
-		prefix = aq.VersionPrefix
-		filter = aq.VersionFilter
-	}
-	tags, err := v.forges.github.tags(ctx, owner+"/"+repo)
+	candidates, err := v.taggedVersions(ctx, owner, repo, aq, allowPre)
 	if err != nil {
-		return "", fmt.Errorf("tags of the package's repository: %w", err)
+		return "", err
 	}
-	var candidates []string
-	passes := tagPasses
-	if allowPre {
-		passes = prereleasePasses
-	}
-	for _, t := range tags {
-		if passes(t.Name, prefix, filter) {
-			candidates = append(candidates, t.Name)
-		}
-	}
-	if len(candidates) == 0 {
-		return "", errors.New("no tag of the package's repository passes the version filter")
-	}
-	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
+	if pick := latestTag(candidates, versionPrefix(aq), allowPre); pick != "" {
 		return pick, nil
 	}
 	return "", fmt.Errorf("tags of the package's repository: %w", errOnlyPrereleases)
+}
+
+// taggedVersions is every tag that passes the package's version_filter and
+// version_prefix.
+func (v *versionResolver) taggedVersions(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) ([]string, error) {
+	tags, err := v.forges.github.tags(ctx, owner+"/"+repo)
+	if err != nil {
+		return nil, fmt.Errorf("tags of the package's repository: %w", err)
+	}
+	names := make([]string, 0, len(tags))
+	for _, t := range tags {
+		names = append(names, t.Name)
+	}
+	candidates := passing(names, aq, allowPre)
+	if len(candidates) == 0 {
+		return nil, errors.New("no tag of the package's repository passes the version filter")
+	}
+	return candidates, nil
 }
 
 // tagPasses reports whether a tag satisfies the package's version prefix
@@ -919,6 +939,12 @@ func noVersion(kind, name string) error {
 // proxy's metadata only, so unlike the go command it does not check that the
 // module provides the package.
 func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, allowPre bool) (string, error) {
+	return v.goModuleVersion(ctx, pkgPath, func(versions []string) string { return highestModuleVersion(versions, allowPre) })
+}
+
+// goModuleVersion is latestGoModule for the version that pick takes, "" for
+// none.
+func (v *versionResolver) goModuleVersion(ctx context.Context, pkgPath string, pick func(versions []string) string) (string, error) {
 	if len(pkgPath) >= maxGoPackagePathLen {
 		return "", fmt.Errorf("go package path of %d bytes reaches the %d-byte limit", len(pkgPath), maxGoPackagePathLen)
 	}
@@ -930,7 +956,7 @@ func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, al
 		return "", errors.New("invalid go package path")
 	}
 	for _, mod := range goModulePrefixes(pkgPath) {
-		ver, found, err := v.latestModuleVersion(ctx, mod, allowPre)
+		ver, found, err := v.moduleVersion(ctx, mod, pick)
 		if err != nil {
 			return "", err
 		}
@@ -951,16 +977,16 @@ func goModulePrefixes(pkgPath string) []string {
 	return out
 }
 
-// latestModuleVersion reads one module's latest version from the proxy;
+// moduleVersion reads from the proxy the version of one module that pick takes;
 // found is false when the proxy has no such module.
-func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath string, allowPre bool) (version string, found bool, err error) {
+func (v *versionResolver) moduleVersion(ctx context.Context, modPath string, pick func([]string) string) (version string, found bool, err error) {
 	// EscapePath refuses a prefix that is not a module path, which names none.
 	esc, err := module.EscapePath(modPath)
 	if err != nil {
 		return "", false, nil
 	}
 	l := &moduleLookup{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string][]byte{}}
-	return l.latest(ctx, allowPre)
+	return l.version(ctx, pick)
 }
 
 // moduleLookup is one module's lookup on the proxy
@@ -973,14 +999,14 @@ type moduleLookup struct {
 	base string            // https://proxy.golang.org/<escaped path>/@
 }
 
-func (l *moduleLookup) latest(ctx context.Context, allowPre bool) (version string, found bool, err error) {
+func (l *moduleLookup) version(ctx context.Context, pick func([]string) string) (version string, found bool, err error) {
 	candidates, found, err := l.candidates(ctx)
 	if err != nil || !found {
 		return "", false, err
 	}
 	// Retractions only remove versions, so no go.mod can give the row a
 	// version the candidates lack.
-	if highestModuleVersion(candidates, allowPre) == "" {
+	if pick(candidates) == "" {
 		return "", false, l.refusal(errOnlyPrereleases)
 	}
 	source, err := l.retractionSource(ctx, candidates)
@@ -1005,14 +1031,14 @@ func (l *moduleLookup) latest(ctx context.Context, allowPre bool) (version strin
 	if err != nil {
 		return "", false, err
 	}
-	pick := highestModuleVersion(eligible, allowPre)
-	if pick == "" {
+	picked := pick(eligible)
+	if picked == "" {
 		return "", false, l.refusal(errOnlyPrereleases)
 	}
-	if err := l.checkPick(ctx, pick); err != nil {
+	if err := l.checkPick(ctx, picked); err != nil {
 		return "", false, err
 	}
-	return pick, true, nil
+	return picked, true, nil
 }
 
 // candidates lists the module's tags from its version list, or the version
