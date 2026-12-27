@@ -657,9 +657,9 @@ func (m *Manager) clearPin(root *os.Root) error {
 	case err != nil:
 		return err
 	case info.IsDir():
-		found, err := m.inspectVersion(version)
-		if err != nil {
-			return err
+		found, scanErr := m.inspectVersion(version)
+		if scanErr != nil {
+			return scanErr
 		}
 		if !found.foreign {
 			return m.removeVersion(root, version)
