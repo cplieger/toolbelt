@@ -230,7 +230,7 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	if len(e.LspCommand) > 0 && !pathComponent(e.LspCommand[0]) {
 		return &rowError{field: fieldLspCommand, err: errors.New("begins with the name of a command, not a path")}
 	}
-	if err := validateVersionArgs(e.LspCommand); err != nil {
+	if err := validateArgs("lsp_command", e.LspCommand); err != nil {
 		return &rowError{field: fieldLspCommand, err: err}
 	}
 	for i, a := range e.Aliases {

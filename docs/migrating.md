@@ -12,7 +12,7 @@ An overlay entry can say how its language server is started, in `lsp_command`. T
 Steps:
 
 1. Add `lsp_command` beside `lsp` to each language server in your overlay, such as `["typescript-language-server", "--stdio"]` or `["gopls"]`. Start your app once and look for `an installed language server cannot serve` in its log.
-2. If your app shows tools to a person, show `server_error` beside the tool.
+2. If your app shows tools to a person, show `server_error` beside the tool, to those who may see `last_error`: it holds the server's own words.
 
 ## A misspelled word in tools.json is named in the log
 

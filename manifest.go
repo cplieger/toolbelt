@@ -412,7 +412,7 @@ func validateTool(t *Tool) error {
 	if err := validateRequires(t.Requires); err != nil {
 		return &rowError{field: "requires", err: err}
 	}
-	if err := validateVersionArgs(t.VersionArgs); err != nil {
+	if err := validateArgs("version_args", t.VersionArgs); err != nil {
 		return &rowError{field: "version_args", err: err}
 	}
 	if t.Probe != "" && !pathComponent(t.Probe) {

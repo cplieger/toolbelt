@@ -627,7 +627,7 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 	if err := validateAllowScripts(&t); err != nil {
 		return t, err
 	}
-	if err := validateVersionArgs(t.VersionArgs); err != nil {
+	if err := validateArgs("version_args", t.VersionArgs); err != nil {
 		return t, err
 	}
 	if err := validateRequires(t.Requires); err != nil {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/cplieger/go/textsafe"
@@ -25,10 +27,11 @@ import (
 // typescript-language-server is beside TypeScript 7. So each one an app names a
 // command for is started once and asked to initialize, as an editor does first.
 
-// lspAnswerWait is how long a server may take. Silence after it is no verdict:
-// a busy host can be slow, and a false alarm sends a person after nothing.
-// A package var so a test need not wait for it.
-var lspAnswerWait = time.Minute
+// lspAnswerWait is how long the servers of one job may take together, since an
+// app can wait for its first job before it opens. Silence after it is no
+// verdict: a busy host can be slow, and a false alarm sends a person after
+// nothing. A package var so a test need not wait for it.
+var lspAnswerWait = 30 * time.Second
 
 // lspOutputCap bounds what one server may send before its answer.
 const lspOutputCap = 8 << 20
@@ -86,25 +89,29 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		return
 	}
 	c := e.cat()
-	if ctx.Err() != nil {
-		return
-	}
+	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
+	defer cancel()
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		t := m.Tools[name]
 		entry, ok := c.Lookup(name)
-		if !ok || t.Disabled || len(entry.LspCommand) == 0 || entry.Source != t.Source || st.Tools[name].InstalledVersion == "" {
+		if !ok || t.Disabled || len(entry.LspCommand) == 0 || sourceKind(t.Source) == SourceApt || entry.Source != t.Source || st.Tools[name].InstalledVersion == "" {
 			continue
 		}
 		v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), &st, entry.LspCommand)}
 		if e.servers.get(name).of == v.of {
 			continue
 		}
-		why, answered, err := e.askServer(ctx, entry.LspCommand)
+		if wait.Err() != nil {
+			// The next job asks the rest.
+			return
+		}
+		why, answered, err := e.askServer(wait, entry.LspCommand)
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
 			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
+			e.servers.forget(name)
 			continue
 		}
 		switch v.why = why; {
@@ -112,7 +119,8 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			e.log.Warn("toolbelt: a language server did not answer in time, which says nothing about it", "tool", name, "waited", lspAnswerWait)
 		case why != "":
 			output(fmt.Sprintf("warning: %s is installed but cannot serve as a language server: %s", name, why))
-			e.log.Warn("toolbelt: an installed language server cannot serve", "tool", name, "reason", why)
+			// Without its words, which can hold whatever the server was given.
+			e.log.Warn("toolbelt: an installed language server cannot serve; its row and the job's output say why", "tool", name)
 		}
 		e.servers.set(name, v)
 	}
@@ -131,7 +139,7 @@ func builtOf(tools []string, st *State, command []string) string {
 
 // askServer starts command, a name in bin/ and its arguments, and reports why
 // it cannot serve, "" when it can. answered is false when it said nothing
-// within lspAnswerWait. err is a failure to ask, which says nothing about it.
+// before ctx's deadline. err is a failure to ask, which says nothing about it.
 func (e *Engine) askServer(ctx context.Context, command []string) (why string, answered bool, err error) {
 	dir, err := os.MkdirTemp("", "toolbelt-lsp-*")
 	if err != nil {
@@ -150,11 +158,13 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 		return "", false, oserr.Failure("write the request", err)
 	}
 
-	wctx, done := context.WithTimeout(ctx, lspAnswerWait)
+	wctx, done := context.WithCancel(ctx)
 	defer done()
 	// #nosec G204 -- a command of the app's own catalog files, by its name in bin/
 	cmd := exec.CommandContext(wctx, filepath.Join(e.binDir(), command[0]), command[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdin = dir, e.inst.pmEnv(), in
+	cmd.Dir, cmd.Stdin = dir, in
+	// A server that is stopped leaves its own temporary files behind.
+	cmd.Env = append(e.inst.pmEnv(), "TMPDIR="+dir)
 	reply := &lspReply{done: done}
 	var said cappedBuffer
 	err = runOwned(wctx, cmd, procIO{stdout: reply, stderr: &said, grace: probeGrace})
@@ -166,6 +176,8 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 		return e.serverWords(reply.err), true, nil
 	case wctx.Err() != nil:
 		return "", false, wctx.Err()
+	case !saysSomething(err):
+		return "", false, oserr.Failure("start "+command[0], err)
 	}
 	why = "it ended without an answer"
 	if words := e.serverWords(said.String()); words != "" {
@@ -176,10 +188,26 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	return why, true, nil
 }
 
-// serverWords is what a server said, on one line and cut to lspWordsCap, without
-// the tools folder's path.
+// saysSomething reports whether err, how a server's run ended, is about the
+// server: its own end, or a file that is missing or no program. A host out of
+// memory or file handles is not.
+func saysSomething(err error) bool {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		status, ok := exit.Sys().(syscall.WaitStatus)
+		return !ok || status.Signal() != syscall.SIGKILL
+	}
+	return err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.ENOEXEC)
+}
+
+// serverWords is what a server said, on one line and without the tools folder's
+// path. A long text keeps its start and its end: Node names the cause first,
+// Python last.
 func (e *Engine) serverWords(said string) string {
-	return textsafe.CapBytes(textsafe.SanitizeSingleLine(strings.TrimSpace(strings.ReplaceAll(said, e.toolsDir, "ToolsDir"))), lspWordsCap)
+	words := textsafe.SanitizeSingleLine(strings.TrimSpace(strings.ReplaceAll(said, e.toolsDir, "ToolsDir")))
+	if len(words) <= lspWordsCap {
+		return words
+	}
+	return textsafe.CapBytes(words, lspWordsCap/2) + " ... " + textsafe.CapBytesTail(words, lspWordsCap/2)
 }
 
 // lspReply reads a server's messages up to the answer to request 1 and calls
@@ -235,7 +263,7 @@ func (r *lspReply) take(body []byte) {
 		ID     json.RawMessage `json:"id"`
 		Result json.RawMessage `json:"result"`
 	}
-	if json.Unmarshal(body, &msg) != nil || msg.Method != "" || string(msg.ID) != "1" || (msg.Result == nil) == (msg.Error == nil) {
+	if json.Unmarshal(body, &msg) != nil || msg.Method != "" || string(msg.ID) != "1" || (msg.Result == nil && msg.Error == nil) {
 		return
 	}
 	r.got = true

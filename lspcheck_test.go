@@ -1,11 +1,15 @@
 package toolbelt
 
 import (
+	"cmp"
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // placeServer writes the command srv into e's bin/, a shell script that has
@@ -26,8 +30,6 @@ func placeServer(t *testing.T, e *Engine, script string) (asked func() int) {
 }
 
 func TestAskServer(t *testing.T) {
-	orig := lspAnswerWait
-	t.Cleanup(func() { lspAnswerWait = orig })
 	const stay = "; exec sleep 60"
 	for name, tc := range map[string]struct {
 		script   string
@@ -47,21 +49,24 @@ func TestAskServer(t *testing.T) {
 		"no result and no error":        {script: `say '{"id":1}'; exit 0`, why: "it ended without an answer", answered: true},
 		"an answer while it is stopped": {script: `trap "say '{\"id\":1,\"error\":{\"message\":\"late\"}}'; exit" TERM; while :; do sleep 0.05; done`, wait: 300 * time.Millisecond},
 		"silence":                       {script: `exec sleep 60`, wait: 300 * time.Millisecond},
+		"an error beside a null result": {script: `say '{"id":1,"result":null,"error":{"message":"no"}}'` + stay, why: "no", answered: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			lspAnswerWait = orig
-			if tc.wait != 0 {
-				lspAnswerWait = tc.wait
-			}
+			ctx, cancel := context.WithTimeout(t.Context(), cmp.Or(tc.wait, time.Minute))
+			defer cancel()
+			t.Setenv("TMPDIR", t.TempDir())
 			e := newTestEngine(t, nil)
-			placeServer(t, e, tc.script)
+			placeServer(t, e, `: > "$(mktemp)"; `+tc.script)
 			start := time.Now()
-			why, answered, err := e.askServer(t.Context(), []string{"srv", "--stdio"})
+			why, answered, err := e.askServer(ctx, []string{"srv", "--stdio"})
 			if err != nil || why != tc.why || answered != tc.answered {
 				t.Errorf("askServer = %q, %v, %v; want %q, %v", why, answered, err, tc.why, tc.answered)
 			}
 			if took := time.Since(start); took > 20*time.Second {
 				t.Errorf("askServer took %s, want it to end with the answer", took)
+			}
+			if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) != 0 {
+				t.Errorf("%v, %v left in the temporary folder, want nothing", left, err)
 			}
 		})
 	}
@@ -130,6 +135,117 @@ func TestCheckServers_AsksAgainWhenWhatItNeedsMoved(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(final.OutputTail, "\n"), "srv is installed but cannot serve as a language server: needs lib 1") {
 		t.Errorf("output = %q, want a warning", final.OutputTail)
+	}
+}
+
+// A host that cannot start the server, or that kills it, says nothing about it.
+func TestAskServer_AFaultOfTheHostIsNoVerdict(t *testing.T) {
+	t.Run("killed", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		placeServer(t, e, `kill -9 $$`)
+		if why, answered, err := e.askServer(t.Context(), []string{"srv"}); err == nil || answered || why != "" {
+			t.Errorf("askServer = %q, %v, %v; want an error alone", why, answered, err)
+		}
+	})
+	t.Run("a file that is still written", func(t *testing.T) {
+		e := newTestEngine(t, nil)
+		placeServer(t, e, `:`)
+		f, err := os.OpenFile(filepath.Join(e.binDir(), "srv"), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if why, answered, err := e.askServer(t.Context(), []string{"srv"}); err == nil || answered || why != "" {
+			t.Errorf("askServer = %q, %v, %v; want an error alone", why, answered, err)
+		}
+	})
+}
+
+// serverEngine is an engine that knows the manual tools srv and srv2, whose
+// lsp_command came from an app's overlay.
+func serverEngine(t *testing.T) *Engine {
+	t.Helper()
+	c := &Catalog{Entries: map[string]CatalogEntry{"srv": {Name: "srv", Source: SourceManual, Version: "1", Install: "true"}}}
+	c.Entries["srv2"] = CatalogEntry{Name: "srv2", Source: SourceManual, Version: "1", Install: "true"}
+	if err := ApplyOverlay(c, []byte(`{"entries":{"srv":{"lsp_command":["srv"]},"srv2":{"lsp_command":["srv"]}}}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	return newTestEngine(t, c)
+}
+
+// TestCheckServers_AfterEachKindOfJob pins which jobs ask, that the app's own
+// list is what names the command, and that no log line has the server's words.
+func TestCheckServers_AfterEachKindOfJob(t *testing.T) {
+	for name, start := range map[string]func(e *Engine) (*Job, error){
+		"install": func(e *Engine) (*Job, error) { return e.Install("srv") },
+		"update":  func(e *Engine) (*Job, error) { return e.Update() },
+		"reconcile": func(e *Engine) (*Job, error) {
+			job, _, err := e.Reconcile(ReconcileMissing)
+			return job, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := serverEngine(t)
+			var logged strings.Builder
+			e.log = slog.New(slog.NewTextHandler(&logged, nil))
+			asked := placeServer(t, e, `say '{"id":1,"error":{"message":"SECRET"}}'; exec sleep 60`)
+			job, err := e.Add(t.Context(), &AddRequest{Name: "srv", Source: SourceManual, Version: "1", Install: "true"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitJob(t, e, job.ID)
+			e.servers.forget("srv") // as after a start
+			before := asked()
+			if job, err = start(e); err != nil {
+				t.Fatal(err)
+			}
+			waitJob(t, e, job.ID)
+			if got := rowOf(t, e).ServerError; got != "SECRET" || asked() != before+1 {
+				t.Errorf("server_error %q after %d more questions, want the server's words after one", got, asked()-before)
+			}
+			if !strings.Contains(logged.String(), "cannot serve") || strings.Contains(logged.String(), "SECRET") {
+				t.Errorf("log = %q, want the server named without its words", logged.String())
+			}
+		})
+	}
+}
+
+// TestCheckServers_SilenceEndsTheJobInTime pins that the servers of one job
+// share one wait, that the next job asks the rest, and that each is asked once.
+func TestCheckServers_SilenceEndsTheJobInTime(t *testing.T) {
+	orig := lspAnswerWait
+	t.Cleanup(func() { lspAnswerWait = orig })
+	lspAnswerWait = 500 * time.Millisecond
+	e := serverEngine(t)
+	asked := placeServer(t, e, `exec sleep 60`)
+	for _, name := range []string{"srv", "srv2"} {
+		job, err := e.Add(t.Context(), &AddRequest{Name: name, Source: SourceManual, Version: "1", Install: "true", Probe: "srv"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+	}
+	if asked() != 2 {
+		t.Fatalf("asked %d times, want each server once", asked())
+	}
+	e.servers.forget("srv") // both as after a start
+	e.servers.forget("srv2")
+	for i, want := range []int{3, 4, 4} {
+		job, _, err := e.Reconcile(ReconcileMissing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if final := waitJob(t, e, job.ID); final.State != JobDone || rowOf(t, e).ServerError != "" || asked() != want {
+			t.Errorf("job %d = %s, server_error %q after %d questions, want it done, none and %d", i, final.State, rowOf(t, e).ServerError, asked(), want)
+		}
+	}
+}
+
+func TestServerWords_KeepsBothEndsOfALongText(t *testing.T) {
+	e := newTestEngine(t, nil)
+	got := e.serverWords("cause of Node\n" + strings.Repeat("  at é\n", 200) + "cause of Python\n")
+	if !strings.HasPrefix(got, "cause of Node ") || !strings.HasSuffix(got, " cause of Python") || len(got) > lspWordsCap+len(" ... ") || !utf8.ValidString(got) {
+		t.Errorf("serverWords = %q (%d bytes), want both ends of the text within the limit", got, len(got))
 	}
 }
 

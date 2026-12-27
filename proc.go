@@ -420,7 +420,8 @@ func statGroup(stat []byte) (state string, pgrp int, err error) {
 }
 
 // runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
-// and process group with stdin on /dev/null. On every return, a panic
+// and process group, with stdin on /dev/null unless cmd has one. On every
+// return, a panic
 // included, the group is ended (ownedGroup.endGroup), the leader reaped once
 // and the output pipes closed; ctx's killSwitch (withKill) cuts the grace
 // short. A done ctx spawns nothing and returns ctx.Err(), a fired switch
