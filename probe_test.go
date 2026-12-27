@@ -1285,7 +1285,7 @@ func TestExecProbe_EndsWhatTheToolLeftBehind(t *testing.T) {
 	e := newTestEngine(t, nil)
 	writeStub(t, e, "tool", "sleep 600 >/dev/null 2>&1 & echo $!")
 	start := time.Now()
-	out, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
+	out, _, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
 	if err != nil {
 		t.Fatalf("execProbe: %v", err)
 	}
@@ -1302,7 +1302,7 @@ func TestExecProbe_CutOutputIsNoAnswer(t *testing.T) {
 	t.Parallel()
 	e := newTestEngine(t, nil)
 	writeStub(t, e, "tool", sessionHolder(t, `printf 'tool 1.0'; exec sleep 600`))
-	_, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
+	_, _, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "tool"), nil)
 	if !errors.Is(err, errOutputCut) || strings.Contains(err.Error(), "cannot execute") {
 		t.Errorf("err = %v, want errOutputCut alone", err)
 	}
