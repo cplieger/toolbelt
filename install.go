@@ -60,6 +60,8 @@ type installer struct {
 	// directory of links named as bin/ names them. Nil skips it.
 	check    func(ctx context.Context, dir string, bins []string) error
 	toolsDir string
+	// passEnv is Config.InstallerEnv.
+	passEnv []string
 }
 
 // Checksum outcomes recorded on ToolStatus.Checksum.
@@ -1132,9 +1134,9 @@ func (in *installer) retireLinks(name string, prev, cur []string) {
 // interpreter over the managed one pmEnv requests.
 var pmEnvDropped = []string{"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_NO_MANAGED_PYTHON"}
 
-// pmEnv builds the environment for package-manager subprocesses: the
-// engine's bin dir leads PATH so freshly installed runtimes resolve, behind
-// any dir in lead.
+// pmEnv builds the environment for package-manager subprocesses from
+// installerVars and Config.InstallerEnv: the engine's bin dir leads PATH so freshly installed
+// runtimes resolve, behind any dir in lead.
 func (in *installer) pmEnv(lead ...string) []string {
 	set := []string{
 		"PATH=" + strings.Join(append(lead, in.binDir(), os.Getenv("PATH")), string(os.PathListSeparator)),
@@ -1154,7 +1156,7 @@ func (in *installer) pmEnv(lead ...string) []string {
 		k, _, _ := strings.Cut(kv, "=")
 		drop = append(drop, k)
 	}
-	out := slices.DeleteFunc(os.Environ(), func(kv string) bool {
+	out := slices.DeleteFunc(environOf(installerVars, in.passEnv), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(drop, k)
 	})

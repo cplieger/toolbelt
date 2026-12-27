@@ -92,10 +92,21 @@ func WithErrors(r httpserver.ErrorResponder) Option {
 	return func(s *server) { s.errs = r }
 }
 
+// WithOwnOriginCheck turns the origin check here off, for a host whose own
+// middleware checks every write before it reaches these routes; without such
+// middleware nothing does. The check here is net/http's CrossOriginProtection:
+// a write passes when its Sec-Fetch-Site is same-origin or none, when it has no
+// Sec-Fetch-Site and its Origin's host is the request's Host, or when it has
+// neither header, as a program's request does.
+func WithOwnOriginCheck() Option {
+	return func(s *server) { s.ownOriginCheck = true }
+}
+
 // server is what every route reads: the engine and the refusal writer.
 type server struct {
-	e    *toolbelt.Engine
-	errs httpserver.ErrorResponder
+	e              *toolbelt.Engine
+	errs           httpserver.ErrorResponder
+	ownOriginCheck bool
 }
 
 func newRouteServer(e *toolbelt.Engine, opts []Option) *server {

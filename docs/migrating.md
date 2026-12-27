@@ -17,6 +17,35 @@ Steps:
 2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure`. pin itself used to ask again after the download, which your app cannot.
 3. If your app changes the folder's permissions at its start so that pin accepts it, you can delete that.
 
+## An installer sees a list of variables, not all of them
+
+A package manager, a `manual` script, an install check and apt now see a fixed list of your server's environment variables, as [Processes the engine starts](security-model.md#processes-the-engine-starts) names them. Before, they saw all of them, your server's tokens included. apt sees a shorter list, and nothing you name.
+
+Steps:
+
+1. If a registry you use or a `manual` script reads another variable, name it in `Config.InstallerEnv`.
+2. If your app sets a variable only so that an installer finds its folder, such as one for a package manager the list does not know, name it there too.
+3. Install each tool your app marks essential once with the new version, on an empty volume.
+
+## The REST handler refuses a write from another site
+
+`httpapi.Handler` and the handlers of `httpapi.Routes` now refuse a write that a page of another site sends, with `403 cross_origin_refused`. Requests from your own page and from programs pass, as [Mounting it](http-api.md#mounting-it) describes. Each write in `Routes` lists the code.
+
+Steps:
+
+1. If your app already checks the origin of every write in front of these routes, pass `httpapi.WithOwnOriginCheck()`, so that one check decides.
+2. If your app shows error codes, `cross_origin_refused` is httpserver's, with its own remediation. A catalog built from httpserver's `CodeSpecs` has it already.
+
+## ReplaceManifest compares a digest
+
+`Engine.ReplaceManifest` now takes the SHA-256 of the file the caller read, `*[sha256.Size]byte`, where it took a function. The engine compares the digest under its lock, so none of your code runs there. If a regular `tools.json` has another digest, the call writes nothing and returns a `*StaleManifestError` that matches `ErrManifestStale` and holds the bytes on disk in `Current`. An absent or non-regular path is not compared and goes on to the write, as before.
+
+Steps:
+
+1. Where you passed a function that compares a digest, pass the digest: `sum := sha256.Sum256(read)`, then `e.ReplaceManifest(content, &sum)`.
+2. Where you passed `nil`, change nothing.
+3. Where your function returned an error of its own, build it from the `*StaleManifestError` you get with `errors.As`.
+
 ## SearchWithCounts returns an error
 
 `Engine.SearchWithCounts` now returns `(SearchCounts, error)`. A search made once `Shutdown` has begun returns an error matching `ErrShuttingDown` and an empty result, and it reads nothing. That is its only error. A search already running when `Shutdown` begins returns its result, and `Shutdown` waits for it. A search request that reaches the engine once it is shutting down gets `503 tool_shutting_down` with `Retry-After: 30` from `GET {prefix}/search`, as `GET {prefix}` answers.
