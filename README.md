@@ -145,7 +145,7 @@ Each route of `httpapi.Handler` refuses with these statuses and codes, which a c
 - [The catalog](docs/catalog.md) covers runtime refresh and the `toolcatalog` compiler.
 - [The REST handler](docs/http-api.md) lists the routes, the refusal codes and the cache policy.
 - [Security](docs/security-model.md) describes what the engine checks and what it trusts.
-- [Installing a pinned release with pin](docs/pin.md) covers the `pin` package: what a start does, who may write the tree, retention and links.
+- [Installing a pinned release with pin](docs/pin.md) covers the `pin` package: what a start does, who else can write to the folder, retention and links.
 - [Migrating](docs/migrating.md) lists the changes that need something from your code, with the steps to take.
 
 ## Credits

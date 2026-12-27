@@ -112,8 +112,8 @@ func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
 		t.Errorf("installation root holds %q, want no candidate and no staging tree on a digest mismatch, only the state record", got)
 	}
-	if ready, why := m.Ready(); ready || why != ReasonInstalling {
-		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
 	}
 }
 
@@ -317,8 +317,8 @@ func TestEnsureFailedInstallWithNoPreviousVersionIsUnready(t *testing.T) {
 	if err := m.Ensure(t.Context()); err == nil {
 		t.Fatal("Ensure returned nil although the archive held no artifact")
 	}
-	if ready, why := m.Ready(); ready || why != ReasonInstalling {
-		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonInstalling)
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)
 	}
 	if got := m.Path(); got != "" {
 		t.Errorf("Path() = %q, want empty when nothing is active", got)
@@ -734,8 +734,8 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 // state-record write: the record lands in the versions directory at the
 // requested owner-only mode, with no staged temp left beside it; a write whose
 // directory flush failed is refused rather than reported as written; and
-// nothing is created when the versions directory is missing, since only the
-// custody check's creation may make it.
+// nothing is created when the versions directory is missing, since only an
+// operation's start makes it.
 func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
 	judged := func(t *testing.T) *fakeEnv {
 		t.Helper()
@@ -802,7 +802,7 @@ func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) 
 			t.Errorf("writeState with no versions directory = %v, want fs.ErrNotExist", err)
 		}
 		if exists(gone) {
-			t.Errorf("writeState created %s, want nothing created outside the custody check", gone)
+			t.Errorf("writeState created %s, want nothing created", gone)
 		}
 	})
 }

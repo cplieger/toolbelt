@@ -69,7 +69,6 @@ func TestConfigValidationRefusesEachBrokenField(t *testing.T) {
 		"duplicate assertion": {mutate: func(c *Config) {
 			c.Assertions = append(c.Assertions, Assertion{Name: c.Assertions[0].Name, Args: []string{"x"}})
 		}, wantErr: "two entries named"},
-		"negative trusted uid":          {mutate: func(c *Config) { c.TrustedUIDs = []int{-1} }, wantErr: "is not a uid"},
 		"env entry with no separator":   {mutate: func(c *Config) { c.Env = []string{"TOOLKIT_NO_UPDATE"} }, wantErr: "Env[0]"},
 		"env entry with no name":        {mutate: func(c *Config) { c.Env = []string{"A=1", "=1"} }, wantErr: "Env[1]"},
 		"env entry with a NUL":          {mutate: func(c *Config) { c.Env = []string{"A=1\x00B=2"} }, wantErr: "NUL"},

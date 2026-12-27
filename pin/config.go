@@ -53,8 +53,8 @@ type Config struct {
 	Digests map[string]string
 	// Root is the persistent installation root: the only tree this package
 	// reads, writes or deletes. It must be absolute and hold no ".." component,
-	// so the directory the custody check judges is the one every later open
-	// reaches, and no PATH list separator, as Name.
+	// so every path built from it reaches one directory, and no PATH list
+	// separator, as Name.
 	Root string
 	// LinkDir is a directory under Root holding a convenience symlink to the
 	// active version's primary artifact, for an operator shelling into the
@@ -63,8 +63,8 @@ type Config struct {
 	// component, and outside <Name>-versions. Empty publishes none.
 	LinkDir string
 	// FormerLinkDirs are directories under Root where an earlier deployment
-	// published this package's convenience links. Every activation that may
-	// write the tree retracts the links of this manager's shape there, so none
+	// published this package's convenience links. Every activation
+	// retracts the links of this manager's shape there, so none
 	// dangles after a prune, and touches nothing else. Each is spelled like
 	// LinkDir, must not name it, and is skipped if it resolves to it.
 	FormerLinkDirs []string
@@ -78,16 +78,6 @@ type Config struct {
 	// such as one that stops it updating itself. PATH is refused, because each
 	// command's PATH is led by the artifact's own directory (see [Manager.PathEnv]).
 	Env []string
-	// Untrusted activates only versions THIS process installed from a
-	// verified archive, never one already on the volume, whatever custody
-	// concluded. It costs a digest-verified reinstall on every start.
-	Untrusted bool
-	// TrustedUIDs are users, beside root and this process's uid, whose write
-	// access to the tree does not invalidate custody. Each entry claims that
-	// user is already at least as privileged as this process. No group can be
-	// declared: a group grant reaches every current and future member. They are
-	// the users filesafe's Trust.UIDs declares.
-	TrustedUIDs []int
 	// MaxAttempts bounds [Manager.EnsureWithRetry]. Zero or less uses 4.
 	MaxAttempts int
 	// Logger receives every log line. Nil uses [slog.Default] as it is when
@@ -158,7 +148,6 @@ func (c *Config) snapshot() Config {
 	out.ArchTokens = maps.Clone(c.ArchTokens)
 	out.ProbeArgs = slices.Clone(c.ProbeArgs)
 	out.Digests = maps.Clone(c.Digests)
-	out.TrustedUIDs = slices.Clone(c.TrustedUIDs)
 	out.FormerLinkDirs = slices.Clone(c.FormerLinkDirs)
 	out.Env = slices.Clone(c.Env)
 	if c.Assertions != nil {
@@ -224,8 +213,8 @@ func (c *Config) validateDeployment() error {
 }
 
 // validateLinkDir refuses a link directory that is absolute, escapes Root,
-// holds a ".." component or lies in the versions directory. The custody check
-// and every fsync get the Join-cleaned path, while the rooted open resolves the
+// holds a ".." component or lies in the versions directory. Every fsync
+// gets the Join-cleaned path, while the rooted open resolves the
 // spelling as configured, where ".." follows a symlink, so the two would reach
 // different directories. In the versions directory, a link dir would read as an
 // incomplete version, and the partial sweep would remove it.
@@ -260,20 +249,12 @@ func (c *Config) validateFormerLinkDirs() error {
 	return nil
 }
 
-// validateLists checks the assertions, the environment and the uids.
+// validateLists checks the assertions and the environment.
 func (c *Config) validateLists() error {
 	if err := validateAssertions(c.Assertions); err != nil {
 		return err
 	}
-	if err := validateEnv(c.Env); err != nil {
-		return err
-	}
-	for i, uid := range c.TrustedUIDs {
-		if uid < 0 {
-			return fmt.Errorf("pin: TrustedUIDs[%d] is not a uid, which is a non-negative integer", i)
-		}
-	}
-	return nil
+	return validateEnv(c.Env)
 }
 
 // validateEnv refuses an entry exec cannot pass on (no NAME=, or a NUL byte)
@@ -295,7 +276,7 @@ func validateEnv(env []string) error {
 
 // validateRoot refuses a Root that is empty, relative or holds a ".." component.
 // Join cleans ".." lexically while an open resolves it after a symlink, so the
-// custody verdict and the operations it authorises could reach two directories.
+// scan and the operations it leads to could reach two directories.
 func validateRoot(root string) error {
 	switch {
 	case root == "":

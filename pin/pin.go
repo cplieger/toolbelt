@@ -25,6 +25,7 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
+	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
 
 // Layout and protocol constants.
@@ -49,11 +50,11 @@ const (
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
 	stagePrefix = ".stage-"
+	// keptPrefix leads the name of a directory an install moves a person's into.
+	keptPrefix = ".kept-"
 
 	// dirMode and fileMode are what this package REQUESTS. Nothing reads them
-	// back: whether the filesystem stored something wider is custody's
-	// question, asked once about the tree rather than per directory, and answered
-	// with a verdict rather than a repair.
+	// back: a filesystem that stores something wider is the operator's choice.
 	dirMode  os.FileMode = 0o755
 	fileMode os.FileMode = 0o600
 )
@@ -169,26 +170,18 @@ type Manager struct {
 	sweep       func(ctx context.Context, root *os.Root, maxAge time.Duration, opts ...filesafe.SweepOption) (filesafe.SweepResult, error)
 	now         func() time.Time
 	sleep       func(ctx context.Context, d time.Duration) error
-	// The reads that decide where the custody verdict starts on a first start
-	// and whether a version directory is complete.
+	// The reads that decide whether a version directory is complete.
 	lstat        func(path string) (fs.FileInfo, error)
 	readDir      func(path string) ([]fs.DirEntry, error)
 	openVersion  func(path string) (*os.Root, error)
 	lstatIn      func(dir *os.Root, name string) (fs.FileInfo, error)
 	readSentinel func(dir *os.Root) ([]byte, error)
 
-	// installed records the versions this process published from a verified
-	// archive, so an untrusted tree can still become ready after a reinstall.
-	installed map[string]bool
-
 	cfg Config
 
 	// Facts resolved once at construction, so a caller mutating the Config's
 	// maps or slices afterwards cannot change what this manager installs.
-	// trust is the caller's declared writer set, copied at construction so a later
-	// mutation of the Config's slices cannot change what this manager accepts.
-	trust filesafe.Trust
-	log   *slog.Logger
+	log *slog.Logger
 
 	// archiveURL is the pinned archive's absolute URL, both placeholders
 	// substituted. The version is pinned rather than a floating "latest" so a
@@ -206,22 +199,16 @@ type Manager struct {
 	opSem chan struct{}
 	// turns counts the holders of opSem, which guards it.
 	turns int
+	// writers is the last finding makeTree warned of; opSem guards it.
+	writers string
 	// gate holds what log takes while opSem is held (acquireOp).
 	gate *heldlog.Gate
 
-	// mu guards active, state, custodyErr, phase, assertionsOK, and is
-	// never held across I/O.
+	// mu guards active, state, phase, assertionsOK, and is never held across
+	// I/O.
 	mu     sync.Mutex
 	active selection
 	state  stateRecord
-
-	// custodyErr is the last filesafe.Trust.CheckCustody verdict on the versions
-	// directory, or why that directory could not be created to be judged,
-	// re-evaluated at the start of every operation because a volume can be
-	// remounted or re-permissioned under a running process. nil means this
-	// process has exclusive control, which is what makes a sentinel in that tree
-	// worth believing.
-	custodyErr error
 
 	// phase and the flag sit at the end rather than beside what they describe
 	// only because a one-byte field in the middle of this set costs eight bytes
@@ -292,9 +279,7 @@ func New(cfg *Config) (*Manager, error) {
 		openVersion:  os.OpenRoot,
 		lstatIn:      (*os.Root).Lstat,
 		readSentinel: readSentinel,
-		installed:    map[string]bool{},
 		cfg:          c,
-		trust:        filesafe.Trust{UIDs: c.TrustedUIDs},
 		log:          log,
 		format:       format,
 		digest:       digest,
@@ -333,7 +318,7 @@ func (m *Manager) acquireOp(ctx context.Context) (release func(), err error) {
 
 // Ensure brings the pinned version online and is idempotent: a start that
 // already has the pin activatable downloads nothing and still re-asserts every
-// assertion. The order is the design: custody, the partial sweep, a selection
+// assertion. The order is the design: the partial sweep, a selection
 // that probes each candidate, the install only when the pin is not activatable
 // and was inspected, the assertions against what was selected, the links, and
 // only then pruning. The download runs outside the slot, between two passes:
@@ -371,14 +356,8 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		return nil, ctx.Err()
 	}
 
-	// Custody first, and nothing but the versions directory's own creation, under
-	// a clean verdict on its nearest ancestor, touches the tree before it. A
-	// refusal ends the operation: deleting, creating or executing inside a tree
-	// this library refuses would assert exactly the authority the refusal exists
-	// to disclaim.
-	m.checkCustody()
-	if m.custodyVerdict() != nil {
-		return nil, m.recordUnavailable(nil)
+	if err := m.makeTree(); err != nil {
+		return nil, m.recordUnavailable(err)
 	}
 	c := m.passSelection(ctx, dl)
 	var installErr error
@@ -403,6 +382,17 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		return nil, m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
 	}
 	return nil, m.finish(ctx, &c, installErr)
+}
+
+// makeTree makes the versions directory when it is missing, which is how every
+// operation starts, and warns when another account can write to it. What such
+// an account does there is the operator's to decide.
+func (m *Manager) makeTree() error {
+	if err := os.MkdirAll(m.versionsDir, dirMode); err != nil {
+		return oserr.Failure("creating the installation root", err)
+	}
+	m.writers = writers.Warn(m.log, m.versionsDir, m.rootRel(m.versionsDir), m.writers)
+	return nil
 }
 
 // passSelection is what a pass of Ensure acts on. The first scans, sweeps the
@@ -435,13 +425,10 @@ func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) 
 }
 
 // installFailed warns that an install attempt failed and the complete versions
-// stay, and returns err. A custody refusal keeps nothing, so it is not warned
-// here: finish ends the operation on it.
+// stay, and returns err.
 func (m *Manager) installFailed(err error) error {
-	if m.custodyVerdict() == nil {
-		m.log.Warn("install failed; keeping any previously complete version",
-			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
-	}
+	m.log.Warn("install failed; keeping any previously complete version",
+		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
 	return err
 }
 
@@ -469,13 +456,8 @@ func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice
 // finish activates c's selection: it re-asserts the assertions against the
 // SELECTED artifact (their effect lives in the package's mutable configuration,
 // not in the immutable version directory, so a remembered success proves
-// nothing), commits the state, republishes the convenience links, and prunes. A
-// custody refusal the operation recorded since it selected, the install's own
-// check, ends it first, before the selected artifact runs.
+// nothing), commits the state, republishes the convenience links, and prunes.
 func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error {
-	if m.custodyVerdict() != nil {
-		return m.recordUnavailable(installErr)
-	}
 	sel := c.sel
 	assertErr := m.applyAssertions(ctx, sel.bin)
 	m.commit(sel, installErr, assertErr)
@@ -498,7 +480,9 @@ func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error
 
 // markActivated sets the version directory's mtime to now, which is the
 // activation time retention orders predecessors by. Only the directory's own
-// time changes, never an artifact's. A failure only warns.
+// time changes, never an artifact's. A failure only warns, and one on a
+// directory another account owns, whose times only that account may set, is
+// not worth a warning at every start.
 func (m *Manager) markActivated(version string) {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
@@ -509,7 +493,11 @@ func (m *Manager) markActivated(version string) {
 	defer root.Close()
 	now := m.now()
 	if err := root.Chtimes(version, now, now); err != nil {
-		m.log.Warn("failed to record the activation time; retention may keep an older predecessor",
+		level := slog.LevelWarn
+		if errors.Is(err, fs.ErrPermission) {
+			level = slog.LevelDebug
+		}
+		m.log.Log(context.Background(), level, "failed to record the activation time; retention may keep an older predecessor",
 			"package", m.cfg.Name, "version", version, "reason", oserr.Reduce(err).Error())
 	}
 }
@@ -580,11 +568,12 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 	defer release()
 	ctx = context.WithoutCancel(ctx)
 
-	m.checkCustody()
-	var c choice
-	if m.custodyVerdict() == nil {
-		c = m.selectActive(ctx)
+	if err = m.makeTree(); err != nil {
+		err = m.recordUnavailable(err)
+		m.settleRescan()
+		return false, err
 	}
+	c := m.selectActive(ctx)
 	if !c.ok {
 		err = m.recordUnavailable(c.inspectErr())
 		m.settleRescan()
@@ -635,8 +624,8 @@ func (m *Manager) Version() string {
 }
 
 // PathEntry returns the absolute directory to lead PATH with, or "" when no
-// version is active. It holds only files this release's installs put there, so
-// leading with it shadows nothing else.
+// version is active. An install puts only the primary artifact and its marker
+// there, so leading with it shadows nothing else.
 func (m *Manager) PathEntry() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -781,16 +770,17 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 	m.saveState(&snapshot)
 }
 
-// recordUnavailable clears the active version and records and returns why: the
-// custody refusal when there is one, since it names the volume and the thing to
-// change where any other cause points at an install that is present and not
-// trusted; else cause, so a caller can tell "the install failed" or "it could not
-// be inspected" from "nothing was ever installed"; else ErrNoVersion.
+// recordUnavailable clears the active version and records and returns why: cause,
+// so a caller can tell "the install failed" or "it could not be inspected" from
+// "nothing was ever installed"; else ErrNoVersion.
 func (m *Manager) recordUnavailable(cause error) error {
-	err := cmp.Or(m.custodyVerdict(), cause, ErrNoVersion)
+	err := cmp.Or(cause, ErrNoVersion)
 	m.mu.Lock()
 	m.active = selection{}
 	m.assertionsOK = false
+	if m.phase == phaseIdle {
+		m.phase = phaseFailed
+	}
 	m.state.ActiveVersion = ""
 	m.state.Dir = ""
 	m.state.Pinned = m.cfg.Version
@@ -856,15 +846,7 @@ func (m *Manager) settleLocked() {
 // saveState writes the diagnostic record durably. A failure only warns: nothing in
 // the record is an input to readiness, so losing it must not fail an otherwise good
 // install.
-//
-// It is skipped entirely in a tree this process does not control, because the
-// record is a file written in that tree and the refusal has to mean what it says.
-// Nothing is lost: the same facts are already in the returned error and the log
-// line.
 func (m *Manager) saveState(s *stateRecord) {
-	if m.custodyVerdict() != nil {
-		return
-	}
 	blob, err := json.Marshal(s)
 	if err != nil {
 		m.log.Warn("failed to encode the state record", "package", m.cfg.Name, "reason", err.Error())

@@ -145,56 +145,6 @@ func TestFormerLinkDirsLeaveForeignEntriesAlone(t *testing.T) {
 	}
 }
 
-// TestFormerLinkDirsRespectTheCustodyVerdict pins that the retraction is a write
-// under the same gate as the links: a tree custody refuses, from the start or
-// after a mid-operation flip, keeps its former links.
-func TestFormerLinkDirsRespectTheCustodyVerdict(t *testing.T) {
-	plantOwn := func(link *string) func(env *fakeEnv, dir string) {
-		return func(env *fakeEnv, dir string) {
-			*link = filepath.Join(dir, toolName)
-			symlinkAt(t, filepath.Join(env.versionDir("0.1.0"), toolName), *link)
-		}
-	}
-	t.Run("refused from the start", func(t *testing.T) {
-		var link string
-		env, _ := newFormerEnv(t, plantOwn(&link))
-		if err := os.Chmod(env.root, 0o777); err != nil {
-			t.Fatalf("chmod the install root: %v", err)
-		}
-		if err := env.manager(withFormer).Ensure(t.Context()); !refusedForCustody(err) {
-			t.Fatalf("Ensure error = %v, want the custody refusal", err)
-		}
-		if !exists(link) {
-			t.Errorf("Ensure retracted %s inside a tree it refused", link)
-		}
-	})
-	t.Run("refused mid-operation", func(t *testing.T) {
-		var link string
-		env, _ := newFormerEnv(t, plantOwn(&link))
-		env.placeVersion("1.0.0")
-		flipped := false
-		env.onProbe = func(bin string) ([]byte, error) {
-			if !flipped {
-				flipped = true
-				if err := os.Chmod(env.root, 0o777); err != nil {
-					return nil, err
-				}
-			}
-			return env.probeAnswer(bin)
-		}
-		m := env.manager(withFormer)
-		if err := m.Ensure(t.Context()); !refusedForCustody(err) {
-			t.Fatalf("Ensure error = %v, want the install's custody refusal", err)
-		}
-		if m.Version() != "" {
-			t.Fatalf("Version() = %q, want none: the refusal ends the operation before activation", m.Version())
-		}
-		if !exists(link) {
-			t.Errorf("finish retracted %s in a tree the operation refused to change", link)
-		}
-	})
-}
-
 // TestFormerLinkDirsStayInsideRoot pins the confinement: a former link dir that
 // resolves out of Root is not swept, and says so, while one that does not exist
 // is silently nothing to do.
@@ -275,4 +225,27 @@ func warnedAbout(logs *logRecorder, path string) bool {
 		}
 	}
 	return false
+}
+
+// TestFormerLinkDirsAreClearedWhenLinkDirCannotExist pins that a link dir that
+// is not there, and cannot be made, keeps no link of a former dir alive: none of
+// them can be that dir.
+func TestFormerLinkDirsAreClearedWhenLinkDirCannotExist(t *testing.T) {
+	env := newFakeEnv(t)
+	if err := os.Symlink("nowhere/at-all", filepath.Join(env.root, testLinkDir)); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(env.root, formerLinkDir, toolName)
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(env.versionDir(prevVersion), toolName), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link in the former dir = %v, want it gone", err)
+	}
 }

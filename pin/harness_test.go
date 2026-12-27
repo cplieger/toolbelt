@@ -54,8 +54,8 @@ func TestMain(m *testing.M) {
 	// The umask is pinned for the whole test binary, and it is not cosmetic. t.TempDir
 	// creates its numbered subdirectory with a plain mkdir(0777), so a developer whose
 	// umask is 002 — the default for a regular user on Debian, Ubuntu and Fedora — gets
-	// a GROUP-WRITABLE fixture root, and this package's custody check then correctly
-	// refuses to install into it. Measured: 48 tests fail under umask 002 and pass under
+	// a GROUP-WRITABLE fixture root, and this package then correctly warns of it.
+	// Measured: 48 tests fail under umask 002 and pass under
 	// 022, with the production behaviour right in both cases. CI runs at 022 and so does
 	// the container this suite was written in, which is how three review rounds missed
 	// it. Fixing the harness is the answer; softening the check would not be.
@@ -593,16 +593,13 @@ func (e *fakeEnv) placeVersion(version string, names ...string) string {
 	return dir
 }
 
-// placePartial writes a version directory with the artifacts but NO sentinel: the
-// shape an interrupted install leaves behind.
+// placePartial writes what a removal of version leaves when it is cut short: the
+// sentinel without the artifact.
 func (e *fakeEnv) placePartial(version string) string {
 	e.t.Helper()
-	dir := e.versionDir(version)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		e.t.Fatalf("MkdirAll(%s): %v", dir, err)
-	}
-	if err := writeFakeBinary(filepath.Join(dir, e.release.Name), version); err != nil {
-		e.t.Fatalf("writeFakeBinary(%s): %v", e.release.Name, err)
+	dir := e.placeVersion(version)
+	if err := os.Remove(filepath.Join(dir, e.release.Name)); err != nil {
+		e.t.Fatal(err)
 	}
 	return dir
 }

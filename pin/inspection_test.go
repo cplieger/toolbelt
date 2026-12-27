@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -100,7 +99,7 @@ func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
 }
 
 // TestAnUnlistableInstallationRootIsNotAnEmptyOne pins the inventory's listing:
-// a versions directory the custody check made and judged that then cannot be
+// a versions directory the operation made that then cannot be
 // listed, or is gone at the listing, is not an empty one. Ensure installs
 // nothing over what it could not see, Rescan answers the listing's reason
 // rather than ErrNoVersion, and neither deletes anything.
@@ -215,28 +214,6 @@ func TestProbeUnstartedIsOnlyAFailureToStart(t *testing.T) {
 	}
 }
 
-// TestARecordedRefusalWithdrawsTheActiveVersionAtOnce pins the refusal's
-// visibility: the operation that records it withdraws the active version in the
-// same lock acquisition, so a reader during the rest of the operation is never
-// handed an artifact from the refused tree.
-func TestARecordedRefusalWithdrawsTheActiveVersionAtOnce(t *testing.T) {
-	env := newFakeEnv(t)
-	m := env.manager()
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if m.Path() == "" {
-		t.Fatal("no version is active after a clean Ensure")
-	}
-	m.setCustody(errors.New("the installation root is writable by group 1000"))
-	if got := m.Path(); got != "" {
-		t.Errorf("Path() = %q right after a refusal was recorded, want none", got)
-	}
-	if ready, _ := m.Ready(); ready {
-		t.Error("Ready() = true right after a refusal was recorded")
-	}
-}
-
 // TestAStagedArtifactThatCannotBeExaminedFailsWithItsReason pins the staged
 // move's could-not-look leg: an install whose extracted artifact cannot be
 // examined fails saying so, with the system's reason and no server path, never
@@ -281,68 +258,6 @@ func TestAnUnexaminableLinkDirRetractsNoFormerLink(t *testing.T) {
 	})
 	if !warned {
 		t.Errorf("warnings = %q, want one saying the former link dirs are not retracted", logs.messages(slog.LevelWarn))
-	}
-}
-
-// TestALinkDirItCannotCreateLeavesNoFormerLink pins the alias guard's other
-// leg: a LinkDir that is absent once its creation was refused cannot be what a
-// former link dir resolves to, so the former links go, each former dir judged on
-// its own, and a refused former dir keeps its link. A LinkDir that exists and is
-// refused keeps them all, since a former link dir may be it under another name.
-// A shared parent refuses the creation.
-func TestALinkDirItCannotCreateLeavesNoFormerLink(t *testing.T) {
-	for name, retracted := range map[string]bool{"absent": true, "refused": false} {
-		t.Run(name, func(t *testing.T) {
-			logs := captureLogs(t)
-			var owned string
-			env, _ := newFormerEnv(t, func(env *fakeEnv, dir string) {
-				owned = filepath.Join(dir, toolName)
-				symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), owned)
-			})
-			refusedFormer := filepath.Join(env.root, "shared-old")
-			if err := os.Mkdir(refusedFormer, 0o755); err != nil {
-				t.Fatalf("Mkdir: %v", err)
-			}
-			kept := filepath.Join(refusedFormer, toolName)
-			symlinkAt(t, filepath.Join(env.versionDir(prevVersion), toolName), kept)
-			shared := filepath.Join(env.root, "shared")
-			if err := os.Mkdir(shared, 0o755); err != nil {
-				t.Fatalf("Mkdir: %v", err)
-			}
-			if !retracted {
-				if err := os.Mkdir(filepath.Join(shared, "bin"), 0o755); err != nil {
-					t.Fatalf("Mkdir: %v", err)
-				}
-			}
-			for _, dir := range []string{shared, refusedFormer} {
-				if err := os.Chmod(dir, 0o777); err != nil {
-					t.Fatalf("Chmod: %v", err)
-				}
-			}
-			m := env.manager(func(c *Config) {
-				c.LinkDir = "shared/bin"
-				c.FormerLinkDirs = []string{formerLinkDir, "shared-old"}
-			})
-			if err := m.Ensure(t.Context()); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			_, err := os.Lstat(owned)
-			if gone := errors.Is(err, fs.ErrNotExist); gone != retracted || (!retracted && err != nil) {
-				t.Errorf("Lstat(the owned former link) = %v, want it retracted = %v", err, retracted)
-			}
-			if _, err := os.Lstat(kept); err != nil {
-				t.Errorf("Lstat(the link in the refused former dir) = %v, want it kept", err)
-			}
-			if _, err := os.Lstat(filepath.Join(shared, "bin", toolName)); !errors.Is(err, fs.ErrNotExist) {
-				t.Errorf("Lstat(the link under a refused parent) = %v, want nothing published", err)
-			}
-			warned := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
-				return strings.HasPrefix(msg, "not retracting the convenience symlinks in the former link dirs")
-			})
-			if warned == retracted {
-				t.Errorf("warnings = %q, want the former links' warning only when they are kept", logs.messages(slog.LevelWarn))
-			}
-		})
 	}
 }
 
@@ -536,45 +451,6 @@ func TestAFirstSelectionsInspectionFailureOutlastsTheInstall(t *testing.T) {
 	}
 }
 
-// TestAWidePinIsReinstalled pins the replacement a refusal on evidence still
-// earns: a pinned directory with an entry others can write is excluded,
-// reinstalled from the verified archive, and the fresh copy serves.
-func TestAWidePinIsReinstalled(t *testing.T) {
-	env := newFakeEnv(t)
-	dir := env.placeVersion(pinnedVersion)
-	bin := filepath.Join(dir, toolName)
-	if err := os.Chmod(bin, 0o777); err != nil {
-		t.Fatalf("chmod the artifact: %v", err)
-	}
-	m := env.manager()
-	probesBefore := -1
-	env.onRename = func(_, newpath string) error {
-		if newpath == dir {
-			probesBefore = env.countCalls("probe " + bin)
-		}
-		return nil
-	}
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if env.fetchCount() != 1 {
-		t.Errorf("fetches = %d, want 1: a wide pin is reinstalled", env.fetchCount())
-	}
-	if probesBefore != 0 {
-		t.Errorf("the refused copy was probed %d times before the fresh copy replaced it, want none", probesBefore)
-	}
-	if ready, why := m.Ready(); !ready || m.Version() != pinnedVersion {
-		t.Errorf("Ready() = (%v, %v), Version() = %q, want the reinstalled pin ready", ready, why, m.Version())
-	}
-	fi, err := os.Stat(bin)
-	if err != nil || fi.Mode().Perm()&0o022 != 0 {
-		t.Errorf("Stat(%s) = %v, %v, want the fresh copy writable by its owner alone", bin, fi, err)
-	}
-	if got := env.countCalls("probe " + bin); got == 0 {
-		t.Errorf("the reinstalled pin was never probed")
-	}
-}
-
 // onWarn is a log handler that calls on for each Warn record.
 type onWarn struct{ on func(slog.Record) }
 
@@ -590,36 +466,6 @@ func (h onWarn) Handle(_ context.Context, r slog.Record) error {
 func (h onWarn) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h onWarn) WithGroup(string) slog.Handler { return h }
-
-// TestARefusalIsRecordedBeforeItIsLogged pins the order in checkCustody: the
-// refusal withdraws the active version before the log line about it is written,
-// so a log handler that blocks never holds a refused tree's version in a
-// reader's hands.
-func TestARefusalIsRecordedBeforeItIsLogged(t *testing.T) {
-	env := newFakeEnv(t)
-	var m *Manager
-	var seen []string
-	h := onWarn{on: func(r slog.Record) {
-		if strings.HasPrefix(r.Message, "this process does not exclusively control the installation tree") {
-			ready, _ := m.Ready()
-			seen = append(seen, fmt.Sprintf("ready=%v path=%q version=%q entry=%q", ready, m.Path(), m.Version(), m.PathEntry()))
-		}
-	}}
-	m = env.manager(func(c *Config) { c.Logger = slog.New(h) })
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if err := os.Chmod(env.root, 0o777); err != nil {
-		t.Fatalf("chmod the install root: %v", err)
-	}
-	if _, err := m.Rescan(t.Context()); !refusedForCustody(err) {
-		t.Fatalf("Rescan error = %v, want the custody refusal", err)
-	}
-	want := `ready=false path="" version="" entry=""`
-	if len(seen) != 1 || seen[0] != want {
-		t.Errorf("readers at the refusal's log line saw %q, want one %q", seen, want)
-	}
-}
 
 // TestAReadThatFailsOnceIsTheAnswer pins that the partial sweep and the
 // selection read one scan: a sentinel read that fails once keeps the pin out of
@@ -718,109 +564,28 @@ func TestAVersionDirectoryReplacedWhileReadIsKept(t *testing.T) {
 	}
 }
 
-// TestTheSweepsLastLooksAreNoAbsence pins the scan's last two reads of an
-// incomplete version directory, the one that confirms its name still reaches it
-// and its custody check: a directory gone at either is no partial install but
-// one the scan could not inspect, with the reason that says which.
-func TestTheSweepsLastLooksAreNoAbsence(t *testing.T) {
-	for at, want := range map[string]string{
-		"the second look": "it could not be examined again: ",
-		"its custody":     "the directory's custody could not be judged: ",
-	} {
-		t.Run(at, func(t *testing.T) {
-			env := newFakeEnv(t)
-			prev := env.placePartial(prevVersion)
-			m := env.manager()
-			m.lstat = func(path string) (fs.FileInfo, error) {
-				if path != prev {
-					return os.Lstat(path)
-				}
-				fi, err := os.Lstat(path)
-				if err := os.Rename(prev, filepath.Join(env.root, "away")); err != nil {
-					t.Fatalf("Rename: %v", err)
-				}
-				if at == "the second look" {
-					return nil, &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENOENT}
-				}
-				return fi, err
-			}
-			inv, err := m.completeVersions()
-			if err != nil {
-				t.Fatalf("completeVersions: %v", err)
-			}
-			got := inv.unknown[prevVersion]
-			if got == nil || !strings.HasPrefix(got.Error(), want) || !errors.Is(got, fs.ErrNotExist) || slices.Contains(inv.partial, prevVersion) {
-				t.Errorf("unknown[%s] = %v, partial = %v, want it uninspected with a reason starting %q, matching fs.ErrNotExist", prevVersion, got, inv.partial, want)
-			}
-		})
-	}
-}
-
-// TestAnIncompleteVersionOthersCanWriteIsKept pins that what a version directory
-// lacks authorizes the sweep only when no other account can write it, since that
-// account could have removed its sentinel: such a directory is kept, a warning
-// names it, and a private incomplete one beside it is swept.
-func TestAnIncompleteVersionOthersCanWriteIsKept(t *testing.T) {
-	logs := captureLogs(t)
+// TestTheSweepsLastLookIsNoAbsence pins the scan's last read of an incomplete
+// version directory, which confirms its name still reaches it: a directory gone
+// at it is no partial install but one the scan could not inspect.
+func TestTheSweepsLastLookIsNoAbsence(t *testing.T) {
 	env := newFakeEnv(t)
-	shared := env.placePartial(prevVersion)
-	if err := os.Chmod(shared, 0o777); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-	private := env.placePartial("1.0.0")
+	prev := env.placePartial(prevVersion)
 	m := env.manager()
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
+	m.lstat = func(path string) (fs.FileInfo, error) {
+		if path == prev {
+			if err := os.Rename(prev, filepath.Join(env.root, "away")); err != nil {
+				t.Fatalf("Rename: %v", err)
+			}
+		}
+		return os.Lstat(path)
 	}
-	if !exists(shared) {
-		t.Errorf("the sweep removed %s, which another account can write", shared)
+	inv, err := m.completeVersions()
+	if err != nil {
+		t.Fatalf("completeVersions: %v", err)
 	}
-	if exists(private) {
-		t.Errorf("the sweep kept %s, an incomplete directory only this process can write", private)
-	}
-	warned := slices.ContainsFunc(logs.at(slog.LevelWarn, "version"), func(r logRecord) bool {
-		return r.attrs["version"] == prevVersion && strings.HasPrefix(r.msg, "not removing an incomplete version directory")
-	})
-	if !warned {
-		t.Errorf("warnings = %q, want one naming the kept directory", logs.messages(slog.LevelWarn))
-	}
-	if got := m.Version(); got != pinnedVersion {
-		t.Errorf("Version() = %q, want the installed pin", got)
-	}
-}
-
-// TestAnIncompletePinOthersCanWriteIsReplaced pins the pin's own name under that
-// rule: the sweep keeps it, and the install replaces it with a verified copy
-// only this process can write, as it replaces a pin refused on what was seen.
-func TestAnIncompletePinOthersCanWriteIsReplaced(t *testing.T) {
-	env := newFakeEnv(t)
-	dir := env.placePartial(pinnedVersion)
-	marker := filepath.Join(dir, "marker")
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	if err := os.Chmod(dir, 0o777); err != nil {
-		t.Fatalf("Chmod: %v", err)
-	}
-	keptToTheFetch := false
-	env.onFetch = func(dst io.Writer) error {
-		keptToTheFetch = exists(marker)
-		_, err := dst.Write(env.archive)
-		return err
-	}
-	m := env.manager()
-	if err := m.Ensure(t.Context()); err != nil {
-		t.Fatalf("Ensure: %v", err)
-	}
-	if !keptToTheFetch {
-		t.Errorf("the sweep removed the shared pin directory before the install replaced it")
-	}
-	if env.fetchCount() != 1 || m.Version() != pinnedVersion {
-		t.Errorf("fetches = %d, Version() = %q, want one install serving the pin", env.fetchCount(), m.Version())
-	}
-	fi, err := os.Stat(dir)
-	if err != nil || fi.Mode().Perm()&0o022 != 0 || !exists(filepath.Join(dir, sentinelName)) {
-		t.Errorf("Stat(%s) = %v, %v, want a complete copy writable by its owner alone", dir, fi, err)
+	got, want := inv.unknown[prevVersion], "it could not be examined again: "
+	if got == nil || !strings.HasPrefix(got.Error(), want) || !errors.Is(got, fs.ErrNotExist) || slices.Contains(inv.partial, prevVersion) {
+		t.Errorf("unknown[%s] = %v, partial = %v, want it uninspected with a reason starting %q, matching fs.ErrNotExist", prevVersion, got, inv.partial, want)
 	}
 }
 

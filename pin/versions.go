@@ -127,9 +127,7 @@ type activationStage uint8
 
 const (
 	stageActivatable activationStage = iota // every check passed
-	stageUntrusted
 	stageUninspectable
-	stageWideEntry
 	stageProbeFailed
 	stageVersionMismatch
 )
@@ -139,10 +137,7 @@ const (
 type activation struct {
 	sel      selection
 	err      error  // what could not be inspected, or the version probe's error
-	dir      string // the version directory, once trust let it be computed
-	bin      string // the primary artifact inside it, once the probe was reached
-	entry    string // wideArtifact's offender: an entry name, or "." for the directory itself
-	refusal  error  // why that entry is not provably private, naming no path
+	bin      string // the primary artifact inside it
 	reported string // the version the probe answered
 	stage    activationStage
 }
@@ -150,58 +145,35 @@ type activation struct {
 // activatable answers the one question selection and retention both ask of a
 // complete version directory: would this be activated? One predicate, so a check
 // added to selection cannot silently miss retention, which prunes on this answer.
-// trusted comes first because probeVersion EXECUTES the artifact: retention must
-// not run a binary selection declined. It reports and does not log. Its callers
-// run under a clean custody verdict: every operation ends at a refused one.
+// It reports and does not log.
 func (m *Manager) activatable(ctx context.Context, version string) activation {
-	if !m.trusted(version) {
-		return activation{stage: stageUntrusted}
-	}
 	dir := m.versionDir(version)
-	entry, refusal, err := m.wideArtifact(dir)
-	switch {
-	case err != nil:
-		return activation{stage: stageUninspectable, dir: dir, err: err}
-	case entry != "":
-		return activation{stage: stageWideEntry, dir: dir, entry: entry, refusal: refusal}
-	}
 	bin := filepath.Join(dir, m.primary)
 	got, err := m.probeVersion(ctx, bin)
 	switch {
 	case probeUnstarted(err):
-		return activation{stage: stageUninspectable, dir: dir, bin: bin, err: fmt.Errorf("its version probe could not start: %w", err)}
+		return activation{stage: stageUninspectable, bin: bin, err: fmt.Errorf("its version probe could not start: %w", err)}
 	case err != nil:
-		return activation{stage: stageProbeFailed, dir: dir, bin: bin, err: err, reported: got}
+		return activation{stage: stageProbeFailed, bin: bin, err: err, reported: got}
 	case got != version:
-		return activation{stage: stageVersionMismatch, dir: dir, bin: bin, reported: got}
+		return activation{stage: stageVersionMismatch, bin: bin, reported: got}
 	}
 	return activation{
 		stage: stageActivatable,
-		dir:   dir,
 		bin:   bin,
 		sel:   selection{version: version, dir: dir, bin: bin},
 	}
 }
 
 // predecessorRole classifies one complete predecessor through
-// [Manager.activatable], and logs why when it is not a fallback. An untrusted
-// directory is this deployment's own earlier install, which no process will ever
-// activate (installed is per-process), so it is prunable. One that could not be
-// inspected is immune. A replaced artifact is prunable: it can never serve and
+// [Manager.activatable], and logs why when it is not a fallback. One that could
+// not be inspected is immune. A replaced artifact is prunable: it can never serve and
 // its sentinel is false.
 func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Role {
 	a := m.activatable(ctx, version)
 	switch a.stage {
-	case stageUntrusted:
-		m.log.Info("pruning a version directory no process can activate: this process did not install it and the tree is declared untrusted, so it is neither a fallback nor evidence",
-			"package", m.cfg.Name, "version", version)
-		return retain.Prunable
 	case stageUninspectable:
 		m.warnUninspectable(version, a.err)
-		return retain.Immune
-	case stageWideEntry:
-		m.log.Warn("not counting a version directory towards retention: selection would refuse it because it, or an entry in it, is not provably private to this process",
-			"package", m.cfg.Name, "version", version, "offender", a.entry, "reason", a.refusal.Error())
 		return retain.Immune
 	case stageProbeFailed:
 		m.log.Warn("not counting a version directory towards retention: it would not survive selection's version probe",
@@ -227,21 +199,21 @@ func (m *Manager) warnUninspectable(version string, err error) {
 // inventory is what one scan of the versions directory established: the
 // complete version directories in retain.Order, the ones it could not inspect,
 // by name, with why, partial, the directories it proved incomplete plus the
-// staging trees, which the partial sweep removes, and shared, the incomplete
-// ones it keeps because another account can write them, with the refusal.
+// staging trees, which the partial sweep removes, and foreign, the incomplete
+// ones it keeps because they hold more than a cut-short removal leaves.
 type inventory struct {
 	unknown  map[string]error
-	shared   map[string]error
 	complete []retain.Entry
 	partial  []string
+	foreign  []string
 }
 
-// completeVersions scans the versions directory, which every caller's custody
-// check created and judged, so a listing that fails, absence included, is an
+// completeVersions scans the versions directory, which every operation makes
+// first ([Manager.makeTree]), so a listing that fails, absence included, is an
 // error, never an empty inventory: an install or a prune would act on what it
 // could not see.
 func (m *Manager) completeVersions() (inventory, error) {
-	inv := inventory{unknown: map[string]error{}, shared: map[string]error{}}
+	inv := inventory{unknown: map[string]error{}}
 	entries, err := m.readDir(m.versionsDir)
 	if err != nil {
 		return inv, oserr.Failure("the installation root could not be listed", err)
@@ -249,10 +221,12 @@ func (m *Manager) completeVersions() (inventory, error) {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
+		case !e.IsDir():
+			continue
 		case strings.HasPrefix(name, stagePrefix):
 			inv.partial = append(inv.partial, name)
 			continue
-		case !e.IsDir(), validateVersion(name) != nil:
+		case validateVersion(name) != nil:
 			// A dot-prefixed entry or a name no pin could carry is never a version:
 			// its path would reach PATH unchecked, so it is not even probed.
 			continue
@@ -263,8 +237,8 @@ func (m *Manager) completeVersions() (inventory, error) {
 			inv.unknown[name] = err
 		case found.complete:
 			inv.complete = append(inv.complete, retain.Entry{Name: name, Activated: found.activated})
-		case found.refusal != nil:
-			inv.shared[name] = found.refusal
+		case found.foreign:
+			inv.foreign = append(inv.foreign, name)
 		default:
 			inv.partial = append(inv.partial, name)
 		}
@@ -275,11 +249,11 @@ func (m *Manager) completeVersions() (inventory, error) {
 
 // inspection is what [Manager.inspectVersion] learned of one version directory:
 // whether it is complete and, when it is, its last activation, which is its
-// mtime. refusal is set for an incomplete one another account can write.
+// mtime. foreign is set for an incomplete one that no cut-short removal leaves.
 type inspection struct {
 	activated time.Time
-	refusal   error
 	complete  bool
+	foreign   bool
 }
 
 // inspectVersion inspects one listed version directory through one os.Root
@@ -298,15 +272,15 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 		return inspection{}, oserr.Failure("it could not be examined", err)
 	}
 	complete, err := m.versionDirComplete(dir, version)
-	switch {
-	case err != nil:
+	if err != nil {
 		return inspection{}, err
-	case complete:
-		return inspection{complete: true, activated: opened.ModTime()}, nil
 	}
-	// What the directory lacks authorizes the sweep only while its name still
-	// reaches the directory read, since the sweep removes the name, and only when
-	// no other account can write it, which could have removed its sentinel.
+	entries, err := listDir(dir)
+	if err != nil {
+		return inspection{}, oserr.Failure("it could not be listed", err)
+	}
+	// What was read decides only while the name still reaches it: the sweep
+	// removes the name, and selection runs what it finds there.
 	now, err := m.lstat(path)
 	switch {
 	case err != nil:
@@ -314,93 +288,21 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 	case !os.SameFile(now, opened):
 		return inspection{}, errReplaced
 	}
-	refusal, unjudged := m.entryCustody(path)
-	switch {
-	case unjudged != nil:
-		return inspection{}, fmt.Errorf("the directory's custody could not be judged: %w", unjudged)
-	case refusal != nil:
-		return inspection{refusal: refusal}, nil
+	if complete {
+		return inspection{complete: true, activated: opened.ModTime()}, nil
 	}
-	return inspection{}, nil
+	// Publish is one rename and a removal takes the artifact first (removeVersion),
+	// so all this package leaves of a version is its sentinel. Anything else is a
+	// person's, such as a copy whose sentinel names the version it was made of.
+	foreign := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return e.Name() != sentinelName || !e.Type().IsRegular()
+	})
+	return inspection{foreign: foreign}, nil
 }
 
-// errReplaced is the scan's answer for an incomplete version directory whose
-// name reaches another directory once it was read: what the scan read is not
-// what the sweep would remove.
+// errReplaced is the scan's answer for a version directory whose name reaches
+// another directory once it was read.
 var errReplaced = errors.New("it was replaced while it was read")
-
-// trusted reports whether a version directory may be activated in a tree whose
-// custody verdict is clean, which every caller has established. Under
-// [Config.Untrusted] only a version this process published from a verified
-// archive is: that proves a publish, not unchanged bytes, which is the strongest
-// claim available there.
-func (m *Manager) trusted(version string) bool {
-	if !m.cfg.Untrusted {
-		return true
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.installed[version]
-}
-
-// wideArtifact returns the first entry in dir that is not provably private to
-// this process and filesafe's refusal of it ("." is the directory itself), or ""
-// when every one is. It judges the directory and each non-directory entry in it,
-// not only the primary: PathEntry puts the whole directory on PATH, where an
-// entry beside the primary resolves by bare name. A failed listing, an entry or
-// access list it could not judge, and a listing without the primary are no
-// finding and come back as err: the primary runs only once judged. Neither
-// names a path.
-func (m *Manager) wideArtifact(dir string) (name string, refusal, err error) {
-	refusal, unjudged := m.entryCustody(dir)
-	switch {
-	case unjudged != nil:
-		return "", nil, fmt.Errorf("the directory's custody could not be judged: %w", unjudged)
-	case refusal != nil:
-		return ".", refusal, nil
-	}
-	entries, err := m.readDir(dir)
-	if err != nil {
-		return "", nil, oserr.Failure("the directory could not be listed", err)
-	}
-	judgedPrimary := false
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		refusal, unjudged := m.entryCustody(filepath.Join(dir, e.Name()))
-		switch {
-		case unjudged != nil:
-			return "", nil, fmt.Errorf("the custody of its entry %s could not be judged: %w", e.Name(), unjudged)
-		case refusal != nil:
-			return e.Name(), refusal, nil
-		}
-		judgedPrimary = judgedPrimary || e.Name() == m.primary
-	}
-	if !judgedPrimary {
-		return "", nil, errPrimaryUnlisted
-	}
-	return "", nil, nil
-}
-
-// errPrimaryUnlisted is wideArtifact's answer for a directory whose listing
-// does not hold the primary as a file, although an earlier read found it.
-var errPrimaryUnlisted = errors.New("its listing does not hold the primary artifact")
-
-// entryCustody is filesafe's CheckCustodyEntry verdict on path, split in two: a
-// refusal, which is a finding about the entry, and unjudged, filesafe's own
-// verdict when it could not examine the entry or judge its access list, which is
-// not a finding.
-func (m *Manager) entryCustody(path string) (refusal, unjudged error) {
-	verdict := m.trust.CheckCustodyEntry(path)
-	if ce, ok := errors.AsType[*filesafe.CustodyError](verdict); ok && (ce.Kind == filesafe.CustodyExamine || ce.Kind == filesafe.CustodyUnreadable) {
-		return nil, verdict
-	}
-	if verdict != nil {
-		return fmt.Errorf("fails the custody check: %w", verdict), nil
-	}
-	return nil, nil
-}
 
 // choice is what selection decided: the version to activate when there is one,
 // and what it could not inspect. unknown holds every version directory whose
@@ -441,8 +343,7 @@ func (m *Manager) selectActive(ctx context.Context) choice {
 // none. A sentinel is not proof: each candidate's primary artifact must answer
 // the version its directory claims, and one that does not is removed, so the
 // pin reinstalls and no false sentinel stays behind. The checks live in
-// [Manager.activatable]; the wording and severity stay here. Its callers run
-// under a clean custody verdict.
+// [Manager.activatable]; the wording and severity stay here.
 func (m *Manager) selectFrom(ctx context.Context, inv *inventory, scanErr error) choice {
 	if scanErr != nil {
 		return choice{pinErr: scanErr}
@@ -454,10 +355,6 @@ func (m *Manager) selectFrom(ctx context.Context, inv *inventory, scanErr error)
 	for _, version := range preferPin(inv.complete, m.cfg.Version) {
 		a := m.activatable(ctx, version)
 		if a.stage == stageActivatable {
-			if m.cfg.Untrusted {
-				m.log.Error("activating a version on degraded evidence: Config.Untrusted declares this tree shared, so all that is known is that this process published this version from a verified archive earlier, not that its artifact is unchanged since",
-					"package", m.cfg.Name, "version", version)
-			}
 			c.sel, c.ok = a.sel, true
 			break
 		}
@@ -474,20 +371,9 @@ func (m *Manager) selectFrom(ctx context.Context, inv *inventory, scanErr error)
 // version.
 func (m *Manager) exclude(version string, a *activation, unknown map[string]error) {
 	switch a.stage {
-	case stageUntrusted:
-		m.log.Warn("ignoring an existing version directory because this process does not exclusively control the installation tree; only a freshly verified install may be activated",
-			"package", m.cfg.Name, "version", version, "untrusted", true)
 	case stageUninspectable:
 		unknown[version] = a.err
 		m.warnUninspectable(version, a.err)
-	case stageWideEntry:
-		if a.entry == "." {
-			m.log.Error("excluding a version directory: the directory itself is not provably private to this process, so any entry in it can be replaced whatever its own mode says",
-				"package", m.cfg.Name, "version", version, "dir", m.rootRel(a.dir), "reason", a.refusal.Error())
-		} else {
-			m.log.Error("excluding a version directory: an entry in it is not provably private to this process, so it is a file this process may execute and cannot vouch for",
-				"package", m.cfg.Name, "version", version, "entry", a.entry, "reason", a.refusal.Error())
-		}
 	case stageProbeFailed:
 		m.log.Warn("excluding a version directory: its artifact did not answer the version probe",
 			"package", m.cfg.Name, "version", version, "path", m.rootRel(a.bin), "reason", a.err.Error())
@@ -562,14 +448,13 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 // prunePartials removes what inv proved is incomplete: version directories an
 // interrupted install left, and orphan staging trees. It runs on the scan
 // selection then reads, so a partial directory is never a candidate and one
-// that scan could not inspect is kept and reported there; one another account
-// can write is kept and reported here. It runs under a clean custody verdict
-// while no staging tree of this manager exists: a pass of Ensure holds opSem,
-// creates its stage later and removes it before the slot is free.
+// that scan could not inspect is kept and reported there; a foreign one is kept
+// and reported here. It runs while no staging tree of
+// this manager exists: a pass of Ensure holds opSem and creates its stage later.
 func (m *Manager) prunePartials(inv *inventory) {
-	for _, name := range slices.Sorted(maps.Keys(inv.shared)) {
-		m.log.Warn("not removing an incomplete version directory: it is not provably private to this process, so another account may have removed what it lacks",
-			"package", m.cfg.Name, "version", name, "reason", inv.shared[name].Error())
+	for _, name := range inv.foreign {
+		m.log.Warn("not removing a directory that is no complete version: it holds more than an interrupted removal leaves",
+			"package", m.cfg.Name, "dir", m.rootRel(m.versionDir(name)))
 	}
 	if removed := m.removeUnderRoot(inv.partial); removed > 0 {
 		m.log.Info("removed incomplete install directories",
@@ -593,7 +478,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	defer root.Close()
 	removed := 0
 	for _, name := range names {
-		if err := root.RemoveAll(name); err != nil {
+		if err := m.removeVersion(root, name); err != nil {
 			m.log.Warn("failed to remove an install directory",
 				"package", m.cfg.Name, "entry", name, "reason", oserr.Reduce(err).Error())
 			continue
@@ -601,4 +486,14 @@ func (m *Manager) removeUnderRoot(names []string) int {
 		removed++
 	}
 	return removed
+}
+
+// removeVersion removes the directory name in root, a version or a staging
+// tree, its artifact first: a removal cut short after it leaves a directory
+// that inspectVersion tells from a person's.
+func (m *Manager) removeVersion(root *os.Root, name string) error {
+	if err := root.Remove(filepath.Join(name, m.primary)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return root.RemoveAll(name)
 }

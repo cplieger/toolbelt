@@ -16,9 +16,7 @@ import (
 // FormerLinkDirs, so no link dangles once the old version is pruned.
 // Non-authoritative: every failure only warns.
 // Link directories are commonly co-owned, so only an empty slot or this manager's
-// own link is replaced or removed ([Manager.ownsLink]). Each link directory is
-// judged before anything in it is read or changed ([Manager.openLinkDir]). A
-// LinkDir that is absent once its publish failed has no former dir aliasing it.
+// own link is replaced or removed ([Manager.ownsLink]).
 func (m *Manager) publishConvenienceLinks(sel selection) {
 	if m.cfg.LinkDir == "" && len(m.cfg.FormerLinkDirs) == 0 {
 		return
@@ -33,9 +31,9 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	var linkDirInfo fs.FileInfo
 	if m.cfg.LinkDir != "" {
 		linkDirInfo = m.publishInLinkDir(root, sel)
-		if linkDirInfo == nil && !absentIn(root, m.cfg.LinkDir) {
+		if _, err := root.Stat(m.cfg.LinkDir); linkDirInfo == nil && !errors.Is(err, fs.ErrNotExist) {
 			if len(m.cfg.FormerLinkDirs) > 0 {
-				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir was refused or could not be examined, so a former link dir that resolves to it cannot be told apart",
+				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir could not be opened or examined, so a former link dir that resolves to it cannot be told apart",
 					"package", m.cfg.Name, "path", m.cfg.LinkDir)
 			}
 			return
@@ -46,38 +44,18 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	}
 }
 
-func absentIn(root *os.Root, name string) bool {
-	_, err := root.Lstat(name)
-	return errors.Is(err, fs.ErrNotExist)
-}
-
-// openLinkDir opens the link directory dir under root once the custody check
-// passes it as it passes the versions directory: no other principal can change
-// what its name reaches or plant a name in it an operator's shell resolves.
-// Every link change goes through the returned handle; only the directory sync
-// after one resolves the name again. With create set, a missing dir is created
-// first, from a handle opened through root ([Manager.makeDir]).
-func (m *Manager) openLinkDir(root *os.Root, dir string, create bool) (*os.Root, error) {
-	path := filepath.Join(m.cfg.Root, dir)
-	if create {
-		within := func(ancestor string) (*os.Root, error) { return root.OpenRoot(m.rootRel(ancestor)) }
-		if err := m.makeDir(path, within); err != nil {
-			return nil, err
-		}
-	}
-	if err := m.trust.CheckCustody(path, true); err != nil {
-		return nil, err
-	}
-	return root.OpenRoot(dir)
-}
-
 // publishInLinkDir points the primary's link in LinkDir at sel and retracts the
 // strays beside it. It returns the link dir's FileInfo, nil when the link dir
-// could not be judged, opened or examined.
+// could not be made, opened or examined. Every link change goes through one
+// handle; only the directory sync after one resolves the name again.
 func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
-	dir, err := m.openLinkDir(root, m.cfg.LinkDir, true)
+	err := root.MkdirAll(m.cfg.LinkDir, dirMode)
+	var dir *os.Root
+	if err == nil {
+		dir, err = root.OpenRoot(m.cfg.LinkDir)
+	}
 	if err != nil {
-		m.log.Warn("not publishing the convenience symlinks: the link dir could not be created, judged or opened",
+		m.log.Warn("not publishing the convenience symlinks: the link dir could not be created or opened",
 			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 		return nil
 	}
@@ -112,10 +90,10 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 	}
 	var dir *os.Root
 	if err == nil {
-		dir, err = m.openLinkDir(root, name, false)
+		dir, err = root.OpenRoot(name)
 	}
 	if err != nil {
-		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be judged or opened, so it may resolve to the link dir",
+		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be opened, so it may resolve to the link dir",
 			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return
 	}

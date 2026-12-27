@@ -78,14 +78,18 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	for op, calls := range map[string][][]filesafe.WriteOption{"state write": writes, "temp sweep": sweeps} {
-		if len(calls) == 0 {
-			t.Errorf("no %s was made", op)
+	if len(writes) == 0 || len(sweeps) == 0 {
+		t.Errorf("%d state writes and %d temp sweeps, want both", len(writes), len(sweeps))
+	}
+	for i, opts := range sweeps {
+		if !replayWarns(t, opts, configured) {
+			t.Errorf("temp sweep %d's options did not warn on Config.Logger", i)
 		}
-		for i, opts := range calls {
-			if !replayWarns(t, opts, configured) {
-				t.Errorf("%s %d's options did not warn on Config.Logger", op, i)
-			}
+	}
+	// makeTree says once who else can write there.
+	for i, opts := range writes {
+		if replayWarns(t, opts, configured) {
+			t.Errorf("state write %d's options warned on Config.Logger, which would repeat at every write", i)
 		}
 	}
 	if warnings(defaultLogs) > 0 {
