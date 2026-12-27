@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -115,22 +116,37 @@ func TestReplaceManifest_WaitsForTheStoreLock(t *testing.T) {
 	}
 }
 
+func digestOf(b []byte) *[sha256.Size]byte {
+	sum := sha256.Sum256(b)
+	return &sum
+}
+
+func TestReplaceManifest_WritesOverTheFileTheCallerRead(t *testing.T) {
+	e := newTestEngine(t, nil)
+	doc := manifestDoc(templateRow("x"))
+	if err := e.ReplaceManifest(doc, digestOf(readManifestFile(t, e))); err != nil {
+		t.Fatalf("ReplaceManifest = %v", err)
+	}
+	if got := readManifestFile(t, e); !bytes.Equal(got, doc) {
+		t.Errorf("tools.json = %q, want the replaced bytes %q", got, doc)
+	}
+}
+
 func TestReplaceManifest_ARefusalWritesNothing(t *testing.T) {
 	e := newTestEngine(t, nil)
 	orig := readManifestFile(t, e)
-	errStale := errors.New("stale")
 
-	t.Run("check", func(t *testing.T) {
-		var current []byte
-		err := e.ReplaceManifest(manifestDoc(templateRow("x")), func(b []byte) error {
-			current = b
-			return errStale
-		})
-		if !errors.Is(err, errStale) {
-			t.Errorf("ReplaceManifest = %v, want the check's error", err)
+	t.Run("another file than the caller read", func(t *testing.T) {
+		err := e.ReplaceManifest(manifestDoc(templateRow("x")), digestOf([]byte("what the caller read")))
+		stale, ok := errors.AsType[*StaleManifestError](err)
+		if !ok || !errors.Is(err, ErrManifestStale) {
+			t.Fatalf("ReplaceManifest = %v, want a *StaleManifestError matching ErrManifestStale", err)
 		}
-		if !bytes.Equal(current, orig) {
-			t.Errorf("check saw %q, want the bytes on disk %q", current, orig)
+		if !bytes.Equal(stale.Current, orig) {
+			t.Errorf("Current = %q, want the bytes on disk %q", stale.Current, orig)
+		}
+		if err.Error() != ErrManifestStale.Error() {
+			t.Errorf("error = %q, want fixed text that quotes nothing of the file", err)
 		}
 	})
 	for name, doc := range map[string]string{
@@ -455,9 +471,9 @@ func TestSyncManifest_RefusesAnOversizeFileTheCallerRead(t *testing.T) {
 	if _, err := e.SyncManifest(doc[:maxStoreFileBytes], SeenUnreadable); err != nil {
 		t.Errorf("SyncManifest(a shorter read than the file) = %v, want the stale-read nil", err)
 	}
-	err := e.ReplaceManifest(manifestDoc(templateRow("y")), func([]byte) error { return nil })
+	err := e.ReplaceManifest(manifestDoc(templateRow("y")), digestOf(doc))
 	if !errors.Is(err, ErrManifestInvalid) || storefault.Is(err) {
-		t.Errorf("ReplaceManifest with a check over the oversize file = %v, want ErrManifestInvalid, not a store fault", err)
+		t.Errorf("ReplaceManifest with a digest over the oversize file = %v, want ErrManifestInvalid, not a store fault", err)
 	}
 }
 
@@ -504,7 +520,7 @@ func TestReadManifest_AFIFOIsRefusedWithoutBlocking(t *testing.T) {
 	})
 }
 
-func TestReplaceManifest_AFileItCannotReadRefusesACheckedSave(t *testing.T) {
+func TestReplaceManifest_AFileItCannotReadRefusesASaveWithADigest(t *testing.T) {
 	e := newTestEngine(t, nil)
 	orig := readManifestFile(t, e)
 	e.store.mu.Lock()
@@ -518,23 +534,16 @@ func TestReplaceManifest_AFileItCannotReadRefusesACheckedSave(t *testing.T) {
 		e.store.mu.Unlock()
 	})
 
-	checked := false
-	err := e.ReplaceManifest(manifestDoc(templateRow("x")), func([]byte) error {
-		checked = true
-		return nil
-	})
+	err := e.ReplaceManifest(manifestDoc(templateRow("x")), digestOf(orig))
 	if !errors.Is(err, syscall.EIO) {
 		t.Errorf("ReplaceManifest = %v, want the read's EIO", err)
-	}
-	if checked {
-		t.Error("check ran over a tools.json that could not be read")
 	}
 	if got := readManifestFile(t, e); !bytes.Equal(got, orig) {
 		t.Errorf("tools.json = %q after the refusal, want it unchanged %q", got, orig)
 	}
 	doc := manifestDoc(templateRow("x"))
 	if err := e.ReplaceManifest(doc, nil); err != nil {
-		t.Errorf("ReplaceManifest with no check = %v, want the write", err)
+		t.Errorf("ReplaceManifest with no digest = %v, want the write", err)
 	}
 	if got := readManifestFile(t, e); !bytes.Equal(got, doc) {
 		t.Errorf("tools.json = %q, want the unchecked write %q", got, doc)
@@ -618,7 +627,7 @@ func TestManifestStoreErrorsNameNoHostPath(t *testing.T) {
 	}
 }
 
-func TestReplaceManifest_ACheckSeesNilForAnAbsentOrNonRegularFile(t *testing.T) {
+func TestReplaceManifest_NothingToLoseIsNeverStale(t *testing.T) {
 	for name, plant := range map[string]func(path string) error{
 		"absent":    os.Remove,
 		"directory": func(path string) error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o755)) },
@@ -632,16 +641,9 @@ func TestReplaceManifest_ACheckSeesNilForAnAbsentOrNonRegularFile(t *testing.T) 
 			if err := plant(e.store.manifestPath); err != nil {
 				t.Fatalf("Setup: %v", err)
 			}
-			checked := false
-			err := e.ReplaceManifest(manifestDoc(templateRow("x")), func(current []byte) error {
-				checked = true
-				if current != nil {
-					t.Errorf("check saw %q, want nil", current)
-				}
-				return nil
-			})
-			if !checked {
-				t.Errorf("check did not run (ReplaceManifest = %v)", err)
+			err := e.ReplaceManifest(manifestDoc(templateRow("x")), digestOf([]byte("what the caller read")))
+			if errors.Is(err, ErrManifestStale) {
+				t.Errorf("ReplaceManifest = %v, want no stale refusal without a file", err)
 			}
 			if name == "absent" && err != nil {
 				t.Errorf("ReplaceManifest over an absent tools.json = %v, want the write", err)

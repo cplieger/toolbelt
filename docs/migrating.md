@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## ReplaceManifest compares a digest
+
+`Engine.ReplaceManifest` now takes the SHA-256 of the file the caller read, `*[sha256.Size]byte`, where it took a function. The engine compares the digest under its lock, so none of your code runs there. If a regular `tools.json` has another digest, the call writes nothing and returns a `*StaleManifestError` that matches `ErrManifestStale` and holds the bytes on disk in `Current`. An absent or non-regular file is written over, as before.
+
+Steps:
+
+1. Where you passed a function that compares a digest, pass the digest: `sum := sha256.Sum256(read)`, then `e.ReplaceManifest(content, &sum)`.
+2. Where you passed `nil`, change nothing.
+3. Where your function returned an error of its own, build it from the `*StaleManifestError` you get with `errors.As`.
+
 ## SearchWithCounts returns an error
 
 `Engine.SearchWithCounts` now returns `(SearchCounts, error)`. A search made once `Shutdown` has begun returns an error matching `ErrShuttingDown` and an empty result, and it reads nothing. That is its only error. A search already running when `Shutdown` begins returns its result, and `Shutdown` waits for it. A search request that reaches the engine once it is shutting down gets `503 tool_shutting_down` with `Retry-After: 30` from `GET {prefix}/search`, as `GET {prefix}` answers.

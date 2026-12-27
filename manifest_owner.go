@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -29,6 +30,22 @@ func (e *manifestError) Unwrap() error      { return e.err }
 func (*manifestError) Is(target error) bool { return target == ErrManifestInvalid }
 
 func invalidManifest(err error) error { return &manifestError{err: err} }
+
+// ErrManifestStale is matched by the [*StaleManifestError] of a ReplaceManifest
+// whose expected digest is not the file's.
+var ErrManifestStale = errors.New("toolbelt: tools.json changed since it was read")
+
+// StaleManifestError is ReplaceManifest's refusal to write over a tools.json
+// the caller has not seen. Its text never quotes the file.
+type StaleManifestError struct {
+	// Current is the bytes on disk.
+	Current []byte
+}
+
+func (*StaleManifestError) Error() string { return ErrManifestStale.Error() }
+
+// Is makes errors.Is(err, ErrManifestStale) match.
+func (*StaleManifestError) Is(target error) bool { return target == ErrManifestStale }
 
 // SeenKind is what a caller's read of tools.json found.
 type SeenKind uint8
@@ -64,20 +81,21 @@ func WriteManifest(configDir string, content []byte) error {
 }
 
 // ReplaceManifest writes content verbatim as tools.json under the store lock,
-// then enqueues a ReconcileMissing pass. It writes nothing and returns
-// ErrShuttingDown once Shutdown has begun, and returns the refusal when check
-// (nil accepts) refuses the bytes on disk (nil for an absent or non-regular
-// file), when check is set and a file there cannot be read or is past the read
-// bound (ErrManifestInvalid), when ParseManifest refuses content or it holds a
+// then enqueues a ReconcileMissing pass. expected is the SHA-256 of the file
+// the caller read, or nil to write over whatever is there. It writes nothing
+// and returns ErrShuttingDown once Shutdown has begun, and returns the refusal
+// when expected is set and a regular file there has another digest (a
+// *StaleManifestError), cannot be read or is past the read bound
+// (ErrManifestInvalid), when ParseManifest refuses content or it holds a
 // member Manifest does not define, or when content drops a row of the current
 // manifest the live catalog marks essential (an *EssentialError naming it).
-func (e *Engine) ReplaceManifest(content []byte, check func(current []byte) error) error {
+func (e *Engine) ReplaceManifest(content []byte, expected *[sha256.Size]byte) error {
 	done, err := e.admit()
 	if err != nil {
 		return err
 	}
 	defer done()
-	if err := e.store.replace(content, check, e.cat()); err != nil {
+	if err := e.store.replace(content, expected, e.cat()); err != nil {
 		return err
 	}
 	e.queueReconcile()
@@ -175,27 +193,30 @@ func (s *store) refusal(r *manifestRead) error {
 	return s.applied.err
 }
 
-// checkWith runs ReplaceManifest's check (nil accepts) on the bytes r read.
-func (r *manifestRead) checkWith(check func([]byte) error) error {
+// expect refuses r when it read a file other than expected (nil expects any).
+// Nothing a person could lose lies at an absent or non-regular file.
+func (r *manifestRead) expect(expected *[sha256.Size]byte) error {
 	switch {
-	case check == nil:
+	case expected == nil:
 		return nil
 	case r.oversize:
 		return baseError(r.err)
 	case r.readFailed():
 		return storefault.Wrap(r.err)
+	case r.data == nil || sha256.Sum256(r.data) == *expected:
+		return nil
 	}
-	return check(r.data)
+	return &StaleManifestError{Current: r.data}
 }
 
-func (s *store) replace(content []byte, check func([]byte) error, c *Catalog) error {
+func (s *store) replace(content []byte, expected *[sha256.Size]byte, c *Catalog) error {
 	next, err := parseManifest(content, true)
 	if err != nil {
 		return err
 	}
 	defer s.lock()()
 	r := s.readManifestLocked()
-	if err := r.checkWith(check); err != nil {
+	if err := r.expect(expected); err != nil {
 		return err
 	}
 	if cur, err := s.base(&r, false); err == nil {
