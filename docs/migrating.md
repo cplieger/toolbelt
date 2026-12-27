@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A broken update of an npm, pip, cargo or go tool is taken back
+
+These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.
+
+- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, and `last_error` says why.
+- An update of all tools passes over such a version for a week. [Install checks](security-model.md#install-checks) has the rules.
+
+Steps:
+
+1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use.
+2. To go back to an older version of your app after a refused update, first remove every `refused` and `refused_at` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
 ## A broken tools.json no longer stops the engine at its start
 
 `New` failed when `tools.json` had a syntax error or a value the engine refuses. Now it returns an engine that changes nothing and waits for the repair, as [A broken tools.json at the start](how-it-works.md#a-broken-toolsjson-at-the-start) describes. The new `Engine.ManifestProblem` says what is wrong with the file.

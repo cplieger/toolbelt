@@ -270,7 +270,7 @@ func TestAptInstallCheckFailureLogsNoCommandOutput(t *testing.T) {
 				t.Fatal(err)
 			}
 			tool := m.Tools["jq"]
-			err = e.verifyInstalled(t.Context(), "jq", &tool, func(string) {})
+			err = e.verifyInstalled(t.Context(), "jq", &tool, nil, func(string) {})
 			if err == nil || !strings.Contains(err.Error(), tc.mark) {
 				t.Fatalf("verifyInstalled = %v, want dpkg-query's answer in the error text", err)
 			}

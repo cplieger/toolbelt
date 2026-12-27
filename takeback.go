@@ -4,10 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
-	"github.com/cplieger/keyenc"
+	"github.com/cplieger/go/keyenc"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 
@@ -24,10 +25,13 @@ const refusedRetry = 7 * day
 // its install check.
 var errCheckFailed = errors.New("the version failed its install check")
 
-// checkFailure is err, a version's failed install check.
-type checkFailure struct{ error }
+// checkError is err, a version's failed install check.
+type checkError struct{ error }
 
-func (e checkFailure) Unwrap() []error { return []error{e.error, errCheckFailed} }
+func (e checkError) Unwrap() []error { return []error{e.error, errCheckFailed} }
+
+// LogValue keeps what the program printed out of the log, as outputError does.
+func (e checkError) LogValue() slog.Value { return slog.AnyValue(loggedReason(e.error)) }
 
 // predecessor is the version an install over it replaces, with its answer to
 // the install check.
@@ -117,6 +121,16 @@ func (e *Engine) keepInstalled(name string, t *Tool, installed string, cause err
 	return e.noteFailure(name, cause)
 }
 
+// installFailed records err, a failed install of t over st, and returns the
+// job's error. A version refused before it replaced the old one leaves the row
+// at that one.
+func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
+	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version {
+		return e.keepInstalled(name, t, st.InstalledVersion, err)
+	}
+	return e.noteFailure(name, err)
+}
+
 func (e *Engine) noteFailure(name string, cause error) error {
 	if serr := e.recordFailure(name, cause); serr != nil {
 		e.log.Error("toolbelt: install error not recorded", "tool", name, "error", serr)
@@ -143,8 +157,12 @@ func (s *ToolStatus) refusedUntil(t *Tool, version string, now time.Time) time.T
 }
 
 // passesOver reports, and tells output, that an update of all tools leaves
-// version alone because it failed its check here.
-func (e *Engine) passesOver(name string, t *Tool, version string, output func(string)) (bool, error) {
+// version alone because it failed its check here. A person who asks for the one
+// tool (explicit) gets it tried.
+func (e *Engine) passesOver(name string, t *Tool, version string, explicit bool, output func(string)) (bool, error) {
+	if explicit {
+		return false, nil
+	}
 	state, err := e.store.State()
 	if err != nil {
 		return false, err
@@ -157,6 +175,25 @@ func (e *Engine) passesOver(name string, t *Tool, version string, output func(st
 	output(fmt.Sprintf("%s: %s did not work here on %s, so %s stays. It is tried again after %s, or at once when you update this tool alone",
 		name, version, st.RefusedAt.UTC().Format(time.DateOnly), t.Version, until.UTC().Format(time.DateOnly)))
 	return true, nil
+}
+
+// leavesAlone reports, and tells output, that an update does not write version
+// onto name's row: it failed here before, or cannot be installed. lookup is a
+// failed version check, err a store's failure.
+func (e *Engine) leavesAlone(ctx context.Context, name string, t *Tool, version string, explicit bool, output func(string)) (leave bool, lookup, err error) {
+	if over, err := e.passesOver(name, t, version, explicit, output); over || err != nil {
+		return over, nil, err
+	}
+	reason, lookup := e.candidateUninstallable(ctx, name, t, version)
+	switch {
+	case lookup != nil:
+		output(fmt.Sprintf("%s: version check failed: %v", name, lookup))
+	case reason != "":
+		output(reason)
+	default:
+		return false, nil, nil
+	}
+	return true, lookup, nil
 }
 
 // checkFailed reports whether err is, or holds, a version's failed check.

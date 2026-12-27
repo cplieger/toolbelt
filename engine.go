@@ -1931,11 +1931,8 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
 	before := e.predecessorOf(ctx, name, t, &st)
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
-	switch {
-	case err != nil && checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version:
-		return e.keepInstalled(name, t, st.InstalledVersion, err)
-	case err != nil:
-		return e.noteFailure(name, err)
+	if err != nil {
+		return e.installFailed(name, t, &st, err)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
@@ -2349,19 +2346,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	if latest == t.Version {
 		return false, nil, nil
 	}
-	if !explicit {
-		if over, serr := e.passesOver(n, &t, latest, output); over || serr != nil {
-			return false, nil, serr
-		}
-	}
-	reason, err := e.candidateUninstallable(ctx, n, &t, latest)
-	if err != nil {
-		output(fmt.Sprintf("%s: version check failed: %v", n, err))
-		return false, err, nil
-	}
-	if reason != "" {
-		output(reason)
-		return false, nil, nil
+	if leave, failed, serr := e.leavesAlone(ctx, n, &t, latest, explicit, output); leave || serr != nil {
+		return false, failed, serr
 	}
 	err = e.commitBump(n, &t, latest)
 	if errors.Is(err, errUpdateRaced) {
