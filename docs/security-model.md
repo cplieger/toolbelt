@@ -63,13 +63,14 @@ A command the engine starts sees a short list of your server's environment varia
 
 - For every program: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TZ`, `TERM`, `LANG`, `LANGUAGE`, the 13 standard `LC_` variables, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`.
 - For the network: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in capital or small letters, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE`.
+- For an image that needs them to start programs: `LD_LIBRARY_PATH`, `LD_PRELOAD`, `NSS_WRAPPER_PASSWD` and `NSS_WRAPPER_GROUP`.
 - For apt alone: `APT_CONFIG`.
 
 Package managers, `manual` scripts and install checks see these too:
 
-- For Go: `GOPROXY`, `GOSUMDB`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOFLAGS`, `GOTOOLCHAIN`, `GOCACHE`, `GOMODCACHE`, `CGO_ENABLED`, `CC` and `CXX`.
-- For npm: `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_CACHE` and `NPM_CONFIG_USERCONFIG`, in capital or small letters.
-- For Python and Rust: `UV_CACHE_DIR`, `UV_DEFAULT_INDEX`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `CARGO_HOME`, `RUSTUP_HOME` and `RUSTUP_TOOLCHAIN`.
+- For Go: `GOPROXY`, `GOSUMDB`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOINSECURE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOCACHE`, `GOMODCACHE`, `CGO_ENABLED`, `CC` and `CXX`.
+- For npm: `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_CACHE`, `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_CAFILE`, in capital or small letters.
+- For Python and Rust: `UV_CACHE_DIR`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER` and `RUSTUP_UPDATE_ROOT`.
 
 If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` alone.
 
