@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -221,20 +222,20 @@ type ownedGroup struct {
 	// blind is leaderExit's failure other than a reap: the leader is still
 	// unreaped, so pgid is still ours, but its exit can no longer be seen.
 	blind      error
+	scan       groupScan // waitGone's last finished scan
 	pgid       int
 	leaderGone bool
 	lost       bool // leaderExit reported errLeaderReaped
+	killed     bool // the group has had SIGKILL
 }
 
-// endGroup starts the group's shutdown once, when the leader exits, ctx ends
-// or leaderExit fails, whichever is first: group SIGTERM, or under stopLeader
-// with the leader still running the leader's SIGINT and group SIGTERM once it
-// exits; then group SIGKILL at grace after that start whether or not the
-// leader has exited, then outputDrain for the group to go. It returns whether
-// the leader exited, so cmd.Wait will not block, and an error naming any
-// process left, wrapping syscall.EPERM when this process may not signal it.
-// After errLeaderReaped nothing more is signalled; after another leaderExit
-// failure (blind) the SIGKILL is the last signal and the error is that failure.
+// endGroup starts the group's shutdown when the leader exits, ctx ends or
+// leaderExit fails: group SIGTERM, or under stopLeader the running leader's
+// SIGINT and group SIGTERM once it exits; then group SIGKILL at grace from
+// that start unless a settled scan shows the group gone, then outputDrain.
+// It returns whether the leader exited, so cmd.Wait will not block, and the
+// error of survivors. After errLeaderReaped nothing more is signalled; after
+// another leaderExit failure (blind) the error is that failure.
 func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop stopMode) (bool, error) {
 	if err := g.awaitStart(ctx); err != nil {
 		return false, err
@@ -256,6 +257,7 @@ func (g *ownedGroup) endGroup(ctx context.Context, grace time.Duration, stop sto
 	if err := g.signal(-g.pgid, syscall.SIGKILL); err != nil {
 		return g.leaderGone, err
 	}
+	g.killed = true
 	if g.blind != nil {
 		return false, g.blind
 	}
@@ -335,38 +337,60 @@ func (g *ownedGroup) exit(err error) error {
 	return nil
 }
 
-// waitGone polls until the leader has exited and the group has no live
-// member (true), or deadline (false).
+// waitGone polls until the leader has exited and a settled scan finds no
+// live member (true), or deadline (false). A scan runs in its own goroutine
+// and its result is used only if it finishes in time, so a slow /proc never
+// delays the deadline. It scans while the leader is unseen too once the
+// group has had SIGKILL, so survivors can name what is left.
 func (g *ownedGroup) waitGone(deadline time.Time) (bool, error) {
 	tick := time.NewTicker(groupPoll)
 	defer tick.Stop()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
+	// survivors reads only a scan started in this window.
+	g.scan = groupScan{unseen: errScanUnfinished, zombies: g.scan.zombies}
+	var scans chan groupScan // nil while no scan runs
+	due, dir := true, procDir
 	for {
-		if g.leaderGone {
-			members, err := groupMembers(g.pgid)
-			if err != nil || len(members) == 0 {
-				return err == nil, err
-			}
+		if due && scans == nil && (g.leaderGone || g.killed) {
+			scans, due = make(chan groupScan, 1), false
+			go func(ch chan<- groupScan, prev []procID) { ch <- scanGroup(dir, g.pgid, prev) }(scans, g.scan.zombies)
 		}
 		select {
 		case err := <-g.exited:
 			if g.exit(err) != nil {
 				return false, err
 			}
+			if g.leaderGone {
+				// A scan begun before the exit misses what the leader forked
+				// since.
+				g.scan.unseen, g.scan.live, scans, due = errScanUnfinished, nil, nil, true
+			}
+		case s := <-scans:
+			scans, g.scan = nil, s
+			if g.leaderGone && s.unseen == nil && len(s.live) == 0 {
+				return true, nil
+			}
 		case <-tick.C:
+			due = true
 		case <-timer.C:
 			return false, nil
 		}
 	}
 }
 
-// survivors is the error naming the processes still in the group.
+// errCleanupUnresolved is endGroup's error when no scan could show whether
+// a member outlived SIGKILL.
+var errCleanupUnresolved = errors.New("cleanup unresolved")
+
+// errScanUnfinished is a groupScan's unseen before any scan has finished.
+var errScanUnfinished = errors.New("no /proc scan finished")
+
+// survivors is the error naming the processes the last scan found still in
+// the group, wrapping errCleanupUnresolved when that scan was unsettled and
+// syscall.EPERM when this process may not signal one of them.
 func (g *ownedGroup) survivors() error {
-	left, err := groupMembers(g.pgid)
-	if err != nil {
-		return err
-	}
+	left := g.scan.live
 	if !g.leaderGone {
 		left = append([]int{g.pgid}, left...)
 	}
@@ -377,52 +401,177 @@ func (g *ownedGroup) survivors() error {
 			denied = append(denied, pid)
 		}
 	}
-	if len(denied) > 0 {
+	switch {
+	case len(denied) > 0:
 		return fmt.Errorf("process group %d: pids %v may not be signalled: %w", g.pgid, denied, syscall.EPERM)
+	case g.scan.unseen != nil:
+		return fmt.Errorf("process group %d: pids %v and any the scan missed: %w: %w", g.pgid, left, errCleanupUnresolved, g.scan.unseen)
 	}
 	return fmt.Errorf("process group %d: pids %v %w", g.pgid, left, errGroupOutlived)
 }
 
-// groupMembers lists the live processes in group pgid other than its
-// leader; a zombie is dead and not listed.
-func groupMembers(pgid int) ([]int, error) {
-	ents, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil, err
+// procDir is the procfs waitGone scans; a test points it at a fake tree.
+var procDir = "/proc"
+
+// procID is one process: its pid and its start time, which a reused pid
+// does not share.
+type procID struct {
+	pid   int
+	start uint64
+}
+
+// groupScan is one /proc scan of a process group, its leader left out.
+type groupScan struct {
+	// unseen is why a member alive when the scan ended may be missing from
+	// live; nil when none can be.
+	unseen  error
+	live    []int
+	zombies []procID
+}
+
+// scanGroup lists group pgid's members from dir, a procfs. A member is live
+// while any of its threads runs: /proc shows a process's state as its main
+// thread's. A member escapes a scan only by forking after the listing and
+// dying before its own stat is read, so the scan is unsettled when an entry
+// cannot be read or a zombie is not among prev, the previous scan's zombies,
+// and when procfs hides processes (hidepid).
+func scanGroup(dir string, pgid int, prev []procID) groupScan {
+	var s groupScan
+	if err := procHidesPids(dir); err != nil {
+		s.unseen = err
 	}
-	var out []int
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		s.unseen = err
+		return s
+	}
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil || pid == pgid {
 			continue
 		}
-		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		b, err := os.ReadFile(dir + "/" + e.Name() + "/stat")
 		if err != nil {
-			continue // exited since the listing
-		}
-		// Fields after the parenthesised name: state, ppid, pgrp.
-		i := bytes.LastIndexByte(b, ')')
-		f := strings.Fields(string(b[i+1:]))
-		if len(f) < 3 || f[0] == "Z" || f[0] == "X" {
+			s.unseen = cmp.Or(s.unseen, fmt.Errorf("pid %d exited or hid during the scan: %w", pid, err))
 			continue
 		}
-		if g, err := strconv.Atoi(f[2]); err == nil && g == pgid {
-			out = append(out, pid)
+		st, ok := parseStat(b)
+		if !ok {
+			s.unseen = cmp.Or(s.unseen, fmt.Errorf("pid %d: unreadable stat %q", pid, b))
+			continue
+		}
+		switch {
+		case st.pgrp != pgid:
+		case (st.state == "Z" || st.state == "X") && st.threads < 2:
+			id := procID{pid, st.start}
+			s.zombies = append(s.zombies, id)
+			if !slices.Contains(prev, id) {
+				s.unseen = cmp.Or(s.unseen, fmt.Errorf("pid %d exited during the scan", pid))
+			}
+		default:
+			s.live = append(s.live, pid)
 		}
 	}
-	return out, nil
+	return s
+}
+
+// procStat is the part of /proc/<pid>/stat scanGroup reads.
+type procStat struct {
+	state   string
+	pgrp    int
+	threads int
+	start   uint64
+}
+
+// parseStat reads proc(5)'s stat fields 3 (state), 5 (pgrp), 20
+// (num_threads) and 22 (starttime), counted after the parenthesised name.
+func parseStat(b []byte) (procStat, bool) {
+	i := bytes.LastIndexByte(b, ')')
+	if i < 0 {
+		return procStat{}, false
+	}
+	f := strings.Fields(string(b[i+1:]))
+	if len(f) < 20 {
+		return procStat{}, false
+	}
+	pgrp, err1 := strconv.Atoi(f[2])
+	threads, err2 := strconv.Atoi(f[17])
+	start, err3 := strconv.ParseUint(f[19], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return procStat{}, false
+	}
+	return procStat{state: f[0], pgrp: pgrp, threads: threads, start: start}, true
+}
+
+// errProcHidden is procHidesPids's error for a procfs whose hidepid mode
+// leaves out of /proc's listing the processes this one may not ptrace, such
+// as one that changed its uid:
+// https://docs.kernel.org/filesystems/proc.html#mount-options
+var errProcHidden = errors.New("procfs hides processes (hidepid)")
+
+// procHidesPids returns errProcHidden when the procfs at dir may leave a
+// process out of its listing, or the error reading its mount options.
+// noaccess lists every process and fails scanGroup's stat read instead;
+// under invisible its gid= group sees all; CAP_SYS_PTRACE is not trusted,
+// since an LSM can still deny the ptrace check:
+// https://elixir.bootlin.com/linux/v6.12/source/fs/proc/base.c#L746
+func procHidesPids(dir string) error {
+	b, err := os.ReadFile(dir + "/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	var opts []string
+	for line := range strings.Lines(string(b)) {
+		// proc(5): ID parent maj:min root mountpoint opts [tags] - fstype
+		// source superopts; a later mount at /proc covers an earlier one.
+		pre, post, ok := strings.Cut(line, " - ")
+		f, g := strings.Fields(pre), strings.Fields(post)
+		if ok && len(f) >= 5 && f[4] == "/proc" && len(g) >= 3 && g[0] == "proc" {
+			opts = strings.Split(g[2], ",")
+		}
+	}
+	if opts == nil {
+		return errors.New("no procfs mounted at /proc")
+	}
+	var hide, gid string
+	for _, o := range opts {
+		if v, ok := strings.CutPrefix(o, "hidepid="); ok {
+			hide = v
+		}
+		if v, ok := strings.CutPrefix(o, "gid="); ok {
+			gid = v
+		}
+	}
+	switch hide {
+	case "", "off", "0", "noaccess", "1":
+		return nil
+	case "invisible", "2":
+		if gid != "" && inGroup(gid) {
+			return nil
+		}
+	}
+	return errProcHidden
+}
+
+// inGroup reports whether gid is this process's effective group or one of
+// its supplementary groups, as the kernel's in_group_p checks.
+func inGroup(gid string) bool {
+	id, err := strconv.Atoi(gid)
+	if err != nil {
+		return false
+	}
+	groups, err := syscall.Getgroups()
+	return id == syscall.Getegid() || (err == nil && slices.Contains(groups, id))
 }
 
 // runOwned runs cmd, built with ctx (exec.CommandContext), in its own session
 // and process group with stdin on /dev/null and MarkerEnv from ctx's
 // procScope. On every return, a panic included, the group is ended
-// (ownedGroup.endGroup), the leader reaped once and the output pipes
-// closed. A ctx already done spawns nothing and returns ctx.Err(), as
-// checkSIGCHLD's error does; a ctx ending before runOwned returns, cleanup
-// and drain included, makes the error wrap ctx.Err(). A process left in the
-// group fails the run, and so does a leader that never exits: then runOwned
-// returns without reaping it and a goroutine reaps it later. A leaderExit
-// failure other than a reap fails the run and starts the shutdown at once.
+// (ownedGroup.endGroup), the leader reaped once and the pipes closed. A done
+// ctx or checkSIGCHLD's error spawns nothing; a ctx ending before the return
+// makes the error wrap ctx.Err(). A process left or unresolved in the group,
+// a leaderExit failure and a leader that never exits fail the run; the last
+// is reaped by a goroutine after the return.
 func runOwned(ctx context.Context, cmd *exec.Cmd, pio procIO) error {
 	if err := ctx.Err(); err != nil {
 		return err

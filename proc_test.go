@@ -999,9 +999,9 @@ func TestEndGroup_ExitedLeaderBeatsTheCancel(t *testing.T) {
 		exited := make(chan error, 1)
 		awaitZombie(t, pid)
 		exited <- nil
-		members, err := groupMembers(pid)
-		if err != nil || len(members) != 1 {
-			t.Fatalf("Setup: group %d members = %v, %v; want the backgrounded sleep", pid, members, err)
+		members := scanGroup("/proc", pid, nil).live
+		if len(members) != 1 {
+			t.Fatalf("Setup: group %d members = %v; want the backgrounded sleep", pid, members)
 		}
 		before := len(sent())
 		g := &ownedGroup{pgid: pid, exited: exited}
