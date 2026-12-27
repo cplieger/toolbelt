@@ -355,6 +355,7 @@ func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
 		CatalogOverlays: []string{
 			write("first.json", `{"entries":{"one":{"source":"npm:one","essential":true}}}`),
 			write("broken.json", `{"entries":{"two":{"source":"npm:two","essentials":true}}}`),
+			write("hidden.json", `{"entries":{"four":{"source":"npm:four"},"absent":{"requires":["../x"]}}}`),
 			filepath.Join(dir, "missing.json"),
 			write("last.json", `{"entries":{"three":{"source":"npm:three"}}}`),
 		},
@@ -363,12 +364,12 @@ func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
 		t.Fatalf("New = %v, want it started", err)
 	}
 	shutdownForTest(t, e)
-	for name, want := range map[string]bool{"one": true, "two": false, "three": true} {
+	for name, want := range map[string]bool{"one": true, "two": false, "three": true, "four": false} {
 		if got, ok := e.cat().Lookup(name); ok != want || got.Essential != (name == "one") {
 			t.Errorf("%s = %+v, %v; want present: %v", name, got, ok, want)
 		}
 	}
-	for _, file := range []string{"broken.json", "missing.json"} {
+	for _, file := range []string{"broken.json", "hidden.json", "missing.json"} {
 		if !logs.has("ERROR", "a catalog overlay was left out", "overlay="+file) {
 			t.Errorf("logs = %q, want a line on %s", logs.all(), file)
 		}
