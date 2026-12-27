@@ -4,11 +4,11 @@ This page lists each change that needs something from your code or your operator
 
 ## An update that crashes on its start no longer replaces the installed version
 
-A downloaded version is started once before it replaces the installed one. Two kinds of crash passed that check: one that printed a path with the version in it, and one of a tool without `version_args`, for which any answer counted. Now a path into the install folder is no answer. For a tool without `version_args`, an update is refused when `--version` ends with an error and the installed version answers it without one.
+A downloaded version is started once before it replaces the installed one. Most crashes passed that check. A tool without `version_args` only had to answer, and a crash is an answer too. With `version_args`, a crash report that printed the version somewhere, such as in a path, was enough. Now the installed version is asked the same: if it answers without an error and the new one ends with one, the update is refused and the installed version stays. A tool that says it does not know the argument is still accepted.
 
 Steps:
 
-1. Change nothing. If an update fails with `the installed version ends it without an error`, start the new version by hand. If it works and only dropped `--version`, set `version_args` on the tool to a command it answers, such as `["version"]`.
+1. Change nothing. If an update keeps failing with `the installed version ends it without an error` and you know that the new version works, set `version_args` on the tool to a command that prints its version. If it has none, remove the tool and add it again: a first installation is compared with nothing.
 
 ## The engine names a language server that cannot serve
 

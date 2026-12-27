@@ -44,15 +44,20 @@ const (
 // not be able to grow the engine's heap.
 const probeOutputCap = 64 << 10
 
-// exitCouldNotExecute is the one exit status that is NOT an answer: 127
+// exitCouldNotExecute is an exit status that is NOT an answer: 127
 // means the dynamic loader, shell, or shebang never ran `main` (missing
 // shared library, unresolvable interpreter), so it carries no claim
-// about the tool. Every other non-zero status is graded as an answer
+// about the tool. exitCannotRun is a shell's for a file it may not run or
+// that is for another processor. couldNotExecute adds the statuses of a
+// program that died. Every other non-zero status is graded as an answer
 // (a tool that rejects --version still proved it can execute).
 // Measured cost of missing this distinction: a Node.js missing
 // libatomic.so.1 probed clean and every npm tool behind it then failed
 // naming the wrong tool.
-const exitCouldNotExecute = 127
+const (
+	exitCannotRun       = 126
+	exitCouldNotExecute = 127
+)
 
 // errProbeTimeout marks a probe that did not answer in probeTimeout. The
 // verdict is not cached: a loaded host can slow a healthy tool past it.
@@ -105,6 +110,9 @@ type probeVerdict struct {
 	LogReason string
 	// exit is the status the program answered with.
 	exit int
+	// refused is an answer that names the argument it was given, as a program
+	// does that does not know it.
+	refused bool
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
 	OK bool
@@ -549,8 +557,8 @@ func (e *Engine) logVerdict(name string, v probeVerdict) {
 }
 
 // runProbe executes the probe target under a hard timeout and grades the
-// answer. Exit status is not part of the grade except exit 127 (see
-// exitCouldNotExecute), and for a staged version (checkStaged). When the version shape is declared, the output
+// answer. Exit status is not part of the grade except for couldNotExecute's
+// statuses, and for a staged version (checkStaged). When the version shape is declared, the output
 // must carry the recorded version.
 func (e *Engine) runProbe(ctx context.Context, target string, args []string, want string, declared bool) probeVerdict {
 	bin := probeName(target)
@@ -576,7 +584,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 		return v
 	}
 	if !declared || want == "" {
-		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit}
+		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: namesArgument(out, args)}
 	}
 	if !versionAnswered(e.withoutTreePaths(out), want) {
 		reason := fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want)
@@ -586,7 +594,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 			failure:   &outputError{op: probeOp, text: reason, class: "reported another version"},
 		}
 	}
-	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit}
+	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: namesArgument(out, args)}
 }
 
 // execProbe runs the probe command through runOwned with the engine's PATH
@@ -636,7 +644,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (a
 	if !isExit {
 		return answer, 0, nil
 	}
-	if exit.ExitCode() == exitCouldNotExecute {
+	if couldNotExecute(exit.ExitCode()) {
 		return answer, 0, &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(answer), cause: exit}
 	}
 	return answer, exit.ExitCode(), nil
@@ -671,7 +679,7 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 		args = defaultVersionArgs
 	}
 	v := e.runProbe(ctx, filepath.Join(dir, bin), args, t.Version, len(t.VersionArgs) > 0)
-	if v.OK && v.Mode == probeModeExec && v.exit != 0 {
+	if v.OK && v.exit != 0 && !v.refused {
 		v = e.againstInstalled(ctx, name, bin, args, &v)
 	}
 	if err := ctx.Err(); err != nil {
@@ -685,11 +693,27 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
 }
 
-// againstInstalled grades a staged version that answered its unproven check
-// with an error status. Some tools do that whenever they do not know the
-// arguments, and one that crashes on its start does it too: the installed
-// version tells them apart, so where that one answers without an error the
-// staged one is refused.
+// couldNotExecute reads a status a shell or launcher gives for a program it
+// could not run (126, 127) or that died of a fault of its own (128 plus the
+// signal), so the answer is the launcher's and not the program's.
+func couldNotExecute(status int) bool {
+	return status == exitCannotRun || status == exitCouldNotExecute || slices.Contains(faultSignals, syscall.Signal(status-128))
+}
+
+// namesArgument reports whether out repeats an option of args, whatever its
+// dashes: "flag provided but not defined: -version" for --version.
+func namesArgument(out string, args []string) bool {
+	return slices.ContainsFunc(args, func(arg string) bool {
+		name := strings.TrimLeft(arg, "-")
+		return name != "" && name != arg && strings.Contains(out, "-"+name)
+	})
+}
+
+// againstInstalled grades a staged version that ended its check with an error
+// status and did not name an argument it does not know. A tool can do that by
+// habit, and one that crashes on its start does it too: the installed version
+// tells them apart, so where that one answers without an error the staged one
+// is refused.
 func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []string, staged *probeVerdict) probeVerdict {
 	st, err := e.store.State()
 	if err != nil || !slices.Contains(st.Tools[name].Bins, bin) {
@@ -701,7 +725,7 @@ func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []
 	}
 	return probeVerdict{
 		Mode:   probeModeExec,
-		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one no longer knows these arguments, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
+		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
 	}
 }
 
@@ -809,7 +833,7 @@ func (e *Engine) withoutTreePaths(out string) string {
 		roots = append(roots, resolved)
 	}
 	for _, root := range roots {
-		out = regexp.MustCompile(regexp.QuoteMeta(root)+`/[^\s"'()<>]*`).ReplaceAllString(out, "")
+		out = regexp.MustCompile(regexp.QuoteMeta(root)+`/[^\s"'()<>:,;]*`).ReplaceAllString(out, "")
 	}
 	return out
 }
