@@ -84,7 +84,9 @@ An npm package can bring a script that npm runs while it installs the package, a
 
 Few tools need theirs. When a package of a tool had such a script, the tool's inventory row lists its name in `skipped_scripts`, and the job's output says so. If the tool then does not work, set `allow_scripts` on its entry, and the engine installs it again with every script of its packages. The published catalog and your overlays cannot set it.
 
-This covers the installation alone. When somebody runs the tool, its code has the rights of whoever runs it.
+This covers npm's scripts alone. The engine's install check starts the tool once, right after the installation, and from then on its code has the rights of whoever runs it.
+
+A package that comes from a git address is built by its `prepare` script. It does not run either, so such a package can arrive unbuilt, and `skipped_scripts` does not name it. npm 10 before 10.9 runs that one script all the same.
 
 ## Job output
 
