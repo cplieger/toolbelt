@@ -929,3 +929,29 @@ func TestHTTPSURL(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveSpec_EscapesWhatADefinitionNames pins the escaping where the
+// addresses are made: the download, its checksum and a repository file.
+func TestResolveSpec_EscapesWhatADefinitionNames(t *testing.T) {
+	release := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "a b#c.zip", Format: "zip",
+		Checksum: &AquaChecksum{Type: aquaTypeGitHubRelease, Asset: "sums?.txt", FileFormat: "raw", Algorithm: algSHA256},
+	}
+	spec, err := release.ResolveSpec("v1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://github.com/o/r/releases/download/v1.0.0/a%20b%23c.zip"; spec.URL != want {
+		t.Errorf("URL = %s, want %s", spec.URL, want)
+	}
+	if want := "https://github.com/o/r/releases/download/v1.0.0/sums%3F.txt"; spec.ChecksumURL != want {
+		t.Errorf("ChecksumURL = %s, want %s", spec.ChecksumURL, want)
+	}
+	content := &AquaPackage{Type: aquaTypeGitHubContent, RepoOwner: "o", RepoName: "r", Path: "bin/a b#c", Format: "raw"}
+	if spec, err = content.ResolveSpec("v1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://raw.githubusercontent.com/o/r/v1.0.0/bin/a%20b%23c"; spec.URL != want {
+		t.Errorf("URL = %s, want %s", spec.URL, want)
+	}
+}

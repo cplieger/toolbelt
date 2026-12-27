@@ -2076,9 +2076,11 @@ func TestLatestGoModule_TheReturnedAttemptsStatusDecides(t *testing.T) {
 // without a version is: each of the three promises one for a package it knows.
 func TestLatest_ARegistryThatNamesNoVersionIsAtFault(t *testing.T) {
 	for source, body := range map[string]string{
-		"npm:x":   `{"name":"x"}`,
-		"pip:x":   `{"info":{"version":""}}`,
-		"cargo:x": `{"crate":{"max_stable_version":null,"newest_version":""}}`,
+		"npm:x":            `{"name":"x"}`,
+		"pip:x":            `{"info":{"version":""}}`,
+		"cargo:x":          `{"crate":{"max_stable_version":null,"newest_version":""}}`,
+		"aqua:nodejs/node": `[]`,
+		"aqua:golang/go":   `[{"stable":true}]`,
 	} {
 		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) }))
 		v := newTestVersionResolver(srv.Client())

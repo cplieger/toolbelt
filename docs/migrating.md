@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## A registry's answer without a version is the registry's fault
 
-When npm, PyPI or crates.io answers for a package it knows and names no version, `POST {prefix}` now answers `502 tool_upstream_failed`, and the error matches `ErrUpstream`. It used to answer `400 bad_request`, which blames the caller. A package the registry does not know stays `400`.
+When npm, PyPI or crates.io answers for a package it knows and names no version, or the release list of Node.js or Go names none, `POST {prefix}` now answers `502 tool_upstream_failed`, and the error matches `ErrUpstream`. It used to answer `400 bad_request`, which blames the caller. A package the registry does not know stays `400`.
 
 Steps:
 

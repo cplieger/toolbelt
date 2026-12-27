@@ -325,12 +325,17 @@ func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL
 		return "", err
 	}
 	var candidates []string
+	named := false
 	for _, r := range releases {
+		named = named || r.Version != ""
 		if r.Version != "" && tagPasses(r.Version, prefix, filter) {
 			candidates = append(candidates, r.Version)
 		}
 	}
-	if len(candidates) == 0 {
+	switch {
+	case !named:
+		return "", weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
+	case len(candidates) == 0:
 		return "", fmt.Errorf("no version in %s passes the version filter", feedURL)
 	}
 	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
