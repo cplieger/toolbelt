@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -934,12 +933,11 @@ func TestEnsureStillHonoursCancellation(t *testing.T) {
 
 // TestNewSnapshotsTheCallerConfig pins that every reference-bearing field is
 // copied, not just the ones read at construction: the argv of each assertion,
-// ProbeArgs, TrustedUIDs and FormerLinkDirs are read long after New returns. Each is mutated in place, which is the write an alias would carry.
+// ProbeArgs and FormerLinkDirs are read long after New returns. Each is mutated in place, which is the write an alias would carry.
 func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 	env := newFakeEnv(t)
 	cfg := env.config(func(c *Config) {
 		c.Assertions = append(c.Assertions, Assertion{Name: "extra", Args: []string{"settings", "extra", "true"}})
-		c.TrustedUIDs = []int{4000}
 		c.FormerLinkDirs = []string{"old-bin"}
 		c.Env = []string{"TOOLKIT_NO_UPDATE=1"}
 	})
@@ -950,7 +948,6 @@ func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 
 	// Everything a caller could reach into after construction.
 	cfg.Digests["amd64"] = "mutated"
-	cfg.TrustedUIDs[0] = 4242
 	cfg.ArchTokens["amd64"] = "mutated"
 	cfg.ProbeArgs[0] = "mutated"
 	for i := range cfg.Assertions {
@@ -976,9 +973,6 @@ func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 		if slices.Contains(a.Args, "mutated") {
 			t.Errorf("assertion %q argv reads %v after the caller mutated its own Config, so New aliased it", a.Name, a.Args)
 		}
-	}
-	if slices.Contains(m.trust.UIDs, 4242) || slices.Contains(m.cfg.TrustedUIDs, 4242) {
-		t.Errorf("the trust set reads %v/%v, so New aliased it", m.trust.UIDs, m.cfg.TrustedUIDs)
 	}
 }
 
@@ -1016,42 +1010,25 @@ func TestNewUsesTheConfiguredLogger(t *testing.T) {
 	})
 }
 
-// TestFinishRecordsTheActivationOnlyInATreeItMayMutate pins that finish writes
-// the activation time only under a clean custody verdict: under a refusal it
-// activates nothing and the selected directory keeps its mtime, under a clean
-// one it takes the clock's.
-func TestFinishRecordsTheActivationOnlyInATreeItMayMutate(t *testing.T) {
-	for _, refused := range []bool{true, false} {
-		t.Run(fmt.Sprintf("refused %v", refused), func(t *testing.T) {
-			env := newFakeEnv(t)
-			dir := env.placeVersion(prevVersion)
-			before := time.Unix(1600000000, 0)
-			if err := os.Chtimes(dir, before, before); err != nil {
-				t.Fatalf("Chtimes: %v", err)
-			}
-			m := env.manager()
-			c := m.selectActive(t.Context())
-			if !c.ok || c.sel.version != prevVersion {
-				t.Fatalf("selectActive = %+v, want %s", c, prevVersion)
-			}
-			if refused {
-				m.setCustody(errors.New("the installation root is writable by group 1000"))
-			}
-			_ = m.finish(t.Context(), &c, errors.New("the pin did not install"))
-			if got, want := m.Version(), map[bool]string{true: "", false: prevVersion}[refused]; got != want {
-				t.Errorf("Version() = %q, want %q", got, want)
-			}
-			fi, err := os.Stat(dir)
-			if err != nil {
-				t.Fatalf("Stat: %v", err)
-			}
-			want := m.now()
-			if refused {
-				want = before
-			}
-			if !fi.ModTime().Equal(want) {
-				t.Errorf("mtime = %v, want %v", fi.ModTime(), want)
-			}
-		})
+// TestFinishRecordsTheActivation pins that activating a version, a fallback
+// too, sets its directory's mtime, which retention orders predecessors by.
+func TestFinishRecordsTheActivation(t *testing.T) {
+	env := newFakeEnv(t)
+	dir := env.placeVersion(prevVersion)
+	m := env.manager()
+	c := m.selectActive(t.Context())
+	if !c.ok || c.sel.version != prevVersion {
+		t.Fatalf("selectActive = %+v, want %s", c, prevVersion)
+	}
+	_ = m.finish(t.Context(), &c, errors.New("the pin did not install"))
+	if got := m.Version(); got != prevVersion {
+		t.Errorf("Version() = %q, want %q", got, prevVersion)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !fi.ModTime().Equal(m.now()) {
+		t.Errorf("mtime = %v, want %v", fi.ModTime(), m.now())
 	}
 }

@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## pin uses a folder that others can write to, and warns
+
+pin no longer refuses an installation folder another account can write to. It installs and runs the program there and logs one warning that names the account, as [Who else can write to the folder](pin.md#who-else-can-write-to-the-folder) describes. `Config.TrustedUIDs`, `Config.Untrusted` and `ParseIdentities` are gone.
+
+- No error of a `Manager` matches `filesafe.ErrNoCustody` any more.
+- A link directory another account can write gets its link.
+- A directory below `<Name>-versions` without a `.complete` file is removed only when it holds nothing but the binary.
+- `Untrusted`, which reinstalled the program at every start, has no replacement.
+
+Steps:
+
+1. Delete the two fields and the call to `ParseIdentities` from your code, and the setting your app offered for them.
+2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure`. pin itself used to ask again after the download, which your app cannot.
+3. If your app changes the folder's permissions at its start so that pin accepts it, you can delete that.
+
 ## SearchWithCounts returns an error
 
 `Engine.SearchWithCounts` now returns `(SearchCounts, error)`. A search made once `Shutdown` has begun returns an error matching `ErrShuttingDown` and an empty result, and it reads nothing. That is its only error. A search already running when `Shutdown` begins returns its result, and `Shutdown` waits for it. A search request that reaches the engine once it is shutting down gets `503 tool_shutting_down` with `Retry-After: 30` from `GET {prefix}/search`, as `GET {prefix}` answers.

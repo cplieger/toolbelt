@@ -346,24 +346,20 @@ type stageTree struct {
 	versionDir string
 }
 
-// archiveFile starts an install attempt in the operation slot: it logs it,
-// proves custody of the installation root, and creates the unlinked file
-// [Manager.downloadArchive] fetches the archive into outside the slot.
+// archiveFile starts an install attempt in the operation slot: it logs it and
+// creates the unlinked file [Manager.downloadArchive] fetches the archive into
+// outside the slot.
 func (m *Manager) archiveFile() (*os.File, error) {
 	m.log.Info("installing", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
 	if m.cfg.Notice != "" {
 		m.log.Info(m.cfg.Notice, "package", m.cfg.Name, "version", m.cfg.Version)
 	}
-	if err := m.requireCustody(); err != nil {
-		return nil, err
-	}
 	return m.anonymousFile()
 }
 
 // install publishes one downloaded archive, or returns why the download
-// failed. Custody of the installation root is judged again before the first
-// staging write, and the archive's bytes go from one unlinked descriptor
-// through the digest check into the extraction.
+// failed. The archive's bytes go from one unlinked descriptor through the
+// digest check into the extraction.
 func (m *Manager) install(ctx context.Context, dl *download) error {
 	if dl.err != nil {
 		return dl.err
@@ -397,9 +393,6 @@ func (m *Manager) install(ctx context.Context, dl *download) error {
 	if err := m.publish(stage); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	m.installed[m.cfg.Version] = true
-	m.mu.Unlock()
 	m.log.Info("installed", "package", m.cfg.Name, "version", m.cfg.Version,
 		"dir", m.rootRel(m.versionDir(m.cfg.Version)))
 	return nil
@@ -443,12 +436,6 @@ func (m *Manager) downloadArchive(ctx context.Context, d *download) {
 		_ = d.file.Close()
 		d.err = err
 	}
-	// A custody refusal recorded since the first pass, by a Rescan run from a
-	// log handler say, ends the attempt before a byte is fetched.
-	if err := m.custodyVerdict(); err != nil {
-		fail(err)
-		return
-	}
 	sum := sha256.New()
 	// Digest the bytes as they land, so a large archive is read once.
 	if err := m.fetch(ctx, m.archiveURL, io.MultiWriter(d.file, sum)); err != nil {
@@ -476,9 +463,8 @@ func (m *Manager) downloadArchive(ctx context.Context, d *download) {
 
 // anonymousFile returns an open, writable file under the installation root that
 // is already unlinked, so only the descriptor reaches it. Create-then-unlink
-// rather than O_TMPFILE, whose value is architecture-dependent; the instant
-// between the two is inside a directory whose custody was just proved, and the
-// dot prefix keeps the name out of every scan meanwhile.
+// rather than O_TMPFILE, whose value is architecture-dependent; the dot prefix
+// keeps the name out of every scan meanwhile.
 func (m *Manager) anonymousFile() (*os.File, error) {
 	f, err := os.CreateTemp(m.versionsDir, ".download-*")
 	if err != nil {
@@ -515,14 +501,8 @@ func (a *verifiedArchive) reader() *io.SectionReader {
 func (a *verifiedArchive) close() error { return a.file.Close() }
 
 // newStage creates the staging tree under the installation root: the
-// extraction directory and the staged version directory. It judges the
-// installation root again first, since a download takes long enough for the
-// volume to change under it. No mode is repaired; [Manager.stageArtifact]
-// judges what runs.
+// extraction directory and the staged version directory.
 func (m *Manager) newStage() (*stageTree, error) {
-	if err := m.requireCustody(); err != nil {
-		return nil, err
-	}
 	root, err := os.MkdirTemp(m.versionsDir, stagePrefix+"*")
 	if err != nil {
 		return nil, oserr.Failure("creating the staging tree", err)
@@ -544,7 +524,7 @@ func (m *Manager) newStage() (*stageTree, error) {
 
 // gateStaged refuses a staged artifact that does not answer the pinned version,
 // and refuses one whose required assertions do not hold. staged is the
-// artifact [Manager.stageArtifact] moved and judged.
+// artifact [Manager.stageArtifact] moved.
 func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 	got, err := m.probeVersion(ctx, staged)
 	if err != nil {
@@ -562,19 +542,10 @@ func (m *Manager) gateStaged(ctx context.Context, staged string) error {
 }
 
 // stageArtifact moves the primary artifact into the staged version directory
-// and returns its path there, which is what the staged gate runs. That
-// directory and every directory above it pass the custody check first, so no
-// other principal can replace the moved artifact. A refusal of the installation
-// root itself ends the operation ([Manager.requireCustody]); one below it
-// refuses this install. The move goes through an [os.Root] on the staging tree,
-// so an archive symlink at ArtifactDir cannot pull a file from outside it.
+// and returns its path there, which is what the staged gate runs. The move goes
+// through an [os.Root] on the staging tree, so an archive symlink at ArtifactDir
+// cannot pull a file from outside it.
 func (m *Manager) stageArtifact(stage *stageTree) (string, error) {
-	if err := m.trust.CheckCustody(stage.versionDir, true); err != nil {
-		if rootErr := m.requireCustody(); rootErr != nil {
-			return "", rootErr
-		}
-		return "", fmt.Errorf("refusing to run the staged artifact, because the staged version directory fails the custody check: %w", err)
-	}
 	root, err := os.OpenRoot(stage.root)
 	if err != nil {
 		return "", oserr.Failure("opening the staging tree", err)
@@ -594,25 +565,6 @@ func (m *Manager) assemble(stage *stageTree, moved string) error {
 	if err := m.writeSentinel(stage.versionDir); err != nil {
 		return err
 	}
-	// The last point at which the directory itself and the sentinel, which this
-	// package created, can be refused, by the predicate selection applies: a
-	// filesystem may store a wider mode than requested (an inherited NFSv4 ACE on
-	// OpenZFS), and publishing it would install a version selection refuses forever,
-	// each attempt reporting success.
-	wide, refusal, inspectErr := m.wideArtifact(stage.versionDir)
-	if inspectErr != nil {
-		return fmt.Errorf("refusing to publish the staged version directory, which could not be inspected: %w", inspectErr)
-	}
-	if wide != "" {
-		// Same wording discipline as selectActive's refusal in versions.go, because
-		// this is the same verdict reached one step earlier: name what is wrong in terms
-		// the operator can act on rather than echoing wideArtifact's "." marker.
-		what := fmt.Sprintf("an entry in it (%s)", wide)
-		if wide == "." {
-			what = "the directory itself"
-		}
-		return fmt.Errorf("refusing to publish the staged version directory, which selection would never activate, because %s %w", what, refusal)
-	}
 	if err := m.syncDir(stage.versionDir); err != nil {
 		return oserr.Failure("syncing the staged version directory", err)
 	}
@@ -621,11 +573,9 @@ func (m *Manager) assemble(stage *stageTree, moved string) error {
 
 // moveArtifact moves the primary artifact out of srcRel into the staged version
 // directory, both inside root, and returns its absolute path. What the
-// extraction directory holds proves nothing until it is moved, so the type and
-// the custody that count are the moved entry's: its type read through root, its
-// custody judged at its absolute path, which stageArtifact's verdict on the
-// directory keeps from being redirected. The read before the move only names a
-// missing or wrong artifact.
+// extraction directory holds proves nothing until it is moved, so the type that
+// counts is the moved entry's. The read before the move only names a missing or
+// wrong artifact.
 func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	fromRel := filepath.Join(srcRel, m.primary)
 	fi, err := root.Lstat(fromRel)
@@ -647,14 +597,7 @@ func (m *Manager) moveArtifact(root *os.Root, srcRel string) (string, error) {
 	case !executableFile(moved):
 		return "", m.artifactFailure(errors.New("not executable, or a symlink into the staging tree"))
 	}
-	to := filepath.Join(root.Name(), toRel)
-	// The last point at which the archive's chosen modes can be refused: a
-	// writable artifact is a binary another principal can rewrite. It is
-	// refused, not repaired, with the predicate's own diagnosis.
-	if err = m.trust.CheckCustodyEntry(to); err != nil {
-		return "", m.artifactFailure(fmt.Errorf("this package will not publish an artifact it executes that it cannot prove is private: %w", err))
-	}
-	return to, nil
+	return filepath.Join(root.Name(), toRel), nil
 }
 
 // artifactFailure names the primary artifact in a failure to stage it.
@@ -664,11 +607,8 @@ func (m *Manager) artifactFailure(err error) error {
 
 // writeSentinel writes the ".complete" marker LAST, holding the version of the
 // artifact the directory contains. It lives inside the directory it describes,
-// so it cannot drift from that artifact.
-//
-// It is a plain file and therefore forgeable by anyone who can write into the
-// tree, which is exactly what the custody check excludes ([Manager.checkCustody]):
-// that check, not the sentinel's own mode, is the defence.
+// so it cannot drift from that artifact. It guards against an interrupted
+// install, not against an account that can write in the tree.
 func (m *Manager) writeSentinel(dir string) error {
 	path := filepath.Join(dir, sentinelName)
 	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), fileMode); err != nil {
@@ -687,7 +627,7 @@ func (m *Manager) writeSentinel(dir string) error {
 func (m *Manager) publish(stage *stageTree) error {
 	// Ensure installs only on selection's verdict on the pin's NAME: nothing there,
 	// an incomplete directory, or one refused on what was inspected (a failed
-	// probe, a wide entry, a replaced artifact), never one it could not inspect.
+	// probe, a replaced artifact), never one it could not inspect.
 	// This delete and the rename act on that name. The retained predecessor covers
 	// the crash window between the two. The delete goes through an [os.Root], since this is the one entry
 	// here another principal may have replaced.
@@ -709,9 +649,8 @@ func (m *Manager) publish(stage *stageTree) error {
 }
 
 // writeState writes data as the state record in the versions directory at
-// fileMode, through an [os.Root] on that directory, which the custody check
-// passed, so neither the temp nor the record can be redirected out of it, and
-// refuses a write it cannot commit.
+// fileMode, through an [os.Root] on that directory, so neither the temp nor the
+// record can be redirected out of it, and refuses a write it cannot commit.
 func (m *Manager) writeState(data []byte) error {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
@@ -730,7 +669,9 @@ func (m *Manager) writeState(data []byte) error {
 		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
 			"package", m.cfg.Name, "failed", swept.Failed)
 	}
-	res, err := m.writeInRoot(context.Background(), root, stateFile, data, filesafe.WithMode(fileMode), logTo)
+	// filesafe would warn at each write that others reach the file, which
+	// makeTree says once.
+	res, err := m.writeInRoot(context.Background(), root, stateFile, data, filesafe.WithMode(fileMode), filesafe.WithLogger(slog.New(slog.DiscardHandler)))
 	if err != nil {
 		return oserr.Failure("writing "+stateFile, err)
 	}

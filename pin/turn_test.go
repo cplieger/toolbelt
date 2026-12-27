@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -209,39 +208,6 @@ func TestEnsureInstallsNoDownloadThePinNoLongerNeeds(t *testing.T) {
 	}
 	if got := logs.messages(slog.LevelWarn); slices.Contains(got, "install failed; keeping any previously complete version") {
 		t.Errorf("warnings = %q, want no failed install", got)
-	}
-}
-
-// TestEnsureFetchesNothingAfterACustodyRefusal: a custody refusal recorded
-// once the first pass ended, here by a Rescan a log handler runs on the
-// install's first line, ends the attempt before a byte is fetched, and
-// Ensure answers the refusal.
-func TestEnsureFetchesNothingAfterACustodyRefusal(t *testing.T) {
-	env := newFakeEnv(t)
-	var fired atomic.Bool
-	results := make(chan rescanResult, 1)
-	var m *Manager
-	m = env.manager(func(c *Config) {
-		c.Logger = newSerialLog(func(r slog.Record) {
-			if r.Message == "installing" && fired.CompareAndSwap(false, true) {
-				if err := os.Chmod(env.versionsRoot(), 0o777); err != nil {
-					t.Errorf("Chmod: %v", err)
-				}
-				results <- rescanWithin(t, m, 10*time.Second)
-			}
-		})
-	})
-	err := m.Ensure(t.Context())
-	if !refusedForCustody(err) || env.fetchCount() != 0 {
-		t.Errorf("Ensure = %v with %d fetches, want the custody refusal and no fetch", err, env.fetchCount())
-	}
-	select {
-	case r := <-results:
-		if !r.answered || r.ok || !refusedForCustody(r.err) {
-			t.Errorf("Rescan from the log handler = %+v, want an answer refusing custody", r)
-		}
-	default:
-		t.Fatal("no line \"installing\" reached the log handler")
 	}
 }
 

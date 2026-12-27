@@ -2,7 +2,6 @@ package pin
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -217,32 +216,6 @@ func TestSelectActiveExcludesAReplacedArtifactUnderAnIntactSentinel(t *testing.T
 	})
 }
 
-// TestEnsureRefusesATreeWithoutCustody pins that a pre-existing directory in a
-// tree another principal can write is never activated, and that nothing is
-// fetched into such a tree: the install refuses before a byte is downloaded.
-func TestEnsureRefusesATreeWithoutCustody(t *testing.T) {
-	env := newFakeEnv(t)
-	env.placeVersion(pinnedVersion)
-	if err := os.Chmod(env.root, 0o777); err != nil {
-		t.Fatalf("chmod the install root: %v", err)
-	}
-	m := env.manager()
-
-	err := m.Ensure(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "not under this process's exclusive control") {
-		t.Fatalf("Ensure error = %v, want the custody refusal", err)
-	}
-	if got := m.Version(); got != "" {
-		t.Fatalf("Version() = %q, want none: a pre-existing directory in a tree without custody is never activated", got)
-	}
-	if env.fetchCount() != 0 {
-		t.Errorf("fetches = %d, want 0: nothing is downloaded into a tree without custody", env.fetchCount())
-	}
-	if ready, _ := m.Ready(); ready {
-		t.Error("Ready() = true in a tree without custody")
-	}
-}
-
 // TestEnsurePrunesToTheRetention pins retention through Ensure: on a start that
 // already has the pin, one predecessor survives and everything older is removed.
 // The placed directories share an activation time, so retain.Order falls back to
@@ -448,46 +421,6 @@ func TestRemoveUnderRootCannotEscapeTheInstallationRoot(t *testing.T) {
 	}
 }
 
-// TestWideArtifactNamesTheSymlinkItRefuses is the same rule one level up, where selection
-// and publication actually ask it: a symlink planted in a version directory is a top-level
-// entry PathEntry exposes, so it is refused by name with a reason the operator can read.
-func TestWideArtifactNamesTheSymlinkItRefuses(t *testing.T) {
-	env := newFakeEnv(t)
-	dir := env.placeVersion(pinnedVersion)
-	m := env.manager()
-	if entry, refusal, err := m.wideArtifact(dir); entry != "" || refusal != nil || err != nil {
-		t.Fatalf("wideArtifact = (%q, %v, %v) on a clean directory, want no offender", entry, refusal, err)
-	}
-
-	if err := os.Symlink(filepath.Join(dir, toolName), filepath.Join(dir, "planted")); err != nil {
-		t.Fatalf("Symlink: %v", err)
-	}
-	entry, refusal, err := m.wideArtifact(dir)
-	if err != nil {
-		t.Fatalf("wideArtifact error = %v, want a refusal of the planted link", err)
-	}
-	if entry != "planted" {
-		t.Errorf("wideArtifact = %q, want the planted link: it sits on PATH like every other entry there", entry)
-	}
-	if want := "fails the custody check: filesafe: not under this process's exclusive control: the entry is a symlink, which will not be executed"; refusal == nil || refusal.Error() != want {
-		t.Errorf("wideArtifact refusal = %v, want %q", refusal, want)
-	}
-}
-
-// TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath pins what the log lines and the
-// install's error rely on: a check that failed on the operating system is no
-// refusal but a failure to look, naming no path and still matching the system
-// error.
-func TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath(t *testing.T) {
-	env := newFakeEnv(t)
-	missing := filepath.Join(env.root, "absent")
-	entry, refusal, err := env.manager().wideArtifact(missing)
-	want := "the directory's custody could not be judged: filesafe: not under this process's exclusive control: the entry could not be examined: " + syscall.ENOENT.Error()
-	if entry != "" || refusal != nil || err == nil || err.Error() != want || !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("wideArtifact = (%q, %v, %v), want no refusal and the error %q, matching fs.ErrNotExist", entry, refusal, err, want)
-	}
-}
-
 // TestSelectionAndRetentionAgreeOnEveryRefusal is the coupling test for the shared
 // predicate. Retention counts a version towards the retained set only when
 // selection would activate it; with two copies of the checks, a check added to
@@ -497,28 +430,11 @@ func TestWideArtifactReportsAnUnexaminableDirectoryWithoutItsPath(t *testing.T) 
 func TestSelectionAndRetentionAgreeOnEveryRefusal(t *testing.T) {
 	tests := map[string]struct {
 		setup       func(t *testing.T, env *fakeEnv, dir string)
-		mutate      func(c *Config)
 		activatable bool
 	}{
 		"a clean directory": {
 			setup:       func(*testing.T, *fakeEnv, string) {},
 			activatable: true,
-		},
-		"an entry another principal can write": {
-			setup: func(t *testing.T, _ *fakeEnv, dir string) {
-				t.Helper()
-				if err := os.Chmod(filepath.Join(dir, toolName), 0o777); err != nil {
-					t.Fatalf("chmod the artifact: %v", err)
-				}
-			},
-		},
-		"a symlink planted in the directory": {
-			setup: func(t *testing.T, _ *fakeEnv, dir string) {
-				t.Helper()
-				if err := os.Symlink(filepath.Join(dir, toolName), filepath.Join(dir, "planted")); err != nil {
-					t.Fatalf("Symlink: %v", err)
-				}
-			},
 		},
 		"an artifact reporting another version": {
 			setup: func(t *testing.T, _ *fakeEnv, dir string) {
@@ -528,22 +444,13 @@ func TestSelectionAndRetentionAgreeOnEveryRefusal(t *testing.T) {
 				}
 			},
 		},
-		"a tree the caller declared untrusted": {
-			setup:  func(*testing.T, *fakeEnv, string) {},
-			mutate: func(c *Config) { c.Untrusted = true },
-		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			env := newFakeEnv(t)
 			dir := env.placeVersion(pinnedVersion)
 			tc.setup(t, env, dir)
-			mutate := []func(*Config){}
-			if tc.mutate != nil {
-				mutate = append(mutate, tc.mutate)
-			}
-			m := env.manager(mutate...)
-			m.checkCustody()
+			m := env.manager()
 
 			// Retention first: selection removes a replaced artifact's directory.
 			retained := m.predecessorRole(t.Context(), pinnedVersion) == retain.Fallback
@@ -557,58 +464,6 @@ func TestSelectionAndRetentionAgreeOnEveryRefusal(t *testing.T) {
 				t.Errorf("selectActive selected %q (%v), want activatable = %v", sel.version, selected, tc.activatable)
 			}
 		})
-	}
-}
-
-// TestSelectActiveNamesTheWideVersionDirectoryItExcludes pins which of the two
-// exclusions an operator is told about, because the remedy is not the same. A version
-// DIRECTORY another principal can write means every artifact in it can be replaced
-// whatever the artifacts' own modes say; a single wide ENTRY is one file to fix. Naming
-// the wrong one sends the operator to chmod a file that was never the problem.
-func TestSelectActiveNamesTheWideVersionDirectoryItExcludes(t *testing.T) {
-	logs := captureLogs(t)
-	env := newFakeEnv(t)
-	dir := env.placeVersion(pinnedVersion)
-	if err := os.Chmod(dir, 0o777); err != nil {
-		t.Fatalf("chmod the version directory: %v", err)
-	}
-	m := env.manager()
-	m.checkCustody()
-
-	if m.selectActive(t.Context()).ok {
-		t.Fatal("selectActive accepted a version directory another principal can write")
-	}
-	want, err := filepath.Rel(env.root, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reason := fmt.Sprintf("fails the custody check: filesafe: not under this process's exclusive control: the entry is writable by gid %d", groupOf(t, dir))
-	if got := logs.at(slog.LevelError, "dir"); len(got) != 1 || got[0].attrs["dir"] != want || got[0].attrs["reason"] != reason {
-		t.Errorf("Error records naming a directory = %v, want one naming %s with the reason %q", got, want, reason)
-	}
-	if got := logs.at(slog.LevelError, "entry"); len(got) != 0 {
-		t.Errorf("Error records naming an entry = %v, want none: the directory itself is what was refused", got)
-	}
-}
-
-// TestWideArtifactListingFailureKeepsItsErrno pins the listing leg: a directory
-// that passes the entry check but cannot be listed is no refusal but a failure to
-// look, with the system's reason, which errors.Is still matches, and no path. A
-// private regular file stands in for it: the entry check accepts it, and listing
-// it fails.
-func TestWideArtifactListingFailureKeepsItsErrno(t *testing.T) {
-	env := newFakeEnv(t)
-	file := filepath.Join(env.root, "not-a-directory")
-	if err := os.MkdirAll(env.root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	entry, refusal, err := env.manager().wideArtifact(file)
-	want := "the directory could not be listed: " + syscall.ENOTDIR.Error()
-	if entry != "" || refusal != nil || err == nil || err.Error() != want || !errors.Is(err, syscall.ENOTDIR) {
-		t.Fatalf("wideArtifact = (%q, %v, %v), want no refusal and the error %q, matching ENOTDIR", entry, refusal, err, want)
 	}
 }
 
@@ -695,42 +550,6 @@ func writeSentinelFile(t *testing.T, dir, version string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, sentinelName), []byte(version+"\n"), 0o600); err != nil {
 		t.Fatalf("write sentinel: %v", err)
-	}
-}
-
-// TestRetentionBoundsAnUntrustedTree pins that a tree of directories this process
-// did not install still has a bounded size. Such a directory is not activatable;
-// were it immune, nothing would prune it and the tree would grow by one version per
-// pin bump. The bound comes from the prunable set having no immunity, never from a
-// non-activatable directory counting against retainPredecessors: that would keep a
-// corrupt newer directory and prune the good older one, just when the pin failed.
-func TestRetentionBoundsAnUntrustedTree(t *testing.T) {
-	env := newFakeEnv(t)
-	// Three predecessors this process did not install, plus the pin it did.
-	for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
-		env.placeVersion(v)
-	}
-	env.placeVersion(pinnedVersion)
-	m := env.manager(func(c *Config) { c.Untrusted = true })
-	m.checkCustody()
-	if verdict := m.custodyVerdict(); verdict != nil {
-		t.Fatalf("the fixture needs a CLEAN custody verdict so Untrusted is the sole reason, got %v", verdict)
-	}
-
-	inv, err := m.completeVersions()
-	if err != nil || len(inv.unknown) != 0 {
-		t.Fatalf("completeVersions = (%+v, %v), want every directory inspected", inv, err)
-	}
-	victims := retain.Victims(inv.complete, pinnedVersion, retainPredecessors, func(name string) retain.Role {
-		return m.predecessorRole(t.Context(), name)
-	})
-	for _, v := range []string{"1.0.0", "1.1.0", "1.2.0"} {
-		if !slices.Contains(victims, v) {
-			t.Errorf("%s survived pruning; the tree is still unbounded", v)
-		}
-	}
-	if slices.Contains(victims, pinnedVersion) {
-		t.Errorf("the active version %s was pruned", pinnedVersion)
 	}
 }
 
@@ -917,40 +736,6 @@ func TestRescanRemovesAReplacedPin(t *testing.T) {
 		t.Errorf("fetches = %d, want none: a rescan only re-derives from disk", got)
 	}
 	assertMismatchLoggedOnce(t, logs, pinnedVersion)
-}
-
-// TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates pins that under
-// Config.Untrusted the degraded-evidence ERROR names a version selection
-// activates, never one it then excludes.
-func TestSelectActiveLogsDegradedEvidenceOnlyWhenItActivates(t *testing.T) {
-	for name, tc := range map[string]struct {
-		tamper   bool
-		selected bool
-	}{
-		"activated": {false, true},
-		"excluded":  {true, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			env := newFakeEnv(t)
-			dir := env.placeVersion(pinnedVersion)
-			if tc.tamper {
-				if err := writeFakeBinary(filepath.Join(dir, toolName), "9.9.9"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			logs := captureLogs(t)
-			m := env.manager(func(c *Config) { c.Untrusted = true })
-			m.installed[pinnedVersion] = true
-			if ok := m.selectActive(t.Context()).ok; ok != tc.selected {
-				t.Errorf("selectActive selected = %v, want %v", ok, tc.selected)
-			}
-			errs := logs.messages(slog.LevelError)
-			degraded := slices.ContainsFunc(errs, func(msg string) bool { return strings.Contains(msg, "degraded evidence") })
-			if degraded != tc.selected {
-				t.Errorf("degraded-evidence line logged = %v, want %v; errors logged: %q", degraded, tc.selected, errs)
-			}
-		})
-	}
 }
 
 // TestADirectoryNamedNoVersionIsNeverProbed pins that the scan reads only names a

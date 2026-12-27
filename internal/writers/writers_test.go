@@ -1,0 +1,73 @@
+package writers
+
+import (
+	"bytes"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWarn(t *testing.T) {
+	base := t.TempDir()
+	mk := func(name string, mode os.FileMode) string {
+		t.Helper()
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, mode); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	private, open := mk("private", 0o755), mk("open", 0o757)
+	below := mk("open/below", 0o755)
+	group := mk("group", 0o775)
+	for name, tc := range map[string]struct {
+		dir  string
+		want []string
+	}{
+		"only this account": {private, nil},
+		"everyone":          {open, []string{"another account can write", "account=everyone", `through="the directory itself"`, "dir=tools"}},
+		"its group":         {group, []string{"another account can write", `account="group `, `through="the directory itself"`}},
+		"above it":          {below, []string{"another account can write", `through="a directory above it"`}},
+		"nothing there":     {filepath.Join(base, "gone"), []string{"could not be found out", "no such file"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&out, nil))
+			found := Warn(log, tc.dir, "tools", "")
+			if (found == "") != (tc.want == nil) {
+				t.Errorf("finding = %q, want one: %v", found, tc.want != nil)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("log = %q, want %q in it", out.String(), want)
+				}
+			}
+			if strings.Contains(out.String(), base) || (tc.want == nil && out.Len() != 0) {
+				t.Errorf("log = %q, want no path, and nothing for no finding", out.String())
+			}
+			out.Reset()
+			if again := Warn(log, tc.dir, "tools", found); again != found || out.Len() != 0 {
+				t.Errorf("the same finding again = %q with %q logged, want %q in silence", again, out.String(), found)
+			}
+		})
+	}
+}
+
+func TestWarn_AnotherOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a directory to another account")
+	}
+	dir := t.TempDir()
+	if err := os.Chown(dir, 4242, -1); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if Warn(slog.New(slog.NewTextHandler(&out, nil)), dir, "tools", ""); !strings.Contains(out.String(), `account="user 4242"`) {
+		t.Errorf("log = %q, want user 4242 named", out.String())
+	}
+}
