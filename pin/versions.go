@@ -200,7 +200,7 @@ func (m *Manager) warnUninspectable(version string, err error) {
 // complete version directories in retain.Order, the ones it could not inspect,
 // by name, with why, partial, the directories it proved incomplete plus the
 // staging trees, which the partial sweep removes, and foreign, the incomplete
-// ones it keeps because they hold something no install puts there.
+// ones it keeps because they hold more than a cut-short removal leaves.
 type inventory struct {
 	unknown  map[string]error
 	complete []retain.Entry
@@ -221,10 +221,12 @@ func (m *Manager) completeVersions() (inventory, error) {
 	for _, e := range entries {
 		name := e.Name()
 		switch {
+		case !e.IsDir():
+			continue
 		case strings.HasPrefix(name, stagePrefix):
 			inv.partial = append(inv.partial, name)
 			continue
-		case !e.IsDir(), validateVersion(name) != nil:
+		case validateVersion(name) != nil:
 			// A dot-prefixed entry or a name no pin could carry is never a version:
 			// its path would reach PATH unchecked, so it is not even probed.
 			continue
@@ -247,7 +249,7 @@ func (m *Manager) completeVersions() (inventory, error) {
 
 // inspection is what [Manager.inspectVersion] learned of one version directory:
 // whether it is complete and, when it is, its last activation, which is its
-// mtime. foreign is set for an incomplete one that holds more than an install.
+// mtime. foreign is set for an incomplete one that no cut-short removal leaves.
 type inspection struct {
 	activated time.Time
 	complete  bool
@@ -270,24 +272,15 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 		return inspection{}, oserr.Failure("it could not be examined", err)
 	}
 	complete, err := m.versionDirComplete(dir, version)
-	switch {
-	case err != nil:
+	if err != nil {
 		return inspection{}, err
-	case complete:
-		return inspection{complete: true, activated: opened.ModTime()}, nil
 	}
-	// What the directory lacks authorizes the sweep only while its name still
-	// reaches the directory read, since the sweep removes the name, and only when
-	// it holds nothing but what a cut-short removal of a version leaves: publish
-	// is one rename, so no install leaves an incomplete one, and anything else is
-	// a person's.
 	entries, err := listDir(dir)
 	if err != nil {
 		return inspection{}, oserr.Failure("it could not be listed", err)
 	}
-	foreign := slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return e.Name() != m.primary && e.Name() != sentinelName
-	})
+	// What was read decides only while the name still reaches it: the sweep
+	// removes the name, and selection runs what it finds there.
 	now, err := m.lstat(path)
 	switch {
 	case err != nil:
@@ -295,12 +288,20 @@ func (m *Manager) inspectVersion(version string) (inspection, error) {
 	case !os.SameFile(now, opened):
 		return inspection{}, errReplaced
 	}
+	if complete {
+		return inspection{complete: true, activated: opened.ModTime()}, nil
+	}
+	// Publish is one rename, so only a cut-short removal leaves an incomplete
+	// directory, with at most one of an install's two files. Any other is a
+	// person's, such as a copy whose sentinel names the version it was made of.
+	foreign := len(entries) > 1 || slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return !e.Type().IsRegular() || (e.Name() != m.primary && e.Name() != sentinelName)
+	})
 	return inspection{foreign: foreign}, nil
 }
 
-// errReplaced is the scan's answer for an incomplete version directory whose
-// name reaches another directory once it was read: what the scan read is not
-// what the sweep would remove.
+// errReplaced is the scan's answer for a version directory whose name reaches
+// another directory once it was read.
 var errReplaced = errors.New("it was replaced while it was read")
 
 // choice is what selection decided: the version to activate when there is one,
@@ -447,12 +448,12 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 // prunePartials removes what inv proved is incomplete: version directories an
 // interrupted install left, and orphan staging trees. It runs on the scan
 // selection then reads, so a partial directory is never a candidate and one
-// that scan could not inspect is kept and reported there; one that holds more
-// than an install is kept and reported here. It runs while no staging tree of
+// that scan could not inspect is kept and reported there; a foreign one is kept
+// and reported here. It runs while no staging tree of
 // this manager exists: a pass of Ensure holds opSem and creates its stage later.
 func (m *Manager) prunePartials(inv *inventory) {
 	for _, name := range inv.foreign {
-		m.log.Warn("not removing a directory that is no complete version: it holds files no install puts there",
+		m.log.Warn("not removing a directory that is no complete version: it holds more than an interrupted removal leaves",
 			"package", m.cfg.Name, "dir", m.rootRel(m.versionDir(name)))
 	}
 	if removed := m.removeUnderRoot(inv.partial); removed > 0 {

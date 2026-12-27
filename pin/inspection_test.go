@@ -99,7 +99,7 @@ func TestAVersionDirectoryItCouldNotReadIsNeverReadAsIncomplete(t *testing.T) {
 }
 
 // TestAnUnlistableInstallationRootIsNotAnEmptyOne pins the inventory's listing:
-// a versions directory the custody check made and judged that then cannot be
+// a versions directory the operation made that then cannot be
 // listed, or is gone at the listing, is not an empty one. Ensure installs
 // nothing over what it could not see, Rescan answers the listing's reason
 // rather than ErrNoVersion, and neither deletes anything.

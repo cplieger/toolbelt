@@ -41,3 +41,7 @@ github.com/cplieger/toolbelt/v3/httpapi: RateLimitResponse.RateLimit: changed fr
 github.com/cplieger/toolbelt/v3: (*Engine).SearchWithCounts: changed from func(string) SearchCounts to func(string) (SearchCounts, error)
 # ReplaceManifest compares a digest.
 github.com/cplieger/toolbelt/v3: (*Engine).ReplaceManifest: changed from func([]byte, func(current []byte) error) error to func([]byte, *[32]byte) error
+# A pin uses a folder another account can write to, and warns.
+github.com/cplieger/toolbelt/v3/pin: Config.TrustedUIDs: removed
+github.com/cplieger/toolbelt/v3/pin: Config.Untrusted: removed
+github.com/cplieger/toolbelt/v3/pin: ParseIdentities: removed

@@ -611,7 +611,8 @@ func (m *Manager) artifactFailure(err error) error {
 // install, not against an account that can write in the tree.
 func (m *Manager) writeSentinel(dir string) error {
 	path := filepath.Join(dir, sentinelName)
-	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), fileMode); err != nil {
+	// #nosec G306 -- a later start as another account has to read it, and it holds a version.
+	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), 0o644); err != nil {
 		return oserr.Failure("writing the completion sentinel", err)
 	}
 	if err := m.syncFile(path); err != nil {
@@ -625,18 +626,14 @@ func (m *Manager) writeSentinel(dir string) error {
 // returns nil. The delete and the rename go through one [os.Root], because both
 // land at the same name in a directory another principal may write.
 func (m *Manager) publish(stage *stageTree) error {
-	// Ensure installs only on selection's verdict on the pin's NAME: nothing there,
-	// an incomplete directory, or one refused on what was inspected (a failed
-	// probe, a replaced artifact), never one it could not inspect.
-	// This delete and the rename act on that name. The retained predecessor covers
-	// the crash window between the two. The delete goes through an [os.Root], since this is the one entry
-	// here another principal may have replaced.
+	// Ensure installs only on selection's verdict on the pin's name, and this acts
+	// on that name. The retained predecessor covers a crash between the two steps.
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
 		return oserr.Failure("opening the installation root to clear the previous "+m.cfg.Version+" directory", err)
 	}
 	defer root.Close()
-	if err := root.RemoveAll(m.cfg.Version); err != nil {
+	if err := m.clearPin(root); err != nil {
 		return oserr.Failure("clearing the previous "+m.cfg.Version+" directory", err)
 	}
 	if err := m.rename(root, filepath.Join(stage.rel, stageVersionDir), m.cfg.Version); err != nil {
@@ -645,6 +642,35 @@ func (m *Manager) publish(stage *stageTree) error {
 	if err := m.syncDir(m.versionsDir); err != nil {
 		return oserr.Failure("syncing the installation root", err)
 	}
+	return nil
+}
+
+// clearPin frees the pin's name in root, the versions directory. What an install
+// or its cut-short removal left is removed. Anything else is a person's, and is
+// moved to a dot-prefixed name, which no scan reads.
+func (m *Manager) clearPin(root *os.Root) error {
+	version := m.cfg.Version
+	info, err := root.Lstat(version)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		found, err := m.inspectVersion(version)
+		if err != nil {
+			return err
+		}
+		if !found.foreign {
+			return root.RemoveAll(version)
+		}
+	}
+	kept := keptPrefix + version + m.now().UTC().Format("-20060102-150405")
+	if err := m.rename(root, version, kept); err != nil {
+		return err
+	}
+	m.log.Warn("moved a directory away from the pinned version's name: it is no complete version and holds more than an interrupted removal leaves",
+		"package", m.cfg.Name, "from", m.rootRel(m.versionDir(version)), "to", m.rootRel(m.versionDir(kept)))
 	return nil
 }
 

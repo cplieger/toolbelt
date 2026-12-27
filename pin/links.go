@@ -31,7 +31,7 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	var linkDirInfo fs.FileInfo
 	if m.cfg.LinkDir != "" {
 		linkDirInfo = m.publishInLinkDir(root, sel)
-		if linkDirInfo == nil {
+		if _, err := root.Stat(m.cfg.LinkDir); linkDirInfo == nil && !errors.Is(err, fs.ErrNotExist) {
 			if len(m.cfg.FormerLinkDirs) > 0 {
 				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir could not be opened or examined, so a former link dir that resolves to it cannot be told apart",
 					"package", m.cfg.Name, "path", m.cfg.LinkDir)

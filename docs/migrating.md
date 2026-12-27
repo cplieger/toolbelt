@@ -8,14 +8,14 @@ pin no longer refuses an installation folder another account can write to. It in
 
 - No error of a `Manager` matches `filesafe.ErrNoCustody` any more.
 - A link directory another account can write gets its link.
-- A directory below `<Name>-versions` without a `.complete` file is removed only when it holds nothing but the binary.
+- A directory below `<Name>-versions` that is no complete version is removed only when it is what an interrupted removal leaves, as [Versions on disk](pin.md#versions-on-disk) describes. Any other is kept, and moved aside when it has the pinned version's name.
 - `Untrusted`, which reinstalled the program at every start, has no replacement.
 
 Steps:
 
-1. Delete the two fields and the call to `ParseIdentities` from your code, and the setting your app offered for them.
-2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure`. pin itself used to ask again after the download, which your app cannot.
-3. If your app changes the folder's permissions at its start so that pin accepts it, you can delete that.
+1. Delete the two fields from your `pin.Config`, and the call to `ParseIdentities`. If your app gives the same accounts to the engine, as `toolbelt.Config.TrustedUIDs`, keep its setting for that and parse it in your own code.
+2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure` and `Rescan`. pin itself used to ask more often: again after the download, and for each version directory and link directory it used.
+3. If your app changes the folder's permissions at its start so that pin accepts it, delete that. It can take away a right the operator gave on purpose. Keep it while the engine needs it, which is as long as your app sets `Config.VerifyRootIntegrity`.
 
 ## An installer sees a list of variables, not all of them
 
@@ -278,7 +278,7 @@ Steps:
 
 pin now acts only on what it could inspect, and a custody refusal ends the operation that finds it.
 
-- A refusal the install's own check finds, after `Ensure` had picked an older version to fall back on, ends the operation. That version is not activated and no assertion runs against it. `Ensure` returns the refusal and no version is active. `Ready` then reads as [Who else can write to the folder](pin.md#who-else-can-write-to-the-folder) describes. Before, the older version was activated.
+- A refusal the install's own check finds, after `Ensure` had picked an older version to fall back on, ends the operation. That version is not activated and no assertion runs against it. `Ensure` returns the refusal and no version is active. Before, the older version was activated.
 - A first start no longer creates `<Root>/<Name>-versions` when the check refuses a directory above it.
 - A version directory pin cannot inspect is no longer removed as incomplete, installed over or pruned. That is one whose `.complete` file, binary or file list cannot be read for a reason other than absence, or whose binary the system refuses to start with an errno other than `ENOEXEC`. When it is the pinned version, `Ensure` installs nothing, a usable older version serves, and `Ensure` returns the failure.
 - A versions directory that cannot be listed is no longer read as empty. When nothing is usable, `Ensure` and `Rescan` return the inspection failure, where they returned `ErrNoVersion` or installed the pin again.
@@ -303,7 +303,7 @@ Steps:
 
 ## Custody refusals name a depth, not a path
 
-The custody check is now the one in `github.com/cplieger/go/filesafe`, and its refusals name no path. They locate the refused directory or link by its depth it, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning as filesafe's `Trust.UIDs`. The texts change as this table shows.
+The custody check is now the one in `github.com/cplieger/go/filesafe`, and its refusals name no path. They locate the refused directory or link by its depth, the number of directories below `/` down to it, so `/srv/tools/kiro-cli-versions` with no symlink above it is depth 3. `TrustedUIDs` keeps its meaning as filesafe's `Trust.UIDs`. The texts change as this table shows.
 
 | Where | Before | After |
 | --- | --- | --- |

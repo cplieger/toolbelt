@@ -63,8 +63,8 @@ type Config struct {
 	// component, and outside <Name>-versions. Empty publishes none.
 	LinkDir string
 	// FormerLinkDirs are directories under Root where an earlier deployment
-	// published this package's convenience links. Every activation that may
-	// write the tree retracts the links of this manager's shape there, so none
+	// published this package's convenience links. Every activation
+	// retracts the links of this manager's shape there, so none
 	// dangles after a prune, and touches nothing else. Each is spelled like
 	// LinkDir, must not name it, and is skipped if it resolves to it.
 	FormerLinkDirs []string
@@ -249,7 +249,7 @@ func (c *Config) validateFormerLinkDirs() error {
 	return nil
 }
 
-// validateLists checks the assertions, the environment and the uids.
+// validateLists checks the assertions and the environment.
 func (c *Config) validateLists() error {
 	if err := validateAssertions(c.Assertions); err != nil {
 		return err
