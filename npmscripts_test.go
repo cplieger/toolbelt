@@ -25,6 +25,9 @@ pkg x/node_modules/gyp '{"name":"gyp"}'; touch "$m/x/node_modules/gyp/binding.gy
 pkg x/node_modules/prebuilt '{"gypfile":false}'; touch "$m/x/node_modules/prebuilt/binding.gyp"
 pkg x/node_modules/plain '{"scripts":{"prepare":"tsc","test":"true"}}'
 pkg x/node_modules/broken '{'
+pkg x/node_modules/capital '{"scripts":{"postInstall":"true"}}'
+pkg x/node_modules/odd '{"scripts":{"preinstall":false,"postinstall":"true"}}'
+pkg x/node_modules/mark "$(printf '\357\273\277{"scripts":{"install":"true"}}')"
 pkg other '{"scripts":{"postinstall":"true"}}'
 mkdir -p "$m/x/test/node_modules-like"; echo '{"scripts":{"install":"true"}}' > "$m/x/test/package.json"
 ln -sfn ../../other "$m/x/node_modules/linked"
@@ -39,7 +42,7 @@ printf '#!/bin/sh\n%s\n' "$answer" > "$NPM_CONFIG_PREFIX/bin/x"; chmod +x "$NPM_
 	return argv
 }
 
-var scripted = []string{"@scope/native", "deep", "gyp", "x"}
+var scripted = []string{"@scope/native", "deep", "gyp", "mark", "odd", "x"}
 
 func npmEngine(t *testing.T, allow bool) *Engine {
 	t.Helper()
@@ -59,7 +62,7 @@ func TestInstallNpm_RunsScriptsOnlyWhereTheyAreAllowed(t *testing.T) {
 		args    string
 		skipped []string
 	}{
-		"not allowed": {false, "--ignore-scripts=true x@1.0.0", scripted},
+		"not allowed": {false, "--ignore-scripts=true --script-shell=/bin/true x@1.0.0", scripted},
 		"allowed":     {true, "--ignore-scripts=false --dangerously-allow-all-scripts x@1.0.0", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -76,7 +79,7 @@ func TestInstallNpm_RunsScriptsOnlyWhereTheyAreAllowed(t *testing.T) {
 			if got, want := readArgv(t, argv), []string{"install -g --prefix " + in.npmDir() + " " + tc.args}; !slices.Equal(got, want) {
 				t.Errorf("npm argv = %q, want %q", got, want)
 			}
-			if told := strings.Contains(strings.Join(out, "\n"), "the install scripts of @scope/native, deep, gyp, x did not run"); told != !tc.allow {
+			if told := strings.Contains(strings.Join(out, "\n"), "the install scripts of @scope/native, deep, gyp, mark, odd, x did not run"); told != !tc.allow {
 				t.Errorf("output = %q, naming the packages: %v, want %v", out, told, !tc.allow)
 			}
 		})
@@ -103,7 +106,7 @@ func TestPatch_AllowScripts(t *testing.T) {
 		}
 		return inv.Tools[0]
 	}
-	if got := row(); got.Installed || !slices.Equal(got.SkippedScripts, scripted) || !strings.Contains(got.LastError, "the install scripts of @scope/native, deep, gyp, x did not run: set allow_scripts") {
+	if got := row(); got.Installed || !slices.Equal(got.SkippedScripts, scripted) || !strings.Contains(got.LastError, "the install scripts of @scope/native, deep, gyp, mark, odd, x did not run: set allow_scripts") {
 		t.Errorf("row = installed %v, skipped %q, last error %q; want the packages named", got.Installed, got.SkippedScripts, got.LastError)
 	}
 	yes := true
@@ -190,16 +193,35 @@ func TestAllowScripts_IsRefusedWhereItMeansNothing(t *testing.T) {
 	}
 }
 
+// TestUninstallNpm_RunsNoScript pins the switch at both uninstalls: a tool a
+// person removes, and one whose link could not be made.
 func TestUninstallNpm_RunsNoScript(t *testing.T) {
-	argv := fakeNpm(t)
-	in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
-	if err := os.MkdirAll(npmBinDir(in.toolsDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := in.uninstallNpm(t.Context(), "x"); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := readArgv(t, argv), []string{"uninstall -g --prefix " + in.npmDir() + " --ignore-scripts=true x"}; !slices.Equal(got, want) {
-		t.Errorf("npm argv = %q, want %q", got, want)
-	}
+	want := func(in *installer) string { return "uninstall -g --prefix " + in.npmDir() + " --ignore-scripts=true x" }
+	t.Run("a removed tool", func(t *testing.T) {
+		argv := fakeNpm(t)
+		e := npmEngine(t, true)
+		job, err := e.Install("x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+		if job, _, err = e.Remove("x"); err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+		if got := readArgv(t, argv); got[len(got)-1] != want(e.inst) {
+			t.Errorf("npm argv = %q, want %q last", got, want(e.inst))
+		}
+	})
+	t.Run("a name that is taken", func(t *testing.T) {
+		argv := fakeNpm(t)
+		in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
+		mkdirs(t, filepath.Join(in.binDir(), "x"))
+		if _, _, err := in.installNpm(t.Context(), "x", &Tool{Version: "1.0.0"}, nil); err == nil {
+			t.Fatal("installNpm over a foreign bin/x = nil, want a refusal")
+		}
+		if got := readArgv(t, argv); got[len(got)-1] != want(in) {
+			t.Errorf("npm argv = %q, want %q last", got, want(in))
+		}
+	})
 }

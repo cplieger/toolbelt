@@ -74,29 +74,33 @@ func dirsIn(tree fs.FS, dir string) []string {
 
 // hasInstallScript reports whether npm runs something in dir at an
 // installation: one of three scripts, or node-gyp where a binding.gyp stands
-// (https://docs.npmjs.com/cli/v11/using-npm/scripts#npm-install).
+// (https://docs.npmjs.com/cli/v11/using-npm/scripts#npm-install). It reads
+// package.json as npm does, which takes a byte-order mark, exact names and any
+// value.
 func hasInstallScript(tree fs.FS, dir string) bool {
 	f, err := tree.Open(path.Join(dir, "package.json"))
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	var p struct {
-		Gypfile *bool `json:"gypfile"`
-		Scripts struct {
-			Preinstall  string `json:"preinstall"`
-			Install     string `json:"install"`
-			Postinstall string `json:"postinstall"`
-		} `json:"scripts"`
-	}
-	if json.NewDecoder(io.LimitReader(f, maxPackageJSON)).Decode(&p) != nil {
+	data, err := io.ReadAll(io.LimitReader(f, maxPackageJSON))
+	if err != nil {
 		return false
 	}
-	if p.Scripts.Preinstall+p.Scripts.Install+p.Scripts.Postinstall != "" {
-		return true
+	var p struct {
+		Gypfile any            `json:"gypfile"`
+		Scripts map[string]any `json:"scripts"`
+	}
+	if json.Unmarshal(stripBOM(data), &p) != nil {
+		return false
+	}
+	for _, name := range []string{"preinstall", fieldInstall, "postinstall"} {
+		if script, _ := p.Scripts[name].(string); script != "" {
+			return true
+		}
 	}
 	_, err = fs.Stat(tree, path.Join(dir, "binding.gyp"))
-	return err == nil && (p.Gypfile == nil || *p.Gypfile)
+	return err == nil && p.Gypfile != false
 }
 
 // scriptsHint follows a failed install check with what may be its cause, ""

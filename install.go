@@ -1349,6 +1349,10 @@ func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev [
 	args := []string{fieldInstall, "-g", "--prefix", in.npmDir(), fmt.Sprintf("--ignore-scripts=%t", !t.AllowScripts)}
 	if t.AllowScripts {
 		args = append(args, "--dangerously-allow-all-scripts")
+	} else {
+		// npm 10 prepares a git dependency although it was told to run no script.
+		// The path is absolute, since a package can bring a true of its own.
+		args = append(args, "--script-shell=/bin/true")
 	}
 	pmBin := npmBinDir(in.toolsDir)
 	added, err := binDiff(pmBin, func() error {

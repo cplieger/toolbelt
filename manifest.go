@@ -411,10 +411,11 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 	if err != nil {
 		return err
 	}
+	data = append(data, '\n')
 	if _, err := ParseManifest(data); err != nil {
 		return err
 	}
-	return s.commitManifestLocked(append(data, '\n'))
+	return s.commitManifestLocked(data)
 }
 
 // commitManifestLocked writes data as tools.json and makes it the applied
@@ -622,10 +623,11 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
+	data = append(data, '\n')
 	if _, err = decodeState(data); err != nil {
 		return fmt.Errorf("%s could not be read again: %w", stateFile, err)
 	}
-	durable, err := atomicWrite(context.Background(), s.statePath, append(data, '\n'))
+	durable, err := atomicWrite(context.Background(), s.statePath, data)
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}

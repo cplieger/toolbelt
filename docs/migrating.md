@@ -12,7 +12,7 @@ Steps:
 
 ## Each overlay file counts by itself, and a misspelled word in one is an error
 
-One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name, the mistake and its place, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.
+One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name and the mistake, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.
 
 - A word the overlay format does not know is now a mistake, where it was ignored. `_comment` stays free text, at the top of the file and in an entry.
 - `null`, or a file without `entries`, is a mistake too.

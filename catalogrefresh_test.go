@@ -1168,9 +1168,8 @@ func TestClampRefresh(t *testing.T) {
 	})
 }
 
-// TestOverlayPatchWithInvalidKeyIsNotEchoed pins that a display patch whose
-// key is not a tool name is skipped with a warning that does not carry the
-// key.
+// TestOverlayPatchWithInvalidKeyIsNotEchoed pins that a file with a key that is
+// no tool name is left out with a line that does not carry the key.
 func TestOverlayPatchWithInvalidKeyIsNotEchoed(t *testing.T) {
 	dir := t.TempDir()
 	baked := writeBaked(t, dir, bigCatalog("old-marker", "gen-old"))
@@ -1185,12 +1184,45 @@ func TestOverlayPatchWithInvalidKeyIsNotEchoed(t *testing.T) {
 		CatalogOverlays: []string{ovPath},
 		Logger:          slog.New(logs),
 	})
-	if !logs.has("WARN", "not a valid tool name, skipping") {
-		t.Fatalf("no skip warning: %v", logs.all())
+	if !logs.has("ERROR", "a catalog overlay was left out", "not a valid tool name") {
+		t.Fatalf("no line on the file: %v", logs.all())
 	}
 	for _, line := range logs.all() {
 		if strings.ContainsRune(line, 0x1b) || strings.Contains(line, "MARKER") {
 			t.Errorf("warning carries the key: %q", line)
 		}
+	}
+}
+
+// TestRefreshCatalog_ReadsARepairedOverlay pins that a refresh over the same
+// published bytes applies an overlay file that was broken at the last one.
+func TestRefreshCatalog_ReadsARepairedOverlay(t *testing.T) {
+	dir := t.TempDir()
+	overlay := filepath.Join(dir, "overlay.json")
+	write := func(doc string) {
+		t.Helper()
+		if err := os.WriteFile(overlay, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"entries":{"mine":{"source":"npm:mine","essentials":true}}}`)
+	e := newRefreshEngine(t, &Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogOverlays: []string{overlay},
+		Refresh: &CatalogRefresh{URL: serveCatalog(t, bigCatalog("new-marker", "gen-new"))},
+	})
+	refresh := func() {
+		t.Helper()
+		if final := refreshAndWait(t, e); final.State != JobDone {
+			t.Fatalf("refresh job = %s (%s)", final.State, final.Error)
+		}
+	}
+	refresh()
+	if _, ok := e.cat().Lookup("mine"); ok {
+		t.Fatal("the broken overlay was applied")
+	}
+	write(`{"entries":{"mine":{"source":"npm:mine","essential":true}}}`)
+	refresh()
+	if got, _ := e.cat().Lookup("mine"); !got.Essential {
+		t.Errorf("mine = %+v after the repair, want it essential", got)
 	}
 }
