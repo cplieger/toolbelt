@@ -507,7 +507,7 @@ func VerifyCatalog(c *Catalog, require []string) []error {
 
 // VerifyPublished refuses a catalog in which any entry, installable or
 // unavailable, carries a manual source or a nonempty install, uninstall,
-// probe or version_args field: the engine runs those, so a downloaded
+// probe, version_args or lsp_command field: the engine runs those, so a downloaded
 // catalog may not supply them. It judges the document as published,
 // before any overlay. The error names the field and the entry, or the
 // entry's position when its key is not a tool name.

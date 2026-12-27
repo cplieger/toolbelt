@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## The engine names a language server that cannot serve
 
-An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize after each install or update, and once after a start. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.
+An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize, once after a start and again after it, or a tool it needs, was installed anew. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.
 
 - A pinned entry of a tool your overlay holds at a version is now offered that version, and updating that one tool goes there. Before, both named the newest release.
 - For a held tool, the inventory shows the overlay's `description`.

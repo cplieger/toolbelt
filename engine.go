@@ -1731,7 +1731,10 @@ func (s *rootStage) apply(mm *Manifest) (vanished string) {
 			return n
 		}
 		t.Disabled = false
-		t.Version = cmp.Or(s.held[n], t.Version)
+		// The row as it is now: the user can have pinned it since the plan.
+		if !t.Pin || t.Version == "" {
+			t.Version = cmp.Or(s.held[n], t.Version)
+		}
 		mm.Tools[n] = t
 	}
 	return ""
@@ -2089,6 +2092,7 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		return fmt.Errorf("record install state for %s: %w", name, err)
 	}
 	e.probes.forget(name)
+	e.servers.forget(name)
 	// An apt install changes the host's package set, and it changes it for
 	// DEPENDENCIES too, so the discovered list has to be re-derived rather
 	// than adjusted for the one name. Invalidated here rather than on a
@@ -2192,6 +2196,7 @@ func (e *Engine) dropFootprint(ctx context.Context, n string, t *Tool, status *T
 		return errors.Join(err, fmt.Errorf("drop install state for %s: %w", n, derr))
 	}
 	e.probes.forget(n)
+	e.servers.forget(n)
 	return err
 }
 

@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -57,6 +58,12 @@ func (c *serverChecks) get(name string) serverCheck {
 	return c.byName[name]
 }
 
+func (c *serverChecks) forget(name string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.byName, name)
+}
+
 func (c *serverChecks) set(name string, v serverCheck) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -66,8 +73,8 @@ func (c *serverChecks) set(name string, v serverCheck) {
 	c.byName[name] = v
 }
 
-// checkServers asks each installed language server whose own version, or that
-// of a tool it needs, changed since it was last asked. It runs on the job
+// checkServers asks each installed language server that was itself installed, or
+// has a tool it needs that was, since it was last asked. It runs on the job
 // worker, one server after the other, and changes no tool.
 func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 	m, err := e.store.LoadManifest()
@@ -88,17 +95,22 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		if !ok || t.Disabled || len(entry.LspCommand) == 0 || entry.Source != t.Source || st.Tools[name].InstalledVersion == "" {
 			continue
 		}
-		of := []string{st.Tools[name].InstalledVersion}
-		for _, dep := range depsOf(name, &t, c.Backends) {
-			of = append(of, dep+"@"+st.Tools[dep].InstalledVersion)
+		var of []string
+		for _, n := range append([]string{name}, depsOf(name, &t, c.Backends)...) {
+			s := st.Tools[n]
+			of = append(of, n, s.InstalledVersion, s.InstalledAt.String())
 		}
 		v := serverCheck{of: strings.Join(append(of, entry.LspCommand...), "\x00")}
 		if e.servers.get(name).of == v.of {
 			continue
 		}
-		why, answered := e.askServer(ctx, entry.LspCommand)
+		why, answered, err := e.askServer(ctx, entry.LspCommand)
 		if ctx.Err() != nil {
 			return
+		}
+		if err != nil {
+			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
+			continue
 		}
 		switch v.why = why; {
 		case !answered:
@@ -113,23 +125,23 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 
 // askServer starts command, a name in bin/ and its arguments, and reports why
 // it cannot serve, "" when it can. answered is false when it said nothing
-// within lspAnswerWait.
-func (e *Engine) askServer(ctx context.Context, command []string) (why string, answered bool) {
+// within lspAnswerWait. err is a failure to ask, which says nothing about it.
+func (e *Engine) askServer(ctx context.Context, command []string) (why string, answered bool, err error) {
 	dir, err := os.MkdirTemp("", "toolbelt-lsp-*")
 	if err != nil {
-		return "", false
+		return "", false, oserr.Failure("create an empty folder", err)
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	// The request is in the pipe before the start, and the write end stays open:
 	// a server ends when its input does.
 	in, ask, err := os.Pipe()
 	if err != nil {
-		return "", false
+		return "", false, oserr.Failure("open a pipe", err)
 	}
 	defer in.Close()
 	defer ask.Close()
 	if _, err = fmt.Fprintf(ask, "Content-Length: %d\r\n\r\n%s", len(lspInitialize), lspInitialize); err != nil {
-		return "", false
+		return "", false, oserr.Failure("write the request", err)
 	}
 
 	wctx, done := context.WithTimeout(ctx, lspAnswerWait)
@@ -141,22 +153,27 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	var said cappedBuffer
 	err = runOwned(wctx, cmd, procIO{stdout: reply, stderr: &said, grace: probeGrace})
 	switch {
+	// First, since a server can still answer while it is being stopped.
+	case errors.Is(wctx.Err(), context.DeadlineExceeded):
+		return "", false, nil
 	case reply.got:
-		return e.serverWords(reply.err), true
+		return e.serverWords(reply.err), true, nil
 	case wctx.Err() != nil:
-		return "", false
+		return "", false, wctx.Err()
 	}
-	return "it ended without an answer: " + cmp.Or(e.serverWords(firstLine(said.String())), oserr.Reduce(err).Error()), true
+	why = "it ended without an answer"
+	if words := e.serverWords(said.String()); words != "" {
+		why += ": " + words
+	} else if err != nil {
+		why += ": " + oserr.Reduce(err).Error()
+	}
+	return why, true, nil
 }
 
-// serverWords is what a server said as one line without the tools folder's
-// path.
+// serverWords is what a server said, on one line and cut to lspWordsCap, without
+// the tools folder's path.
 func (e *Engine) serverWords(said string) string {
-	line := textsafe.SanitizeSingleLine(strings.ReplaceAll(said, e.toolsDir, "ToolsDir"))
-	if len(line) > lspWordsCap {
-		line = strings.ToValidUTF8(line[:lspWordsCap], "") + "..."
-	}
-	return line
+	return textsafe.CapBytes(textsafe.SanitizeSingleLine(strings.TrimSpace(strings.ReplaceAll(said, e.toolsDir, "ToolsDir"))), lspWordsCap)
 }
 
 // lspReply reads a server's messages up to the answer to request 1 and calls
@@ -166,13 +183,15 @@ type lspReply struct {
 	done func()
 	err  string // the answer's error message, "" for a result
 	buf  bytes.Buffer
+	read int
 	got  bool
 }
 
 func (r *lspReply) Write(p []byte) (int, error) {
-	if r.got || r.buf.Len() > lspOutputCap {
+	if r.got || r.read+len(p) > lspOutputCap {
 		return len(p), nil
 	}
+	r.read += len(p)
 	r.buf.Write(p)
 	for !r.got {
 		head, rest, ok := bytes.Cut(r.buf.Bytes(), []byte("\r\n\r\n"))
@@ -183,33 +202,39 @@ func (r *lspReply) Write(p []byte) (int, error) {
 		if len(rest) < n {
 			break
 		}
-		r.read(rest[:n])
+		r.take(rest[:n])
 		r.buf.Next(len(head) + 4 + n)
 	}
 	return len(p), nil
 }
 
-// contentLength is the length a message's header names, 0 for none.
+// contentLength is the length a message's header names, 0 for none. It is
+// looked for anywhere, since a server can print a banner before its first
+// message and end it without a line break.
 func contentLength(head []byte) int {
-	for line := range bytes.Lines(head) {
-		name, value, _ := bytes.Cut(line, []byte(":"))
-		if strings.EqualFold(string(bytes.TrimSpace(name)), "Content-Length") {
-			n, _ := strconv.Atoi(string(bytes.TrimSpace(value)))
-			return max(n, 0)
-		}
+	const field = "content-length:"
+	low := bytes.ToLower(head)
+	i := bytes.LastIndex(low, []byte(field))
+	if i < 0 {
+		return 0
 	}
-	return 0
+	value, _, _ := bytes.Cut(low[i+len(field):], []byte("\n"))
+	n, _ := strconv.Atoi(string(bytes.TrimSpace(value)))
+	return max(n, 0)
 }
 
-func (r *lspReply) read(body []byte) {
+// take reads one message. Only a response to request 1 with a result, null
+// included, or an error is the answer.
+func (r *lspReply) take(body []byte) {
 	var msg struct {
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
 		Method string          `json:"method"`
 		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
 	}
-	if json.Unmarshal(body, &msg) != nil || msg.Method != "" || string(msg.ID) != "1" {
+	if json.Unmarshal(body, &msg) != nil || msg.Method != "" || string(msg.ID) != "1" || (msg.Result == nil) == (msg.Error == nil) {
 		return
 	}
 	r.got = true
