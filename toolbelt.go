@@ -139,6 +139,11 @@ type Config struct {
 	// so a bad update can be rolled back. 0 means DefaultKeepVersions; a
 	// negative value keeps none.
 	KeepVersions int
+	// InstallerEnv names variables of this process that package managers,
+	// manual scripts and version probes see, besides the fixed list in
+	// docs/security-model.md. No other variable reaches them, so a secret of
+	// the server stays out. Name one a registry or a script needs.
+	InstallerEnv []string
 	// VerifyRootIntegrity makes New REFUSE to construct an Engine over
 	// managed roots it cannot safely execute from (see rootintegrity.go).
 	// Off by default; turn it on when the tool tree lives on an
@@ -264,6 +269,11 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is %s", i, toolNameGrammar)
 		}
 	}
+	for i, name := range cfg.InstallerEnv {
+		if name == "" || strings.ContainsAny(name, "=\x00") {
+			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
+		}
+	}
 	for i, uid := range cfg.TrustedUIDs {
 		if uid < 0 {
 			return fmt.Errorf("toolbelt: TrustedUIDs[%d] is not a uid, which is a non-negative integer", i)
@@ -345,6 +355,7 @@ func New(cfg *Config) (*Engine, error) {
 		log:      log,
 		output:   func(string) {},
 		aptIdx:   e.aptIdx,
+		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
 	e.startCatalogSchedule()
 	return e, nil

@@ -450,7 +450,8 @@ func dpkgInterrupted(line string) bool {
 		line == "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem."
 }
 
-// aptEnv is the environment every apt-family spawn runs under. PATH is the
+// aptEnv is the environment every apt-family spawn runs under, installerEnviron
+// with no name of the app's: a maintainer script runs in it. PATH is the
 // inherited one behind systembin.SearchPath, so bin/ cannot precede the system
 // directories for whatever apt or a dpkg maintainer script resolves; prepended,
 // not replaced, because Debian policy lets a maintainer script rely on /usr/sbin.
@@ -463,7 +464,7 @@ func aptEnv() []string {
 	if inherited := os.Getenv("PATH"); inherited != "" {
 		path += string(os.PathListSeparator) + inherited
 	}
-	return append(os.Environ(),
+	return append(installerEnviron(nil),
 		"DEBIAN_FRONTEND=noninteractive",
 		"DEBCONF_NONINTERACTIVE_SEEN=true",
 		// The engine matches apt and dpkg messages, which both translate. The
