@@ -510,7 +510,7 @@ func backendSkip(backend string, err error) (skip bool, reason string) {
 // backendKinds are the mise backend kinds a displayed backend may name.
 var backendKinds = []string{
 	"aqua", "asdf", "cargo", "conda", "core", "dotnet", "gem", "github",
-	"gitlab", "go", "http", "npm", "pipx", "spm", "ubi", "vfox",
+	"gitlab", "go", aquaTypeHTTP, "npm", "pipx", "spm", "ubi", "vfox",
 }
 
 // backendLabel is a mise backend as a reason or diagnostic shows it: an
@@ -709,6 +709,7 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 
 const (
 	aquaTypeGoInstall = "go_install"
+	aquaTypeHTTP      = "http"
 	aquaTypeCargo     = "cargo"
 )
 
@@ -815,6 +816,7 @@ func readAquaDef(aquaDir, ref string) (toolbelt.AquaPackage, error) {
 	if len(doc.Packages) == 0 {
 		return toolbelt.AquaPackage{}, errors.New("aqua definition has no packages")
 	}
+	addChecksum(ref, &doc.Packages[0])
 	return doc.Packages[0], nil
 }
 

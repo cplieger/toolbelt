@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## More downloads are checked against a checksum
+
+`toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A tool installed from such a definition reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
+
+Steps:
+
+1. Change nothing for the published catalog: the additions arrive with it. If you compile a catalog into your image, build it with the `toolcatalog` of this version.
+
 ## The engine names a language server that cannot serve
 
 An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize, once after a start and again after it, or a tool it needs, was installed anew. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.
