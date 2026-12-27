@@ -27,7 +27,7 @@ A write that a page of another site sends is refused with `403 cross_origin_refu
 
 If a proxy in front of your app rewrites the `Host` header, make it keep the original one. A browser that reaches your app over plain HTTP sends only `Origin`, which the check compares with `Host`.
 
-If your app's own middleware already checks the origin of every write, pass `httpapi.WithOwnOriginCheck()` to `Handler` or `Routes`. The check here is then off, so pass it only when nothing reaches these routes around your middleware.
+If your app's own middleware already checks the origin of every write, pass `httpapi.WithOwnOriginCheck()` to `Handler` or `Routes`. The check here is then off, so pass it only when nothing reaches these routes around your middleware. An app whose page has another origin than its API needs the same option, with a check of its own that accepts that page.
 
 The check does not replace a list of the host names your app answers to. Without such a list, a page can point its own name at your server's address and read and write as if it came from your app. A gate that accepts only loopback connections does not stop that either.
 
