@@ -45,3 +45,6 @@ github.com/cplieger/toolbelt/v3: (*Engine).ReplaceManifest: changed from func([]
 github.com/cplieger/toolbelt/v3/pin: Config.TrustedUIDs: removed
 github.com/cplieger/toolbelt/v3/pin: Config.Untrusted: removed
 github.com/cplieger/toolbelt/v3/pin: ParseIdentities: removed
+# The engine uses folders another account can write to, and warns.
+github.com/cplieger/toolbelt/v3: Config.TrustedUIDs: removed
+github.com/cplieger/toolbelt/v3: Config.VerifyRootIntegrity: removed

@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The engine uses folders that others can write to, and warns
+
+`New` no longer refuses a `ConfigDir` or `ToolsDir` another account can write to. It starts and logs one warning that names the account, as [The two folders](configuration.md#the-two-folders) describes. `Config.VerifyRootIntegrity` and `Config.TrustedUIDs` are gone.
+
+- What is left of the root check always runs. It refuses a managed directory that is no directory, that cannot be inspected or that leads out of `ToolsDir`. `ConfigDir` and `ToolsDir` may be symlinks, and so may a directory below `ToolsDir` that leads elsewhere inside it.
+- An install no longer fails on a filesystem that keeps its own permissions, such as a network share, unless the file it installed cannot be run there.
+- A `RootIntegrityFinding.Reason` reads `leads outside the tools folder`, where it read `resolves outside the tool tree`. No reason speaks of custody any more.
+
+Steps:
+
+1. Delete the two fields from your `toolbelt.Config`, and the setting your app offered for the trusted accounts.
+2. If your app starts without tools when the error matches `ErrRootIntegrity`, keep that code.
+3. If your app must refuse a folder another account can write to, ask `filesafe.Trust.CheckCustody` before `New`.
+4. If your app changes the permissions of these folders at its start so that the check passes, delete that. It can take away a right the operator gave on purpose.
+
 ## pin uses a folder that others can write to, and warns
 
 pin no longer refuses an installation folder another account can write to. It installs and runs the program there and logs one warning that names the account, as [Who else can write to the folder](pin.md#who-else-can-write-to-the-folder) describes. `Config.TrustedUIDs`, `Config.Untrusted` and `ParseIdentities` are gone.
@@ -13,9 +28,9 @@ pin no longer refuses an installation folder another account can write to. It in
 
 Steps:
 
-1. Delete the two fields from your `pin.Config`, and the call to `ParseIdentities`. If your app gives the same accounts to the engine, as `toolbelt.Config.TrustedUIDs`, keep its setting for that and parse it in your own code.
+1. Delete the two fields from your `pin.Config`, and the call to `ParseIdentities`.
 2. If your app must refuse such a folder, create it, then ask `filesafe.Trust.CheckCustody` before `New` and before each `Ensure` and `Rescan`. pin itself used to ask more often: again after the download, and for each version directory and link directory it used.
-3. If your app changes the folder's permissions at its start so that pin accepts it, delete that. It can take away a right the operator gave on purpose. Keep it while the engine needs it, which is as long as your app sets `Config.VerifyRootIntegrity`.
+3. If your app changes the folder's permissions at its start so that pin accepts it, delete that. It can take away a right the operator gave on purpose.
 
 ## An installer sees a list of variables, not all of them
 

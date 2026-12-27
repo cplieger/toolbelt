@@ -16,8 +16,6 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
 | `System` | Binaries baked into your image, reported read-only in `Inventory` |
 | `KeepVersions` | How many replaced versions stay under `opt/<name>/` for rollback, the most recently installed first. 0 means the default of 1, and a negative value keeps none |
-| `VerifyRootIntegrity` | Refuse to start over an unsafe tools tree. Off by default. See below |
-| `TrustedUIDs` | Users whose ownership of, or write access to, a checked directory the root integrity check accepts, beside root and the account the engine runs as: an account you know is already privileged on the host. A negative entry makes `New` fail |
 | `OnJobChanged` | Receives every job state change, one call at a time, outside the job queue's lock. It may read the engine and cancel a job, never start or wait for one. Nil is silent. See [Jobs](how-it-works.md#jobs) and [Job output](security-model.md#job-output) |
 | `OnJobOutput` | Receives a running job's output lines in batches. Must not block. Nil is silent. See [Job output](security-model.md#job-output) |
 | `GitHub`, `GitLab` | The client that answers the engine's github.com or gitlab.com API reads: a release source's latest release and assets, and an aqua package's latest release or tag. A `*forgeapi.Client` that carries your credential satisfies `ForgeReader`, and so does an adapter of your own; `Proxy` does not reach it, so the client's own connection decides its proxy. Nil opens one anonymous forgeapi client for that instance, on its first read. See [Security](security-model.md#network) |
@@ -29,24 +27,23 @@ Without a catalog, an entry with complete install data can still install. An ent
 
 An overlay patch carries display fields and `essential`, which makes the engine refuse to remove that tool. An entry an overlay adds must embed any aqua definition inline, because there is no registry checkout to read at run time.
 
-### Root integrity check
+### The two folders
 
-With `VerifyRootIntegrity` set, `New` refuses to start when `ConfigDir`, `ToolsDir` or one of `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters` fails a check. It checks the paths that exist first, and creates nothing under `ToolsDir` when one fails. Then it creates every listed directory under `ToolsDir` and checks again, so each one is judged from the first start. Every listed path must:
+`New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write there.
 
-- be a directory and not a symlink, that the engine can inspect;
-- belong to root, to the account the engine runs as or to a user in `TrustedUIDs`, and so must every directory the system passes through to reach it, each symlink's target and every `..` included;
-- be writable by nobody else, by its mode or by a POSIX.1e or NFSv4 access-control list, and so must every directory above it. A sticky directory above it, such as `/tmp`, may be writable by others, unless its list lets another account take it or rewrite the list. Each user in `TrustedUIDs` counts as root. No group does, group 0 included, so a directory above the tree that its group can write, such as a `root:root 0775` one, needs `chmod g-w`;
-- for `ToolsDir`'s managed subdirectories, resolve inside the tools tree. `ConfigDir` may live outside it.
+The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, or to a directory above one, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names `ConfigDir` or `ToolsDir`, the account, such as `group 568`, and whether the grant is on `the directory itself` or on `a directory above it`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
 
-The second check runs after `New` has created `ConfigDir`, `ToolsDir` and the managed directories, so a root it created and the filesystem stored as writable by another account refuses to start as well, leaving what it created in place.
+When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/main/filesafe) before `New`.
 
-The check only reports. It changes no mode, owner or list, and creates or repairs nothing. It judges those directories, not the files beneath them.
+A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. An install fails with `the filesystem stores no executable bit` when it does not.
 
-The error matches `ErrRootIntegrity` with `errors.Is`, and `errors.As` gives a `*RootIntegrityError` naming each directory that failed and the first reason it failed. A finding's `Path` names `ConfigDir` and `ToolsDir` by those words and a directory beneath `ToolsDir` by its path relative to it, such as `npm/lib`. It never holds an absolute path, and the findings are sorted by it. The error's text names each directory the same way.
+`New` refuses to start with an error that matches `ErrRootIntegrity` in these cases:
 
-Each root is judged by its path once cleaned, so a symlink at the end of the cleaned path is refused however the path is written. For example, `/data/tools/` and `/data/tools/.` are both judged as `/data/tools`. When `ConfigDir` cleans to the same path as `ToolsDir`, that directory is judged once and named `ToolsDir`. Two different paths that reach one directory are each judged, since each passes through its own directories.
+- one of the directories above exists as something else, such as a file, or is a symlink that reaches nothing
+- the engine cannot inspect it
+- a directory below `ToolsDir` is a symlink that leads out of `ToolsDir`, since an install or a cleanup would then change files elsewhere
 
-A reason names no path. A custody reason locates the refused directory by its depth, the number of components below `/` of the directory the check had reached with every symlink followed. An example is `fails the custody check: filesafe: not under this process's exclusive control: the directory at depth 2, mode 0775, can be modified by gid 1001`. When the refused owner or writer is a user and `TrustedUIDs` is empty, the reason ends with a hint that names no setting. The hint reads `If that user is already privileged on this host, declare the user as trusted`. A failure in a directory above the tree is reported on every path beneath it. Turn it on when the tools tree lives on a volume someone else controls and your server runs privileged.
+It checks this before it writes anything. `ConfigDir` and `ToolsDir` may be symlinks. `errors.As` gives a `*RootIntegrityError` that names each directory and why. A directory is named `ConfigDir`, `ToolsDir` or by its path below `ToolsDir`, such as `npm/lib`, never by an absolute path.
 
 ## Catalog refresh helpers
 
