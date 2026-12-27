@@ -80,12 +80,13 @@ func TestRequestBodies_RefuseTextAndRepeats(t *testing.T) {
 	const trailing = "the request body has data after its JSON value; send one JSON value and nothing after it"
 	_, h := newHandler(t)
 	for name, tc := range map[string]struct{ body, want string }{
-		"a member spelled twice": {`{"names":["a"],"Names":["b"]}`, bodyRepeatReason},
-		"invalid UTF-8":          {"{\"names\":[\"a\xff\"]}", bodyTextReason},
-		"a lone surrogate":       {`{"names":["a\ud800"]}`, bodyTextReason},
-		"a second value":         {`{} {}`, trailing},
-		"trailing bytes":         {`{}x`, trailing},
-		"two nulls":              {`null null`, trailing},
+		"a member named twice": {`{"names":["a"],"names":["b"]}`, bodyRepeatReason},
+		"another letter case":  {`{"Names":["a"]}`, badBodyReason},
+		"invalid UTF-8":        {"{\"names\":[\"a\xff\"]}", bodyTextReason},
+		"a lone surrogate":     {`{"names":["a\ud800"]}`, bodyTextReason},
+		"a second value":       {`{} {}`, trailing},
+		"trailing bytes":       {`{}x`, trailing},
+		"two nulls":            {`null null`, trailing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -376,7 +377,8 @@ func TestBodyRefusal_TheAccessLineNamesTheClass(t *testing.T) {
 		`{"names":"secretish"}`:                 {"value_refused", badBodyReason},
 		`{"secretish":1}`:                       {"unknown_member", badBodyReason},
 		`{"names":[secretish`:                   {"malformed", badBodyReason},
-		`{"names":["secretish"],"Names":["b"]}`: {"repeated_member", bodyRepeatReason},
+		`{"names":["secretish"],"names":["b"]}`: {"repeated_member", bodyRepeatReason},
+		`{"Names":["secretish"]}`:               {"unknown_member", badBodyReason},
 		"{\"names\":[\"secretish\xff\"]}":       {"invalid_text", bodyTextReason},
 		`{"names":` + strings.Repeat("[", 70):   {"over_limit", badBodyReason},
 	} {
