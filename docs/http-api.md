@@ -39,7 +39,7 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 
 | Route | Engine call | Notes |
 | --- | --- | --- |
-| `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install. `server_error` says why an installed language server cannot serve, when your overlay names its [`lsp_command`](configuration.md#config-fields). It is absent when the server answered, was not asked yet or took too long to say |
+| `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install. `latest` is the version an update of all tools would take. `waiting_version` is a newer one that `min_release_age_days` holds back, and `waiting_until` the end of its wait in Unix milliseconds. `server_error` says why an installed language server cannot serve, when your overlay names its [`lsp_command`](configuration.md#config-fields). It is absent when the server answered, was not asked yet or took too long to say |
 | `GET {prefix}/search?q=` | `SearchWithCounts` | Add `&unavailable=1` to include tools the catalog cannot install and, from the package list already on disk, Debian packages apt cannot install here, each with the reason. See below. A search that reaches the engine once it is shutting down is 503 `tool_shutting_down` |
 | `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template. 409 `tool_exists` for a name already in the manifest, before any version lookup |
 | `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A field the entry refuses, such as `python` on an entry that is not `pip:`, is 400 `bad_request`. A version, python or `allow_scripts` change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `tool_has_dependents` with the names |
@@ -50,6 +50,8 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
 | `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named; `url` carries only the refresh URL's scheme and host |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
+| `GET {prefix}/settings` | `Settings` | `{"min_release_age_days": 0}`, the choices that hold for every tool |
+| `PUT {prefix}/settings` | `SetSettings` | The same object, which it also answers. Every field is required. It applies at the next update and starts no job |
 | `POST {prefix}/reconcile` | `Reconcile` | `{"mode": "missing"}` or `{"mode": "full"}`. 202 `{job}`, with a null job when the manifest and the state are empty |
 
 Edit `tools.json` through the Go API (`ParseManifest`, `ReplaceManifest`) or on disk; the REST handler does not serve the file.

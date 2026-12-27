@@ -238,7 +238,10 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	}
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
-		latest = e.versions.Cached(t, e.aquaDef(t.Source))
+		d := e.versions.Cached(t, e.aquaDef(t.Source))
+		if latest = d.take; d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
+			v.WaitingVersion, v.WaitingUntil = d.waiting, unixMilli(d.until)
+		}
 	} else if cat, ok := e.cat().Lookup(name); ok {
 		// The app's own words say why it is held; a row keeps those it was added with.
 		v.Description = cmp.Or(cat.Description, v.Description)
@@ -653,11 +656,11 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 		return t, err
 	}
 	if t.Version == "" {
-		latest, err := e.versions.Latest(ctx, &t, e.aquaDef(t.Source))
+		version, err := e.firstVersion(ctx, name, &t)
 		if err != nil {
-			return t, fmt.Errorf("resolve latest version: %w", err)
+			return t, err
 		}
-		t.Version = latest
+		t.Version = version
 	}
 	if !validVersion(t.Source, t.Version) {
 		return t, versionRejected(t.Source)
@@ -1924,7 +1927,8 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	e.inst.check = func(ctx context.Context, dir string, bins []string) error {
 		return e.checkStaged(ctx, name, t, dir, bins)
 	}
-	defer func() { e.inst.check = nil }()
+	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
+	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
 		if serr := e.recordFailure(name, err); serr != nil {
@@ -2058,14 +2062,14 @@ func (e *Engine) resolveRow(ctx context.Context, name string, t *Tool) error {
 	if t.Version != "" {
 		return nil
 	}
-	latest, err := e.updateTarget(ctx, name, t)
+	version, err := e.firstVersion(ctx, name, t)
 	if err != nil {
-		return fmt.Errorf("resolve latest version: %w", err)
-	}
-	if err := e.commitBump(name, t, latest); err != nil {
 		return err
 	}
-	t.Version = latest
+	if err := e.commitBump(name, t, version); err != nil {
+		return err
+	}
+	t.Version = version
 	return nil
 }
 
@@ -2305,15 +2309,6 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 // version check.
 var errUpdateRaced = errors.New("changed during the version check")
 
-// updateTarget is the version name's row takes when it has none, and the one
-// an update brings it to.
-func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool) (string, error) {
-	if held := e.cat().heldVersion(name, t); held != "" {
-		return held, nil
-	}
-	return e.versions.Latest(ctx, t, e.aquaDef(t.Source))
-}
-
 // updateOne checks one tool for another version than its row's and records the
 // bump in the manifest, reporting whether it committed one. Disabled
 // templates stay offline; pinned tools are skipped unless explicitly named;
@@ -2330,7 +2325,12 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s pinned at %s, skipping", n, t.Version))
 		return false, nil, nil
 	}
-	latest, err := e.updateTarget(ctx, n, &t)
+	age := m.releaseAge()
+	if explicit {
+		// A person asked for this one tool.
+		age = 0
+	}
+	d, err := e.updateTarget(ctx, n, &t, age)
 	if verdict.Is(err, errOnlyPrereleases) {
 		output(fmt.Sprintf("%s stays at %s: %v", n, t.Version, err))
 		return false, nil, nil
@@ -2339,6 +2339,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
 		return false, err, nil
 	}
+	d.tell(n, output)
+	latest := d.take
 	if latest == t.Version {
 		return false, nil, nil
 	}

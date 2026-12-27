@@ -690,10 +690,10 @@ func TestVersionCache_KeysThePrereleaseLine(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := v.Cached(stable, aq); got != "v26.13.0" {
+	if got := v.Cached(stable, aq).take; got != "v26.13.0" {
 		t.Errorf("Cached(stable row) = %q, want v26.13.0", got)
 	}
-	if got := v.Cached(alpha, aq); got != "v27.0.0-alpha.0.0.0" {
+	if got := v.Cached(alpha, aq).take; got != "v27.0.0-alpha.0.0.0" {
 		t.Errorf("Cached(prerelease row) = %q, want v27.0.0-alpha.0.0.0", got)
 	}
 }
@@ -727,10 +727,10 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 			}
 			after := old
 			tc.edit(&after)
-			if got := v.Cached(tool, &after); got != "" {
+			if got := v.Cached(tool, &after).take; got != "" {
 				t.Errorf("Cached(changed %s) = %q, want a miss", tc.name, got)
 			}
-			if got := v.Cached(tool, &before); got != "cli-1.0.0" {
+			if got := v.Cached(tool, &before).take; got != "cli-1.0.0" {
 				t.Errorf("Cached(old definition) = %q, want cli-1.0.0", got)
 			}
 			if tc.latest == "" {
@@ -739,7 +739,7 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 			if got, err := v.Latest(t.Context(), tool, &after); err != nil || got != tc.latest {
 				t.Fatalf("Latest(changed %s) = %q, %v; want %q", tc.name, got, err, tc.latest)
 			}
-			if got := v.Cached(tool, &after); got != tc.latest {
+			if got := v.Cached(tool, &after).take; got != tc.latest {
 				t.Errorf("Cached(changed %s) after Latest = %q, want %q", tc.name, got, tc.latest)
 			}
 		})
@@ -751,8 +751,8 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 func TestVersionCache_NilDefinitionIsTheZeroDefinition(t *testing.T) {
 	v := newTestVersionResolver(nil)
 	tool := &Tool{Source: "aqua:cli/cli", Version: "v1.0.0"}
-	v.cache[toolLatestKey(tool, nil)] = "v2.0.0"
-	if got := v.Cached(tool, &AquaPackage{RepoOwner: "cli", RepoName: "cli"}); got != "v2.0.0" {
+	v.cache[toolLatestKey(tool, nil)] = decision{take: "v2.0.0"}
+	if got := v.Cached(tool, &AquaPackage{RepoOwner: "cli", RepoName: "cli"}).take; got != "v2.0.0" {
 		t.Errorf("Cached(zero definition) = %q, want v2.0.0", got)
 	}
 }

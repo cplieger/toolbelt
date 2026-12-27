@@ -77,7 +77,7 @@ type versionResolver struct {
 	client *http.Client
 	forges forges
 	log    *slog.Logger
-	cache  map[latestKey]string
+	cache  map[latestKey]decision
 	// aptIdx ensures a package index exists before apt-cache runs: with
 	// /var/lib/apt/lists empty, apt-cache answers "no Candidate line" and a
 	// first apt add reads as a broken package name.
@@ -87,7 +87,7 @@ type versionResolver struct {
 }
 
 func newVersionResolver(client *http.Client, f forges, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
-	return &versionResolver{client: client, forges: f, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
+	return &versionResolver{client: client, forges: f, log: log, cache: map[latestKey]decision{}, aptIdx: aptIdx}
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
@@ -116,8 +116,8 @@ func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
 	return key
 }
 
-// Cached returns the cached latest version for the tool, if any.
-func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) string {
+// Cached is the last answer for the tool, empty when it was not asked for.
+func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) decision {
 	key := toolLatestKey(t, aq)
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -146,7 +146,7 @@ func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		return "", fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
 	v.mu.Lock()
-	v.cache[key] = latest
+	v.cache[key] = decision{take: latest}
 	v.mu.Unlock()
 	return latest, nil
 }
@@ -552,55 +552,69 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string, allowPre bo
 // versionResponseCap. With allowPre the releases are read too, under
 // releaseListCap, for the highest one with a file its maker did not withdraw.
 func (v *versionResolver) latestPyPI(ctx context.Context, pkg string, allowPre bool) (string, error) {
-	u := weburl.New("https://pypi.org/pypi/" + url.PathEscape(pkg) + "/json")
-	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
-	defer cancel()
-	version, err := httpclient.Do(ctx, func(ctx context.Context) (string, error) {
-		return v.pypiVersionOnce(ctx, u, allowPre)
-	}, httpclient.WithMaxAttempts(3), httpclient.WithLabel(labelRegistry), httpclient.WithLogger(v.log),
-		httpclient.WithRateLimitRetry(httpclient.RetryAfterCap))
-	if err != nil {
-		return "", requestError(hostRequest(u), err)
-	}
-	if version == "" {
-		return "", noVersion("pypi package", pkg)
-	}
-	return version, nil
-}
-
-// pypiVersionOnce is one attempt, whose error latestPyPI renders. A status
-// keeps its Retry-After for httpclient.Do, and a failure a retry cannot
-// change is Permanent, as GetBytes leaves a body read unretried.
-func (v *versionResolver) pypiVersionOnce(ctx context.Context, u weburl.URL, allowPre bool) (string, error) {
 	limit := int64(versionResponseCap)
 	if allowPre {
 		limit = releaseListCap
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
-	if err != nil {
-		return "", httpclient.Permanent(err)
-	}
-	res, err := v.client.Do(req)
+	doc, err := streamJSON(ctx, v, pypiURL(pkg), limit, func(r io.Reader) (pypiDocument, error) { return readPyPI(r, allowPre) })
 	if err != nil {
 		return "", err
 	}
+	if version := doc.latest(); version != "" {
+		return version, nil
+	}
+	return "", noVersion("pypi package", pkg)
+}
+
+func pypiURL(pkg string) weburl.URL {
+	return weburl.New("https://pypi.org/pypi/" + url.PathEscape(pkg) + "/json")
+}
+
+// streamJSON GETs u and reads at most limit bytes of its answer with read,
+// which keeps what it needs, so a document of many MiB costs little memory. It
+// retries as fetchJSON does.
+func streamJSON[T any](ctx context.Context, v *versionResolver, u weburl.URL, limit int64, read func(io.Reader) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
+	defer cancel()
+	out, err := httpclient.Do(ctx, func(ctx context.Context) (T, error) {
+		return streamOnce(ctx, v, u, limit, read)
+	}, httpclient.WithMaxAttempts(3), httpclient.WithLabel(labelRegistry), httpclient.WithLogger(v.log),
+		httpclient.WithRateLimitRetry(httpclient.RetryAfterCap))
+	if err != nil {
+		return out, requestError(hostRequest(u), err)
+	}
+	return out, nil
+}
+
+// streamOnce is one attempt, whose error streamJSON renders. A status keeps its
+// Retry-After for httpclient.Do, and a failure a retry cannot change is
+// Permanent, as GetBytes leaves a body read unretried.
+func streamOnce[T any](ctx context.Context, v *versionResolver, u weburl.URL, limit int64, read func(io.Reader) (T, error)) (out T, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
+	if err != nil {
+		return out, httpclient.Permanent(err)
+	}
+	res, err := v.client.Do(req)
+	if err != nil {
+		return out, err
+	}
 	defer res.Body.Close()
 	if statusErr := httpclient.CheckStatus(res); statusErr != nil {
-		return "", retryAfterError{err: statusErr, wait: httpclient.ParseRetryAfter(res.Header.Get("Retry-After"))}
+		return out, retryAfterError{err: statusErr, wait: httpclient.ParseRetryAfter(res.Header.Get("Retry-After"))}
 	}
 	body := &countingReader{r: io.LimitReader(res.Body, limit)}
-	version, err := pypiVersion(body, allowPre)
+	out, err = read(body)
 	switch {
 	case body.err != nil:
-		return "", httpclient.Permanent(body.err)
+		return out, httpclient.Permanent(body.err)
 	case err != nil && body.n >= limit:
 		// What it looks for was not in the first bytes, which a retry does not
 		// change.
-		return "", weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", limit), httpclient.NewResponseTooLargeError(limit))
+		return out, weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", limit), httpclient.NewResponseTooLargeError(limit))
 	case err != nil:
-		return "", httpclient.Permanent(weburl.Fixed("response is not the expected JSON", ErrUpstream))
+		return out, httpclient.Permanent(weburl.Fixed("response is not the expected JSON", ErrUpstream))
 	}
-	return version, nil
+	return out, nil
 }
 
 // retryAfterError carries a status answer's Retry-After to httpclient.Do, as
@@ -631,20 +645,41 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// errInfoRead stops pypiVersion's walk once the info member is decoded.
+// pypiDocument is what the engine reads of PyPI's document for a package:
+// the newest release and, when asked for, every release.
+type pypiDocument struct {
+	version  string
+	releases []offer
+}
+
+// latest is the version the document names or the highest prerelease above it.
+func (d *pypiDocument) latest() string {
+	var names []string
+	for _, o := range d.releases {
+		if !o.withdrawn {
+			names = append(names, o.version)
+		}
+	}
+	if pick := highestPythonRelease(names); isPrereleaseTag(pick, "") {
+		return strings.Replace(pick, "-dev", ".dev", 1)
+	}
+	return d.version
+}
+
+// errInfoRead stops readPyPI's walk once the info member is decoded.
 var errInfoRead = errors.New("info read")
 
-// pypiVersion walks PyPI's document to its "info" member and returns that
-// member's "version", reading no further, or with allowPre the highest of it
-// and the prereleases among the "releases".
-func pypiVersion(r io.Reader, allowPre bool) (string, error) {
+// readPyPI walks PyPI's document to its "info" member and reads no further, or
+// with all to its "releases" too.
+func readPyPI(r io.Reader, all bool) (pypiDocument, error) {
 	dec := jsonx.NewDecoder(r, 0)
-	var version string
-	var releases []string
+	var doc pypiDocument
 	err := dec.Object(func(key string) error {
 		switch {
-		case key == "releases" && allowPre:
-			return pypiReleases(dec, &releases)
+		case key == "releases" && all:
+			var err error
+			doc.releases, err = pypiReleases(dec)
+			return err
 		case key != "info":
 			return dec.Skip()
 		}
@@ -654,37 +689,42 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 		if err := dec.Decode(&info); err != nil {
 			return err
 		}
-		version = info.Version
-		if allowPre {
+		doc.version = info.Version
+		if all {
 			return nil
 		}
 		return errInfoRead
 	})
 	if err != nil && !errors.Is(err, errInfoRead) {
-		return "", err
+		return pypiDocument{}, err
 	}
-	if pick := highestPythonRelease(releases); isPrereleaseTag(pick, "") {
-		return strings.Replace(pick, "-dev", ".dev", 1), nil
-	}
-	return version, nil
+	return doc, nil
 }
 
-// pypiReleases adds each release that holds a file its maker did not withdraw
-// ("yanked", https://peps.python.org/pep-0592/).
-func pypiReleases(dec *jsonx.Decoder, releases *[]string) error {
-	type file struct {
-		Yanked bool `json:"yanked"`
-	}
-	return dec.Object(func(release string) error {
-		var files []file
+// pypiReleases reads each release with the time of its last file. One without
+// a file, or whose every file its maker withdrew ("yanked",
+// https://peps.python.org/pep-0592/), is withdrawn.
+func pypiReleases(dec *jsonx.Decoder) ([]offer, error) {
+	var out []offer
+	err := dec.Object(func(release string) error {
+		var files []struct {
+			Uploaded time.Time `json:"upload_time_iso_8601"`
+			Yanked   bool      `json:"yanked"`
+		}
 		if err := dec.Decode(&files); err != nil {
 			return err
 		}
-		if slices.ContainsFunc(files, func(f file) bool { return !f.Yanked }) {
-			*releases = append(*releases, release)
+		o := offer{version: release, withdrawn: true}
+		for _, f := range files {
+			o.withdrawn = o.withdrawn && f.Yanked
+			if f.Uploaded.After(o.out) {
+				o.out = f.Uploaded
+			}
 		}
+		out = append(out, o)
 		return nil
 	})
+	return out, err
 }
 
 // highestPythonRelease is the highest of releases, a ".dev" part written as

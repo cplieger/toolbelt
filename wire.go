@@ -145,8 +145,14 @@ type ToolInfo struct {
 	Description      string `json:"description,omitempty"`
 	Origin           string `json:"origin,omitempty"`
 	InstalledVersion string `json:"installed_version,omitempty"`
-	Latest           string `json:"latest,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
+	// Latest is the version an update of all tools would take, when it is
+	// another than Version.
+	Latest string `json:"latest,omitempty"`
+	// WaitingVersion is a newer version that Settings.MinReleaseAgeDays still
+	// holds back, until WaitingUntil. An update of this one tool takes it.
+	WaitingVersion string     `json:"waiting_version,omitempty"`
+	WaitingUntil   UnixMillis `json:"waiting_until,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
 	// ServerError says, in one line, why an installed language server cannot
 	// serve (CatalogEntry.LspCommand). It is empty when the server answered, took
 	// too long to say, or was not asked since this start.

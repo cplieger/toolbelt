@@ -108,6 +108,10 @@ type Manifest struct {
 	// document.
 	Comment []string `json:"_comment,omitempty"`
 	Version int      `json:"version"`
+	// MinReleaseAgeDays is how many days a version must have been out before an
+	// update of all tools, or a first install, takes it. 0 waits for nothing.
+	// Engine.SetSettings writes it.
+	MinReleaseAgeDays int `json:"min_release_age_days,omitempty"`
 }
 
 // ToolStatus is the engine-owned per-tool machine state.
@@ -117,6 +121,10 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
+	// SeenAt is when an update first saw SeenVersion, a version that waits
+	// (Manifest.MinReleaseAgeDays) and whose source does not say when it came out.
+	SeenAt      time.Time `json:"seen_at,omitzero"`
+	SeenVersion string    `json:"seen_version,omitempty"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
@@ -361,6 +369,9 @@ func stripBOM(data []byte) []byte {
 // cannot use instead of rewriting it. An error names the key only once the
 // key has passed, and the refused field by its grammar, never its value.
 func validateManifest(m *Manifest) error {
+	if err := validateReleaseAge(m.MinReleaseAgeDays); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		if !validToolName(name) {
 			return errors.New("invalid tool name: a key must be " + toolNameRule)

@@ -70,6 +70,8 @@ An entry's name, its key in `tools.json`, is one path segment of 1 to 80 ASCII l
 | `install`, `uninstall` | The bash scripts for a `manual` source |
 | `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. One name, never a path. Empty means the tool name |
 
+Beside `tools`, `min_release_age_days` in `tools.json` makes new versions wait that many days, 0 to 365, before an update of all tools or a first installation takes them. Without it nothing waits. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules.
+
 A `_comment` array at the top of `tools.json` survives the engine's rewrites. Any other word the engine does not know, such as a misspelled one, is passed over and lost at its next write. The engine log names its place once for each edit: `tools.json holds a word the engine does not know, which it passes over`.
 
 ## The default seed

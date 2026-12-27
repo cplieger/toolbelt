@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## New versions can wait a number of days
+
+`min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.
+
+- `Latest` on an inventory row is now the version an update of all tools would take. A newer one that waits is in `WaitingVersion` and `WaitingUntil`.
+
+Steps:
+
+1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that updating one tool takes its newest version at once.
+2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
+3. To go back to an older version of your app after using it, first remove every `seen_version` and `seen_at` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
 ## A tool follows prereleases only when it says so
 
 Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give their prereleases too, which they did not before.
