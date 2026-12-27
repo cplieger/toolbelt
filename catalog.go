@@ -39,8 +39,10 @@ type CatalogEntry struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Source      string `json:"source"`
-	// Version is the default pinned version for entries without an
-	// upstream version source (manual installs).
+	// Version is what an install without a version takes. On any source but
+	// manual and apt it also holds the tool: every update goes to it, an older
+	// one included, for a tool whose newest release another one cannot work
+	// with. A row the user pinned is not held.
 	Version   string   `json:"version,omitempty"`
 	Install   string   `json:"install,omitempty"`   // manual-source entries
 	Uninstall string   `json:"uninstall,omitempty"` // manual-source entries
@@ -723,4 +725,20 @@ func mergeOverlayEntry(cur, patch *CatalogEntry) {
 	if patch.Probe != "" {
 		cur.Probe = patch.Probe
 	}
+}
+
+// heldVersion is the version c holds name's row t at, "" for none
+// (CatalogEntry.Version). An entry of another source than the row's says
+// nothing about it, as in mergeCatalogDefaults. A disabled or manual row has no
+// update, an unpinned apt: row follows apt's candidate, and a version the user
+// pinned is theirs.
+func (c *Catalog) heldVersion(name string, t *Tool) string {
+	kind := sourceKind(t.Source)
+	if t.Disabled || t.Pin && t.Version != "" || kind == SourceManual || kind == SourceApt {
+		return ""
+	}
+	if entry, ok := c.Lookup(name); ok && entry.Source == t.Source {
+		return entry.Version
+	}
+	return ""
 }
