@@ -1,9 +1,7 @@
 package toolbelt
 
 import (
-	"bytes"
 	"context"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 )
 
 // TestStore_LogsOnlyOnceItsLockIsFree: a log handler that calls Inventory
@@ -51,7 +50,7 @@ func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
 			var got error
 			var answered bool
 			matched := 0
-			e.store.log = slog.New(callOnLog(func(r slog.Record) {
+			e.store.log, e.store.gate = heldlog.New(slog.New(callOnLog(func(r slog.Record) {
 				if r.Message != tc.message {
 					return
 				}
@@ -60,7 +59,7 @@ func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
 				}
 				go func() { _, err := e.Inventory(); inventory <- err }()
 				got, answered = returnsWithin(inventory, 30*time.Second)
-			}))
+			})))
 			if err := tc.write(e.store); err != nil {
 				t.Fatalf("store write = %v", err)
 			}
@@ -75,69 +74,5 @@ func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
 				t.Errorf("Inventory from the log handler = %v, want nil", got)
 			}
 		})
-	}
-}
-
-// TestHeldLog_ReplaysRecordsAsLogged: held records reach the logger in the
-// order they were logged, with the attrs and groups their logger added, and
-// the logger's level judges each one when it is replayed.
-func TestHeldLog_ReplaysRecordsAsLogged(t *testing.T) {
-	held := &heldLog{}
-	l := slog.New(&heldHandler{log: held})
-	l.With("a", 1).WithGroup("g").Info("first", "b", 2)
-	l.Debug("below the level")
-	l.WithGroup("").Warn("second")
-	var out bytes.Buffer
-	held.replay(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{
-		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-			if len(groups) == 0 && a.Key == slog.TimeKey {
-				return slog.Attr{}
-			}
-			return a
-		},
-	})))
-	if want := "level=INFO msg=first a=1 g.b=2\nlevel=WARN msg=second\n"; out.String() != want {
-		t.Errorf("replayed lines = %q, want %q", out.String(), want)
-	}
-}
-
-type ctxKey struct{}
-
-// scribble is a destination handler that writes over the attrs WithAttrs
-// hands it, as the slog.Handler contract lets it, and records each record's
-// context value and attrs.
-type scribble struct {
-	got   *[]string
-	attrs []slog.Attr
-}
-
-func (scribble) Enabled(context.Context, slog.Level) bool { return true }
-
-func (s scribble) Handle(ctx context.Context, r slog.Record) error {
-	*s.got = append(*s.got, fmt.Sprintf("%v %s %v", ctx.Value(ctxKey{}), r.Message, s.attrs))
-	return nil
-}
-
-func (s scribble) WithAttrs(attrs []slog.Attr) slog.Handler {
-	kept := append(slices.Clip(s.attrs), attrs...)
-	attrs[0] = slog.String("a", "scribbled")
-	return scribble{got: s.got, attrs: kept}
-}
-
-func (s scribble) WithGroup(string) slog.Handler { return s }
-
-// TestHeldLog_ReplayKeepsContextAndOwnAttrs: each record is replayed with the
-// context it was logged with, and a destination that writes over the attrs
-// of one record's scope leaves the next record's alone.
-func TestHeldLog_ReplayKeepsContextAndOwnAttrs(t *testing.T) {
-	held := &heldLog{}
-	l := slog.New(&heldHandler{log: held}).With("a", 1)
-	l.InfoContext(context.WithValue(t.Context(), ctxKey{}, "first-ctx"), "first")
-	l.InfoContext(context.WithValue(t.Context(), ctxKey{}, "second-ctx"), "second")
-	var got []string
-	held.replay(slog.New(scribble{got: &got}))
-	want := []string{"first-ctx first [a=1]", "second-ctx second [a=1]"}
-	if !slices.Equal(got, want) {
-		t.Errorf("replayed = %q, want %q", got, want)
 	}
 }

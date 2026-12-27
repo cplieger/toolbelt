@@ -449,6 +449,32 @@ func TestAListingThatFailsAfterTheInstallIsTheAnswer(t *testing.T) {
 	env := newFakeEnv(t)
 	env.placeVersion(prevVersion)
 	m := env.manager()
+	sentinel := filepath.Join(env.versionDir(pinnedVersion), sentinelName)
+	m.readDir = func(path string) ([]fs.DirEntry, error) {
+		if path == env.versionsRoot() && exists(sentinel) {
+			return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
+		}
+		return os.ReadDir(path)
+	}
+	err := m.Ensure(t.Context())
+	if !errors.Is(err, syscall.EIO) || strings.Contains(err.Error(), env.root) {
+		t.Fatalf("Ensure error = %v, want the listing's EIO naming no path", err)
+	}
+	if !exists(sentinel) {
+		t.Errorf("the published pin was removed")
+	}
+	if ready, _ := m.Ready(); ready {
+		t.Errorf("Ready() = true after a selection whose listing failed")
+	}
+}
+
+// TestAListingThatFailsAfterTheDownloadInstallsNothing pins the second pass's
+// own selection: when its listing fails, the download is not installed over
+// a tree it could not see, Ensure answers that failure, and nothing serves.
+func TestAListingThatFailsAfterTheDownloadInstallsNothing(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
 	m.readDir = func(path string) ([]fs.DirEntry, error) {
 		if path == env.versionsRoot() && env.fetchCount() > 0 {
 			return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
@@ -459,8 +485,9 @@ func TestAListingThatFailsAfterTheInstallIsTheAnswer(t *testing.T) {
 	if !errors.Is(err, syscall.EIO) || strings.Contains(err.Error(), env.root) {
 		t.Fatalf("Ensure error = %v, want the listing's EIO naming no path", err)
 	}
-	if !exists(filepath.Join(env.versionDir(pinnedVersion), sentinelName)) {
-		t.Errorf("the published pin was removed")
+	if env.fetchCount() != 1 || exists(env.versionDir(pinnedVersion)) {
+		t.Errorf("fetches = %d, pin directory present = %v, want one download installed nowhere",
+			env.fetchCount(), exists(env.versionDir(pinnedVersion)))
 	}
 	if ready, _ := m.Ready(); ready {
 		t.Errorf("Ready() = true after a selection whose listing failed")

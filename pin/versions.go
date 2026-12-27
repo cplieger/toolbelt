@@ -564,8 +564,8 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 // selection then reads, so a partial directory is never a candidate and one
 // that scan could not inspect is kept and reported there; one another account
 // can write is kept and reported here. It runs under a clean custody verdict
-// while no staging tree of this manager exists: Ensure holds opSem and
-// creates its stage later.
+// while no staging tree of this manager exists: a pass of Ensure holds opSem,
+// creates its stage later and removes it before the slot is free.
 func (m *Manager) prunePartials(inv *inventory) {
 	for _, name := range slices.Sorted(maps.Keys(inv.shared)) {
 		m.log.Warn("not removing an incomplete version directory: it is not provably private to this process, so another account may have removed what it lacks",

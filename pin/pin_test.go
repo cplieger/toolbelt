@@ -807,10 +807,7 @@ func assertNoWorkingDirectoryOnPATH(t *testing.T, overlay []string) {
 }
 
 // The operation slot has two halves and neither is sufficient alone: WAITING for
-// it honours the caller's context, and the work that has been ADMITTED does not.
-// Consumers were compensating for the absence of both with their own admission
-// gates plus a context.WithoutCancel wrapper, which is library knowledge that
-// nothing kept in step (one of two consumers had neither).
+// it honours the caller's context, and a Rescan's ADMITTED work does not.
 
 // TestOperationWaitIsCancellable pins that a caller giving up while queued returns
 // promptly instead of holding a goroutine until an operation it never started ends.
@@ -825,14 +822,18 @@ func TestOperationWaitIsCancellable(t *testing.T) {
 		m := env.manager()
 
 		// Occupy the slot exactly as a running operation would.
-		if err := m.acquireOp(t.Context()); err != nil {
+		release, err := m.acquireOp(t.Context())
+		if err != nil {
 			t.Fatalf("acquireOp: %v", err)
 		}
-		defer m.releaseOp()
+		defer release()
 
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
-		go func() { done <- m.acquireOp(ctx) }()
+		go func() {
+			_, err := m.acquireOp(ctx)
+			done <- err
+		}()
 
 		// It must still be waiting: the slot is taken.
 		synctest.Wait()
@@ -866,7 +867,8 @@ func TestRescanQueuedCallerCanAbandon(t *testing.T) {
 	}
 	readyBefore, _ := m.Ready()
 
-	if err := m.acquireOp(t.Context()); err != nil {
+	release, err := m.acquireOp(t.Context())
+	if err != nil {
 		t.Fatalf("acquireOp: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -885,7 +887,7 @@ func TestRescanQueuedCallerCanAbandon(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("an abandoned queued Rescan never returned")
 	}
-	m.releaseOp()
+	release()
 
 	if ready, why := m.Ready(); ready != readyBefore {
 		t.Errorf("Ready() = (%v, %v) after an abandoned rescan, want it unchanged (%v)", ready, why, readyBefore)
