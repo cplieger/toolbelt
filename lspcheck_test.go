@@ -47,7 +47,9 @@ func TestAskServer(t *testing.T) {
 		"a good end without an answer":  {script: `exit 0`, why: "it ended without an answer", answered: true},
 		"a banner before the header":    {script: `printf 'Server 1.0 '; say '{"id":1,"result":{}}'` + stay, answered: true},
 		"no result and no error":        {script: `say '{"id":1}'; exit 0`, why: "it ended without an answer", answered: true},
-		"an answer while it is stopped": {script: `trap "say '{\"id\":1,\"error\":{\"message\":\"late\"}}'; exit" TERM; while :; do sleep 0.05; done`, wait: 300 * time.Millisecond},
+		"an answer while it is stopped": {script: `trap "say '{\"id\":1,\"error\":{\"message\":\"late\"}}'; exit" TERM; while :; do sleep 0.05; done`, wait: 2 * time.Second},
+		"an error of blanks":            {script: `say '{"id":1,"error":{"message":" \n"}}'` + stay, why: "it answered with an error", answered: true},
+		"a fault of its own":            {script: `kill -SEGV $$`, why: "it ended without an answer: signal: segmentation fault", answered: true},
 		"silence":                       {script: `exec sleep 60`, wait: 300 * time.Millisecond},
 		"an error beside a null result": {script: `say '{"id":1,"result":null,"error":{"message":"no"}}'` + stay, why: "no", answered: true},
 	} {
@@ -59,6 +61,7 @@ func TestAskServer(t *testing.T) {
 			placeServer(t, e, `: > "$(mktemp)"; `+tc.script)
 			start := time.Now()
 			why, answered, err := e.askServer(ctx, []string{"srv", "--stdio"})
+			why = strings.TrimSuffix(why, " (core dumped)") // the host's choice
 			if err != nil || why != tc.why || answered != tc.answered {
 				t.Errorf("askServer = %q, %v, %v; want %q, %v", why, answered, err, tc.why, tc.answered)
 			}
@@ -140,13 +143,15 @@ func TestCheckServers_AsksAgainWhenWhatItNeedsMoved(t *testing.T) {
 
 // A host that cannot start the server, or that kills it, says nothing about it.
 func TestAskServer_AFaultOfTheHostIsNoVerdict(t *testing.T) {
-	t.Run("killed", func(t *testing.T) {
-		e := newTestEngine(t, nil)
-		placeServer(t, e, `kill -9 $$`)
-		if why, answered, err := e.askServer(t.Context(), []string{"srv"}); err == nil || answered || why != "" {
-			t.Errorf("askServer = %q, %v, %v; want an error alone", why, answered, err)
-		}
-	})
+	for _, signal := range []string{"KILL", "TERM"} {
+		t.Run("stopped with "+signal, func(t *testing.T) {
+			e := newTestEngine(t, nil)
+			placeServer(t, e, `kill -`+signal+` $$`)
+			if why, answered, err := e.askServer(t.Context(), []string{"srv"}); err == nil || answered || why != "" {
+				t.Errorf("askServer = %q, %v, %v; want an error alone", why, answered, err)
+			}
+		})
+	}
 	t.Run("a file that is still written", func(t *testing.T) {
 		e := newTestEngine(t, nil)
 		placeServer(t, e, `:`)
@@ -241,9 +246,41 @@ func TestCheckServers_SilenceEndsTheJobInTime(t *testing.T) {
 	}
 }
 
+// TestCheckServers_ARestOfTheWaitIsNoTurn pins that a server which had only
+// what another one left of the wait is asked again.
+func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
+	orig := lspAnswerWait
+	t.Cleanup(func() { lspAnswerWait = orig })
+	e := serverEngine(t)
+	placeServer(t, e, `sleep 2; say '{"id":1,"error":{"message":"late"}}'; exec sleep 60`)
+	seedManifest(t, e, map[string]Tool{
+		"srv":  {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+		"srv2": {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+	})
+	for _, name := range []string{"srv", "srv2"} {
+		if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.InstalledVersion = "1" }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lspAnswerWait = 3500 * time.Millisecond
+	e.checkServers(t.Context(), func(string) {})
+	if e.servers.get("srv").why != "late" || e.servers.get("srv2").of != "" {
+		t.Fatalf("verdicts %+v and %+v, want the first server's alone", e.servers.get("srv"), e.servers.get("srv2"))
+	}
+	lspAnswerWait = time.Minute
+	e.checkServers(t.Context(), func(string) {})
+	if got := e.servers.get("srv2").why; got != "late" {
+		t.Errorf("the second server's verdict = %q, want its own words from the next job", got)
+	}
+}
+
 func TestServerWords_KeepsBothEndsOfALongText(t *testing.T) {
 	e := newTestEngine(t, nil)
-	got := e.serverWords("cause of Node\n" + strings.Repeat("  at é\n", 200) + "cause of Python\n")
+	var said bothEnds
+	for _, part := range []string{"cause of Node\n", strings.Repeat("  at é\n", 20_000), "cause of ", "Python\n"} {
+		_, _ = said.Write([]byte(part))
+	}
+	got := e.serverWords(said.String())
 	if !strings.HasPrefix(got, "cause of Node ") || !strings.HasSuffix(got, " cause of Python") || len(got) > lspWordsCap+len(" ... ") || !utf8.ValidString(got) {
 		t.Errorf("serverWords = %q (%d bytes), want both ends of the text within the limit", got, len(got))
 	}
