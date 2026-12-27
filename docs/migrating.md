@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A broken tools.json no longer stops the engine at its start
+
+`New` failed when `tools.json` had a syntax error or a value the engine refuses. Now it returns an engine that changes nothing and waits for the repair, as [A broken tools.json at the start](how-it-works.md#a-broken-toolsjson-at-the-start) describes. The new `Engine.ManifestProblem` says what is wrong with the file.
+
+Steps:
+
+1. If your app looks for `ErrManifestInvalid` in the error of `New`, look at `ManifestProblem` after `New` instead. Code that waits for the repair and then calls `New` again is no longer needed.
+2. If your app has a health check or a page for the tools, show `ManifestProblem` there.
+
 ## New versions can wait a number of days
 
 `min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.

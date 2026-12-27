@@ -16,7 +16,7 @@ The engine uses three data files. The manifest and the state live under `ConfigD
 
 An absent `tools-state.json` means nothing is installed. One the engine cannot read, a FIFO, a directory or a document of the wrong shape fails every call that needs it with an error matching `ErrStateUnreadable`, and the engine writes nothing over it. Repair the file, or delete it, which makes the engine forget every install.
 
-It accepts only manifest schema version 2. Any other version fails `New`, and the engine never rewrites or backs up a manifest it does not recognise.
+It accepts only manifest schema version 2. A file of any other version is refused like one with a syntax error, and the engine never rewrites or backs up a manifest it does not recognise.
 
 ## Editing tools.json
 
@@ -34,7 +34,15 @@ The applied manifest moves only when the engine writes the file or when you call
 
 To write the file for a person, use `ReplaceManifest(content, expected)` while the engine runs. It writes the bytes as given under the store lock, so no install can write over them or be written over, and queues a reconcile. `expected` is the SHA-256 of the file the person edited. If the file on disk has another one, the call writes nothing and returns a `*StaleManifestError`, which holds the current bytes in `Current` and matches `ErrManifestStale`. With `nil`, no digest is compared. It refuses a document `ParseManifest` refuses, one with a member `Manifest` does not define, such as a misspelled key, and one that drops a tool the catalog marks essential (`ErrEssential`). With no engine running, `WriteManifest` validates and writes the file the same way, without the catalog check.
 
-A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`.
+### A broken tools.json at the start
+
+When `tools.json` has a mistake at the start, `New` still returns an engine. It logs one error with the place of the mistake, and nothing is installed, changed or removed until the file is repaired. The installed tools stay in `bin/` and keep working. Every call and job that needs the list fails with an error that matches `ErrManifestInvalid`.
+
+The engine reads the file again every 10 seconds. Once it can use it, it queues a `ReconcileMissing` pass by itself, without a restart. A file that is deleted instead becomes the configured seed after two reads that find none.
+
+`ManifestProblem()` says at any time why the file on disk cannot be used, or nil. Use it for a health check or a note on your page, because it never fails for another reason.
+
+A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`. At the start it fails `New`, and so does a file the engine is not allowed to read.
 
 ## The life of a tool
 
