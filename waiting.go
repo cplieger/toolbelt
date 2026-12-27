@@ -252,7 +252,7 @@ func (v *versionResolver) forgeOffers(ctx context.Context, rr releaseRef, aq *Aq
 		rels, err = f.releases(ctx, rr.Path)
 		add(rels)
 	} else {
-		err = f.newestReleases(ctx, rr.Path, add)
+		err = f.newestReleases(ctx, rr.Path, olderReleasePages, add)
 	}
 	if err != nil {
 		return nil, err
