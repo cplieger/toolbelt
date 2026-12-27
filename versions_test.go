@@ -292,6 +292,7 @@ func TestLatestAqua_LatestReleaseFailingTheFilterFallsBackToTags(t *testing.T) {
 func TestLatestAqua_RuntimeResolvesFromItsOwnIndex(t *testing.T) {
 	cases := []struct {
 		name, source, version, host, path, body, want string
+		pre                                           bool
 		aq                                            *AquaPackage
 	}{
 		{
@@ -320,7 +321,7 @@ func TestLatestAqua_RuntimeResolvesFromItsOwnIndex(t *testing.T) {
 			want: "v26.13.0",
 		},
 		{
-			name: "node follows the prerelease line it is on", source: "aqua:nodejs/node", version: "v27.0.0-alpha.0.0.0",
+			name: "node gives a prerelease to a row that takes them", source: "aqua:nodejs/node", pre: true,
 			host: "nodejs.org", path: "/dist/index.json",
 			body: `[{"version":"v27.0.0-alpha.0.0.0"},{"version":"v26.13.0"},{"version":"v26.12.1"}]`,
 			aq:   &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "nodejs", RepoName: "node"},
@@ -353,7 +354,7 @@ func TestLatestAqua_RuntimeResolvesFromItsOwnIndex(t *testing.T) {
 			}))
 			v := newTestVersionResolver(srv.Client())
 
-			got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: tc.version}, tc.aq)
+			got, err := v.Latest(t.Context(), &Tool{Source: tc.source, Version: tc.version, Prereleases: tc.pre}, tc.aq)
 			if err != nil {
 				t.Fatalf("Latest(%s) = %v", tc.source, err)
 			}
@@ -1577,7 +1578,7 @@ func TestLatestGoModule_LatestPseudoVersionWithNoGoMod(t *testing.T) {
 	mod := "/example.com/m/@v/" + pseudo + ".mod"
 	t.Run("a row that follows prereleases", func(t *testing.T) {
 		v, asked := goProxy(t, routes)
-		got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: pseudo}, nil)
+		got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Prereleases: true}, nil)
 		if !errors.Is(err, ErrUpstream) || !slices.Contains(*asked, mod) {
 			t.Errorf("Latest = %q, %v after asking %v; want ErrUpstream for the missing %s", got, err, *asked, mod)
 		}

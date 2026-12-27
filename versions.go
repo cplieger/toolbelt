@@ -193,27 +193,36 @@ func (v *versionResolver) latestRelease(ctx context.Context, ref string, allowPr
 }
 
 // latestGitHubRelease is the release GitHub marks as the latest or, with
-// allowPre, the highest of the 100 newest that pass aq's filter. GitHub orders
-// them by creation (https://docs.github.com/rest/releases/releases#list-releases),
-// so a prerelease that is worth following is among them.
+// allowPre, the highest of the newest ones.
 func (v *versionResolver) latestGitHubRelease(ctx context.Context, repo string, aq *AquaPackage, allowPre bool) (string, error) {
-	if !allowPre {
-		rel, err := v.forges.github.latestRelease(ctx, repo)
-		if failed, ok := err.(*forgeReadError); ok && failed.missing {
-			// GitHub answers alike for no such repository and for one that has
-			// published prereleases alone.
-			if rels, lerr := v.forges.github.newestReleases(ctx, repo); lerr == nil && slices.ContainsFunc(rels, func(r forgeapi.Release) bool { return r.Prerelease && !r.Draft }) {
-				return "", fmt.Errorf("%s: %w", repo, errOnlyPrereleases)
-			}
-		}
-		if err != nil {
-			return "", err
-		}
-		if rel.TagName == "" {
-			return "", fmt.Errorf("%s has no latest release", repo)
-		}
-		return rel.TagName, nil
+	if allowPre {
+		return v.highestGitHubRelease(ctx, repo, aq)
 	}
+	rel, err := v.forges.github.latestRelease(ctx, repo)
+	if failed, ok := err.(*forgeReadError); ok && failed.missing && v.hasPrerelease(ctx, repo) {
+		return "", fmt.Errorf("%s: %w", repo, errOnlyPrereleases)
+	}
+	if err != nil {
+		return "", err
+	}
+	if rel.TagName == "" {
+		return "", fmt.Errorf("%s has no latest release", repo)
+	}
+	return rel.TagName, nil
+}
+
+// hasPrerelease tells a repository that has published prereleases alone from
+// one that is not there, since GitHub answers 404 for the latest release of both.
+func (v *versionResolver) hasPrerelease(ctx context.Context, repo string) bool {
+	rels, err := v.forges.github.newestReleases(ctx, repo)
+	return err == nil && slices.ContainsFunc(rels, func(r forgeapi.Release) bool { return r.Prerelease && !r.Draft })
+}
+
+// highestGitHubRelease is the highest of the 100 newest releases that pass aq's
+// filter. GitHub orders them by creation
+// (https://docs.github.com/rest/releases/releases#list-releases), so a
+// prerelease worth following is among them.
+func (v *versionResolver) highestGitHubRelease(ctx context.Context, repo string, aq *AquaPackage) (string, error) {
 	rels, err := v.forges.github.newestReleases(ctx, repo)
 	if err != nil {
 		return "", err
@@ -627,7 +636,7 @@ var errInfoRead = errors.New("info read")
 
 // pypiVersion walks PyPI's document to its "info" member and returns that
 // member's "version", reading no further, or with allowPre the highest of it
-// and the "releases" that hold a file.
+// and the prereleases among the "releases".
 func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 	dec := jsonx.NewDecoder(r, 0)
 	var version string
@@ -635,21 +644,7 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 	err := dec.Object(func(key string) error {
 		switch {
 		case key == "releases" && allowPre:
-			return dec.Object(func(release string) error {
-				var files []struct {
-					Yanked bool `json:"yanked"`
-				}
-				if err := dec.Decode(&files); err != nil {
-					return err
-				}
-				for _, f := range files {
-					if !f.Yanked {
-						releases = append(releases, release)
-						break
-					}
-				}
-				return nil
-			})
+			return pypiReleases(dec, &releases)
 		case key != "info":
 			return dec.Skip()
 		}
@@ -674,15 +669,33 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 	return version, nil
 }
 
-// highestPythonRelease is the highest of releases with a ".dev" part written as
-// go-version reads it; one it cannot read, a ".post" release, is left out
+// pypiReleases adds each release that holds a file its maker did not withdraw
+// ("yanked", https://peps.python.org/pep-0592/).
+func pypiReleases(dec *jsonx.Decoder, releases *[]string) error {
+	type file struct {
+		Yanked bool `json:"yanked"`
+	}
+	return dec.Object(func(release string) error {
+		var files []file
+		if err := dec.Decode(&files); err != nil {
+			return err
+		}
+		if slices.ContainsFunc(files, func(f file) bool { return !f.Yanked }) {
+			*releases = append(*releases, release)
+		}
+		return nil
+	})
+}
+
+// highestPythonRelease is the highest of releases, a ".dev" part written as
+// go-version reads it. One it cannot read, a ".post" release, is left out
 // (https://packaging.python.org/en/latest/specifications/version-specifiers/).
 func highestPythonRelease(releases []string) string {
-	comparable := make([]string, 0, len(releases))
+	readable := make([]string, 0, len(releases))
 	for _, r := range releases {
-		comparable = append(comparable, strings.Replace(r, ".dev", "-dev", 1))
+		readable = append(readable, strings.Replace(r, ".dev", "-dev", 1))
 	}
-	return latestTag(comparable, "", true)
+	return latestTag(readable, "", true)
 }
 
 func (v *versionResolver) latestCrate(ctx context.Context, name string, allowPre bool) (string, error) {

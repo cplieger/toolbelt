@@ -2331,7 +2331,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		return false, nil, nil
 	}
 	latest, err := e.updateTarget(ctx, n, &t)
-	if errors.Is(err, errOnlyPrereleases) {
+	if verdict.Is(err, errOnlyPrereleases) {
 		output(fmt.Sprintf("%s stays at %s: %v", n, t.Version, err))
 		return false, nil, nil
 	}
