@@ -158,16 +158,13 @@ func (e *Engine) cachedCatalog(baked *Catalog) (prepared *Catalog, digest [sha25
 			"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
 		return nil, digest
 	}
-	prepared, whole, err := e.prepareCatalog(cached)
+	prepared, digest, err = e.prepareCatalog(cached, raw)
 	if err != nil {
 		e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", err)
 		return nil, digest
 	}
 	e.log.Info("toolbelt: catalog loaded from refresh cache",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
-	if whole {
-		digest = sha256.Sum256(raw)
-	}
 	return prepared, digest
 }
 
@@ -194,21 +191,24 @@ func (e *Engine) cachedCatalogPath() string {
 // scripts), then the consumer overlays applied to a COPY, then the
 // consumer's required-name verification. c itself is never modified, and the copy drops c's
 // essential marks: only the app's own baked catalog and overlays declare one.
-// whole reports whether every overlay file counts in it.
-func (e *Engine) prepareCatalog(c *Catalog) (prepared *Catalog, whole bool, err error) {
+// accepted is raw's digest for catalogState, raw being c's document.
+func (e *Engine) prepareCatalog(c *Catalog, raw []byte) (prepared *Catalog, accepted [sha256.Size]byte, err error) {
 	if len(c.Entries) < minCatalogEntries {
-		return nil, false, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
+		return nil, accepted, fmt.Errorf("catalog has %d entries, below the floor of %d", len(c.Entries), minCatalogEntries)
 	}
 	if err := VerifyPublished(c); err != nil {
-		return nil, false, err
+		return nil, accepted, err
 	}
-	prepared, whole = e.overlaidCopy(c, true)
+	prepared, whole := e.overlaidCopy(c, true)
 	if e.refresh != nil {
 		if errs := verifyRequired(prepared, e.refresh.Require); len(errs) > 0 {
-			return nil, false, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
+			return nil, accepted, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
 		}
 	}
-	return prepared, whole, nil
+	if whole {
+		accepted = sha256.Sum256(raw)
+	}
+	return prepared, accepted, nil
 }
 
 // overlaidCopy applies the consumer's overlay files, in order, to a
@@ -378,7 +378,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 		output(fmt.Sprintf("kept the baked catalog, generated %s, newer than the published one", cur.Generated))
 		return nil
 	}
-	prepared, whole, err := e.prepareCatalog(fetched)
+	prepared, accepted, err := e.prepareCatalog(fetched, body)
 	if err != nil {
 		return fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
 	}
@@ -398,9 +398,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	e.catState.set(func(s *catalogState) {
 		s.source = CatalogSourceRemote
 		s.fetchedAt = time.Now()
-		if s.accepted = digest; !whole {
-			s.accepted = [sha256.Size]byte{}
-		}
+		s.accepted = accepted
 	})
 	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, commits %v, to %d entries, refs %v, commits %v",
 		len(cur.Entries), cur.Refs, cur.Commits, len(prepared.Entries), prepared.Refs, prepared.Commits))
