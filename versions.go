@@ -594,6 +594,7 @@ func streamOnce[T any](ctx context.Context, v *versionResolver, u weburl.URL, li
 	if err != nil {
 		return out, httpclient.Permanent(err)
 	}
+	nameClient(req)
 	res, err := v.client.Do(req)
 	if err != nil {
 		return out, err
@@ -1162,6 +1163,12 @@ func isNotFound(err error) bool {
 	return ok && (se.Code == http.StatusNotFound || se.Code == http.StatusGone)
 }
 
+// clientName is the engine's User-Agent at a registry. crates.io refuses Go's
+// own (https://crates.io/data-access).
+const clientName = "tool-installer/1.0"
+
+func nameClient(r *http.Request) { r.Header.Set("User-Agent", clientName) }
+
 // Labels name a lookup in httpclient's log lines (its operation attribute).
 const (
 	labelRegistry    = "registry lookup"
@@ -1184,6 +1191,7 @@ func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label
 		httpclient.WithMaxBodyBytes(maxBytes),
 		httpclient.WithLabel(label),
 		httpclient.WithLogger(log),
+		httpclient.WithHeaders(nameClient),
 	)
 	if err != nil {
 		return requestError(op, err)

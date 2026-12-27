@@ -321,3 +321,20 @@ func TestUpdate_AFailedDateLookupTakesNothing(t *testing.T) {
 		t.Errorf("Choose = %+v, %v; want an error alone", d, err)
 	}
 }
+
+// crates.io answers 403 to Go's own client name, so each read of a registry
+// carries another.
+func TestRegistryReads_NameTheClient(t *testing.T) {
+	v := newTestVersionResolver(&http.Client{Transport: handlerTransport(func(w http.ResponseWriter, r *http.Request) {
+		if name := r.UserAgent(); name == "" || strings.HasPrefix(name, "Go-http-client") {
+			http.Error(w, "name yourself", http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, `{"crate":{"max_stable_version":"1.0.0"},"info":{"version":"1.0.0"},"version":"1.0.0"}`)
+	})})
+	for _, source := range []string{"cargo:x", "pip:x", "npm:x"} {
+		if got, err := v.Latest(t.Context(), &Tool{Source: source}, nil); err != nil || got != "1.0.0" {
+			t.Errorf("%s: Latest = %q, %v; want 1.0.0", source, got, err)
+		}
+	}
+}
