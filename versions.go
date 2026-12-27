@@ -2,7 +2,6 @@ package toolbelt
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -223,7 +222,7 @@ func (v *versionResolver) hasPrerelease(ctx context.Context, repo string) bool {
 	found := false
 	err := v.forges.github.newestReleases(ctx, repo, func(rels []forgeapi.Release) bool {
 		found = slices.ContainsFunc(rels, func(r forgeapi.Release) bool { return r.Prerelease && !r.Draft })
-		return true
+		return found
 	})
 	return err == nil && found
 }
@@ -239,26 +238,25 @@ func (v *versionResolver) orPrerelease(ctx context.Context, repo, release string
 
 // prereleaseAbove is the newest GitHub prerelease above release, or release
 // when there is none; release is "" for a repository that has published
-// prereleases alone. It takes the highest x.y.z and, among equal ones, the
-// first GitHub lists, its newest, since makers name builds by a commit. Left
-// out are a tag of another product of the repository, one that is no x.y, such
-// as a rolling nightly, and one that lacks the file aq installs.
+// prereleases alone. It looks no further back than the newest page that has
+// one, and takes the highest x.y.z there and, among equal ones, the one
+// published last, since makers name builds by a commit.
 func (v *versionResolver) prereleaseAbove(ctx context.Context, repo, release string, aq *AquaPackage) (string, error) {
-	prefix, filter := "", ""
+	prefix := ""
 	if aq != nil {
-		prefix, filter = aq.VersionPrefix, aq.VersionFilter
+		prefix = aq.VersionPrefix
 	}
-	best, bestV := release, parseTagVersion(release, prefix)
+	best, bestV, bestAt := release, parseTagVersion(release, prefix), time.Time{}
 	err := v.forges.github.newestReleases(ctx, repo, func(rels []forgeapi.Release) bool {
 		for i := range rels {
 			r := &rels[i]
 			ver := parseTagVersion(r.TagName, prefix)
-			switch {
-			case r.Draft || ver == nil || !numberedTag.MatchString(r.TagName) || !isPrerelease(r.TagName, prefix, ver):
-			case release != "" && tagWords(r.TagName) != tagWords(release):
-			case !prereleasePasses(r.TagName, prefix, filter) || !carriesAsset(r, aq):
-			case bestV == nil || ver.Core().GreaterThan(bestV.Core()):
-				best, bestV = r.TagName, ver
+			if ver == nil || !takesPrerelease(r, release, aq) {
+				continue
+			}
+			later := best != release && ver.Core().Equal(bestV.Core()) && r.PublishedAt.After(bestAt)
+			if bestV == nil || ver.Core().GreaterThan(bestV.Core()) || later {
+				best, bestV, bestAt = r.TagName, ver, r.PublishedAt
 			}
 		}
 		return best != release
@@ -272,6 +270,20 @@ func (v *versionResolver) prereleaseAbove(ctx context.Context, repo, release str
 	return best, nil
 }
 
+// takesPrerelease reports whether r is a prerelease, by GitHub's mark or its
+// tag, that prereleaseAbove may pick beside release, "" for none. Left out are
+// a tag of another product of the repository, one that is no x.y, such as a
+// rolling nightly, and one that lacks the file aq installs.
+func takesPrerelease(r *forgeapi.Release, release string, aq *AquaPackage) bool {
+	prefix, filter := "", ""
+	if aq != nil {
+		prefix, filter = aq.VersionPrefix, aq.VersionFilter
+	}
+	return !r.Draft && (r.Prerelease || isPrereleaseTag(r.TagName, prefix)) && numberedTag.MatchString(r.TagName) &&
+		(release == "" || tagWords(r.TagName) == tagWords(release)) &&
+		prereleasePasses(r.TagName, prefix, filter) && carriesAsset(r, aq)
+}
+
 // errNoNumbered is a repository whose prereleases carry no version number.
 var errNoNumbered = fmt.Errorf("%w, only prereleases without a version number the engine can install", errNoRelease)
 
@@ -279,10 +291,10 @@ var errNoNumbered = fmt.Errorf("%w, only prereleases without a version number th
 // nightly-6435f85, has a hash or a date and no version.
 var numberedTag = regexp.MustCompile(`^.*?\d+(?:\.\d+)+`)
 
-// tagWords is a tag's text before its number: "v" and "envtest-v" name two
-// products of one repository.
+// tagWords is a tag's text before its number, less a v: "v" and "envtest-v"
+// name two products of one repository, "v" and "" the same one.
 func tagWords(tag string) string {
-	return tag[:max(strings.IndexFunc(tag, func(r rune) bool { return r >= '0' && r <= '9' }), 0)]
+	return strings.TrimSuffix(tag[:max(strings.IndexFunc(tag, func(r rune) bool { return r >= '0' && r <= '9' }), 0)], "v")
 }
 
 // prereleasePasses is tagPasses for a prerelease. Many definitions leave out
@@ -292,15 +304,27 @@ func prereleasePasses(tag, prefix, filter string) bool {
 	return tagPasses(tag, prefix, filter) || tagPasses(releaseTag(tag), prefix, filter)
 }
 
-// releaseTag cuts a tag after its number: go1.28rc1 is go1.28.
+// releaseTag is the release a prerelease tag leads to: go1.28 for go1.28rc1, and
+// v1.31.0+k3s1 for v1.31.0-rc1+k3s1.
 func releaseTag(tag string) string {
-	return cmp.Or(numberedTag.FindString(tag), tag)
+	number := numberedTag.FindString(tag)
+	if number == "" {
+		return tag
+	}
+	if at := strings.Index(tag, "+"); at >= 0 {
+		return number + tag[at:]
+	}
+	return number
 }
 
 // carriesAsset reports whether r has the file aq's definition builds for it.
-// A definition that downloads no release file, or none, is not judged.
+// A definition that downloads no release file is not judged, and without a
+// definition any file will do: the install picks among them.
 func carriesAsset(r *forgeapi.Release, aq *AquaPackage) bool {
-	if aq == nil || aq.Type != aquaTypeGitHubRelease {
+	switch {
+	case aq == nil:
+		return len(r.Assets) > 0
+	case aq.Type != aquaTypeGitHubRelease:
 		return true
 	}
 	spec, err := aq.ResolveSpec(r.TagName)
@@ -605,11 +629,11 @@ func parseTagVersion(tag, prefix string) *goversion.Version {
 // of its own (https://docs.npmjs.com/cli/v11/commands/npm-dist-tag).
 func (v *versionResolver) latestNpm(ctx context.Context, pkg string, allowPre bool) (string, error) {
 	if allowPre {
-		var tags map[string]string
-		if err := v.getJSON(ctx, labelRegistry, weburl.New("https://registry.npmjs.org/-/package/"+url.PathEscape(pkg)+"/dist-tags"), &tags); err != nil {
+		tags, err := v.npmTags(ctx, pkg)
+		if err != nil {
 			return "", err
 		}
-		if pick := latestTag(slices.Collect(maps.Values(tags)), "", true); pick != "" {
+		if pick := latestTag(tags, "", true); pick != "" {
 			return pick, nil
 		}
 		return "", noVersion("npm package", pkg)
@@ -626,9 +650,29 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string, allowPre bo
 		return "", noVersion("npm package", pkg)
 	}
 	if isPrereleaseTag(doc.Version, "") {
-		return "", fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
+		return v.taggedNpmRelease(ctx, pkg)
 	}
 	return doc.Version, nil
+}
+
+// taggedNpmRelease is the highest release a tag names, for a maker whose latest
+// tag names a prerelease.
+func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg string) (string, error) {
+	tags, err := v.npmTags(ctx, pkg)
+	if err != nil {
+		return "", err
+	}
+	if pick := latestTag(tags, "", false); pick != "" {
+		return pick, nil
+	}
+	return "", fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
+}
+
+// npmTags is the version each of pkg's tags names.
+func (v *versionResolver) npmTags(ctx context.Context, pkg string) ([]string, error) {
+	var tags map[string]string
+	err := v.getJSON(ctx, labelRegistry, weburl.New("https://registry.npmjs.org/-/package/"+url.PathEscape(pkg)+"/dist-tags"), &tags)
+	return slices.Collect(maps.Values(tags)), err
 }
 
 // latestPyPI reads info.version from PyPI's JSON for pkg, the newest release.
@@ -750,6 +794,10 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 	})
 	if err != nil && !errors.Is(err, errInfoRead) {
 		return "", err
+	}
+	if parseTagVersion(pythonTag(version), "") == nil {
+		// One go-version cannot rank, such as 1!1.0.
+		return version, nil
 	}
 	return highestPythonRelease(append(releases, version)), nil
 }

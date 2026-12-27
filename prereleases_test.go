@@ -27,10 +27,16 @@ func TestLatest_PrereleasesBySource(t *testing.T) {
 			{"tag_name":"v3.1.0-rc.1","prerelease":true,"assets":[{"name":"other.gz"}]},
 			{"tag_name":"v3.0.0-rc10","prerelease":true,"assets":[{"name":"r_v3.0.0-rc10.gz"}]},
 			{"tag_name":"v3.0.0-rc9","prerelease":true,"assets":[{"name":"r_v3.0.0-rc9.gz"}]},{"tag_name":"v2.0.0"}]`,
+		"api.github.com/repos/o/marked/releases/latest": `{"tag_name":"v2.0.0"}`,
+		"api.github.com/repos/o/marked/releases":        `[{"tag_name":"4.0.0-rc.1","prerelease":true},{"tag_name":"3.0.0","prerelease":true,"assets":[{"name":"r"}]},{"tag_name":"v2.0.0"}]`,
+		"api.github.com/repos/o/k3s/tags":               `[{"name":"v1.31.0-rc1+k3s1"},{"name":"v1.30.0+k3s1"},{"name":"v1.32.0-rc1"}]`,
+		"registry.npmjs.org/astray/latest":              `{"version":"3.0.0-beta.1"}`,
+		"registry.npmjs.org/-/package/astray/dist-tags": `{"latest":"3.0.0-beta.1","v2":"2.0.0"}`,
+		"pypi.org/pypi/epoch/json":                      `{"info":{"version":"1!1.0"},"releases":{"99.0":[{}],"1!1.0":[{}]}}`,
 		"api.github.com/repos/o/plain/releases/latest":  `{"tag_name":"v2.0.0"}`,
 		"api.github.com/repos/o/plain/releases":         `[{"tag_name":"v2.0.0"},{"tag_name":"v2.0.0-rc.1","prerelease":true},{"tag_name":"v1.0.0"}]`,
 		"api.github.com/repos/o/builds/releases/latest": `{"tag_name":"v2.0.0"}`,
-		"api.github.com/repos/o/builds/releases":        `[{"tag_name":"v2.1.0-0aaaaaa-nightly","prerelease":true},{"tag_name":"v2.1.0-fffffff-nightly","prerelease":true}]`,
+		"api.github.com/repos/o/builds/releases":        `[{"tag_name":"v2.1.0-fffffff-nightly","prerelease":true,"published_at":"2027-01-01T00:00:00Z","assets":[{"name":"r"}]},{"tag_name":"v2.1.0-0aaaaaa-nightly","prerelease":true,"published_at":"2027-01-02T00:00:00Z","assets":[{"name":"r"}]}]`,
 		"api.github.com/repos/o/tags/releases/latest":   `{"tag_name":"latest"}`,
 		"api.github.com/repos/o/tags/releases":          `[{"tag_name":"latest"}]`,
 		"api.github.com/repos/o/tags/tags":              `[{"name":"v2.0.0"},{"name":"v3.0.0-rc.1"}]`,
@@ -75,6 +81,10 @@ func TestLatest_PrereleasesBySource(t *testing.T) {
 		{source: "release:github/o/builds", stable: "v2.0.0", pre: "v2.1.0-0aaaaaa-nightly"},
 		{source: "aqua:o/tags", aq: &AquaPackage{Type: aquaTypeGitHubRelease, VersionFilter: `Version startsWith "v"`}, stable: "v2.0.0", pre: "v2.0.0"},
 		{source: "aqua:o/listed", aq: &AquaPackage{VersionSource: "github_tag"}, stable: "v2.0.0", pre: "v3.0.0-beta10"},
+		{source: "release:github/o/marked", stable: "v2.0.0", pre: "3.0.0"},
+		{source: "aqua:o/k3s", aq: &AquaPackage{VersionSource: "github_tag", VersionFilter: `Version matches "^v[0-9.]+\\+k3s"`}, stable: "v1.30.0+k3s1", pre: "v1.31.0-rc1+k3s1"},
+		{source: "npm:astray", stable: "2.0.0", pre: "3.0.0-beta.1"},
+		{source: "pip:epoch", stable: "1!1.0", pre: "1!1.0"},
 		{source: "npm:@o/x", stable: "2.0.0", pre: "3.0.0-rc.1"},
 		{source: "npm:ahead", stable: "2.0.0", pre: "2.0.0"},
 		{source: "pip:x", stable: "2.0.0", pre: "3.0.0rc1"},
@@ -97,7 +107,7 @@ func TestLatest_PrereleasesBySource(t *testing.T) {
 // at every source.
 func TestLatest_PrereleasesAloneNeedTheSwitch(t *testing.T) {
 	routes := map[string]string{
-		"api.github.com/repos/o/r/releases":        `[{"tag_name":"v1.0.0-rc.1","prerelease":true}]`,
+		"api.github.com/repos/o/r/releases":        `[{"tag_name":"v1.0.0-rc.1","prerelease":true,"assets":[{"name":"r"}]}]`,
 		"api.github.com/repos/o/nightly/releases":  `[{"tag_name":"nightly","prerelease":true}]`,
 		"registry.npmjs.org/x/latest":              `{"version":"1.0.0-beta.3"}`,
 		"registry.npmjs.org/-/package/x/dist-tags": `{"latest":"1.0.0-beta.3"}`,
@@ -127,7 +137,7 @@ func TestLatest_PrereleasesAloneNeedTheSwitch(t *testing.T) {
 
 func TestReleaseTag(t *testing.T) {
 	for tag, want := range map[string]string{
-		"go1.28rc1": "go1.28", "v1.36.0-rc.1": "v1.36.0", "k3s-v1.30.0-rc1": "k3s-v1.30.0", "v2.0.0": "v2.0.0", "nightly": "nightly", "nightly-6435f8": "nightly-6435f8",
+		"go1.28rc1": "go1.28", "v1.36.0-rc.1": "v1.36.0", "k3s-v1.30.0-rc1": "k3s-v1.30.0", "v2.0.0": "v2.0.0", "nightly": "nightly", "nightly-6435f8": "nightly-6435f8", "v1.31.0-rc1+k3s1": "v1.31.0+k3s1",
 	} {
 		if got := releaseTag(tag); got != want {
 			t.Errorf("releaseTag(%q) = %q, want %q", tag, got, want)

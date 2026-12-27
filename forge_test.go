@@ -99,12 +99,13 @@ func (f *restForge) done(key string) {
 type restRelease struct {
 	TagName    string `json:"tag_name"`
 	Assets     json.RawMessage
-	Draft      bool `json:"draft"`
-	Prerelease bool `json:"prerelease"`
+	Draft      bool      `json:"draft"`
+	Prerelease bool      `json:"prerelease"`
+	Published  time.Time `json:"published_at"`
 }
 
 func (r *restRelease) release(gitlab bool) forgeapi.Release {
-	out := forgeapi.Release{TagName: r.TagName, Draft: r.Draft, Prerelease: r.Prerelease}
+	out := forgeapi.Release{TagName: r.TagName, Draft: r.Draft, Prerelease: r.Prerelease, PublishedAt: r.Published}
 	var names []struct {
 		Name string `json:"name"`
 	}

@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## A tool follows prereleases only when it says so
 
-Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give their prereleases too, which they did not before.
+Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.
 
 - Without it, the next update moves an installed prerelease to the newest release, even a lower one.
 - A tool whose maker has published only prereleases stays where it is, and an update no longer fails for it. On npm, PyPI and crates.io, such a tool was updated before.
