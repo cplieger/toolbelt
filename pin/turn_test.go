@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -268,6 +270,66 @@ func TestACancelDuringTheDownloadChangesNothing(t *testing.T) {
 	}
 	if err := m.Ensure(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Ensure = %v, want context.Canceled", err)
+	}
+	if ready, why := m.Ready(); !ready || m.Version() != prevVersion {
+		t.Errorf("Ready() = (%v, %v), Version() = %q, want %q still serving", ready, why, m.Version(), prevVersion)
+	}
+}
+
+// TestARescanLeavesARunningEnsureItsReason: a Rescan that finds nothing while
+// EnsureWithRetry downloads or waits for its next attempt does not make Ready
+// say that no further attempt is scheduled.
+func TestARescanLeavesARunningEnsureItsReason(t *testing.T) {
+	env := newFakeEnv(t)
+	m := env.manager(func(c *Config) { c.MaxAttempts = 2 })
+	rescan := func(when string, want Reason) {
+		if r := rescanWithin(t, m, 10*time.Second); !r.answered || r.ok {
+			t.Errorf("Rescan %s = %+v, want an answer without a version", when, r)
+		}
+		if ready, why := m.Ready(); ready || why != want {
+			t.Errorf("Ready() after a Rescan %s = %v, %v, want false, %v", when, ready, why, want)
+		}
+	}
+	env.onFetch = func(io.Writer) error {
+		if env.fetchCount() == 1 {
+			rescan("during the first download", ReasonInstalling)
+		} else {
+			rescan("during the second download", ReasonRetrying)
+		}
+		return errors.New("no download")
+	}
+	m.sleep = func(context.Context, time.Duration) error {
+		rescan("between two attempts", ReasonRetrying)
+		return nil
+	}
+	if err := m.EnsureWithRetry(t.Context()); err == nil {
+		t.Fatal("EnsureWithRetry = nil, want the failed download")
+	}
+	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
+		t.Errorf("Ready() after the last attempt = %v, %v, want false, %v", ready, why, ReasonUnavailable)
+	}
+}
+
+// TestAFailedDownloadKeepsWhatARescanActivated: a version the first pass could
+// not inspect, which a Rescan activated during the download, still serves when
+// the download fails.
+func TestAFailedDownloadKeepsWhatARescanActivated(t *testing.T) {
+	env := newFakeEnv(t)
+	env.placeVersion(prevVersion)
+	m := env.manager()
+	readDir := m.readDir
+	m.readDir = func(path string) ([]fs.DirEntry, error) {
+		if path == env.versionDir(prevVersion) && env.fetchCount() == 0 {
+			return nil, &fs.PathError{Op: "readdirent", Path: path, Err: syscall.EIO}
+		}
+		return readDir(path)
+	}
+	env.onFetch = func(io.Writer) error {
+		wantActivated(t, "download", rescanWithin(t, m, 10*time.Second))
+		return errors.New("no download")
+	}
+	if err := m.Ensure(t.Context()); err == nil {
+		t.Fatal("Ensure = nil, want the failed download")
 	}
 	if ready, why := m.Ready(); !ready || m.Version() != prevVersion {
 		t.Errorf("Ready() = (%v, %v), Version() = %q, want %q still serving", ready, why, m.Version(), prevVersion)

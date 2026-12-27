@@ -155,8 +155,6 @@ type selection struct {
 // installation tree, and the readers never block behind them. Ensure's
 // download runs between two of its turns, so a Rescan does not wait for it,
 // and two Ensure calls that overlap may each download the archive.
-//
-//nolint:govet // fieldalignment: the field order IS this struct's lock-ownership documentation (seams, then the resolved facts, then each lock immediately above what it guards). Packing it for the ~48 bytes fieldalignment can reclaim separates both mutexes from the fields they protect, which is the wrong trade for a struct allocated exactly once per manager.
 type Manager struct {
 	// Seams the tests replace; a consumer configures behaviour through Config.
 	fetch    func(ctx context.Context, u weburl.URL, dst io.Writer) error
@@ -206,6 +204,8 @@ type Manager struct {
 	// channel rather than a mutex because the wait must be cancellable: a
 	// parked HTTP handler driving Rescan must be able to give up.
 	opSem chan struct{}
+	// turns counts the holders of opSem, which guards it.
+	turns int
 	// gate holds what log takes while opSem is held (acquireOp).
 	gate *heldlog.Gate
 
@@ -323,6 +323,7 @@ func (m *Manager) acquireOp(ctx context.Context) (release func(), err error) {
 			return nil, ctx.Err()
 		}
 	}
+	m.turns++
 	m.gate.Hold()
 	return func() {
 		<-m.opSem
@@ -353,9 +354,7 @@ func (m *Manager) Ensure(ctx context.Context) error {
 
 // ensurePass runs Ensure's order once in the operation slot. The first pass,
 // with no download, ends where it would install and returns the download to
-// fetch. The second selects again as after an install, so what the first
-// could not inspect stays uninspected, and installs the download only where
-// the pin still needs it.
+// fetch. The second installs it only where the pin still needs it.
 func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, error) {
 	// Cancellable wait, then the work keeps the caller's context: Ensure is
 	// driven by boot and shutdown, where cancelling a long download is exactly
@@ -394,7 +393,7 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 	case dl == nil:
 		file, fileErr := m.archiveFile()
 		if fileErr == nil {
-			return &download{file: file, unknown: c.unknown}, nil
+			return &download{file: file, unknown: c.unknown, turn: m.turns}, nil
 		}
 		installErr = m.installFailed(fileErr)
 	default:
@@ -408,10 +407,10 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 
 // passSelection is what a pass of Ensure acts on. The first scans, sweeps the
 // partials and selects: one scan feeds both, so a read that failed is neither
-// swept nor lost to a second read. The second selects again as after an
-// install, so what the first could not inspect stays uninspected.
+// swept nor lost to a second read. The second selects as [Manager.reselect]
+// does, or anew when another operation judged the tree during the download.
 func (m *Manager) passSelection(ctx context.Context, dl *download) choice {
-	if dl != nil {
+	if dl != nil && m.turns == dl.turn+1 {
 		return m.reselect(ctx, dl.unknown)
 	}
 	inv, scanErr := m.completeVersions()
@@ -447,8 +446,8 @@ func (m *Manager) installFailed(err error) error {
 }
 
 // reselect selects again later in the operation, after the download or an
-// install. Every version directory the
-// operation's first selection could not inspect stays uninspected for the rest
+// install. Every version directory the operation's first selection could not
+// inspect stays uninspected for the rest
 // of the operation, so it is neither activated, removed nor pruned: a later read
 // that succeeds says nothing about the first one's failure.
 func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice {
@@ -588,11 +587,11 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 	}
 	if !c.ok {
 		err = m.recordUnavailable(c.inspectErr())
-		m.settlePhase()
+		m.settleRescan()
 		return false, err
 	}
 	err = m.finish(ctx, &c, nil)
-	m.settlePhase()
+	m.settleRescan()
 	return err == nil, err
 }
 
@@ -833,6 +832,20 @@ func (m *Manager) setPhase(p phase) {
 func (m *Manager) settlePhase() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.settleLocked()
+}
+
+// settleRescan is settlePhase, except while [Manager.EnsureWithRetry] runs: its
+// phase says that an attempt runs or is scheduled, and it settles at its end.
+func (m *Manager) settleRescan() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.phase != phaseInstalling && m.phase != phaseRetrying {
+		m.settleLocked()
+	}
+}
+
+func (m *Manager) settleLocked() {
 	if m.active.bin != "" && m.assertionsOK {
 		m.phase = phaseReady
 		return

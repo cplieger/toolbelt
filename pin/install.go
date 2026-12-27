@@ -421,12 +421,13 @@ func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *
 
 // download is the archive Ensure fetches outside the slot, between its two
 // passes: the unlinked file it lands in, the verified archive or why there is
-// none, and what the first pass could not inspect.
+// none, what the first pass could not inspect, and which turn that pass was.
 type download struct {
 	file    *os.File
 	archive *verifiedArchive
 	err     error
 	unknown map[string]error
+	turn    int
 }
 
 // close releases the file. Closing twice is harmless.
