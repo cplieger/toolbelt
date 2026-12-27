@@ -158,9 +158,8 @@ func TestNew_refusesAPlantedFileInTheManagedTree(t *testing.T) {
 				shutdownForTest(t, e)
 				t.Fatalf("New over a regular file at %s = nil error, want a refusal", rel)
 			}
-			want := "toolbelt: managed tree: " + rel + " exists and is not a directory"
-			if err.Error() != want {
-				t.Errorf("New over a regular file at %s = %q, want %q", rel, err, want)
+			if !errors.Is(err, ErrRootIntegrity) || !strings.Contains(err.Error(), rel+" is not a directory") {
+				t.Errorf("New over a regular file at %s = %v, want ErrRootIntegrity naming it as no directory", rel, err)
 			}
 		})
 	}
@@ -249,7 +248,7 @@ func TestExtractAndSwap_verifiesTheStoredModeOfThePublishedVersionTree(t *testin
 // deliberate limit: a directory this call did not create is never
 // chmod'ed, so an operator who tightened bin/ to 0o700 does not have it
 // widened back on the next install. A pre-existing directory that is
-// too OPEN is verifyRootIntegrity's subject instead.
+// too OPEN is only warned of.
 func TestEnsureManagedDir_leavesAPreExistingDirectoryAlone(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "bin")
@@ -1324,7 +1323,7 @@ func TestInstallPip_PassesThePythonRequest(t *testing.T) {
 
 // TestInstallNpm_CreatesTheModuleTreeFirst pins that npm/lib/node_modules
 // exists with the managed mode before npm runs: npm would otherwise create it
-// under the caller's umask, and VerifyRootIntegrity judges that tree.
+// under the caller's umask.
 func TestInstallNpm_CreatesTheModuleTreeFirst(t *testing.T) {
 	dir := t.TempDir()
 	seen := filepath.Join(dir, "seen")

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
@@ -93,41 +92,33 @@ func withRoot(dir string, fn func(*os.Root) error) error {
 // anyone who can reach the tools dir, writable only by its owner.
 const binExecMode os.FileMode = 0o755
 
-// enforceExecutable makes path binExecMode and proves the filesystem stored
-// exactly that, refusing the install otherwise: a chmod is only a request, and
-// an inheritable group ACE can widen it (measured on ZFS nfs4acl, a 0o600
-// create comes back 0770). filesafe.EnforceMode fchmods and fstats the same
-// descriptor, so it certifies the file it changed. O_NOFOLLOW refuses a
-// symlink at the name and O_NONBLOCK keeps a FIFO there from blocking the open.
-func enforceExecutable(path string) error {
-	return enforceStoredMode(path, binExecMode, 0)
-}
+// changeMode is a package var so a test can stand in for a filesystem that
+// ignores or refuses a mode.
+var changeMode = (*os.File).Chmod
 
-// enforceDirMode is enforceExecutable's directory sibling, for the
-// directories the engine creates for itself (see ensureManagedDir).
-//
-// O_DIRECTORY refuses a regular file, device node, or socket left at the
-// name. With it in the mix, a planted symlink at the final component is
-// reported as ENOTDIR rather than the ELOOP O_NOFOLLOW alone gives — a
-// caller must not match on ELOOP to detect it here.
-func enforceDirMode(dir string, mode os.FileMode) error {
-	return enforceStoredMode(dir, mode, syscall.O_DIRECTORY)
-}
-
-// enforceStoredMode is the shared open-then-certify sequence: open path
-// so the kernel refuses to redirect it, then hand the descriptor to
-// filesafe.EnforceMode. extraFlags carries O_DIRECTORY for a directory.
-// Shared rather than duplicated so the file and directory callers cannot
-// drift apart on O_NOFOLLOW/O_NONBLOCK (see enforceExecutable). Its errors
-// name no path: the caller names the file.
-func enforceStoredMode(path string, mode os.FileMode, extraFlags int) error {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|extraFlags, 0)
+// makeExecutable asks for binExecMode on the file at path and accepts what the
+// filesystem stores: a share with fixed modes ignores the request, and an
+// inherited access-control list widens it. It fails when the file can then not
+// be executed. O_NOFOLLOW refuses a symlink at the name and O_NONBLOCK keeps a
+// FIFO there from blocking the open. Its errors name no path: the caller names
+// the file.
+func makeExecutable(path string) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return oserr.Reduce(err)
 	}
 	defer func() { _ = f.Close() }()
-	_, err = filesafe.EnforceMode(f, mode)
-	return oserr.Reduce(err)
+	chmodErr := changeMode(f, binExecMode)
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		return oserr.Reduce(err)
+	case fi.Mode().Perm()&0o111 != 0:
+		return nil
+	case chmodErr != nil:
+		return oserr.Reduce(chmodErr)
+	}
+	return errors.New("the filesystem stores no executable bit")
 }
 
 // insideStrictly reports whether target lies lexically beneath root and is

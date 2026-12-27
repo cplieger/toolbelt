@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,13 +23,12 @@ const privateFileWarning = "filesafe: private file is not shown owner-only"
 
 // recordWrites replaces publishFile with a real write that also replays the
 // write's options on a group-readable file, which makes filesafe warn on the
-// logger they carry at the moment of the write. It returns the paths written
-// and the number of writes.
-func recordWrites(t *testing.T) func() (paths map[string]bool, writes int) {
+// logger they carry at the moment of the write. It returns the paths written.
+func recordWrites(t *testing.T) func() (paths map[string]bool) {
 	t.Helper()
 	replay := filepath.Join(t.TempDir(), "replay")
 	var mu sync.Mutex
-	got, n := map[string]bool{}, 0
+	got := map[string]bool{}
 	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		res, err := filesafe.WriteFile(ctx, path, data, opts...)
 		if err != nil {
@@ -40,14 +38,14 @@ func recordWrites(t *testing.T) func() (paths map[string]bool, writes int) {
 			return res, err
 		}
 		mu.Lock()
-		got[path], n = true, n+1
+		got[path] = true
 		mu.Unlock()
 		return res, nil
 	})
-	return func() (map[string]bool, int) {
+	return func() map[string]bool {
 		mu.Lock()
 		defer mu.Unlock()
-		return maps.Clone(got), n
+		return maps.Clone(got)
 	}
 }
 
@@ -61,44 +59,29 @@ func serveCatalog(t *testing.T, c *Catalog) string {
 	return srv.URL
 }
 
-// TestEngineFileWritesLogOnTheEngineLogger: the writes of tools.json, the
-// state file and the catalog cache warn on the engine's logger, once per
-// write, and never on slog.Default. Not parallel: it replaces publishFile and
-// slog.Default.
-func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
-	engineLogs, defaultLogs := &logCapture{}, &logCapture{}
-	capture.SwapDefault(t, slog.New(defaultLogs))
+// TestEngineFileWritesDoNotRepeatWhoCanWrite: filesafe's own warning about a
+// file others can reach stays silent at every write of tools.json, the state
+// file and the catalog cache, since New says once who can write to the folder.
+// Not parallel: it replaces publishFile and slog.Default.
+func TestEngineFileWritesDoNotRepeatWhoCanWrite(t *testing.T) {
+	logs := &logCapture{}
+	capture.SwapDefault(t, slog.New(logs))
 	written := recordWrites(t)
-	onePerWrite := func(step string) {
-		t.Helper()
-		_, writes := written()
-		warned := 0
-		for _, line := range engineLogs.all() {
-			if strings.Contains(line, privateFileWarning) {
-				warned++
-			}
-		}
-		if warned != writes {
-			t.Errorf("after %s the engine's logger holds %d %q lines for %d writes, want one per write", step, warned, privateFileWarning, writes)
-		}
-	}
 
 	dir := t.TempDir()
-	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(engineLogs)})
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs)})
 	if err != nil {
 		t.Fatalf("Setup: New: %v", err)
 	}
 	shutdownForTest(t, e)
-	onePerWrite("New")
 	if err := e.store.MutateState(func(*State) {}); err != nil {
 		t.Fatalf("Setup: MutateState: %v", err)
 	}
-	onePerWrite("MutateState")
 	// The production client refuses loopback, so the cache write runs on a
 	// refresh engine built with the same logger.
 	cacheDir := t.TempDir()
 	r := newRefreshEngine(t, &Config{
-		ConfigDir: cacheDir, ToolsDir: filepath.Join(cacheDir, "tools"), Logger: slog.New(engineLogs),
+		ConfigDir: cacheDir, ToolsDir: filepath.Join(cacheDir, "tools"), Logger: slog.New(logs),
 		CatalogPath: writeBaked(t, cacheDir, bigCatalog("old-marker", "gen-old")),
 		Refresh:     &CatalogRefresh{URL: serveCatalog(t, bigCatalog("new-marker", "gen-new"))},
 	})
@@ -106,15 +89,14 @@ func TestEngineFileWritesLogOnTheEngineLogger(t *testing.T) {
 		t.Fatalf("Setup: refresh job = %s (%s)", final.State, final.Error)
 	}
 
-	paths, _ := written()
+	paths := written()
 	for _, path := range []string{e.store.manifestPath, e.store.statePath, filepath.Join(cacheDir, cachedCatalogName)} {
 		if !paths[path] {
 			t.Errorf("%s was never written", filepath.Base(path))
 		}
 	}
-	onePerWrite("the refresh")
-	if defaultLogs.has(privateFileWarning) {
-		t.Errorf("slog.Default logs = %q, want no filesafe warning", defaultLogs.all())
+	if logs.has(privateFileWarning) {
+		t.Errorf("logs = %q, want no line of filesafe's about a file's reach", logs.all())
 	}
 }
 

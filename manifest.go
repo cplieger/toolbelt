@@ -405,7 +405,7 @@ func (s *store) writeManifestLocked(m *Manifest) error {
 // commitManifestLocked writes data as tools.json and makes it the applied
 // read. It is every engine write of the manifest.
 func (s *store) commitManifestLocked(data []byte) error {
-	durable, err := atomicWrite(context.Background(), s.log, s.manifestPath, data)
+	durable, err := atomicWrite(context.Background(), s.manifestPath, data)
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
@@ -425,25 +425,21 @@ func (s *store) commitManifestLocked(data []byte) error {
 // state-write barrier.
 var publishFile = filesafe.WriteFile
 
-// atomicWrite publishes one engine-owned file, logging filesafe's warnings to
-// log. A published write returns durable false with no error when a directory
-// on its path could not be flushed. Its error names no path: the caller names
-// the file.
-func atomicWrite(ctx context.Context, log *slog.Logger, path string, data []byte) (durable bool, err error) {
-	res, err := publishFile(ctx, path, data,
-		filesafe.WithMode(engineFileMode), filesafe.WithMkdirMode(engineDirMode), filesafe.WithLogger(log))
+// atomicWrite publishes one engine-owned file. A published write returns
+// durable false with no error when a directory on its path could not be
+// flushed. Its error names no path: the caller names the file. filesafe's own
+// warning, that others reach the file, is dropped: New says once who can write
+// to ConfigDir.
+func atomicWrite(ctx context.Context, path string, data []byte) (durable bool, err error) {
+	res, err := publishFile(ctx, path, data, filesafe.WithMode(engineFileMode), filesafe.WithMkdirAll(true), noFilesafeLog)
 	return res.Durable, oserr.Reduce(err)
 }
 
-// engineFileMode and engineDirMode are enforced on everything the engine
-// writes under ConfigDir. The manifest and the catalog cache decide what gets
-// installed and run, so a copy another account could rewrite is the exposure
-// VerifyRootIntegrity refuses on a root: keep the mode enforced, not requested.
-// Files are owner-only because a manual row's commands can hold a secret.
-const (
-	engineFileMode os.FileMode = 0o600
-	engineDirMode  os.FileMode = 0o755
-)
+var noFilesafeLog = filesafe.WithLogger(slog.New(slog.DiscardHandler))
+
+// engineFileMode is what the engine asks for on everything it writes under
+// ConfigDir: a manual row's commands can hold a secret.
+const engineFileMode os.FileMode = 0o600
 
 // probeWritable is a package var so tests can stand in for a read-only
 // volume, which a test running as root cannot stage.
@@ -456,7 +452,7 @@ var probeWritable = filesafe.ProbeWritable
 // recorded owner. A teardown-only failure is a Warn: the store's writes
 // rename the temp away and never unlink it.
 func verifyConfigWritable(log *slog.Logger, configDir string) error {
-	res, err := probeWritable(context.Background(), configDir, filesafe.WithMode(engineFileMode), filesafe.WithLogger(log))
+	res, err := probeWritable(context.Background(), configDir, filesafe.WithMode(engineFileMode), noFilesafeLog)
 	if err != nil {
 		return oserr.Failure("probe ConfigDir", err)
 	}
@@ -607,7 +603,7 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	durable, err := atomicWrite(context.Background(), s.log, s.statePath, append(data, '\n'))
+	durable, err := atomicWrite(context.Background(), s.statePath, append(data, '\n'))
 	if err != nil {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", stateFile, err))
 	}

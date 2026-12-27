@@ -205,10 +205,9 @@ func (x *extractor) mkdir(rel string) error {
 	if err := x.dst.Mkdir(rel, 0o755); err != nil {
 		return err
 	}
-	// Mkdir's mode passes through the umask; the tree's must not depend on it.
-	if err := x.dst.Chmod(rel, 0o755); err != nil {
-		return err
-	}
+	// Mkdir's mode passes through the umask; the tree's must not depend on it. A
+	// filesystem that refuses the change keeps its own mode.
+	_ = x.dst.Chmod(rel, 0o755)
 	x.dirs[rel] = true
 	return nil
 }
@@ -223,15 +222,13 @@ func (x *extractor) file(name string, mode fs.FileMode, mtime time.Time, body io
 	if rel == "." {
 		return x.refuse("the name is the destination itself")
 	}
-	f, err := x.dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := x.dst.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, fileMode(mode))
 	if err != nil {
 		return named(x.entry(), err)
 	}
 	m := &meter{r: body, ctxErr: x.ctxErr, total: &x.written, limit: x.lim.MaxBytes}
 	_, err = io.Copy(f, m)
-	if err == nil {
-		err = f.Chmod(fileMode(mode)) // fchmod: the umask must not narrow it
-	}
+	_ = f.Chmod(fileMode(mode)) // as in mkdir
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

@@ -170,9 +170,9 @@ func ensureManagedDir(toolsDir, dir string) error {
 		}
 		return nil
 	}
-	if err := enforceDirMode(dir, managedDirMode); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
-	}
+	// Mkdir's mode passes through the umask, which must not narrow the tree. A
+	// filesystem that refuses the change or stores a wider mode keeps its own.
+	_ = os.Chmod(dir, managedDirMode)
 	return nil
 }
 
@@ -191,9 +191,8 @@ func managedName(toolsDir pathinside.Root, file string) string {
 }
 
 // ensureManagedDirs establishes several levels, outermost first, so each
-// gets its own verdict. The caller decides where engine ownership starts
-// (ToolsDir stays a plain MkdirAll; opt/, opt/<tool>/, npm/, npm/bin/ are
-// certified).
+// gets its own mode. The caller decides where engine ownership starts (ToolsDir
+// stays a plain MkdirAll).
 func ensureManagedDirs(toolsDir string, dirs ...string) error {
 	for _, dir := range dirs {
 		if err := ensureManagedDir(toolsDir, dir); err != nil {
@@ -631,7 +630,7 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 // resolved BEFORE stat/chmod/link, because extraction keeps an archive's
 // in-tree symlink members and a declared name can be one.
 // Residual gap: containment is a name-based TOCTOU, since no inode
-// identity carries into enforceExecutable's open or linkBin's publish.
+// identity carries into makeExecutable's open or linkBin's publish.
 // A failure returns the failed operation as fixed text, with its cause.
 func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved, op string, err error) {
 	resolved, err = filepath.EvalSymlinks(target)
@@ -641,7 +640,7 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 	if !insideStrictly(installRoot, resolved) {
 		return "", "escapes the install dir via symlink", nil
 	}
-	if err := enforceExecutable(resolved); err != nil {
+	if err := makeExecutable(resolved); err != nil {
 		return "", "could not be made executable", err
 	}
 	return resolved, "", nil
