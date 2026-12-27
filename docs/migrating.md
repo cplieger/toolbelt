@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A misspelled word in tools.json is named in the log
+
+The engine passes over a word it does not know in a hand-edited `tools.json`, as before. Its log now names the place, once for each edit: `tools.json holds a word the engine does not know, which it passes over`.
+
+Steps:
+
+1. Change nothing. If the line appears, look at that place in the file: a misspelled `pin`, for example, does not pin.
+
 ## A registry's answer without a version is the registry's fault
 
 When npm, PyPI or crates.io answers for a package it knows and names no version, or the release list of Node.js or Go names none, `POST {prefix}` now answers `502 tool_upstream_failed`, and the error matches `ErrUpstream`. It used to answer `400 bad_request`, which blames the caller. A package the registry does not know stays `400`.

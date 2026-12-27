@@ -69,7 +69,7 @@ An entry's name, its key in `tools.json`, is one path segment of 1 to 80 ASCII l
 | `install`, `uninstall` | The bash scripts for a `manual` source |
 | `probe` | The command name, in `bin/`, the install check runs to tell the tool is installed. One name, never a path. Empty means the tool name |
 
-A `_comment` array at the top of `tools.json` survives the engine's rewrites.
+A `_comment` array at the top of `tools.json` survives the engine's rewrites. Any other word the engine does not know, such as a misspelled one, is passed over and lost at its next write. The engine log names its place once for each edit: `tools.json holds a word the engine does not know, which it passes over`.
 
 ## The default seed
 

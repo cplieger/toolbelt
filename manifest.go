@@ -3,6 +3,7 @@ package toolbelt
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,7 +183,9 @@ type store struct {
 	// applied is the read the store last wrote or adopted; its zero kind
 	// means none (a store New did not initialise).
 	applied manifestRead
-	mu      sync.Mutex
+	// looked is the digest of the last tools.json warnUnknownWord looked at.
+	looked [sha256.Size]byte
+	mu     sync.Mutex
 	// foreign marks an engine write whose base was valid bytes the store had
 	// not written, so SyncManifest applies the result although applied holds it.
 	foreign bool
@@ -286,7 +289,22 @@ func (s *store) readManifestLocked() manifestRead {
 	if err != nil {
 		return manifestRead{kind: SeenUnreadable, data: data, err: fmt.Errorf("%s: %w", manifestFile, err)}
 	}
+	s.warnUnknownWord(data)
 	return manifestRead{kind: SeenValid, data: data, m: m}
+}
+
+// warnUnknownWord names the place of the first word in data, a tools.json that
+// ParseManifest took, that Manifest does not define: a misspelled one says
+// nothing to the engine. It says it once for each content of the file.
+func (s *store) warnUnknownWord(data []byte) {
+	sum := sha256.Sum256(data)
+	if sum == s.looked {
+		return
+	}
+	s.looked = sum
+	if _, err := parseManifest(data, true); err != nil {
+		s.log.Warn("toolbelt: tools.json holds a word the engine does not know, which it passes over", "path", manifestFile, "error", err)
+	}
 }
 
 // ParseManifest decodes and validates a tools.json document as the engine
