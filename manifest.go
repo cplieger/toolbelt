@@ -431,7 +431,7 @@ var publishFile = filesafe.WriteFile
 // lines are dropped, since New says once who else reaches ConfigDir and the
 // caller reports a write that is not durable.
 func atomicWrite(ctx context.Context, path string, data []byte) (durable bool, err error) {
-	if err := os.MkdirAll(filepath.Dir(path), managedDirMode); err != nil {
+	if err = os.MkdirAll(filepath.Dir(path), managedDirMode); err != nil {
 		return false, oserr.Reduce(err)
 	}
 	res, err := publishFile(ctx, path, data, filesafe.WithMode(engineFileMode), noFilesafeLog)
