@@ -1,0 +1,163 @@
+package toolbelt
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/cplieger/keyenc"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
+)
+
+// A version that does not start here never stays in use while an older one that
+// did can be had. A download is checked before it replaces the old version. A
+// package manager installs over it, so there the old version is installed again.
+
+// refusedRetry is how long an update of all tools passes over a version that
+// failed its check here. The tool would else be taken away and brought back at
+// every start, and a fault of this host can be gone after a while.
+const refusedRetry = 7 * day
+
+// errCheckFailed marks a version that was installed or staged and did not pass
+// its install check.
+var errCheckFailed = errors.New("the version failed its install check")
+
+// checkFailure is err, a version's failed install check.
+type checkFailure struct{ error }
+
+func (e checkFailure) Unwrap() []error { return []error{e.error, errCheckFailed} }
+
+// predecessor is the version an install over it replaces, with its answer to
+// the install check.
+type predecessor struct {
+	answer probeVerdict
+	tool   Tool
+}
+
+// predecessorOf is the working version that a package manager's install of t
+// is about to replace, nil for none and for every other source.
+func (e *Engine) predecessorOf(ctx context.Context, name string, t *Tool, st *ToolStatus) *predecessor {
+	switch sourceKind(t.Source) {
+	case SourceNpm, SourcePip, SourceCargo, SourceGo:
+	default:
+		return nil
+	}
+	if st.InstalledVersion == "" || st.InstalledVersion == t.Version {
+		return nil
+	}
+	old := *t
+	old.Version, old.Python, old.AllowScripts = st.InstalledVersion, st.Python, st.AllowScripts
+	answer := e.probeTool(ctx, name, &old, st)
+	if !answer.OK {
+		return nil
+	}
+	return &predecessor{answer: answer, tool: old}
+}
+
+// crashed grades v, the answer of the version that replaced p: an error status
+// that names no unknown argument is a crash where p answered without one.
+func (p *predecessor) crashed(v *probeVerdict) bool {
+	return p != nil && v.OK && v.exit != 0 && !v.refused && p.answer.Mode != probeModePresence && p.answer.exit == 0
+}
+
+// takeBack installs p again after t failed with cause, and returns the job's
+// error, which says both.
+func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p *predecessor, cause error, output func(string)) error {
+	old := &p.tool
+	output(fmt.Sprintf("installing %s %s again, since %s does not work", name, old.Version, t.Version))
+	err := e.reinstall(ctx, name, old, output)
+	if end := ctx.Err(); end != nil {
+		return end
+	}
+	if err != nil {
+		return e.noteFailure(name, fmt.Errorf("%w. %s could not be installed again either: %w. To go back by hand, set \"version\": %q and \"pin\": true on the tool, and install it",
+			cause, old.Version, err, old.Version))
+	}
+	return e.keepInstalled(name, t, old.Version, cause)
+}
+
+func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output func(string)) error {
+	state, err := e.store.State()
+	if err != nil {
+		return err
+	}
+	st := state.Tools[name]
+	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, old) }
+	res, err := e.inst.install(ctx, name, old, nil, &st)
+	if err != nil {
+		return err
+	}
+	if err := e.commitInstall(name, old, &res); err != nil {
+		return err
+	}
+	e.inst.retireLinks(name, st.Bins, res.bins)
+	return e.verifyInstalled(ctx, name, old, nil, output)
+}
+
+// keepInstalled writes installed, the version that stays in use, back onto the
+// row that asked for t, and notes t's version as refused. The row's error is
+// cause with what became of it.
+func (e *Engine) keepInstalled(name string, t *Tool, installed string, cause error) error {
+	cause = fmt.Errorf("%w; %s stays in use", cause, installed)
+	err := e.store.MutateManifest(func(m *Manifest) error {
+		if cur, ok := m.Tools[name]; ok && !cur.Pin && sameRow(&cur, t) {
+			cur.Version = installed
+			m.Tools[name] = cur
+		}
+		return nil
+	})
+	if err != nil {
+		cause = errors.Join(cause, fmt.Errorf("record %s's version %s: %w", name, installed, err))
+	}
+	if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused, s.RefusedAt = refusalOf(t), time.Now().UTC() }); serr != nil {
+		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", serr)
+	}
+	return e.noteFailure(name, cause)
+}
+
+func (e *Engine) noteFailure(name string, cause error) error {
+	if serr := e.recordFailure(name, cause); serr != nil {
+		e.log.Error("toolbelt: install error not recorded", "tool", name, "error", serr)
+	}
+	return cause
+}
+
+// refusalOf names what was refused: t's version with every choice of the
+// person that can make it work after all.
+func refusalOf(t *Tool) string {
+	return keyenc.Join(append([]string{t.Version, t.Python, strconv.FormatBool(t.AllowScripts)}, t.VersionArgs...)...)
+}
+
+// refusedUntil is until when an update of all tools passes over version for
+// t's row, zero when it does not.
+func (s *ToolStatus) refusedUntil(t *Tool, version string, now time.Time) time.Time {
+	wanted := *t
+	wanted.Version = version
+	until := s.RefusedAt.Add(refusedRetry)
+	if s.Refused == "" || s.Refused != refusalOf(&wanted) || !now.Before(until) {
+		return time.Time{}
+	}
+	return until
+}
+
+// passesOver reports, and tells output, that an update of all tools leaves
+// version alone because it failed its check here.
+func (e *Engine) passesOver(name string, t *Tool, version string, output func(string)) (bool, error) {
+	state, err := e.store.State()
+	if err != nil {
+		return false, err
+	}
+	st := state.Tools[name]
+	until := st.refusedUntil(t, version, time.Now())
+	if until.IsZero() {
+		return false, nil
+	}
+	output(fmt.Sprintf("%s: %s did not work here on %s, so %s stays. It is tried again after %s, or at once when you update this tool alone",
+		name, version, st.RefusedAt.UTC().Format(time.DateOnly), t.Version, until.UTC().Format(time.DateOnly)))
+	return true, nil
+}
+
+// checkFailed reports whether err is, or holds, a version's failed check.
+func checkFailed(err error) bool { return verdict.Is(err, errCheckFailed) }

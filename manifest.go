@@ -125,6 +125,10 @@ type ToolStatus struct {
 	// (Manifest.MinReleaseAgeDays) and whose source does not say when it came out.
 	SeenAt      time.Time `json:"seen_at,omitzero"`
 	SeenVersion string    `json:"seen_version,omitempty"`
+	// RefusedAt is when Refused, a version with the row's choices (refusalOf),
+	// failed its install check while an older version stayed in use.
+	RefusedAt time.Time `json:"refused_at,omitzero"`
+	Refused   string    `json:"refused,omitempty"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built

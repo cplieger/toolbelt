@@ -1929,18 +1929,22 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	}
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
+	before := e.predecessorOf(ctx, name, t, &st)
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
-	if err != nil {
-		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: install error not recorded", "tool", name, "error", serr)
-		}
-		return err
+	switch {
+	case err != nil && checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version:
+		return e.keepInstalled(name, t, st.InstalledVersion, err)
+	case err != nil:
+		return e.noteFailure(name, err)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	if verr := e.verifyInstalled(ctx, name, t, output); verr != nil {
+	if verr := e.verifyInstalled(ctx, name, t, before, output); verr != nil {
+		if before != nil && ctx.Err() == nil {
+			return e.takeBack(ctx, name, t, before, verr, output)
+		}
 		return verr
 	}
 	if res.version != "" && res.version != t.Version {
@@ -2103,6 +2107,7 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
 		s.LastError = ""
+		s.Refused, s.RefusedAt = "", time.Time{}
 	}); err != nil {
 		return fmt.Errorf("record install state for %s: %w", name, err)
 	}
@@ -2122,15 +2127,20 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // verifyInstalled fails the install unless the inventory's probe reads what
 // it published as installed, so a done job never leaves a row Reconcile
 // would install again. It runs after the status write and before pruning,
-// so a failed check keeps the predecessor on disk. A check ctx cut short
-// returns ctx's error and records nothing against the row.
-func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, output func(string)) error {
+// so a failed check keeps the predecessor on disk. before is the version this
+// one was installed over, nil for none. A check ctx cut short returns ctx's
+// error and records nothing against the row.
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before *predecessor, output func(string)) error {
 	state, err := e.store.State()
 	if err != nil {
 		return err
 	}
 	st := state.Tools[name]
-	if v := e.probeTool(ctx, name, t, &st); !v.OK {
+	v := e.probeTool(ctx, name, t, &st)
+	if before.crashed(&v) {
+		v = crashVerdict(probeName(probeBin(name, t, recordedBins(name, t, &st))), t.VersionArgs, v.exit)
+	}
+	if !v.OK {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -2338,6 +2348,11 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	latest := d.take
 	if latest == t.Version {
 		return false, nil, nil
+	}
+	if !explicit {
+		if over, serr := e.passesOver(n, &t, latest, output); over || serr != nil {
+			return false, nil, serr
+		}
 	}
 	reason, err := e.candidateUninstallable(ctx, n, &t, latest)
 	if err != nil {
