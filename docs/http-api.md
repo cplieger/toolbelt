@@ -25,7 +25,9 @@ The handler has no authentication. Put your own in front of every route, reads i
 
 A write that a page of another site sends is refused with `403 cross_origin_refused`, so such a page cannot make a visitor's browser install a tool. The check reads the headers a browser sets, `Sec-Fetch-Site` and `Origin`. A request without both, such as one from `curl` or from your own program, passes.
 
-If your app checks the origin of every write itself, pass `httpapi.WithOwnOriginCheck()` to `Handler` or `Routes`. The check here is then off. You need this behind a proxy that rewrites the `Host` header, because an older browser, or one that reaches your app over plain HTTP, sends only `Origin`, and the check compares it with `Host`.
+If a proxy in front of your app rewrites the `Host` header, make it keep the original one. A browser that reaches your app over plain HTTP sends only `Origin`, which the check compares with `Host`.
+
+If your app's own middleware already checks the origin of every write, pass `httpapi.WithOwnOriginCheck()` to `Handler` or `Routes`. The check here is then off, so pass it only when nothing reaches these routes around your middleware.
 
 The check does not replace a list of the host names your app answers to. Without such a list, a page can point its own name at your server's address and read and write as if it came from your app. A gate that accepts only loopback connections does not stop that either.
 

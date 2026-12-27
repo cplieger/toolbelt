@@ -92,12 +92,12 @@ func WithErrors(r httpserver.ErrorResponder) Option {
 	return func(s *server) { s.errs = r }
 }
 
-// WithOwnOriginCheck states that the host refuses a write from another site's
-// page before it reaches these routes, and turns the check here off. Without
-// it, a write passes when its Sec-Fetch-Site is same-origin or none, when it
-// has no Sec-Fetch-Site and its Origin's host is the request's Host, or when it
-// has neither header, as a program's request does (net/http's
-// CrossOriginProtection). A host behind a proxy that rewrites Host needs it.
+// WithOwnOriginCheck turns the origin check here off, for a host whose own
+// middleware checks every write before it reaches these routes; without such
+// middleware nothing does. The check here is net/http's CrossOriginProtection:
+// a write passes when its Sec-Fetch-Site is same-origin or none, when it has no
+// Sec-Fetch-Site and its Origin's host is the request's Host, or when it has
+// neither header, as a program's request does.
 func WithOwnOriginCheck() Option {
 	return func(s *server) { s.ownOriginCheck = true }
 }

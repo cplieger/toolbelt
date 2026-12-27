@@ -269,7 +269,6 @@ var (
 		codeOf("tool_manifest_invalid"),
 		codeOf("bad_request"),
 		codeInternal,
-		codeCrossOrigin,
 	}
 	// bodyCodes are a mutation's codes when it takes a body.
 	bodyCodes = append(slices.Clone(engineCodes), codeOf("tool_body_too_large"))
@@ -279,8 +278,13 @@ var (
 // Handler serves.
 func Routes(opts ...Option) []Route {
 	out := make([]Route, 0, len(routes))
+	s := newRouteServer(nil, opts)
 	for i := range routes {
 		rt := &routes[i]
+		codes := slices.Clone(rt.codes)
+		if s.checksOrigin(rt) {
+			codes = append(codes, codeCrossOrigin)
+		}
 		out = append(out, Route{
 			Handler: func(e *toolbelt.Engine) http.Handler {
 				return withNoStore(newRouteServer(e, opts).serve(rt))
@@ -293,7 +297,7 @@ func Routes(opts ...Option) []Route {
 			Suffix:   rt.suffix,
 			Name:     rt.name,
 			Resend:   rt.resend,
-			Codes:    slices.Clone(rt.codes),
+			Codes:    codes,
 			Status:   rt.status,
 		})
 	}
@@ -369,7 +373,7 @@ var routes = []route{
 	},
 	{
 		method: http.MethodPost, suffix: "/jobs/{id}/cancel", name: "jobs.cancel", resend: resendConverging, h: postCancel, params: reflect.TypeFor[JobParams](),
-		response: reflect.TypeFor[OKResponse](), codes: []Code{codeNotFound, codeCrossOrigin}, status: http.StatusOK,
+		response: reflect.TypeFor[OKResponse](), codes: []Code{codeNotFound}, status: http.StatusOK,
 	},
 	{
 		method: http.MethodPost, suffix: "/reconcile", name: "tools.reconcile", resend: resendDuplicating, h: postReconcile,
@@ -377,15 +381,19 @@ var routes = []route{
 	},
 }
 
+func (s *server) checksOrigin(rt *route) bool {
+	return rt.method != http.MethodGet && !s.ownOriginCheck
+}
+
 // serve is rt over s's engine, behind the origin check when rt writes.
 func (s *server) serve(rt *route) http.Handler {
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { rt.h(s, w, r) })
-	if rt.method == http.MethodGet || s.ownOriginCheck {
+	if !s.checksOrigin(rt) {
 		return h
 	}
 	check := http.NewCrossOriginProtection()
 	check.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.refuse(w, r, http.StatusForbidden, "cross_origin_refused", "a page of another site sent this request")
+		s.refuse(w, r, http.StatusForbidden, "cross_origin_refused", "the request comes from another origin than this server's")
 	}))
 	return check.Handler(h)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,10 +47,15 @@ func TestWrites_RefuseAnotherSitesPage(t *testing.T) {
 				"another site":            {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
 				"a sibling domain":        {"Sec-Fetch-Site": "same-site", "Origin": "https://other.example"},
 				"another site, old style": {"Origin": "http://evil.example"},
+				"no site it will name":    {"Origin": "null"},
 			} {
 				status, code := writeFrom(t, h, rt.method, path, headers)
-				if refused := status == http.StatusForbidden && code == "cross_origin_refused"; refused != (rt.method != http.MethodGet) {
-					t.Errorf("%s: %s %s from %s = %d %s, want writes alone refused", name, rt.method, path, from, status, code)
+				if rt.method == http.MethodGet {
+					if status != http.StatusOK {
+						t.Errorf("%s: GET %s from %s = %d %s, want it answered", name, path, from, status, code)
+					}
+				} else if status != http.StatusForbidden || code != "cross_origin_refused" {
+					t.Errorf("%s: %s %s from %s = %d %s, want it refused", name, rt.method, path, from, status, code)
 				}
 			}
 		}
@@ -68,7 +74,7 @@ func TestWrites_AdmitTheOwnPageAndPrograms(t *testing.T) {
 		"a program":                nil,
 		"the address bar, no site": {"Sec-Fetch-Site": "none"},
 	} {
-		if status, code := writeFrom(t, h, http.MethodPost, "/api/tools", headers); status != http.StatusBadRequest {
+		if status, code := writeFrom(t, h, http.MethodPost, "/api/tools", headers); status != http.StatusBadRequest || code != "bad_request" {
 			t.Errorf("POST from %s = %d %s, want it to reach the route's own 400", from, status, code)
 		}
 	}
@@ -80,8 +86,23 @@ func TestWithOwnOriginCheck_LeavesTheCheckToTheApp(t *testing.T) {
 	for name, h := range map[string]http.Handler{
 		"Handler": Handler(e, "/api/tools", WithOwnOriginCheck()), "Routes": asHost(e, WithOwnOriginCheck()),
 	} {
-		if status, code := writeFrom(t, h, http.MethodPost, "/api/tools", headers); status != http.StatusBadRequest {
+		if status, code := writeFrom(t, h, http.MethodPost, "/api/tools", headers); status != http.StatusBadRequest || code != "bad_request" {
 			t.Errorf("%s: POST = %d %s, want it to reach the route's own 400", name, status, code)
+		}
+	}
+}
+
+func TestRoutes_ListTheOriginRefusalWhereItCanHappen(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		var opts []Option
+		if own {
+			opts = append(opts, WithOwnOriginCheck())
+		}
+		for _, rt := range Routes(opts...) {
+			listed := slices.ContainsFunc(rt.Codes, func(c Code) bool { return c.Code == "cross_origin_refused" })
+			if want := rt.Method != http.MethodGet && !own; listed != want {
+				t.Errorf("%s with an own check %v lists the refusal = %v, want %v", rt.Name, own, listed, want)
+			}
 		}
 	}
 }
