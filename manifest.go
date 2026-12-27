@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -121,10 +120,9 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
-	// SeenAt is when an update first saw SeenVersion, a version that waits
-	// (Manifest.MinReleaseAgeDays) and whose source does not say when it came out.
-	SeenAt      time.Time `json:"seen_at,omitzero"`
-	SeenVersion string    `json:"seen_version,omitempty"`
+	// Seen is a version that waits (Manifest.MinReleaseAgeDays), remembered from
+	// one update to the next.
+	Seen SeenVersion `json:"seen,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
@@ -152,6 +150,16 @@ type ToolStatus struct {
 	// AllowScripts is the Tool.AllowScripts the last install ran with; a
 	// manifest entry that differs makes the next install run again.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+}
+
+// SeenVersion is ToolStatus.Seen.
+type SeenVersion struct {
+	// Since is when it came out, or when an update first saw it where its source
+	// does not say.
+	Since   time.Time `json:"since"`
+	Version string    `json:"version"`
+	// Source is the row's source then. Another source starts anew.
+	Source string `json:"source"`
 }
 
 // owned reports whether the engine has recorded install state for the
@@ -257,13 +265,12 @@ func (s *store) seedManifest() *Manifest {
 	if s.seed == nil {
 		return &Manifest{Version: ManifestVersion, Tools: map[string]Tool{}}
 	}
-	cp := &Manifest{
-		Version: ManifestVersion,
-		Comment: append([]string{}, s.seed.Comment...),
-		Tools:   make(map[string]Tool, len(s.seed.Tools)),
-	}
+	cp := *s.seed
+	cp.Version = ManifestVersion
+	cp.Comment = slices.Clone(s.seed.Comment)
+	cp.Tools = make(map[string]Tool, len(s.seed.Tools))
 	maps.Copy(cp.Tools, s.seed.Tools)
-	return cp
+	return &cp
 }
 
 // readManifestLocked requires the caller to hold mu. It follows a final
@@ -342,7 +349,7 @@ func parseManifest(data []byte, strict bool) (*Manifest, error) {
 	data = stripBOM(data)
 	var m Manifest
 	if err := jsonx.Unmarshal(data, &m, jsonx.Limits{RefuseUnknownFields: strict}); err != nil {
-		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
+		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(err)))
 	}
 	if m.Version != ManifestVersion {
 		return nil, invalidManifest(fmt.Errorf("unsupported manifest schema version, want %d", ManifestVersion))
@@ -629,7 +636,7 @@ func decodeState(data []byte) (State, error) {
 		Tools map[string]*ToolStatus `json:"tools"`
 	}
 	if err := jsonx.Unmarshal(data, &doc, jsonx.Limits{RefuseUnknownFields: true}); err != nil {
-		return State{}, jsonDecodeError(reflect.TypeOf(doc), err)
+		return State{}, jsonDecodeError(err)
 	}
 	if doc.Tools == nil {
 		return State{}, errors.New("no tools object")

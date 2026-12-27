@@ -193,7 +193,7 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	for _, n := range names {
 		t := m.Tools[n]
 		s := st.Tools[n]
-		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, installing[n], enabledDependents(m, dependents, n)))
+		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, m.releaseAge(), installing[n], enabledDependents(m, dependents, n)))
 	}
 	if e.shuttingDown() {
 		return nil, fmt.Errorf("inventory: %w", ErrShuttingDown)
@@ -201,8 +201,8 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	return res, nil
 }
 
-// toolInfo builds one inventory row.
-func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStatus, installing bool, dependents []string) ToolInfo {
+// toolInfo builds one inventory row. age is Manifest.releaseAge.
+func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStatus, age time.Duration, installing bool, dependents []string) ToolInfo {
 	v := ToolInfo{
 		Name:             name,
 		Source:           t.Source,
@@ -239,8 +239,18 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
 		d := e.versions.Cached(t, e.aquaDef(t.Source))
-		if latest = d.take; d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
-			v.WaitingVersion, v.WaitingUntil = d.waiting, unixMilli(d.until)
+		if d.age < age {
+			// The wait is longer now than when it was asked.
+			d = decision{}
+		}
+		latest = d.take
+		if d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
+			// The number of days may have changed since.
+			if until := d.since.Add(age); time.Now().Before(until) {
+				v.WaitingVersion, v.WaitingUntil = d.waiting, unixMilli(until)
+			} else {
+				latest = d.waiting
+			}
 		}
 	} else if cat, ok := e.cat().Lookup(name); ok {
 		// The app's own words say why it is held; a row keeps those it was added with.
@@ -2334,7 +2344,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
 		return false, err, nil
 	}
-	d.tell(n, output)
+	d.tell(n, m.releaseAge(), output)
 	latest := d.take
 	if latest == t.Version {
 		return false, nil, nil

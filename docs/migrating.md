@@ -16,13 +16,26 @@ Steps:
 `min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.
 
 - A version check at crates.io works again. The site refuses the name Go's client gives itself, so every check of a `cargo:` tool failed.
-- `Latest` on an inventory row is now the version an update of all tools would take. A newer one that waits is in `WaitingVersion` and `WaitingUntil`.
+- `Latest` on an inventory row is now the version an update of all tools would take. A version that waits is in `WaitingVersion` and `WaitingUntil`.
 
 Steps:
 
-1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that updating one tool takes its newest version at once.
+1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that an update of a tool by its name takes its newest version at once.
 2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
-3. To go back to an older version of your app after using it, first remove every `seen_version` and `seen_at` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+3. To go back to an older version of your app after using it, first remove every `seen` from `tools-state.json`. An older engine refuses a state file with fields it does not know. It also drops `min_release_age_days` from `tools.json`, so set the number again when you return.
+
+## tools.json is read by the rules of encoding/json/v2
+
+The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.
+
+- **A name counts as it is written.** `"Pin": true` was read as `pin` before. Now it is a word the engine does not know: the log names its place, and `ReplaceManifest` and `WriteManifest` refuse it. The HTTP handler answers a body with such a name with `400 bad_request`.
+- The texts of a refusal changed, such as `wrong type at byte 48 in tools[*].disabled: want boolean, got string`. The place is now the first byte of what was refused, counted without a byte order mark.
+
+Steps:
+
+1. This version brings forgeapi `v3.0.0-dev.119`, httpserver `v3.0.0-dev.81` and jsonx `v2.0.0-dev.3` with it. If your app uses httpwire, take `v1.0.0-dev.107` or later in the same step, and any other library that calls jsonx in a version made for it. Then follow httpserver's own page of changes.
+2. If your overlay files, the tool lists your app writes or the bodies it sends to the handler have a name with another letter case than in [Configuration](configuration.md), correct it.
+3. If your code or tests compare these texts, change them. For `tools.json`, compare the error with `ErrManifestInvalid` instead. `jsonx.ErrDuplicateKey`, which a repeated name in an overlay matched, is gone: read the kind from the error's `*jsonx.Error`.
 
 ## A tool follows prereleases only when it says so
 

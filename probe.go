@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -296,6 +295,15 @@ func (e *Engine) probeApt(ctx context.Context, pkg, want string, s *ToolStatus) 
 // npmPackageCap bounds a package.json read; a real one is a few KiB.
 const npmPackageCap = 1 << 20
 
+// packageJSONFault says what is wrong with a package.json that did not decode
+// into an object, without a byte of it.
+func packageJSONFault(err error) string {
+	if broken, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return "is malformed at byte " + strconv.FormatInt(broken.Offset, 10)
+	}
+	return "is no JSON object"
+}
+
 // probeNpmPackage checks an npm package that ships no bin against the
 // version in its installed package.json. ok is false when the bin probe
 // must decide instead: the package declares a bin, or its package.json is
@@ -329,7 +337,7 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	// top-level object can fail the decode.
 	var pkg map[string]json.RawMessage
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
-		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())
+		return unread(packageJSONFault(err))
 	}
 	raw, present := pkg["version"]
 	version, isString := jsonString(raw)
