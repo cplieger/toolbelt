@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## npm tools install without their packages' scripts
+
+An `npm:` tool now installs with `--ignore-scripts`. Before, npm ran the install scripts of the tool and of every package below it, with the rights of your server. `allow_scripts` on an entry turns them on for that tool, as [Install scripts of npm packages](security-model.md#install-scripts-of-npm-packages) describes. A tool that is installed already stays as it is until its next install or update.
+
+Of the 35 npm tools in the published catalog, eight have such a script and one, `amp`, does not work without it.
+
+Steps:
+
+1. If your app shows tools to a person, show `skipped_scripts` beside the tool and offer a switch for `allow_scripts`, which `PATCH {prefix}/{name}` takes.
+2. If your users have `amp` or an npm tool of their own that downloads its program while it installs, tell them to set `allow_scripts` on it before its next update.
+
 ## The engine uses folders that others can write to, and warns
 
 `New` no longer refuses a `ConfigDir` or `ToolsDir` another account can write to. It starts and logs one warning that names the account, as [The two folders](configuration.md#the-two-folders) describes. `Config.VerifyRootIntegrity` and `Config.TrustedUIDs` are gone.

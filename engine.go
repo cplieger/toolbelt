@@ -871,29 +871,15 @@ func validatePatch(t *Tool, req *PatchRequest) error {
 // applyPatch overlays the request's set fields onto t, reporting the
 // transitions for job selection.
 func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
-	var out patchOutcome
-	if req.Version != nil && *req.Version != t.Version {
-		t.Version = *req.Version
-		out.versionChanged = true
-	}
-	if req.Python != nil && *req.Python != t.Python {
-		t.Python = *req.Python
-		out.pythonChanged = true
-	}
-	if req.AllowScripts != nil && *req.AllowScripts != t.AllowScripts {
-		t.AllowScripts = *req.AllowScripts
-		out.scriptsChanged = true
-	}
-	if req.Disabled != nil && *req.Disabled != t.Disabled {
-		t.Disabled = *req.Disabled
-		out.disabledChanged = true
+	out := patchOutcome{
+		source:          t.Source,
+		versionChanged:  overlay(&t.Version, req.Version),
+		pythonChanged:   overlay(&t.Python, req.Python),
+		scriptsChanged:  overlay(&t.AllowScripts, req.AllowScripts),
+		disabledChanged: overlay(&t.Disabled, req.Disabled),
+		pinChanged:      overlay(&t.Pin, req.Pin),
 	}
 	out.nowDisabled = t.Disabled
-	if req.Pin != nil {
-		out.pinChanged = *req.Pin != t.Pin
-		t.Pin = *req.Pin
-	}
-	out.source = t.Source
 	if req.Description != nil {
 		t.Description = *req.Description
 	}
@@ -917,6 +903,15 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 		t.VersionArgs = *req.VersionArgs
 	}
 	return out
+}
+
+// overlay sets field to v where the request gave one, and reports a change.
+func overlay[T comparable](field, v *T) bool {
+	if v == nil || *v == *field {
+		return false
+	}
+	*field = *v
+	return true
 }
 
 func (out *patchOutcome) job(name string) (kind string, names []string) {

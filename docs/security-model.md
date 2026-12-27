@@ -78,6 +78,14 @@ The address of a proxy or a registry can hold a password. It is passed on, becau
 
 The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `tool_dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
 
+## Install scripts of npm packages
+
+An npm package can bring a script that npm runs while it installs the package, and so can each package it depends on. Such a script has every right of your server. The engine tells npm to run none of them.
+
+Few tools need theirs. When a package of a tool had such a script, the tool's inventory row lists its name in `skipped_scripts`, and the job's output says so. If the tool then does not work, set `allow_scripts` on its entry, and the engine installs it again with every script of its packages. The published catalog and your overlays cannot set it.
+
+This covers the installation alone. When somebody runs the tool, its code has the rights of whoever runs it.
+
 ## Job output
 
 A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. An archive that fails to decompress adds the start of the decompressor's error output. A job that fails to install several tools lists each tool with its error.

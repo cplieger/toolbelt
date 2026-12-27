@@ -1335,7 +1335,7 @@ func TestInstallNpm_CreatesTheModuleTreeFirst(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
 
-	if _, err := in.installNpm(t.Context(), "x", "1.0.0", nil); err != nil {
+	if _, _, err := in.installNpm(t.Context(), "x", &Tool{Version: "1.0.0"}, nil); err != nil {
 		t.Fatalf("installNpm: %v", err)
 	}
 	if got := readArgv(t, seen); !slices.Equal(got, []string{"present"}) {

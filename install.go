@@ -1340,18 +1340,18 @@ func binDiff(dir string, fn func() error) ([]string, error) {
 // prefix and symlinks its new bins into the bin dir. Its packages' install
 // scripts run only with t.AllowScripts; skipped names those that had one.
 func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev []string) (bins, skipped []string, err error) {
-	if err := ensureManagedDirs(in.toolsDir, in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir)); err != nil {
+	err = ensureManagedDirs(in.toolsDir, in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir))
+	if err != nil {
 		return nil, nil, err
 	}
 	// npm 12 runs no script it was not told of, npm 11 all of them, and npm 10
 	// takes the second switch without knowing it.
-	scripts := []string{"--ignore-scripts"}
+	args := []string{fieldInstall, "-g", "--prefix", in.npmDir(), fmt.Sprintf("--ignore-scripts=%t", !t.AllowScripts)}
 	if t.AllowScripts {
-		scripts = []string{"--ignore-scripts=false", "--dangerously-allow-all-scripts"}
+		args = append(args, "--dangerously-allow-all-scripts")
 	}
 	pmBin := npmBinDir(in.toolsDir)
 	added, err := binDiff(pmBin, func() error {
-		args := append([]string{"install", "-g", "--prefix", in.npmDir()}, scripts...)
 		return in.runPM(ctx, "npm", append(args, pkg+"@"+t.Version)...)
 	})
 	if err != nil {
