@@ -378,13 +378,17 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	if err != nil {
 		return fmt.Errorf("rejected the fetched catalog and kept the current one: %w", err)
 	}
-	if _, err := atomicWrite(ctx, e.cachedCatalogPath(), body); err != nil {
+	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
+	switch {
+	case err != nil:
 		// The prepared catalog is good; a cache-write failure only costs
 		// restart persistence, and a later refresh that passes rewrites it
 		// (the content short-circuit above misses on a divergent cache).
 		// Swap anyway, but surface it.
 		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
 		output("warning: refresh cache not persisted: " + err.Error())
+	case !durable:
+		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
 	}
 	e.catalog.Store(prepared)
 	e.catState.set(func(s *catalogState) {

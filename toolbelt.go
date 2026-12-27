@@ -288,7 +288,8 @@ func New(cfg *Config) (*Engine, error) {
 	if err := st.initFiles(); err != nil {
 		return nil, fmt.Errorf("toolbelt: init manifest: %w", err)
 	}
-	if err := verifyConfigWritable(log, cfg.ConfigDir); err != nil {
+	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
+	if err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
@@ -296,7 +297,11 @@ func New(cfg *Config) (*Engine, error) {
 	}
 	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
 	// write to ToolsDir to all in it, so the first line of a tree says it all.
-	if writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") == "" || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
+	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
+	if !others && reach != nil {
+		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+	}
+	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
 		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
 			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
 				break

@@ -6,15 +6,15 @@ This page lists each change that needs something from your code or your operator
 
 `New` no longer refuses a `ConfigDir` or `ToolsDir` another account can write to. It starts and logs one warning that names the account, as [The two folders](configuration.md#the-two-folders) describes. `Config.VerifyRootIntegrity` and `Config.TrustedUIDs` are gone.
 
-- What is left of the root check always runs. It refuses a managed directory that is no directory, that cannot be inspected or that leads out of `ToolsDir`. `ConfigDir` and `ToolsDir` may be symlinks, and so may a directory below `ToolsDir` that leads elsewhere inside it.
+- What is left of the root check always runs. It refuses a managed directory that is no directory, that cannot be inspected or that leads out of `ToolsDir`. `ConfigDir` and `ToolsDir` may be symlinks, and so may `bin`, `opt`, `npm` and `python` to a place inside `ToolsDir`.
 - An install no longer fails on a filesystem that keeps its own permissions, such as a network share, unless the file it installed cannot be run there.
 - A `RootIntegrityFinding.Reason` reads `leads outside the tools folder`, where it read `resolves outside the tool tree`. No reason speaks of custody any more.
 
 Steps:
 
 1. Delete the two fields from your `toolbelt.Config`, and the setting your app offered for the trusted accounts.
-2. If your app starts without tools when the error matches `ErrRootIntegrity`, keep that code.
-3. If your app must refuse a folder another account can write to, ask `filesafe.Trust.CheckCustody` before `New`.
+2. If your app starts without tools when the error matches `ErrRootIntegrity`, keep that code. If its message tells the operator to change an owner, a permission or your setting, drop that advice, since none of them is a cause any more.
+3. If your app must refuse a folder another account can write to, create both folders, then ask `filesafe.Trust.CheckCustody` about each before `New`.
 4. If your app changes the permissions of these folders at its start so that the check passes, delete that. It can take away a right the operator gave on purpose.
 
 ## pin uses a folder that others can write to, and warns
