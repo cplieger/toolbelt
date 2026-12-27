@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An update that crashes on its start no longer replaces the installed version
+
+A downloaded version is started once before it replaces the installed one. Most crashes passed that check. A tool without `version_args` only had to answer, and a crash is an answer too. With `version_args`, a crash report that printed the version somewhere, such as in a path, was enough. Now the installed version is asked the same: if it answers without an error and the new one ends with one, the update is refused and the installed version stays. A tool that says it does not know the argument is still accepted.
+
+Steps:
+
+1. Change nothing. If an update keeps failing with `the installed version ends it without an error` and you know that the new version works, set `version_args` on the tool to a command that prints its version. If it has none, remove the tool and add it again: a first installation is compared with nothing.
+
 ## The engine names a language server that cannot serve
 
 An overlay entry can say how its language server is started, in `lsp_command`. The engine then asks the server to initialize, once after a start and again after it, or a tool it needs, was installed anew. If the server cannot serve, `ToolInfo.ServerError` and `server_error` on the row say why, as [Configuration](configuration.md#config-fields) describes. A tool that only answers `--version` looked healthy before.
