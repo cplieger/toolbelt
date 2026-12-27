@@ -2,6 +2,20 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool follows prereleases only when it says so
+
+Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.
+
+- Without it, the next update moves an installed prerelease to the newest release, even a lower one.
+- A tool whose maker has published only prereleases stays where it is, and an update no longer fails for it. On npm, PyPI and crates.io, such a tool was updated before.
+- A counter in a prerelease counts as a number: `2.0.0rc10` is above `2.0.0rc9`.
+- The refusal of a lookup that finds only prereleases now ends with `set prereleases on the tool to take them`.
+
+Steps:
+
+1. If your users follow prereleases of a tool, tell them to set `"prereleases": true` on it in `tools.json`, before the first update by the new version. A pinned tool needs nothing.
+2. If your app shows tools to a person, offer a switch for it, which `PATCH {prefix}/{name}` takes.
+
 ## An update that crashes on its start no longer replaces the installed version
 
 A downloaded version is started once before it replaces the installed one. Most crashes passed that check. A tool without `version_args` only had to answer, and a crash is an answer too. With `version_args`, a crash report that printed the version somewhere, such as in a path, was enough. Now the installed version is asked the same: if it answers without an error and the new one ends with one, the update is refused and the installed version stays. A tool that says it does not know the argument is still accepted.
