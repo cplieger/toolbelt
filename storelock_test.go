@@ -78,7 +78,7 @@ func TestStore_WritesNothingItCouldNotRead(t *testing.T) {
 }
 
 // TestStore_NamesAnUnknownWordOnce pins the only sign of a misspelled word in a
-// hand edit: one line for each content of the file, with the place and without
+// hand edit: one line for each edit of the file, with the place and without
 // the word or the tool's name.
 func TestStore_NamesAnUnknownWordOnce(t *testing.T) {
 	e := newTestEngine(t, nil)

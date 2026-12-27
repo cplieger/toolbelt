@@ -295,7 +295,7 @@ func (s *store) readManifestLocked() manifestRead {
 
 // warnUnknownWord names the place of the first word in data, a tools.json that
 // ParseManifest took, that Manifest does not define: a misspelled one says
-// nothing to the engine. It says it once for each content of the file.
+// nothing to the engine. It says it once for each edit of the file.
 func (s *store) warnUnknownWord(data []byte) {
 	sum := sha256.Sum256(data)
 	if sum == s.looked {
