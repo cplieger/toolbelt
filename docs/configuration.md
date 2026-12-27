@@ -29,7 +29,7 @@ An overlay patch carries display fields and `essential`, which makes the engine 
 
 ### The two folders
 
-`New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write there.
+`New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write there. Its own files, `tools.json` and `tools-state.json`, are readable by that account alone. When your server changes the account it runs as, give both folders to the new one.
 
 The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, or to a directory above one, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names `ConfigDir` or `ToolsDir`, the account, such as `group 568`, and whether the grant is on `the directory itself` or on `a directory above it`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
 
