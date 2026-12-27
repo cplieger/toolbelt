@@ -403,14 +403,15 @@ func validateTool(t *Tool) error {
 	return nil
 }
 
-// writeManifestLocked refuses a document readManifestLocked would refuse:
-// persisting one would fail every later read and New.
+// writeManifestLocked refuses a document readManifestLocked would refuse, one
+// past the reader's size limit included: persisting one would fail every later
+// read and New.
 func (s *store) writeManifestLocked(m *Manifest) error {
-	if err := validateManifest(m); err != nil {
-		return invalidManifest(err)
-	}
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
+		return err
+	}
+	if _, err := ParseManifest(data); err != nil {
 		return err
 	}
 	return s.commitManifestLocked(append(data, '\n'))
@@ -620,6 +621,9 @@ func (s *store) MutateState(fn func(*State)) error {
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
+	}
+	if _, err := decodeState(data); err != nil {
+		return fmt.Errorf("%s could not be read again: %w", stateFile, err)
 	}
 	durable, err := atomicWrite(context.Background(), s.statePath, append(data, '\n'))
 	if err != nil {

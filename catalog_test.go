@@ -2,6 +2,10 @@ package toolbelt
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -284,5 +288,89 @@ func TestVerifyPublished_DoesNotEchoAnInvalidKey(t *testing.T) {
 	err := VerifyPublished(c)
 	if err == nil || strings.Contains(err.Error(), "bad key") || !strings.Contains(err.Error(), "install") {
 		t.Errorf("err = %v, want the field named and the key withheld", err)
+	}
+}
+
+// TestApplyOverlay_ChangesNothingWhenItFails pins the whole-or-nothing merge:
+// an entry that fails after others were merged leaves the catalog as it was.
+func TestApplyOverlay_ChangesNothingWhenItFails(t *testing.T) {
+	c := &Catalog{
+		Entries:     map[string]CatalogEntry{"jq": {Name: "jq", Description: "old", Source: "aqua:jqlang/jq"}},
+		Unavailable: map[string]CatalogEntry{"php": {Name: "php", Reason: "core:php"}},
+	}
+	before := fmt.Sprintf("%+v", *c)
+	for name, doc := range map[string]string{
+		"an unknown tool":        `{"entries":{"jq":{"description":"new"},"php":{"description":"new"},"nobody":{"description":"x"}}}`,
+		"an aqua source without": `{"entries":{"jq":{"description":"new"},"php":{"source":"npm:php"},"z":{"source":"aqua:o/r"}}}`,
+	} {
+		for range 20 { // map order decides which entry comes first
+			if err := ApplyOverlay(c, []byte(doc), nil); err == nil {
+				t.Fatalf("%s: ApplyOverlay = nil, want a refusal", name)
+			}
+			if after := fmt.Sprintf("%+v", *c); after != before {
+				t.Fatalf("%s: catalog = %s, want it unchanged: %s", name, after, before)
+			}
+		}
+	}
+}
+
+// TestApplyOverlay_RefusesWhatItDoesNotKnow pins that a hand edit's misspelled
+// word is an error with its place, and that a comment is none.
+func TestApplyOverlay_RefusesWhatItDoesNotKnow(t *testing.T) {
+	for name, tc := range map[string]struct{ doc, want string }{
+		"a misspelled word":       {`{"entries":{"jq":{"esential":true}}}`, "at byte 18"},
+		"a misspelled top word":   {`{"entires":{"jq":{}}}`, ""},
+		"null":                    {`null`, "no entries object"},
+		"no entries":              {`{"_comment":"x"}`, "no entries object"},
+		"entries null":            {`{"entries":null}`, "no entries object"},
+		"comments, top and entry": {`{"_comment":["a","b"],"entries":{"jq":{"_comment":"why","essential":true}}}`, "-"},
+		"nothing in it":           {`{"entries":{}}`, "-"},
+	} {
+		c := &Catalog{Entries: map[string]CatalogEntry{"jq": {Name: "jq", Source: "aqua:jqlang/jq"}}}
+		err := ApplyOverlay(c, []byte(tc.doc), nil)
+		switch {
+		case tc.want == "-" && err != nil:
+			t.Errorf("%s: ApplyOverlay = %v, want nil", name, err)
+		case tc.want != "-" && (err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "jq")):
+			t.Errorf("%s: ApplyOverlay = %v, want a refusal with %q and no name of a tool", name, err, tc.want)
+		}
+	}
+}
+
+// TestCatalogOverlays_EachFileCountsAlone pins that a broken file costs only
+// itself, at a start with and without a refresh cache.
+func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, doc string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	logs := &logCapture{}
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs),
+		CatalogOverlays: []string{
+			write("first.json", `{"entries":{"one":{"source":"npm:one","essential":true}}}`),
+			write("broken.json", `{"entries":{"two":{"source":"npm:two","esential":true}}}`),
+			filepath.Join(dir, "missing.json"),
+			write("last.json", `{"entries":{"three":{"source":"npm:three"}}}`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("New = %v, want it started", err)
+	}
+	shutdownForTest(t, e)
+	for name, want := range map[string]bool{"one": true, "two": false, "three": true} {
+		if got, ok := e.cat().Lookup(name); ok != want || got.Essential != (name == "one") {
+			t.Errorf("%s = %+v, %v; want present: %v", name, got, ok, want)
+		}
+	}
+	for _, file := range []string{"broken.json", "missing.json"} {
+		if !logs.has("ERROR", "a catalog overlay was left out", "overlay="+file) {
+			t.Errorf("logs = %q, want a line on %s", logs.all(), file)
+		}
 	}
 }

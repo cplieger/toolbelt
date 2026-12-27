@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Each overlay file counts by itself, and a misspelled word in one is an error
+
+One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name, the mistake and its place, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.
+
+- A word the overlay format does not know is now a mistake, where it was ignored. `_comment` stays free text, at the top of the file and in an entry.
+- `null`, or a file without `entries`, is a mistake too.
+- `ApplyOverlay` leaves the catalog as it was when it returns an error.
+- An overlay may have 16 MiB everywhere. Before, a file over 8 MiB was read and then refused.
+- A write to `tools.json` or the state file that the engine could not read again, such as one over 8 MiB, is refused.
+
+Steps:
+
+1. Start your app once with the new version and read its log for `a catalog overlay was left out`. The files that marotte and web-terminal-kiro ship have no such word.
+2. If your app watches the log for `catalog overlays not applied`, watch for the new line.
+
 ## npm tools install without their packages' scripts
 
 An `npm:` tool now installs with `--ignore-scripts`. Before, npm ran the install scripts of the tool and of every package below it, with the rights of your server. `allow_scripts` on an entry turns them on for that tool, as [Install scripts of npm packages](security-model.md#install-scripts-of-npm-packages) describes. A tool that is installed already stays as it is until its next install or update.

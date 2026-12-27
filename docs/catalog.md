@@ -29,14 +29,14 @@ Each fetched catalog is parsed and checked first. A file with an install source 
 The refresh keeps the live catalog in two cases. In the first, the download matches both the file the live catalog was prepared from and the file in the cache. In the second, the baked catalog serves and is newer than the download, by the start rule below. Neither case applies your overlays again. Any other download goes through these steps before it is used:
 
 1. It must hold at least 400 installable entries, before any overlay.
-2. Your `Config.CatalogOverlays` are applied, in order, to a copy of it. The copy's `essential` marks are cleared first, since only your baked catalog and overlays mark a tool essential. A display patch for a tool the file lacks is skipped with a warning.
+2. Your `Config.CatalogOverlays` are applied, in order, to a copy of it. The copy's `essential` marks are cleared first, since only your baked catalog and overlays mark a tool essential. A display patch for a tool the file lacks is skipped with a warning. An overlay file that cannot be read, or that has a mistake in it, is left out as a whole, and the engine log names the file, the mistake and its place. The other files still count, and a start or a refresh never fails for one. Until the file is fixed, the tools it marks `essential` can be removed.
 3. Every name in `Refresh.Require` must resolve, by its name or an alias, to an entry the engine can install. `toolcatalog verify` runs the same check after its own overlays.
 4. The fetched file is saved under `ConfigDir` as `tool-catalog.cached.json`.
 5. The prepared copy replaces the live catalog in one step.
 
-When the fetch, a check or the overlays fail, the last good catalog stays and the refresh job fails with the error. When the save in step 4 fails, step 5 still runs and the job succeeds. Only the job output and the engine log warn. A later refresh whose download passes the checks tries the save again. One fetch, retries included, is limited to 2 minutes and 16 MiB.
+When the fetch or a check fails, the last good catalog stays and the refresh job fails with the error. When the save in step 4 fails, step 5 still runs and the job succeeds. Only the job output and the engine log warn. A later refresh whose download passes the checks tries the save again. One fetch, retries included, is limited to 2 minutes and 16 MiB.
 
-At start, the engine reads the baked catalog at `Config.CatalogPath`. It takes an empty one when that file is missing or cannot be read or parsed. It applies your overlays to a copy, and when an overlay fails, it logs the error and uses the baked catalog without them.
+At start, the engine reads the baked catalog at `Config.CatalogPath`. It takes an empty one when that file is missing or cannot be read or parsed. It applies your overlays to a copy, as step 2 describes.
 
 With `Config.Refresh` set, the engine loads the cached catalog instead, unless the baked one has a newer `generated` timestamp. A valid timestamp counts as newer than a missing or invalid one, and a tie goes to the cache. The engine also keeps the baked one when the cached one is missing, cannot be read or parsed, or fails the checks above.
 

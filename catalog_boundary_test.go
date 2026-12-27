@@ -164,10 +164,11 @@ func TestOverlayReplacementIsValidatedBeforeTheResolver(t *testing.T) {
 			if _, ok := e.cat().Lookup("good"); ok {
 				t.Error("the refused overlay was applied")
 			}
-			for _, line := range []string{"catalog overlays not applied", "refresh cache unusable"} {
-				if !logs.has(line, "error=overlay overlay.json: ") {
-					t.Errorf("no %q line naming the refusal: %v", line, logs.all())
-				}
+			if e.CatalogInfo().Source != CatalogSourceCached {
+				t.Errorf("source = %q, want the cache used without the overlay", e.CatalogInfo().Source)
+			}
+			if !logs.has("ERROR", "a catalog overlay was left out", "overlay=overlay.json", "error=") || strings.Count(strings.Join(logs.all(), "\n"), "left out") != 1 {
+				t.Errorf("logs = %q, want one line naming the file and why", logs.all())
 			}
 			for _, line := range logs.all() {
 				if strings.Contains(line, boundaryMarker) || strings.Contains(line, dir) {
