@@ -68,9 +68,13 @@ uv builds each `pip:` tool on a Python interpreter it downloads into `python/int
 
 A tool that an overlay holds at a version stays there, as [Configuration](configuration.md#config-fields) describes, and its source is not asked. For any other tool, the engine takes the version its maker calls the newest: the latest release on GitHub, npm's `latest` tag, and the newest release on PyPI and crates.io. A source that names none, such as a tag list, GitLab, or the Go module proxy, gives the highest release.
 
-An entry with `prereleases` takes the highest version there is instead, prereleases included. On GitHub, that is the highest of the 100 newest releases. On npm, it is the highest version any of the package's tags names. A filter in a tool's aqua definition still applies, so a definition that leaves out release candidates never gives one.
+An entry with `prereleases` takes the newest prerelease above that release, or the release itself when there is none. So it never gets less than without the field.
 
-Without `prereleases`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool. PyPI and crates.io name their newest prerelease as the newest version when there is nothing else, and the engine takes it.
+- On GitHub, that is the highest version among the 100 newest releases and, of several with the same number, the one published last. A prerelease that lacks the file the tool's definition downloads is passed over, and so is one of another product in the same repository. A rolling tag such as `nightly` has no version number and is never taken.
+- On npm, it is the highest version any of the package's tags names. On PyPI and crates.io, it is the highest version that is not withdrawn.
+- Many aqua definitions leave out release candidates with a filter. With `prereleases`, a version also passes when its release would: `go1.28rc1` passes when `go1.28` does.
+
+Without `prereleases`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
 
 A tag that is only a date, such as `2025-01-06` or `v2025-01-06`, counts as a release. A dated tag with a word before it, such as `nightly-2025-01-06`, counts as a prerelease. The node and go release indexes, GitHub tag lists, GitLab releases and the Go module proxy are read this way.
 
