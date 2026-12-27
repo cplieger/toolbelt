@@ -318,12 +318,13 @@ func TestApplyOverlay_ChangesNothingWhenItFails(t *testing.T) {
 // word is an error with its place, and that a comment is none.
 func TestApplyOverlay_RefusesWhatItDoesNotKnow(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, want string }{
-		"a misspelled word":       {`{"entries":{"jq":{"essentials":true}}}`, "at byte "},
+		"a misspelled word":       {`{"entries":{"jq":{"essentials":true}}}`, "a word the overlay format does not know, at byte 18"},
 		"a misspelled top word":   {`{"entires":{"jq":{}}}`, ""},
 		"null":                    {`null`, "no entries object"},
 		"no entries":              {`{"_comment":"x"}`, "no entries object"},
 		"entries null":            {`{"entries":null}`, "no entries object"},
 		"comments, top and entry": {`{"_comment":["a","b"],"entries":{"jq":{"_comment":"why","essential":true}}}`, "-"},
+		"a hint for Renovate":     {`{"entries":{"jq":{"upstream":{"datasource":"npm"},"essential":true}}}`, "-"},
 		"nothing in it":           {`{"entries":{}}`, "-"},
 	} {
 		c := &Catalog{Entries: map[string]CatalogEntry{"jq": {Name: "jq", Source: "aqua:jqlang/jq"}}}
@@ -373,5 +374,15 @@ func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
 		if !logs.has("ERROR", "a catalog overlay was left out", "overlay="+file) {
 			t.Errorf("logs = %q, want a line on %s", logs.all(), file)
 		}
+	}
+}
+
+// TestApplyOverlay_TakesWhatAFileMayHold pins one limit for reading and
+// decoding an overlay file.
+func TestApplyOverlay_TakesWhatAFileMayHold(t *testing.T) {
+	c := &Catalog{Entries: map[string]CatalogEntry{"jq": {Name: "jq", Source: "aqua:jqlang/jq"}}}
+	doc := `{"entries":{"jq":{"description":"` + strings.Repeat("x", 9<<20) + `"}}}`
+	if err := ApplyOverlay(c, []byte(doc), nil); err != nil {
+		t.Errorf("ApplyOverlay of 9 MiB = %v, want it applied", err)
 	}
 }

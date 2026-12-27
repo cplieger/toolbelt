@@ -14,7 +14,7 @@ Steps:
 
 One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name and the mistake, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.
 
-- A word the overlay format does not know is now a mistake, where it was ignored. `_comment` stays free text, at the top of the file and in an entry.
+- A word the overlay format does not know is now a mistake, where it was ignored. `_comment` stays free text, at the top of the file and in an entry, and `upstream` in an entry stays free for a program that raises versions, such as Renovate.
 - `null`, or a file without `entries`, is a mistake too.
 - `ApplyOverlay` leaves the catalog as it was when it returns an error.
 - An overlay may have 16 MiB everywhere. Before, a file over 8 MiB was read and then refused.

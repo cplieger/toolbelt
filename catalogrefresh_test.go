@@ -1210,18 +1210,22 @@ func TestRefreshCatalog_ReadsARepairedOverlay(t *testing.T) {
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogOverlays: []string{overlay},
 		Refresh: &CatalogRefresh{URL: serveCatalog(t, bigCatalog("new-marker", "gen-new"))},
 	})
-	refresh := func() {
+	refresh := func(leftOut bool) {
 		t.Helper()
-		if final := refreshAndWait(t, e); final.State != JobDone {
+		final := refreshAndWait(t, e)
+		if final.State != JobDone {
 			t.Fatalf("refresh job = %s (%s)", final.State, final.Error)
 		}
+		if told := strings.Contains(strings.Join(final.OutputTail, "\n"), "an overlay file was left out"); told != leftOut {
+			t.Errorf("output = %q, telling of a left-out file: %v, want %v", final.OutputTail, told, leftOut)
+		}
 	}
-	refresh()
+	refresh(true)
 	if _, ok := e.cat().Lookup("mine"); ok {
 		t.Fatal("the broken overlay was applied")
 	}
 	write(`{"entries":{"mine":{"source":"npm:mine","essential":true}}}`)
-	refresh()
+	refresh(false)
 	if got, _ := e.cat().Lookup("mine"); !got.Essential {
 		t.Errorf("mine = %+v after the repair, want it essential", got)
 	}
