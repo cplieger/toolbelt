@@ -95,12 +95,7 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		if !ok || t.Disabled || len(entry.LspCommand) == 0 || entry.Source != t.Source || st.Tools[name].InstalledVersion == "" {
 			continue
 		}
-		var of []string
-		for _, n := range append([]string{name}, depsOf(name, &t, c.Backends)...) {
-			s := st.Tools[n]
-			of = append(of, n, s.InstalledVersion, s.InstalledAt.String())
-		}
-		v := serverCheck{of: strings.Join(append(of, entry.LspCommand...), "\x00")}
+		v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), &st, entry.LspCommand)}
 		if e.servers.get(name).of == v.of {
 			continue
 		}
@@ -121,6 +116,17 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		}
 		e.servers.set(name, v)
 	}
+}
+
+// builtOf tells one install of a server from another: which tools it stands on,
+// when each was installed, and how it is started.
+func builtOf(tools []string, st *State, command []string) string {
+	var of []string
+	for _, n := range tools {
+		s := st.Tools[n]
+		of = append(of, n, s.InstalledVersion, s.InstalledAt.String())
+	}
+	return strings.Join(append(of, command...), "\x00")
 }
 
 // askServer starts command, a name in bin/ and its arguments, and reports why
@@ -212,13 +218,8 @@ func (r *lspReply) Write(p []byte) (int, error) {
 // looked for anywhere, since a server can print a banner before its first
 // message and end it without a line break.
 func contentLength(head []byte) int {
-	const field = "content-length:"
-	low := bytes.ToLower(head)
-	i := bytes.LastIndex(low, []byte(field))
-	if i < 0 {
-		return 0
-	}
-	value, _, _ := bytes.Cut(low[i+len(field):], []byte("\n"))
+	_, after, _ := bytes.CutLast(bytes.ToLower(head), []byte("content-length:"))
+	value, _, _ := bytes.Cut(after, []byte("\n"))
 	n, _ := strconv.Atoi(string(bytes.TrimSpace(value)))
 	return max(n, 0)
 }
