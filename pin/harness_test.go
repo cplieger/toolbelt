@@ -593,16 +593,13 @@ func (e *fakeEnv) placeVersion(version string, names ...string) string {
 	return dir
 }
 
-// placePartial writes a version directory with the artifacts but NO sentinel: the
-// shape an interrupted install leaves behind.
+// placePartial writes what a removal of version leaves when it is cut short: the
+// sentinel without the artifact.
 func (e *fakeEnv) placePartial(version string) string {
 	e.t.Helper()
-	dir := e.versionDir(version)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		e.t.Fatalf("MkdirAll(%s): %v", dir, err)
-	}
-	if err := writeFakeBinary(filepath.Join(dir, e.release.Name), version); err != nil {
-		e.t.Fatalf("writeFakeBinary(%s): %v", e.release.Name, err)
+	dir := e.placeVersion(version)
+	if err := os.Remove(filepath.Join(dir, e.release.Name)); err != nil {
+		e.t.Fatal(err)
 	}
 	return dir
 }

@@ -96,6 +96,13 @@ func TestADirectoryWithOtherFilesIsKept(t *testing.T) {
 		}
 	}
 	leftover := env.placePartial("1.0.0")
+	binary := env.versionDir("binary")
+	if err := os.MkdirAll(binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFakeBinary(filepath.Join(binary, toolName), "0.9.0"); err != nil {
+		t.Fatal(err)
+	}
 	copied := env.placeVersion("0.9.0")
 	if err := os.Rename(copied, copied+"-old"); err != nil {
 		t.Fatal(err)
@@ -112,8 +119,10 @@ func TestADirectoryWithOtherFilesIsKept(t *testing.T) {
 			t.Errorf("warnings = %q, want one naming %s", logs.messages(slog.LevelWarn), rel)
 		}
 	}
-	if !exists(filepath.Join(copied+"-old", toolName)) {
-		t.Error("the sweep removed a person's copy of a version")
+	for _, dir := range []string{copied + "-old", binary} {
+		if !exists(filepath.Join(dir, toolName)) {
+			t.Errorf("the sweep removed %s, a person's copy of the binary", dir)
+		}
 	}
 	if exists(leftover) {
 		t.Errorf("the sweep kept %s, which holds only what an install puts there", leftover)
@@ -176,7 +185,7 @@ func TestWhatAPersonPutAtThePinsNameIsMovedAside(t *testing.T) {
 					t.Fatalf("Ensure = %v, Version() = %q, want the pin", err, m.Version())
 				}
 			}
-			kept, err := filepath.Glob(filepath.Join(env.versionDir(keptPrefix+pinnedVersion+"-*"), file))
+			kept, err := filepath.Glob(filepath.Join(env.versionDir(keptPrefix+"*"), pinnedVersion, file))
 			if err != nil || len(kept) != 1 {
 				t.Errorf("moved aside = %q (%v), want one with %q in it", kept, err, file)
 			}
