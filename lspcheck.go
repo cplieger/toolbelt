@@ -80,12 +80,9 @@ func (c *serverChecks) set(name string, v serverCheck) {
 // has a tool it needs that was, since it was last asked. It runs on the job
 // worker, one server after the other, and changes no tool.
 func (e *Engine) checkServers(ctx context.Context, output func(string)) {
-	m, err := e.store.LoadManifest()
-	if err != nil {
-		return
-	}
-	st, err := e.store.State()
-	if err != nil {
+	m, merr := e.store.LoadManifest()
+	st, serr := e.store.State()
+	if merr != nil || serr != nil {
 		return
 	}
 	c := e.cat()
@@ -93,11 +90,11 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 	defer cancel()
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		t := m.Tools[name]
-		entry, ok := c.Lookup(name)
-		if !ok || t.Disabled || len(entry.LspCommand) == 0 || sourceKind(t.Source) == SourceApt || entry.Source != t.Source || st.Tools[name].InstalledVersion == "" {
+		command := c.lspCommand(name, &t)
+		if len(command) == 0 || st.Tools[name].InstalledVersion == "" {
 			continue
 		}
-		v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), &st, entry.LspCommand)}
+		v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), &st, command)}
 		if e.servers.get(name).of == v.of {
 			continue
 		}
@@ -105,7 +102,7 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			// The next job asks the rest.
 			return
 		}
-		why, answered, err := e.askServer(wait, entry.LspCommand)
+		why, answered, err := e.askServer(wait, command)
 		if ctx.Err() != nil {
 			return
 		}
@@ -114,16 +111,26 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			e.servers.forget(name)
 			continue
 		}
-		switch v.why = why; {
-		case !answered:
+		if !answered {
 			e.log.Warn("toolbelt: a language server did not answer in time, which says nothing about it", "tool", name, "waited", lspAnswerWait)
-		case why != "":
+		}
+		if v.why = why; why != "" {
 			output(fmt.Sprintf("warning: %s is installed but cannot serve as a language server: %s", name, why))
 			// Without its words, which can hold whatever the server was given.
 			e.log.Warn("toolbelt: an installed language server cannot serve; its row and the job's output say why", "tool", name)
 		}
 		e.servers.set(name, v)
 	}
+}
+
+// lspCommand is what starts name's row t as a language server, nil for none.
+// An apt: tool has no command in bin/.
+func (c *Catalog) lspCommand(name string, t *Tool) []string {
+	entry, ok := c.Lookup(name)
+	if !ok || t.Disabled || entry.Source != t.Source || sourceKind(t.Source) == SourceApt {
+		return nil
+	}
+	return entry.LspCommand
 }
 
 // builtOf tells one install of a server from another: which tools it stands on,
