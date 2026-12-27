@@ -186,6 +186,7 @@ type Engine struct {
 	// probes memoizes install probes: presence is always re-checked, the
 	// execution verdict is cached per binary fingerprint.
 	probes   probeCache
+	servers  serverChecks
 	catState catalogState
 	// active counts the catalog schedule, every bound scope and every
 	// admitted call; lifeMu orders their Add before Shutdown's Wait.

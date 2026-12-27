@@ -1,10 +1,7 @@
 package toolbelt
 
 import (
-	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,27 +57,35 @@ func TestUpdate_GoesToTheHeldVersion(t *testing.T) {
 	}
 }
 
-// TestUpdate_APinWinsOverAHeldVersion pins that a row the user pinned is not
-// held: no update of all moves it, one by its name asks the registry as it
-// always did, and the inventory offers the held version nowhere.
-func TestUpdate_APinWinsOverAHeldVersion(t *testing.T) {
+// TestUpdate_AHeldToolThatIsPinned pins that a pin keeps the row where it is
+// until the user updates it by its name, and that the version offered is the one
+// such an update goes to.
+func TestUpdate_AHeldToolThatIsPinned(t *testing.T) {
 	e, argv := heldEngine(t, "7.1.2", true)
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"version":"7.2.0"}`) }))
-	e.versions = newTestVersionResolver(srv.Client())
 	before := len(readArgv(t, argv))
 	for _, step := range []struct {
-		names []string
-		want  string
-		calls int
-	}{{nil, "7.1.2", 0}, {[]string{"x"}, "7.2.0", 1}} {
+		names         []string
+		want, offered string
+		calls         int
+	}{{nil, "7.1.2", "1.0.0", 0}, {[]string{"x"}, "1.0.0", "", 1}} {
 		job, err := e.Update(step.names...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		waitJob(t, e, job.ID)
-		if got := rowOf(t, e); got.Version != step.want || got.Latest == "1.0.0" || len(readArgv(t, argv))-before != step.calls {
-			t.Errorf("Update(%q): version %s, latest %q, %d npm calls; want %s and %d", step.names, got.Version, got.Latest, len(readArgv(t, argv))-before, step.want, step.calls)
+		if got := rowOf(t, e); got.Version != step.want || got.Latest != step.offered || !got.Pin || len(readArgv(t, argv))-before != step.calls {
+			t.Errorf("Update(%q): version %s, latest %q, pin %v, %d npm calls; want %s, %q and %d", step.names, got.Version, got.Latest, got.Pin, len(readArgv(t, argv))-before, step.want, step.offered, step.calls)
 		}
+	}
+}
+
+// TestInventory_AHeldRowSaysWhatTheAppSays pins that the reason for the hold,
+// which an app adds later, reaches a row that was there before.
+func TestInventory_AHeldRowSaysWhatTheAppSays(t *testing.T) {
+	e, _ := heldEngine(t, "7.1.2", false)
+	e.catalog.Store(&Catalog{Entries: map[string]CatalogEntry{"x": {Name: "x", Source: "npm:x", Version: "1.0.0", Description: "Held at 1: y needs it."}}})
+	if got := rowOf(t, e); got.Description != "Held at 1: y needs it." {
+		t.Errorf("description = %q, want the app's", got.Description)
 	}
 }
 
@@ -138,6 +143,21 @@ func TestEnable_StartsAtTheHeldVersion(t *testing.T) {
 	}
 }
 
+func TestEnable_KeepsAPinnedVersion(t *testing.T) {
+	yes, no := true, false
+	e, _ := heldEngine(t, "7.1.2", true)
+	for _, disabled := range []*bool{&yes, &no} {
+		job, err := e.Patch("x", PatchRequest{Disabled: disabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitJob(t, e, job.ID)
+	}
+	if got := rowOf(t, e); got.Version != "7.1.2" {
+		t.Errorf("version = %s after off and on, want the pinned 7.1.2", got.Version)
+	}
+}
+
 func TestHeldVersion_IsForTheEntrysOwnRowAlone(t *testing.T) {
 	c := &Catalog{Entries: map[string]CatalogEntry{
 		"x": {Name: "x", Source: "npm:x", Version: "1.0.0"},
@@ -151,7 +171,7 @@ func TestHeldVersion_IsForTheEntrysOwnRowAlone(t *testing.T) {
 	}{
 		"its row":                    {"x", Tool{Source: "npm:x", Version: "7.1.2"}, "1.0.0"},
 		"pinned without a version":   {"x", Tool{Source: "npm:x", Pin: true}, "1.0.0"},
-		"pinned at one":              {"x", Tool{Source: "npm:x", Pin: true, Version: "7.1.2"}, ""},
+		"pinned at one":              {"x", Tool{Source: "npm:x", Pin: true, Version: "7.1.2"}, "1.0.0"},
 		"disabled":                   {"x", Tool{Source: "npm:x", Disabled: true}, ""},
 		"the user's own from a fork": {"x", Tool{Source: "npm:@fork/x"}, ""},
 		"apt":                        {"a", Tool{Source: "apt:a"}, ""},

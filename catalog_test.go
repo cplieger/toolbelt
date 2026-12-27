@@ -241,7 +241,7 @@ func TestApplyOverlay_PatchesAnUnavailableDescription(t *testing.T) {
 // itself is asserted in TestApplyOverlay's display-patch subtest; this asserts
 // that no field escapes that scrutiny.
 func TestMergeOverlayEntry_EveryFieldHasARecordedDecision(t *testing.T) {
-	merged := []string{"Description", "Requires", "Probe", "Featured", "Lsp", "Essential", "Version"}
+	merged := []string{"Description", "Requires", "Probe", "Featured", "Lsp", "LspCommand", "Essential", "Version"}
 	// Why a display patch has no business setting each of these.
 	notMerged := map[string]string{
 		"Name":        "the map key, stamped by overlayReplaceEntry",

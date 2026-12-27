@@ -147,6 +147,10 @@ type ToolInfo struct {
 	InstalledVersion string `json:"installed_version,omitempty"`
 	Latest           string `json:"latest,omitempty"`
 	LastError        string `json:"last_error,omitempty"`
+	// ServerError says, in one line, why an installed language server cannot
+	// serve (CatalogEntry.LspCommand). It is empty when the server answered, took
+	// too long to say, or was not asked since this start.
+	ServerError string `json:"server_error,omitempty"`
 	// Checksum reports how the INSTALLED artifact's integrity was
 	// established (copied from ToolStatus.Checksum): "verified" or
 	// "unverified" per the definition's declared checksum source, empty

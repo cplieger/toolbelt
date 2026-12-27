@@ -21,6 +21,9 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
+// fieldLspCommand names CatalogEntry.LspCommand in a refusal.
+const fieldLspCommand = "lsp_command"
+
 // CatalogEntry is one tool in the compiled catalog: the mise-registry
 // name/description joined with the preferred install source and, for aqua
 // sources, the embedded aqua package definition. Overlay entries (curated) may
@@ -44,7 +47,7 @@ type CatalogEntry struct {
 	// Version is what an install without a version takes. On any source but
 	// manual and apt it also holds the tool: every update goes to it, an older
 	// one included, for a tool whose newest release another one cannot work
-	// with. A row the user pinned is not held.
+	// with. A row the user pinned moves only when it is updated by its name.
 	Version   string   `json:"version,omitempty"`
 	Install   string   `json:"install,omitempty"`   // manual-source entries
 	Uninstall string   `json:"uninstall,omitempty"` // manual-source entries
@@ -60,6 +63,11 @@ type CatalogEntry struct {
 	// Lsp marks language-server entries; drives the consumers'
 	// no-LSP-enabled warning and UI badges.
 	Lsp bool `json:"lsp,omitempty"`
+	// LspCommand starts the entry's language server: the name of one of its
+	// commands in bin/ and its arguments. The engine then asks the server to
+	// initialize after an install and names one that cannot serve
+	// (ToolInfo.ServerError). Only an app's own files set it.
+	LspCommand []string `json:"lsp_command,omitempty"`
 	// Essential marks a tool the PRODUCT depends on: removing it breaks a
 	// feature the user did not ask to lose, so the engine refuses (
 	// ErrEssential). Declared by a consumer's BUNDLED TOOLS file, never
@@ -218,6 +226,12 @@ func validateCatalogEntry(e *CatalogEntry, unavailable bool) error {
 	}
 	if err := validateHeldVersion(e); err != nil {
 		return err
+	}
+	if len(e.LspCommand) > 0 && !pathComponent(e.LspCommand[0]) {
+		return &rowError{field: fieldLspCommand, err: errors.New("begins with the name of a command, not a path")}
+	}
+	if err := validateArgs("lsp_command", e.LspCommand); err != nil {
+		return &rowError{field: fieldLspCommand, err: err}
 	}
 	for i, a := range e.Aliases {
 		if !validToolName(a) {
@@ -493,7 +507,7 @@ func VerifyCatalog(c *Catalog, require []string) []error {
 
 // VerifyPublished refuses a catalog in which any entry, installable or
 // unavailable, carries a manual source or a nonempty install, uninstall,
-// probe or version_args field: the engine runs those, so a downloaded
+// probe, version_args or lsp_command field: the engine runs those, so a downloaded
 // catalog may not supply them. It judges the document as published,
 // before any overlay. The error names the field and the entry, or the
 // entry's position when its key is not a tool name.
@@ -531,6 +545,8 @@ func commandField(e *CatalogEntry) string {
 		return "probe"
 	case len(e.VersionArgs) > 0:
 		return "version_args"
+	case len(e.LspCommand) > 0:
+		return fieldLspCommand
 	}
 	return ""
 }
@@ -714,11 +730,11 @@ func mergePatch(entries, unavailable map[string]CatalogEntry, name string, patch
 // heldVersion is the version c holds name's row t at, "" for none
 // (CatalogEntry.Version). An entry of another source than the row's says
 // nothing about it, as in mergeCatalogDefaults. A disabled or manual row has no
-// update, an unpinned apt: row follows apt's candidate, and a version the user
-// pinned is theirs.
+// update, and an unpinned apt: row follows apt's candidate. For a row the user
+// pinned it is what an update by name goes to, and the only thing offered.
 func (c *Catalog) heldVersion(name string, t *Tool) string {
 	kind := sourceKind(t.Source)
-	if t.Disabled || t.Pin && t.Version != "" || kind == SourceManual || kind == SourceApt {
+	if t.Disabled || kind == SourceManual || kind == SourceApt {
 		return ""
 	}
 	if entry, ok := c.Lookup(name); ok && entry.Source == t.Source {
@@ -774,6 +790,9 @@ func mergeOverlayEntry(cur, patch *CatalogEntry) {
 	}
 	if patch.Lsp {
 		cur.Lsp = true
+	}
+	if patch.LspCommand != nil {
+		cur.LspCommand = patch.LspCommand
 	}
 	if patch.Description != "" {
 		cur.Description = patch.Description
