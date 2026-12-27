@@ -711,11 +711,26 @@ func mergePatch(entries, unavailable map[string]CatalogEntry, name string, patch
 	return nil
 }
 
-// validateHeldVersion checks a version its entry's source would refuse. An
-// overlay patch, whose source is the entry's it is merged into, is checked
-// there.
+// heldVersion is the version c holds name's row t at, "" for none
+// (CatalogEntry.Version). An entry of another source than the row's says
+// nothing about it, as in mergeCatalogDefaults. A disabled or manual row has no
+// update, an unpinned apt: row follows apt's candidate, and a version the user
+// pinned is theirs.
+func (c *Catalog) heldVersion(name string, t *Tool) string {
+	kind := sourceKind(t.Source)
+	if t.Disabled || t.Pin && t.Version != "" || kind == SourceManual || kind == SourceApt {
+		return ""
+	}
+	if entry, ok := c.Lookup(name); ok && entry.Source == t.Source {
+		return entry.Version
+	}
+	return ""
+}
+
+// validateHeldVersion checks a version its entry's source would refuse, and
+// for a patch, which has none, one that every source would.
 func validateHeldVersion(e *CatalogEntry) error {
-	if e.Version == "" || e.Source == "" || validVersion(e.Source, e.Version) {
+	if e.Version == "" || validVersion(e.Source, e.Version) {
 		return nil
 	}
 	return &rowError{field: "version", err: versionRejected(e.Source)}

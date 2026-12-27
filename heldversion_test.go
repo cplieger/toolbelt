@@ -2,8 +2,11 @@ package toolbelt
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -101,14 +104,91 @@ func TestInstall_ARowWithoutAVersionTakesTheHeldOne(t *testing.T) {
 	}
 }
 
-func TestHeldVersion_NotForAptOrManual(t *testing.T) {
-	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{
-		"a": {Name: "a", Source: "apt:a", Version: "1.0-1"}, "m": {Name: "m", Source: SourceManual, Version: "1", Install: "true"},
-	}})
-	for name, source := range map[string]string{"a": "apt:a", "m": SourceManual} {
-		if got := e.heldVersion(name, &Tool{Source: source}); got != "" {
-			t.Errorf("%s is held at %q, want it free", source, got)
+// TestEnable_StartsAtTheHeldVersion pins a tool that was switched off while it
+// ran ahead: no update is offered meanwhile, and both ways of switching it on
+// go to the held version at once.
+func TestEnable_StartsAtTheHeldVersion(t *testing.T) {
+	yes, no := true, false
+	for name, enable := range map[string]func(e *Engine) (*Job, error){
+		"by the user": func(e *Engine) (*Job, error) { return e.Patch("x", PatchRequest{Disabled: &no}) },
+		"by a tool that needs it": func(e *Engine) (*Job, error) {
+			return e.Add(t.Context(), &AddRequest{Name: "y", Source: SourceManual, Version: "1", Install: binStub("y"), Requires: []string{"x"}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := heldEngine(t, "7.1.2", false)
+			job, err := e.Patch("x", PatchRequest{Disabled: &yes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitJob(t, e, job.ID)
+			if got := rowOf(t, e); got.Latest != "" {
+				t.Errorf("latest of a disabled row = %q, want none", got.Latest)
+			}
+			if job, err = enable(e); err != nil {
+				t.Fatal(err)
+			}
+			if final := waitJob(t, e, job.ID); final.State != JobDone {
+				t.Fatalf("job = %s %s", final.State, final.Error)
+			}
+			if got := rowOf(t, e); got.Version != "1.0.0" || !got.Installed {
+				t.Errorf("row = %s installed %v, want the held 1.0.0", got.Version, got.Installed)
+			}
+		})
+	}
+}
+
+func TestHeldVersion_IsForTheEntrysOwnRowAlone(t *testing.T) {
+	c := &Catalog{Entries: map[string]CatalogEntry{
+		"x": {Name: "x", Source: "npm:x", Version: "1.0.0"},
+		"a": {Name: "a", Source: "apt:a", Version: "1.0-1"},
+		"m": {Name: "m", Source: SourceManual, Version: "1", Install: "true"},
+	}}
+	for name, tc := range map[string]struct {
+		row  string
+		tool Tool
+		want string
+	}{
+		"its row":                    {"x", Tool{Source: "npm:x", Version: "7.1.2"}, "1.0.0"},
+		"pinned without a version":   {"x", Tool{Source: "npm:x", Pin: true}, "1.0.0"},
+		"pinned at one":              {"x", Tool{Source: "npm:x", Pin: true, Version: "7.1.2"}, ""},
+		"disabled":                   {"x", Tool{Source: "npm:x", Disabled: true}, ""},
+		"the user's own from a fork": {"x", Tool{Source: "npm:@fork/x"}, ""},
+		"apt":                        {"a", Tool{Source: "apt:a"}, ""},
+		"manual":                     {"m", Tool{Source: SourceManual}, ""},
+		"not in the catalog":         {"z", Tool{Source: "npm:z"}, ""},
+	} {
+		if got := c.heldVersion(tc.row, &tc.tool); got != tc.want {
+			t.Errorf("%s: held at %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+// TestCatalogOverlays_AHeldVersionItsSourceDoesNotHave pins that a published
+// list that moved a tool to another source costs the hold and not the file.
+func TestCatalogOverlays_AHeldVersionItsSourceDoesNotHave(t *testing.T) {
+	dir := t.TempDir()
+	overlay := filepath.Join(dir, "overlay.json")
+	doc := `{"entries":{"old-marker":{"version":"@scope/x@1.0.0"},"mine":{"source":"npm:mine","essential":true}}}`
+	if err := os.WriteFile(overlay, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := bigCatalog("old-marker", "gen-old")
+	marker := list.Entries["old-marker"]
+	marker.Source, marker.Aqua = "npm:moved", nil
+	list.Entries["old-marker"] = marker
+	logs := &logCapture{}
+	e, err := New(&Config{
+		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs),
+		CatalogPath: writeBaked(t, dir, list), CatalogOverlays: []string{overlay},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shutdownForTest(t, e)
+	mine, _ := e.cat().Lookup("mine")
+	if moved, _ := e.cat().Lookup("old-marker"); moved.Version != "" || !mine.Essential || !logs.has("WARN", "not holding it", "tool=old-marker") {
+		t.Errorf("version %q, mine essential %v, logs %q; want no hold, the rest of the file and a line on it", moved.Version, mine.Essential, logs.all())
 	}
 }
 

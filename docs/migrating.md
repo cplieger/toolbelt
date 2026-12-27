@@ -11,7 +11,8 @@ This page lists each change that needs something from your code or your operator
 Steps:
 
 1. If your overlay has a `typescript` entry for `typescript-language-server`, add `"version": "6.0.3"` to it. Existing installations move to it at their next update. The `tsc` command outside a project is then version 6 too, so say it in your release note.
-2. If an overlay entry of yours that is not `manual` has a `version` already, check that you want the tool held there. A version its source would refuse, such as `^6`, is now a mistake that leaves the whole file out, also on an entry without a `source`, where it was ignored.
+2. If an overlay entry of yours that is neither `manual` nor `apt:` has a `version` already, check that you want the tool held there, at one exact version. A word such as `latest`, or a short `6`, is installed once and then never updated.
+3. Check each `version` in your overlays, `manual` entries included, and in a catalog you compile yourself. One that no source would take, such as `^6` or `21 LTS`, is now a mistake: it leaves the whole overlay file out, and a baked catalog reads as empty.
 
 ## Each overlay file counts by itself, and a misspelled word in one is an error
 
