@@ -176,8 +176,9 @@ type ToolInfo struct {
 	// before the engine recorded it, until its next install.
 	InstalledAt UnixMillis `json:"installed_at,omitempty"`
 	UpdatedAt   UnixMillis `json:"updated_at,omitempty"`
-	// SkippedScripts names, sorted, the npm packages of an installed row whose
-	// install script did not run, because AllowScripts was off.
+	// SkippedScripts names, sorted, the npm packages of the last install whose
+	// install script did not run, because AllowScripts was off. It is there too
+	// when the tool then does not start.
 	SkippedScripts []string `json:"skipped_scripts,omitempty"`
 	Pin            bool     `json:"pin,omitempty"`
 	// AllowScripts is Tool.AllowScripts.

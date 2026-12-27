@@ -12,6 +12,7 @@ Steps:
 
 1. If your app shows tools to a person, show `skipped_scripts` beside the tool and offer a switch for `allow_scripts`, which `PATCH {prefix}/{name}` takes.
 2. If your users have `amp` or an npm tool of their own that downloads its program while it installs, tell them to set `allow_scripts` on it before its next update.
+3. To go back to an older version of your app, first remove every `allow_scripts` from `tools.json` and `tools-state.json`, and every `skipped_scripts` from `tools-state.json`. An older engine refuses a state file with either word and then shows no tools.
 
 ## The engine uses folders that others can write to, and warns
 

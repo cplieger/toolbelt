@@ -1358,7 +1358,7 @@ func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev [
 		return nil, nil, err
 	}
 	bins, err = in.linkPMBins(pmBin, added, prev, pkg, func() error {
-		return in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), pkg)
+		return in.uninstallNpm(ctx, pkg)
 	})
 	if err != nil || t.AllowScripts {
 		return bins, nil, err
@@ -1368,6 +1368,12 @@ func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev [
 		in.logf("%s: %s", pkg, strings.TrimPrefix(scriptsHint(skipped), "; "))
 	}
 	return bins, skipped, nil
+}
+
+// uninstallNpm removes one npm package. npm rebuilds what it keeps, so the
+// scripts are off here for every tool.
+func (in *installer) uninstallNpm(ctx context.Context, pkg string) error {
+	return in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), "--ignore-scripts=true", pkg)
 }
 
 // anyManagedPython is the uv request for a pip: entry without one: uv takes
@@ -1661,7 +1667,7 @@ func (in *installer) uninstallBackend(ctx context.Context, name, kind, ref strin
 	var err error
 	switch kind {
 	case SourceNpm:
-		label, err = "npm uninstall", in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), ref)
+		label, err = "npm uninstall", in.uninstallNpm(ctx, ref)
 	case SourcePip:
 		label, err = "uv tool uninstall", in.runPM(ctx, "uv", "tool", "uninstall", ref)
 	case SourceManual:

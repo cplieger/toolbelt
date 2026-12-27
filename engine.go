@@ -218,6 +218,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		InstalledVersion: s.InstalledVersion,
 		Installing:       installing,
 		LastError:        textsafe.SanitizeSingleLine(s.LastError),
+		SkippedScripts:   s.SkippedScripts,
 	}
 	if cat, ok := e.cat().Lookup(name); ok {
 		v.Lsp = cat.Lsp
@@ -229,7 +230,6 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	// gone.
 	if v.Installed {
 		v.Checksum = s.Checksum
-		v.SkippedScripts = s.SkippedScripts
 		v.Commands = e.rowCommands(t, s)
 		v.InstalledAt = unixMilli(s.InstalledAt)
 		v.UpdatedAt = unixMilli(s.UpdatedAt)

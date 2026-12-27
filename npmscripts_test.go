@@ -103,8 +103,8 @@ func TestPatch_AllowScripts(t *testing.T) {
 		}
 		return inv.Tools[0]
 	}
-	if got := row(); got.Installed || !strings.Contains(got.LastError, "the install scripts of @scope/native, deep, gyp, x did not run: set allow_scripts") {
-		t.Errorf("row = installed %v, last error %q; want the packages named", got.Installed, got.LastError)
+	if got := row(); got.Installed || !slices.Equal(got.SkippedScripts, scripted) || !strings.Contains(got.LastError, "the install scripts of @scope/native, deep, gyp, x did not run: set allow_scripts") {
+		t.Errorf("row = installed %v, skipped %q, last error %q; want the packages named", got.Installed, got.SkippedScripts, got.LastError)
 	}
 	yes := true
 	job, err = e.Patch("x", PatchRequest{AllowScripts: &yes})
@@ -187,5 +187,19 @@ func TestAllowScripts_IsRefusedWhereItMeansNothing(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "allow_scripts applies only to npm: sources") {
 			t.Errorf("%s = %v, want the refusal", name, err)
 		}
+	}
+}
+
+func TestUninstallNpm_RunsNoScript(t *testing.T) {
+	argv := fakeNpm(t)
+	in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
+	if err := os.MkdirAll(npmBinDir(in.toolsDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.uninstallNpm(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readArgv(t, argv), []string{"uninstall -g --prefix " + in.npmDir() + " --ignore-scripts=true x"}; !slices.Equal(got, want) {
+		t.Errorf("npm argv = %q, want %q", got, want)
 	}
 }
