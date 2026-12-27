@@ -19,14 +19,14 @@ Steps:
 
 The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.
 
-- **A name counts as it is written.** `"Pin": true` was read as `pin` before. Now it is a word the engine does not know: the log names its place, and `ReplaceManifest` and `WriteManifest` refuse it.
-- The texts of a refusal changed, such as `wrong type at byte 48 in tools[*].disabled: want boolean, got string`. The place is now the first byte of what was refused.
+- **A name counts as it is written.** `"Pin": true` was read as `pin` before. Now it is a word the engine does not know: the log names its place, and `ReplaceManifest` and `WriteManifest` refuse it. The HTTP handler answers a body with such a name with `400 bad_request`.
+- The texts of a refusal changed, such as `wrong type at byte 48 in tools[*].disabled: want boolean, got string`. The place is now the first byte of what was refused, counted without a byte order mark.
 
 Steps:
 
-1. Run `go get github.com/cplieger/forgeapi/v3@v3.0.0-dev.119 github.com/cplieger/go/httpserver/v3@v3.0.0-dev.81` with this version, since the older ones do not build beside it.
-2. If your overlay files or the tool lists your app writes have a name with another letter case than in [Configuration](configuration.md), correct it.
-3. If your code or tests compare these texts, change them. Compare the error with `ErrManifestInvalid` instead.
+1. This version brings forgeapi `v3.0.0-dev.119`, httpserver `v3.0.0-dev.81` and jsonx `v2.0.0-dev.3` with it. If your app uses httpwire, take `v1.0.0-dev.107` or later in the same step, and any other library that calls jsonx in a version made for it. Then follow httpserver's own page of changes.
+2. If your overlay files, the tool lists your app writes or the bodies it sends to the handler have a name with another letter case than in [Configuration](configuration.md), correct it.
+3. If your code or tests compare these texts, change them. For `tools.json`, compare the error with `ErrManifestInvalid` instead. `jsonx.ErrDuplicateKey`, which a repeated name in an overlay matched, is gone: read the kind from the error's `*jsonx.Error`.
 
 ## A tool follows prereleases only when it says so
 

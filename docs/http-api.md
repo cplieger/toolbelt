@@ -33,7 +33,7 @@ The check does not replace a list of the host names your app answers to. Without
 
 For who may read the jobs and inventory routes, see [Job output](security-model.md#job-output).
 
-The handler speaks JSON in both directions. A route that takes a body decodes exactly one JSON value. It refuses an empty or `null` body, an unknown member, a member named twice, even in another case, text that is not Unicode, and malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body. Behind httpserver's `Logging`, the access line of a refused JSON body names its class as `reason`, such as `trailing_data`, while the line has room for it (the line keeps eight added attributes). An empty, blank or `null` body, one over 64 KiB and one the client cut short carry none. A body over 64 KiB, counted on the bytes read, is `413 tool_body_too_large`. A route that takes no body ignores one.
+The handler speaks JSON in both directions. A route that takes a body decodes exactly one JSON value. It refuses an empty or `null` body, an unknown member, a member named twice, text that is not Unicode, and malformed or trailing JSON with `400 bad_request`, in fixed text that does not quote the body. A member in another letter case, such as `Names` for `names`, is unknown. Behind httpserver's `Logging`, the access line of a refused JSON body names its class as `reason`, such as `trailing_data`, while the line has room for it (the line keeps eight added attributes). An empty, blank or `null` body, one over 64 KiB and one the client cut short carry none. A body over 64 KiB, counted on the bytes read, is `413 tool_body_too_large`. A route that takes no body ignores one.
 
 ## Routes
 

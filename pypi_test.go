@@ -57,6 +57,25 @@ func TestLatestPyPI_StopsAfterInfo(t *testing.T) {
 	})
 }
 
+// A list that breaks off is an error, never a shorter list: the newest version
+// may stand in what is missing.
+func TestPyPIVersion_RefusesABrokenDocument(t *testing.T) {
+	for _, doc := range []string{
+		``, `[]`, `null`, `{`, `{"info":[]}`, `{"info":{"version":"1.0"}`,
+		`{"info":{"version":"1.0"},"releases":[]}`,
+		`{"info":{"version":"1.0"},"releases":{"1.0":[{}],`,
+		`{"info":{"version":"1.0"},"releases":{"1.0":[{}]}`,
+		`{"info":{"version":"1.0"},"releases":{"1.0":[{}]},2:3}`,
+	} {
+		if got, err := pypiVersion(strings.NewReader(doc), true); err == nil {
+			t.Errorf("%s: %q, want an error", doc, got)
+		}
+	}
+	if got, err := pypiVersion(strings.NewReader(`{"info":{"version":"1.0"},"releases":{"1.0":[{}]}}`), true); err != nil || got != "1.0" {
+		t.Errorf("a whole document: %q, %v; want 1.0", got, err)
+	}
+}
+
 // TestLatestPyPI_RetriesAsGetBytesDoes pins the lookup's retries and
 // classes against the getJSON path: a 429 and a 503 are retried under three
 // attempts, a 404 and a reset body are not, and a spent budget is an
