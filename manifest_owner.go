@@ -82,11 +82,11 @@ func WriteManifest(configDir string, content []byte) error {
 
 // ReplaceManifest writes content verbatim as tools.json under the store lock,
 // then enqueues a ReconcileMissing pass. expected is the SHA-256 of the file
-// the caller read, or nil to write over whatever is there. It writes nothing
-// and returns ErrShuttingDown once Shutdown has begun, and returns the refusal
-// when expected is set and a regular file there has another digest (a
-// *StaleManifestError), cannot be read or is past the read bound
-// (ErrManifestInvalid), when ParseManifest refuses content or it holds a
+// the caller read; nil compares nothing. It writes nothing and returns
+// ErrShuttingDown once Shutdown has begun, and returns the refusal when
+// expected is set and a regular file there has another digest (a
+// *StaleManifestError), is past the read bound (ErrManifestInvalid) or cannot
+// be read (the read's error), when ParseManifest refuses content or it holds a
 // member Manifest does not define, or when content drops a row of the current
 // manifest the live catalog marks essential (an *EssentialError naming it).
 func (e *Engine) ReplaceManifest(content []byte, expected *[sha256.Size]byte) error {

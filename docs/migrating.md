@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## ReplaceManifest compares a digest
 
-`Engine.ReplaceManifest` now takes the SHA-256 of the file the caller read, `*[sha256.Size]byte`, where it took a function. The engine compares the digest under its lock, so none of your code runs there. If a regular `tools.json` has another digest, the call writes nothing and returns a `*StaleManifestError` that matches `ErrManifestStale` and holds the bytes on disk in `Current`. An absent or non-regular file is written over, as before.
+`Engine.ReplaceManifest` now takes the SHA-256 of the file the caller read, `*[sha256.Size]byte`, where it took a function. The engine compares the digest under its lock, so none of your code runs there. If a regular `tools.json` has another digest, the call writes nothing and returns a `*StaleManifestError` that matches `ErrManifestStale` and holds the bytes on disk in `Current`. An absent or non-regular path is not compared and goes on to the write, as before.
 
 Steps:
 

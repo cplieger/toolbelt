@@ -116,6 +116,32 @@ func TestReplaceManifest_WaitsForTheStoreLock(t *testing.T) {
 	}
 }
 
+// An edit made while a save waits for the lock is the one the digest is
+// compared with, so the save does not write over it.
+func TestReplaceManifest_ComparesUnderTheStoreLock(t *testing.T) {
+	e := newTestEngine(t, nil)
+	read := digestOf(readManifestFile(t, e))
+	edit := manifestDoc(templateRow("edited"))
+
+	e.store.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- e.ReplaceManifest(manifestDoc(templateRow("x")), read) }()
+	select {
+	case err := <-done:
+		e.store.mu.Unlock()
+		t.Fatalf("ReplaceManifest returned %v while the store lock was held", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	writeManifestFile(t, e, edit)
+	e.store.mu.Unlock()
+	if err := <-done; !errors.Is(err, ErrManifestStale) {
+		t.Errorf("ReplaceManifest = %v, want ErrManifestStale", err)
+	}
+	if got := readManifestFile(t, e); !bytes.Equal(got, edit) {
+		t.Errorf("tools.json = %q, want the edit %q kept", got, edit)
+	}
+}
+
 func digestOf(b []byte) *[sha256.Size]byte {
 	sum := sha256.Sum256(b)
 	return &sum
@@ -137,7 +163,11 @@ func TestReplaceManifest_ARefusalWritesNothing(t *testing.T) {
 	orig := readManifestFile(t, e)
 
 	t.Run("another file than the caller read", func(t *testing.T) {
-		err := e.ReplaceManifest(manifestDoc(templateRow("x")), digestOf([]byte("what the caller read")))
+		// A hand edit the engine has not adopted: only the disk holds it.
+		read := orig
+		orig = manifestDoc(templateRow("edited"))
+		writeManifestFile(t, e, orig)
+		err := e.ReplaceManifest(manifestDoc(templateRow("x")), digestOf(read))
 		stale, ok := errors.AsType[*StaleManifestError](err)
 		if !ok || !errors.Is(err, ErrManifestStale) {
 			t.Fatalf("ReplaceManifest = %v, want a *StaleManifestError matching ErrManifestStale", err)
