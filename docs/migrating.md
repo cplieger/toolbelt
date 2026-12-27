@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A registry's answer without a version is the registry's fault
+
+When npm, PyPI or crates.io answers for a package it knows and names no version, `POST {prefix}` now answers `502 tool_upstream_failed`, and the error matches `ErrUpstream`. It used to answer `400 bad_request`, which blames the caller. A package the registry does not know stays `400`.
+
+Steps:
+
+1. If your app shows a different text for the two codes, change nothing. If it treats `400` from this route as a typing mistake, it is right more often now.
+
 ## Each overlay file counts by itself, and a misspelled word in one is an error
 
 One bad file in `Config.CatalogOverlays` no longer turns off the others. The engine leaves that file out, logs an error with its name, the mistake and its place, and starts or refreshes with the rest. Before, one bad file turned off all of them at a start and refused every refresh.

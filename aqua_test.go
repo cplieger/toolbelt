@@ -915,3 +915,17 @@ func TestCheckTemplates_ChecksumPattern(t *testing.T) {
 		})
 	}
 }
+
+// TestHTTPSURL pins that no part ends the path or reads as an escape, and that
+// a tag or a path keeps its slashes.
+func TestHTTPSURL(t *testing.T) {
+	for want, parts := range map[string][]string{
+		"https://github.com/o/r/releases/download/cli/v1.2.0/a.tar.gz":      {"o/r", "releases/download", "cli/v1.2.0", "a.tar.gz"},
+		"https://github.com/o/r/releases/download/v1/a%3Fb%23c%25d%20e.zip": {"o/r", "releases/download", "v1", "a?b#c%d e.zip"},
+		"https://github.com/o/r/archive/refs/tags/v1+build.tar.gz":          {"o/r", "archive/refs/tags", "v1+build.tar.gz"},
+	} {
+		if got := httpsURL("github.com", parts...); got != want {
+			t.Errorf("httpsURL(%q) = %s, want %s", parts, got, want)
+		}
+	}
+}
