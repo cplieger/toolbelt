@@ -208,6 +208,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		Source:           t.Source,
 		Version:          t.Version,
 		Pin:              t.Pin,
+		AllowScripts:     t.AllowScripts,
 		Disabled:         t.Disabled,
 		Requires:         t.Requires,
 		Dependents:       dependents,
@@ -217,6 +218,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		InstalledVersion: s.InstalledVersion,
 		Installing:       installing,
 		LastError:        textsafe.SanitizeSingleLine(s.LastError),
+		SkippedScripts:   s.SkippedScripts,
 	}
 	if cat, ok := e.cat().Lookup(name); ok {
 		v.Lsp = cat.Lsp
@@ -515,6 +517,8 @@ type AddRequest struct {
 	// VersionArgs sets Tool.VersionArgs; empty takes the catalog's.
 	VersionArgs []string `json:"version_args,omitempty"`
 	Pin         bool     `json:"pin,omitempty"`
+	// AllowScripts sets Tool.AllowScripts.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
 	// Disabled adds the entry as a template: recorded, not installed,
 	// no job enqueued (Add then returns a nil Job).
 	Disabled bool `json:"disabled,omitempty"`
@@ -590,17 +594,18 @@ func (e *Engine) commitJob(res reservation, err error) (*Job, error) {
 // not name the tool: Add and the dependency path each name it once.
 func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddRequest) (Tool, error) {
 	t := Tool{
-		Source:      strings.TrimSpace(req.Source),
-		Version:     strings.TrimSpace(req.Version),
-		Pin:         req.Pin,
-		Disabled:    req.Disabled,
-		Requires:    req.Requires,
-		Description: strings.TrimSpace(req.Description),
-		Origin:      req.Origin,
-		Install:     strings.TrimSpace(req.Install),
-		Uninstall:   strings.TrimSpace(req.Uninstall),
-		Probe:       strings.TrimSpace(req.Probe),
-		Python:      strings.TrimSpace(req.Python),
+		Source:       strings.TrimSpace(req.Source),
+		Version:      strings.TrimSpace(req.Version),
+		Pin:          req.Pin,
+		AllowScripts: req.AllowScripts,
+		Disabled:     req.Disabled,
+		Requires:     req.Requires,
+		Description:  strings.TrimSpace(req.Description),
+		Origin:       req.Origin,
+		Install:      strings.TrimSpace(req.Install),
+		Uninstall:    strings.TrimSpace(req.Uninstall),
+		Probe:        strings.TrimSpace(req.Probe),
+		Python:       strings.TrimSpace(req.Python),
 	}
 	if len(req.VersionArgs) > 0 {
 		t.VersionArgs = req.VersionArgs
@@ -609,6 +614,9 @@ func (e *Engine) resolveNewTool(ctx context.Context, name string, req *AddReques
 		mergeCatalogDefaults(&t, &cat)
 	}
 	if err := validatePython(t.Source, t.Python); err != nil {
+		return t, err
+	}
+	if err := validateAllowScripts(&t); err != nil {
 		return t, err
 	}
 	if err := validateVersionArgs(t.VersionArgs); err != nil {
@@ -724,6 +732,9 @@ type PatchRequest struct {
 	// no job. An empty list clears them, so the probe only requires an answer
 	// to --version (a source-less template takes the catalog's when hydrated).
 	VersionArgs *[]string `json:"version_args,omitempty"`
+	// AllowScripts sets Tool.AllowScripts. A change on an enabled entry
+	// reinstalls it.
+	AllowScripts *bool `json:"allow_scripts,omitempty"`
 	// Force permits disabling a tool that enabled entries require,
 	// cascading the disable to every enabled entry that needs it, directly
 	// or through another (the set RemoveWithDependents takes).
@@ -735,6 +746,7 @@ type patchOutcome struct {
 	cascaded        []string
 	versionChanged  bool
 	pythonChanged   bool
+	scriptsChanged  bool
 	disabledChanged bool
 	nowDisabled     bool
 	pinChanged      bool
@@ -859,25 +871,15 @@ func validatePatch(t *Tool, req *PatchRequest) error {
 // applyPatch overlays the request's set fields onto t, reporting the
 // transitions for job selection.
 func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
-	var out patchOutcome
-	if req.Version != nil && *req.Version != t.Version {
-		t.Version = *req.Version
-		out.versionChanged = true
-	}
-	if req.Python != nil && *req.Python != t.Python {
-		t.Python = *req.Python
-		out.pythonChanged = true
-	}
-	if req.Disabled != nil && *req.Disabled != t.Disabled {
-		t.Disabled = *req.Disabled
-		out.disabledChanged = true
+	out := patchOutcome{
+		source:          t.Source,
+		versionChanged:  overlay(&t.Version, req.Version),
+		pythonChanged:   overlay(&t.Python, req.Python),
+		scriptsChanged:  overlay(&t.AllowScripts, req.AllowScripts),
+		disabledChanged: overlay(&t.Disabled, req.Disabled),
+		pinChanged:      overlay(&t.Pin, req.Pin),
 	}
 	out.nowDisabled = t.Disabled
-	if req.Pin != nil {
-		out.pinChanged = *req.Pin != t.Pin
-		t.Pin = *req.Pin
-	}
-	out.source = t.Source
 	if req.Description != nil {
 		t.Description = *req.Description
 	}
@@ -903,12 +905,21 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 	return out
 }
 
+// overlay sets field to v where the request gave one, and reports a change.
+func overlay[T comparable](field, v *T) bool {
+	if v == nil || *v == *field {
+		return false
+	}
+	*field = *v
+	return true
+}
+
 func (out *patchOutcome) job(name string) (kind string, names []string) {
 	switch {
 	case out.disabledChanged && out.nowDisabled:
 		return JobKindDisable, append([]string{name}, out.cascaded...)
 	case out.disabledChanged && !out.nowDisabled,
-		(out.versionChanged || out.pythonChanged) && !out.nowDisabled,
+		(out.versionChanged || out.pythonChanged || out.scriptsChanged) && !out.nowDisabled,
 		out.pinChanged && sourceKind(out.source) == SourceApt && !out.nowDisabled && AptAvailable(),
 		out.unmetDeps:
 		return JobKindInstall, []string{name}
@@ -1893,7 +1904,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 }
 
 // alreadyInstalled returns name's state record and whether it already holds
-// t's version and Python request on disk. A probe cut by ctx reads as
+// t's version, Python request and scripts on disk. A probe cut by ctx reads as
 // missing, so ctx's error is returned and the job neither reinstalls nor
 // records anything.
 func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (ToolStatus, bool, error) {
@@ -1902,7 +1913,7 @@ func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (To
 		return ToolStatus{}, false, err
 	}
 	st := state.Tools[name]
-	present := st.InstalledVersion == t.Version && st.Python == t.Python && e.probeInstalled(ctx, name, t, &st)
+	present := st.InstalledVersion == t.Version && st.Python == t.Python && st.AllowScripts == t.AllowScripts && e.probeInstalled(ctx, name, t, &st)
 	return st, present, ctx.Err()
 }
 
@@ -2037,6 +2048,8 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.InstalledVersion = cmp.Or(res.version, t.Version)
 		s.InstalledAt = time.Now().UTC()
 		s.Python = t.Python
+		s.AllowScripts = t.AllowScripts
+		s.SkippedScripts = res.skippedScripts
 		s.Bins = res.bins
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
@@ -2071,7 +2084,7 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
-		err := installCheckError(fmt.Sprintf("installed %s but its install check failed: %s", st.InstalledVersion, v.Reason), &v)
+		err := installCheckError(fmt.Sprintf("installed %s but its install check failed: %s%s", st.InstalledVersion, v.Reason, scriptsHint(st.SkippedScripts)), &v)
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
 		if serr := e.recordFailure(name, err); serr != nil {
 			e.log.Error("toolbelt: verification failure not recorded", "tool", name, "error", serr)
@@ -2425,7 +2438,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 	return missing, extras, orphans, invalid
 }
 
-// converged is probeInstalled on a venv built for the row's Python request at
+// converged is probeInstalled on an install with the row's Python request and scripts at
 // the row's version, with an enabled row for every dependency, and for an apt:
 // row also a dpkg hold equal to its pin, dpkg at its version when pinned and no
 // stale record (aptRecordStale), so Reconcile applies a hand-edited version or
@@ -2433,7 +2446,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.Python != t.Python || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
+	if s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")

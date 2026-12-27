@@ -148,7 +148,7 @@ func TestInstallNpm_ARefusedFirstInstallUninstallsThePackage(t *testing.T) {
 	in.passEnv = []string{"NPM_BIN"}
 	foreignBins["regular file"](t, filepath.Join(in.binDir(), "x"))
 
-	if _, err := in.installNpm(t.Context(), "x", "1.0.0", nil); err == nil || !strings.Contains(err.Error(), "bin/x") {
+	if _, _, err := in.installNpm(t.Context(), "x", &Tool{Version: "1.0.0"}, nil); err == nil || !strings.Contains(err.Error(), "bin/x") {
 		t.Fatalf("installNpm = %v, want bin/x refused", err)
 	}
 	if got := readArgv(t, argv); !slices.Equal(got, []string{"install", "uninstall"}) {

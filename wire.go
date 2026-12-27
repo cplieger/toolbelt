@@ -176,8 +176,14 @@ type ToolInfo struct {
 	// before the engine recorded it, until its next install.
 	InstalledAt UnixMillis `json:"installed_at,omitempty"`
 	UpdatedAt   UnixMillis `json:"updated_at,omitempty"`
-	Pin         bool       `json:"pin,omitempty"`
-	Disabled    bool       `json:"disabled,omitempty"`
+	// SkippedScripts names, sorted, the npm packages of the last install whose
+	// install script did not run, because AllowScripts was off. It is there too
+	// when the tool then does not start.
+	SkippedScripts []string `json:"skipped_scripts,omitempty"`
+	Pin            bool     `json:"pin,omitempty"`
+	// AllowScripts is Tool.AllowScripts.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
+	Disabled     bool `json:"disabled,omitempty"`
 	// Essential marks a tool this application NEEDS: the engine
 	// refuses to remove it (ErrEssential), so a consumer renders it apart
 	// from the tools a user chose and offers no delete control. Disable

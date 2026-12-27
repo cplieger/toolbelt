@@ -117,6 +117,8 @@ type installOutcome struct {
 	version string
 	bins    []string
 	pmBins  []string
+	// skippedScripts names the npm packages whose install script did not run.
+	skippedScripts []string
 	// apt marks an install whose artifacts this engine does not own: an
 	// apt package lands in /usr, on the container layer, so it produces
 	// no bins to link and nothing to remove on uninstall. Recorded so the
@@ -252,7 +254,7 @@ func (in *installer) install(ctx context.Context, name string, t *Tool, aq *Aqua
 	case SourceAqua:
 		out.bins, out.checksum, err = in.installAqua(ctx, name, t.Version, aq)
 	case SourceNpm:
-		out.pmBins, err = in.installNpm(ctx, ref, t.Version, prev.PMBins)
+		out.pmBins, out.skippedScripts, err = in.installNpm(ctx, ref, t, prev.PMBins)
 	case SourcePip:
 		out.pmBins, err = in.installPip(ctx, ref, t, prev.PMBins)
 	case SourceCargo:
@@ -1335,21 +1337,47 @@ func binDiff(dir string, fn func() error) ([]string, error) {
 }
 
 // installNpm installs one npm package globally under the engine's npm
-// prefix and symlinks its new bins into the bin dir.
-func (in *installer) installNpm(ctx context.Context, pkg, version string, prev []string) ([]string, error) {
-	if err := ensureManagedDirs(in.toolsDir, in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir)); err != nil {
-		return nil, err
+// prefix and symlinks its new bins into the bin dir. Its packages' install
+// scripts run only with t.AllowScripts; skipped names those that had one.
+func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev []string) (bins, skipped []string, err error) {
+	err = ensureManagedDirs(in.toolsDir, in.npmDir(), npmBinDir(in.toolsDir), npmLibDir(in.toolsDir), npmModulesDir(in.toolsDir))
+	if err != nil {
+		return nil, nil, err
+	}
+	// npm 12 runs no script it was not told of, npm 11 all of them, and npm 10
+	// takes the second switch without knowing it.
+	args := []string{fieldInstall, "-g", "--prefix", in.npmDir(), fmt.Sprintf("--ignore-scripts=%t", !t.AllowScripts)}
+	if t.AllowScripts {
+		args = append(args, "--dangerously-allow-all-scripts")
+	} else {
+		// npm 10 prepares a git dependency although it was told to run no script.
+		// The path is absolute, since a package can bring a true of its own.
+		args = append(args, "--script-shell=/bin/true")
 	}
 	pmBin := npmBinDir(in.toolsDir)
 	added, err := binDiff(pmBin, func() error {
-		return in.runPM(ctx, "npm", "install", "-g", "--prefix", in.npmDir(), pkg+"@"+version)
+		return in.runPM(ctx, "npm", append(args, pkg+"@"+t.Version)...)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return in.linkPMBins(pmBin, added, prev, pkg, func() error {
-		return in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), pkg)
+	bins, err = in.linkPMBins(pmBin, added, prev, pkg, func() error {
+		return in.uninstallNpm(ctx, pkg)
 	})
+	if err != nil || t.AllowScripts {
+		return bins, nil, err
+	}
+	skipped = scriptedPackages(npmModulesDir(in.toolsDir), pkg)
+	if len(skipped) > 0 {
+		in.logf("%s: %s", pkg, strings.TrimPrefix(scriptsHint(skipped), "; "))
+	}
+	return bins, skipped, nil
+}
+
+// uninstallNpm removes one npm package. npm rebuilds what it keeps, so the
+// scripts are off here for every tool.
+func (in *installer) uninstallNpm(ctx context.Context, pkg string) error {
+	return in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), "--ignore-scripts=true", pkg)
 }
 
 // anyManagedPython is the uv request for a pip: entry without one: uv takes
@@ -1643,7 +1671,7 @@ func (in *installer) uninstallBackend(ctx context.Context, name, kind, ref strin
 	var err error
 	switch kind {
 	case SourceNpm:
-		label, err = "npm uninstall", in.runPM(ctx, "npm", "uninstall", "-g", "--prefix", in.npmDir(), ref)
+		label, err = "npm uninstall", in.uninstallNpm(ctx, ref)
 	case SourcePip:
 		label, err = "uv tool uninstall", in.runPM(ctx, "uv", "tool", "uninstall", ref)
 	case SourceManual:
