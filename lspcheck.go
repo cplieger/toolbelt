@@ -85,17 +85,11 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 	if merr != nil || serr != nil {
 		return
 	}
-	c := e.cat()
 	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
 	defer cancel()
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
-		t := m.Tools[name]
-		command := c.lspCommand(name, &t)
-		if len(command) == 0 || st.Tools[name].InstalledVersion == "" {
-			continue
-		}
-		v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), &st, command)}
-		if e.servers.get(name).of == v.of {
+		command, v := e.serverToAsk(name, m, &st)
+		if len(command) == 0 {
 			continue
 		}
 		if wait.Err() != nil {
@@ -121,6 +115,21 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		}
 		e.servers.set(name, v)
 	}
+}
+
+// serverToAsk is the command that starts name as a language server, and the
+// verdict to fill in, or no command when there is nothing to ask.
+func (e *Engine) serverToAsk(name string, m *Manifest, st *State) ([]string, serverCheck) {
+	c, t := e.cat(), m.Tools[name]
+	command := c.lspCommand(name, &t)
+	if len(command) == 0 || st.Tools[name].InstalledVersion == "" {
+		return nil, serverCheck{}
+	}
+	v := serverCheck{of: builtOf(append([]string{name}, depsOf(name, &t, c.Backends)...), st, command)}
+	if e.servers.get(name).of == v.of {
+		return nil, serverCheck{}
+	}
+	return command, v
 }
 
 // lspCommand is what starts name's row t as a language server, nil for none.
