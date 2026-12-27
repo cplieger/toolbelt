@@ -67,7 +67,7 @@ func TestInstallerEnv_IsWhatAProgramSees(t *testing.T) {
 		},
 		"a package manager": func() error { return e.inst.runPM(t.Context(), "dump-env") },
 		"an install check": func() error {
-			_, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "dump-env"), nil)
+			_, _, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "dump-env"), nil)
 			return err
 		},
 	}
