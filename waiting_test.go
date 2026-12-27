@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +76,7 @@ func TestChoose(t *testing.T) {
 func TestChoose_AmongPrereleases(t *testing.T) {
 	now := time.Date(2027, 1, 7, 10, 0, 0, 0, time.UTC)
 	ago := func(days int) time.Time { return now.Add(-time.Duration(days) * day) }
+	built := func(version string, days int) offer { return offer{version: version, out: ago(days), made: ago(days)} }
 	for name, tc := range map[string]struct {
 		by                ordering
 		newest, row, take string
@@ -82,7 +84,15 @@ func TestChoose_AmongPrereleases(t *testing.T) {
 	}{
 		"the row's own build": {
 			newest: "v2.0.0-0aaaaaa-nightly", row: "v2.0.0-1bbbbbb-nightly", take: "v2.0.0-1bbbbbb-nightly",
-			offers: []offer{{version: "v2.0.0-0aaaaaa-nightly", out: ago(1)}, {version: "v2.0.0-1bbbbbb-nightly", out: ago(5)}, {version: "v2.0.0-fffffff-nightly", out: ago(9)}},
+			offers: []offer{built("v2.0.0-0aaaaaa-nightly", 1), built("v2.0.0-1bbbbbb-nightly", 5), built("v2.0.0-fffffff-nightly", 9)},
+		},
+		"a build whose file was replaced later": {
+			newest: "v2.0.0-0aaaaaa-nightly", row: "v2.0.0-1bbbbbb-nightly", take: "v2.0.0-1bbbbbb-nightly",
+			offers: []offer{built("v2.0.0-0aaaaaa-nightly", 1), built("v2.0.0-1bbbbbb-nightly", 5), {version: "v2.0.0-fffffff-nightly", out: ago(4), made: ago(9)}},
+		},
+		"a registry's repair of an older one": {
+			newest: "2.1.0", row: "2.0.0-rc.2", take: "2.0.0-rc.2",
+			offers: []offer{{version: "2.1.0", out: ago(1)}, {version: "2.0.0-rc.1", out: ago(5)}, {version: "2.0.0-rc.2", out: ago(9)}},
 		},
 		"finished versions with a word": {
 			by: ordering{odd: true}, newest: "4.7.2-stable", row: "4.7.0-stable", take: "4.7.1-stable",
@@ -90,7 +100,7 @@ func TestChoose_AmongPrereleases(t *testing.T) {
 		},
 		"finished versions with a letter": {
 			by: ordering{odd: true}, newest: "3.8b", row: "3.7b", take: "3.8a",
-			offers: []offer{{version: "3.8b", out: ago(1)}, {version: "3.8a", out: ago(5)}, {version: "3.8", out: ago(20)}, {version: "3.7b", out: ago(40)}},
+			offers: []offer{built("3.8b", 1), built("3.8a", 5), built("3.8", 20), built("3.7b", 40)},
 		},
 		"a counter": {
 			newest: "v2.0.0-rc11", take: "v2.0.0-rc10",
@@ -98,7 +108,7 @@ func TestChoose_AmongPrereleases(t *testing.T) {
 		},
 		"a build named by its commit": {
 			newest: "v2.0.0-0aaaaaa-nightly", take: "v2.0.0-1bbbbbb-nightly",
-			offers: []offer{{version: "v2.0.0-0aaaaaa-nightly", out: ago(1)}, {version: "v2.0.0-fffffff-nightly", out: ago(9)}, {version: "v2.0.0-1bbbbbb-nightly", out: ago(5)}},
+			offers: []offer{built("v2.0.0-0aaaaaa-nightly", 1), built("v2.0.0-fffffff-nightly", 9), built("v2.0.0-1bbbbbb-nightly", 5)},
 		},
 		"Python's dev releases": {
 			by: ordering{python: true}, newest: "2.0.0a1", take: "2.0.0.dev10",
@@ -204,6 +214,7 @@ func TestChoose_TakesNothingThatIsNoLongerOffered(t *testing.T) {
 		aq     *AquaPackage
 		seen   offer
 		pre    bool
+		row    string // v1.0.0 for none
 		take   string
 	}{
 		"a Go version that is there": {source: "go:example.com/m", take: "v1.1.0", routes: map[string]string{
@@ -212,12 +223,15 @@ func TestChoose_TakesNothingThatIsNoLongerOffered(t *testing.T) {
 		"a retracted one": {source: "go:example.com/m", take: "v1.0.0", routes: map[string]string{
 			mod + "list": "v1.0.0\nv1.1.0\nv1.2.0\n", mod + "v1.2.0.mod": "module example.com/m\nretract v1.1.0\n",
 		}},
+		"a commit of a module without tags": {source: "go:example.com/m", pre: true, row: "v0.0.0-20260101000000-aaaaaaaaaaaa", seen: offer{version: "v0.0.0-20260102000000-bbbbbbbbbbbb", out: seen.out}, take: "v0.0.0-20260102000000-bbbbbbbbbbbb", routes: map[string]string{
+			mod + "list": "", "proxy.golang.org/example.com/m/@latest": `{"Version":"v0.0.0-20260103000000-cccccccccccc"}`, mod + "v0.0.0-20260103000000-cccccccccccc.mod": "module example.com/m\n",
+		}},
 		"one that go install refuses": {source: "go:example.com/m", take: "v1.0.0", routes: map[string]string{
 			mod + "list": "v1.0.0\nv1.1.0\nv1.2.0\n", mod + "v1.2.0.mod": "module example.com/m\n", mod + "v1.1.0.mod": "module example.com/m\nreplace a.example/b => ../b\n",
 		}},
 		"a tag that is there": {source: "aqua:o/t", aq: aq, take: "v1.1.0", routes: map[string]string{tags: `[{"name":"v1.2.0"},{"name":"v1.1.0"}]`}},
 		"a tag taken back":    {source: "aqua:o/t", aq: aq, take: "v1.0.0", routes: map[string]string{tags: `[{"name":"v1.2.0"},{"name":"v1.0.0"}]`}},
-		"a Go release":        {source: "aqua:golang/go", take: "go1.1.0", seen: offer{version: "go1.1.0", out: seen.out}, routes: map[string]string{"go.dev/dl/": `[{"version":"go1.2.0"},{"version":"go1.1.0"}]`}},
+		"a Go release":        {source: "aqua:golang/go", row: "go1.0.0", take: "go1.1.0", seen: offer{version: "go1.1.0", out: seen.out}, routes: map[string]string{"go.dev/dl/": `[{"version":"go1.2.0"},{"version":"go1.1.0"}]`}},
 		"a prerelease from before the switch went off": {source: "aqua:o/t", aq: aq, take: "v1.0.0", seen: offer{version: "v1.1.0-rc.1", out: seen.out}, routes: map[string]string{tags: `[{"name":"v1.2.0"},{"name":"v1.1.0-rc.1"}]`}},
 		"a prerelease with the switch on":              {source: "aqua:o/t", aq: aq, pre: true, take: "v1.1.0-rc.1", seen: offer{version: "v1.1.0-rc.1", out: seen.out}, routes: map[string]string{tags: `[{"name":"v1.2.0"},{"name":"v1.1.0-rc.1"}]`}},
 		"one seen in the future":                       {source: "aqua:o/t", aq: aq, take: "v1.0.0", seen: offer{version: "v1.1.0", out: time.Now().Add(400 * day)}, routes: map[string]string{tags: `[{"name":"v1.2.0"},{"name":"v1.1.0"}]`}},
@@ -226,10 +240,7 @@ func TestChoose_TakesNothingThatIsNoLongerOffered(t *testing.T) {
 		if before.version == "" {
 			before = seen
 		}
-		row := "v1.0.0"
-		if tc.source == "aqua:golang/go" {
-			row = "go1.0.0"
-		}
+		row := cmp.Or(tc.row, "v1.0.0")
 		d, err := fakeSources(t, tc.routes).Choose(t.Context(), &Tool{Source: tc.source, Version: row, Prereleases: tc.pre}, tc.aq, 3*day, before)
 		if err != nil || d.take != tc.take {
 			t.Errorf("%s: %+v, %v; want %s", name, d, err, tc.take)
@@ -282,26 +293,45 @@ func TestForgeOffers(t *testing.T) {
 	}
 }
 
-// The walk goes back page by page to the first release that is old enough, and
-// ends after ten pages where there is none.
+// The walk goes back page by page to the first release that is old enough and not
+// below the row, and ends after ten pages where there is none.
 func TestForgeOffers_ReadsBackToTheFirstOldEnough(t *testing.T) {
 	cutoff := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	for oldPage, want := range map[int]int{3: 3, 99: olderReleasePages} {
+	young := cutoff.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		pages []forgeapi.Release // one a page, the last again and again
+		row   string
+		want  int
+	}{
+		"the third":                         {row: "v1.0.0", want: 3, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v1.9.0", PublishedAt: young}, {TagName: "v1.8.0", PublishedAt: cutoff}}},
+		"a repair of an older line first":   {row: "v1.0.0", want: 3, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v0.9.1", PublishedAt: cutoff}, {TagName: "v1.1.0", PublishedAt: cutoff}}},
+		"the row itself":                    {row: "v1.9.0", want: 2, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v1.9.0", PublishedAt: cutoff}}},
+		"none":                              {row: "v1.0.0", want: olderReleasePages, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}}},
+		"a first install takes any of them": {want: 2, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v0.9.1", PublishedAt: cutoff}}},
+	} {
 		read := 0
 		gh := &fakeForge{t: t, releases: func(forgeapi.RepoRef) (forgeapi.Page[forgeapi.Release], error) {
+			rel := tc.pages[min(read, len(tc.pages)-1)]
+			rel.Assets = []forgeapi.Asset{{Name: "r-linux-" + runtime.GOARCH}}
 			read++
-			at := cutoff.Add(time.Hour)
-			if read >= oldPage {
-				at = cutoff
-			}
-			rel := forgeapi.Release{TagName: fmt.Sprintf("v2.0.%d", 100-read), PublishedAt: at, Assets: []forgeapi.Asset{{Name: "r"}}}
 			return forgeapi.Page[forgeapi.Release]{Items: []forgeapi.Release{rel}, Next: forgeapi.Cursor(fmt.Sprint(read))}, nil
 		}}
 		v := newVersionResolver(nil, forges{github: newForge(forgeapi.FamilyGitHub, gh, nil, slog.Default())}, nil, slog.Default())
-		got, err := v.offers(t.Context(), &offerQuery{source: "release:github/o/r", newest: "v2.0.99", cutoff: cutoff})
-		if err != nil || read != want || len(got) != want {
-			t.Errorf("old enough on page %d: %d pages, %d offers, %v; want %d", oldPage, read, len(got), err, want)
+		if _, err := v.offers(t.Context(), &offerQuery{source: "release:github/o/r", newest: "v2.0.0", row: tc.row, cutoff: cutoff}); err != nil || read != tc.want {
+			t.Errorf("%s: %d pages, %v; want %d", name, read, err, tc.want)
 		}
+	}
+}
+
+// A release: source judges a release by the file an install would take.
+func TestForgeOffers_LeavesOutAReleaseWithoutAFileForThisMachine(t *testing.T) {
+	const repo = "api.github.com/repos/o/r/releases"
+	v := fakeSources(t, map[string]string{repo: `[{"tag_name":"v2.0.0","published_at":"2027-01-05T00:00:00Z"},
+		{"tag_name":"v1.9.0","published_at":"2027-01-01T00:00:00Z","assets":[{"name":"r-darwin-arm64.tar.gz"}]},
+		{"tag_name":"v1.8.0","published_at":"2027-01-01T00:00:00Z","assets":[{"name":"r-linux-` + runtime.GOARCH + `.tar.gz"}]}]`})
+	got, err := v.offers(t.Context(), &offerQuery{source: "release:github/o/r", newest: "v2.0.0", row: "v1.0.0"})
+	if err != nil || len(got) != 2 || got[1].version != "v1.8.0" {
+		t.Errorf("offers = %+v, %v; want v2.0.0 and v1.8.0", got, err)
 	}
 }
 
@@ -563,8 +593,8 @@ func TestDependencyCutoff(t *testing.T) {
 		{source: "npm:x", version: "1.0.0", ago: 3 * day},
 		{source: "npm:x", version: "1.1.0", ago: day - partsWithin},
 		{source: "npm:x", version: "1.2.0"},
-		{source: "npm:x", version: "1.3.0", fails: true},
-		{source: "npm:x", version: "9.9.9", fails: true},
+		{source: "npm:x", version: "1.3.0", ago: 3 * day},
+		{source: "npm:x", version: "9.9.9", ago: 3 * day},
 		{source: "npm:private", version: "1.0.0", ago: 3 * day},
 		{source: "npm:busy", version: "1.0.0", fails: true},
 		{source: "pip:x", version: "1.37", ago: day - partsWithin},
@@ -614,15 +644,12 @@ func taggedEngine(t *testing.T) *Engine {
 // anew, and the row follows the number of days as soon as it changes.
 func TestUpdate_KeepsWhatItSaw(t *testing.T) {
 	e := taggedEngine(t)
-	if err := e.store.MutateState(func(s *State) { s.Tools["x"] = ToolStatus{InstalledVersion: "v1.0.0"} }); err != nil {
-		t.Fatal(err)
-	}
 	runUpdate(t, e)
 	st, err := e.store.State()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := st.Tools["x"]; s.SeenVersion != "v1.1.0" || time.Since(s.SeenAt) > time.Minute {
+	if s := st.Tools["x"].Seen; s.Version != "v1.1.0" || s.Source != "aqua:o/t" || time.Since(s.Since) > time.Minute {
 		t.Errorf("state = %+v, want v1.1.0 seen now", s)
 	}
 	if row := rowOf(t, e); row.WaitingVersion != "v1.1.0" || row.Latest != "" {
@@ -644,6 +671,33 @@ func TestUpdate_KeepsWhatItSaw(t *testing.T) {
 	}
 	if row := rowOf(t, e); row.WaitingVersion != "" || row.Latest != "v1.1.0" {
 		t.Errorf("with 0 days: waiting %q, latest %q; want v1.1.0 offered", row.WaitingVersion, row.Latest)
+	}
+}
+
+// What an update found without a wait says nothing about one with a wait.
+func TestInventory_OffersNothingThatWasNotAskedWithTheWait(t *testing.T) {
+	e := taggedEngine(t)
+	if _, err := e.versions.Choose(t.Context(), &Tool{Source: "aqua:o/t", Version: "v1.0.0"}, e.aquaDef("aqua:o/t"), 0, offer{}); err != nil {
+		t.Fatal(err)
+	}
+	if row := rowOf(t, e); row.Latest != "" || row.WaitingVersion != "" {
+		t.Errorf("latest %q, waiting %q; want neither before the next update", row.Latest, row.WaitingVersion)
+	}
+}
+
+// A version seen at one source has not waited at another.
+func TestUpdateTarget_AnotherSourceStartsAnew(t *testing.T) {
+	e := taggedEngine(t)
+	for source, want := range map[string]string{"aqua:o/t": "v1.1.0", "aqua:o/before": "v1.0.0"} {
+		if err := e.store.MutateState(func(s *State) {
+			s.Tools["x"] = ToolStatus{Seen: SeenVersion{Version: "v1.1.0", Since: time.Now().Add(-9 * day), Source: source}}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d, err := e.updateTarget(t.Context(), "x", &Tool{Source: "aqua:o/t", Version: "v1.0.0"}, 3*day)
+		if err != nil || d.take != want {
+			t.Errorf("seen at %s: %+v, %v; want %s", source, d, err, want)
+		}
 	}
 }
 

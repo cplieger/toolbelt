@@ -148,8 +148,8 @@ type ToolInfo struct {
 	// Latest is the version an update of all tools would take, when it is
 	// another than Version.
 	Latest string `json:"latest,omitempty"`
-	// WaitingVersion is a newer version that Settings.MinReleaseAgeDays still
-	// holds back, until WaitingUntil. An update of this one tool takes it.
+	// WaitingVersion is a version that Settings.MinReleaseAgeDays still holds back,
+	// until WaitingUntil. An update that names this tool takes its newest version.
 	WaitingVersion string     `json:"waiting_version,omitempty"`
 	WaitingUntil   UnixMillis `json:"waiting_until,omitempty"`
 	LastError      string     `json:"last_error,omitempty"`

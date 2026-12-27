@@ -120,10 +120,9 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
-	// SeenAt is when SeenVersion, a version that waits (Manifest.MinReleaseAgeDays),
-	// came out, or when an update first saw it where its source does not say.
-	SeenAt      time.Time `json:"seen_at,omitzero"`
-	SeenVersion string    `json:"seen_version,omitempty"`
+	// Seen is a version that waits (Manifest.MinReleaseAgeDays), remembered from
+	// one update to the next.
+	Seen SeenVersion `json:"seen,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
@@ -151,6 +150,16 @@ type ToolStatus struct {
 	// AllowScripts is the Tool.AllowScripts the last install ran with; a
 	// manifest entry that differs makes the next install run again.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+}
+
+// SeenVersion is ToolStatus.Seen.
+type SeenVersion struct {
+	// Since is when it came out, or when an update first saw it where its source
+	// does not say.
+	Since   time.Time `json:"since"`
+	Version string    `json:"version"`
+	// Source is the row's source then. Another source starts anew.
+	Source string `json:"source"`
 }
 
 // owned reports whether the engine has recorded install state for the

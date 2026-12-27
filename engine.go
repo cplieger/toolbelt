@@ -239,6 +239,10 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
 		d := e.versions.Cached(t, e.aquaDef(t.Source))
+		if d.age < age {
+			// The wait is longer now than when it was asked.
+			d = decision{}
+		}
 		latest = d.take
 		if d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
 			// The number of days may have changed since.
