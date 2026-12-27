@@ -70,7 +70,7 @@ A tool that an overlay holds at a version stays there, as [Configuration](config
 
 An entry with `prereleases` takes a newer prerelease when there is one, and that release otherwise. So it never gets less than without the field.
 
-- On GitHub, the engine reads the newest releases, ten at a time and at most 100, until it finds one. It takes the highest version there and, of several with the same number, the one published last. A prerelease that lacks the file the tool's definition downloads is passed over, and so is one of another product in the same repository. A rolling tag such as `nightly` has no version number and is never taken.
+- On GitHub, the engine reads the newest releases, ten at a time and at most 30, until it finds one. It takes the highest version there and, of several with the same number, the one published last. A prerelease that lacks the file the tool's definition downloads is passed over, and so is one of another product in the same repository. A rolling tag such as `nightly` has no version number and is never taken.
 - On npm, it is the highest version any of the package's tags names. On PyPI and crates.io, it is the highest version that is not withdrawn.
 - Many aqua definitions leave out release candidates with a filter. With `prereleases`, a version also passes when its release would: `go1.28rc1` passes when `go1.28` does.
 

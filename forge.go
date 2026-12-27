@@ -194,9 +194,10 @@ func (f *forge) newestReleases(ctx context.Context, path string, visit func([]fo
 	return err
 }
 
-// newestReleases reads at most 100 releases.
+// newestReleases reads at most 30 releases: each page costs one of the 60
+// requests an hour that GitHub gives an anonymous client.
 const (
-	newestReleasePages    = 10
+	newestReleasePages    = 3
 	newestReleasePageSize = 10
 )
 
