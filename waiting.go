@@ -2,6 +2,8 @@ package toolbelt
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +13,6 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
 )
@@ -330,17 +331,17 @@ func (v *versionResolver) crateOffers(ctx context.Context, name string) ([]offer
 // (https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md),
 // whose "time" also holds versions that are gone and two entries that are none.
 func npmOffers(r io.Reader) ([]offer, error) {
-	dec := jsonx.NewDecoder(r, 0)
+	dec := jsontext.NewDecoder(r)
 	deprecated := map[string]bool{}
 	times := map[string]time.Time{}
-	err := dec.Object(func(key string) error {
+	err := eachMember(dec, func(key string) error {
 		switch key {
 		case "versions":
-			return dec.Object(func(version string) error {
+			return eachMember(dec, func(version string) error {
 				var v struct {
 					Deprecated any `json:"deprecated"`
 				}
-				if err := dec.Decode(&v); err != nil {
+				if err := jsonv2.UnmarshalDecode(dec, &v); err != nil {
 					return err
 				}
 				// The field is a text, and false or "" where a maker took it back.
@@ -348,9 +349,9 @@ func npmOffers(r io.Reader) ([]offer, error) {
 				return nil
 			})
 		case "time":
-			return dec.Decode(&times)
+			return jsonv2.UnmarshalDecode(dec, &times)
 		}
-		return dec.Skip()
+		return dec.SkipValue()
 	})
 	if err != nil {
 		return nil, err
