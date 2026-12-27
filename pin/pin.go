@@ -50,6 +50,8 @@ const (
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
 	stagePrefix = ".stage-"
+	// keptPrefix leads the name an install moves a person's directory to.
+	keptPrefix = ".kept-"
 
 	// dirMode and fileMode are what this package REQUESTS. Nothing reads them
 	// back: a filesystem that stores something wider is the operator's choice.
@@ -622,8 +624,8 @@ func (m *Manager) Version() string {
 }
 
 // PathEntry returns the absolute directory to lead PATH with, or "" when no
-// version is active. It holds only files this release's installs put there, so
-// leading with it shadows nothing else.
+// version is active. An install puts only the primary artifact and its marker
+// there, so leading with it shadows nothing else.
 func (m *Manager) PathEntry() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

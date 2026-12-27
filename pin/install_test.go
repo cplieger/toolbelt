@@ -734,8 +734,8 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 // state-record write: the record lands in the versions directory at the
 // requested owner-only mode, with no staged temp left beside it; a write whose
 // directory flush failed is refused rather than reported as written; and
-// nothing is created when the versions directory is missing, since only the
-// custody check's creation may make it.
+// nothing is created when the versions directory is missing, since only an
+// operation's start makes it.
 func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) {
 	judged := func(t *testing.T) *fakeEnv {
 		t.Helper()
@@ -802,7 +802,7 @@ func TestWriteStatePublishesOwnerOnlyAndRefusesAnUncommittedWrite(t *testing.T) 
 			t.Errorf("writeState with no versions directory = %v, want fs.ErrNotExist", err)
 		}
 		if exists(gone) {
-			t.Errorf("writeState created %s, want nothing created outside the custody check", gone)
+			t.Errorf("writeState created %s, want nothing created", gone)
 		}
 	})
 }

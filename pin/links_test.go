@@ -434,8 +434,7 @@ func mustReadDir(t *testing.T, dir string) []string {
 }
 
 // TestConvenienceLinkPublishStaysUnderRoot pins the link publish inside Root.
-// LinkDir is a sibling of the installation root, so the custody walk never judges
-// it, and the README says it is commonly co-owned: a symlink planted at its name is
+// LinkDir is a sibling of the installation root and commonly co-owned: a symlink planted at its name is
 // a shape to expect. An unconfined publish follows it and writes outside Root,
 // which the package says is the only tree it writes.
 func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
@@ -471,13 +470,12 @@ func TestConvenienceLinkPublishStaysUnderRoot(t *testing.T) {
 	}
 }
 
-// TestTheStateRecordStaysInTheJudgedVersionsDirectory pins where the record
-// lives. Root reaches the custody check only as an ancestor, so a sticky Root
-// passes while letting another principal create entries in it, the record's
-// former name included. The record and its temp sweep live in the versions
-// directory, which the check judges itself, and neither the name the record had
+// TestTheStateRecordStaysInTheVersionsDirectory pins where the record
+// lives. Another account may create entries in a sticky Root, the record's former
+// name included. The record and its temp sweep live in the versions
+// directory, and neither the name the record had
 // at Root before nor a stale temp at Root is written, followed or removed.
-func TestTheStateRecordStaysInTheJudgedVersionsDirectory(t *testing.T) {
+func TestTheStateRecordStaysInTheVersionsDirectory(t *testing.T) {
 	env := newFakeEnv(t)
 	outside := filepath.Join(filepath.Dir(env.root), "outside")
 	if err := os.MkdirAll(outside, 0o755); err != nil {

@@ -226,3 +226,26 @@ func warnedAbout(logs *logRecorder, path string) bool {
 	}
 	return false
 }
+
+// TestFormerLinkDirsAreClearedWhenLinkDirCannotExist pins that a link dir that
+// is not there, and cannot be made, keeps no link of a former dir alive: none of
+// them can be that dir.
+func TestFormerLinkDirsAreClearedWhenLinkDirCannotExist(t *testing.T) {
+	env := newFakeEnv(t)
+	if err := os.Symlink("nowhere/at-all", filepath.Join(env.root, testLinkDir)); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(env.root, formerLinkDir, toolName)
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(env.versionDir(prevVersion), toolName), old); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link in the former dir = %v, want it gone", err)
+	}
+}

@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/cplieger/go/filesafe"
 )
 
 func TestWarn(t *testing.T) {
@@ -25,15 +28,17 @@ func TestWarn(t *testing.T) {
 	private, open := mk("private", 0o755), mk("open", 0o757)
 	below := mk("open/below", 0o755)
 	group := mk("group", 0o775)
+	sticky := mk("sticky", os.ModeSticky|0o757)
 	for name, tc := range map[string]struct {
 		dir  string
 		want []string
 	}{
 		"only this account": {private, nil},
 		"everyone":          {open, []string{"another account can write", "account=everyone", `through="the directory itself"`, "dir=tools"}},
+		"everyone, sticky":  {sticky, []string{"another account can write", "account=everyone"}},
 		"its group":         {group, []string{"another account can write", `account="group `, `through="the directory itself"`}},
 		"above it":          {below, []string{"another account can write", `through="a directory above it"`}},
-		"nothing there":     {filepath.Join(base, "gone"), []string{"could not be found out", "no such file"}},
+		"nothing there":     {filepath.Join(base, "gone"), []string{"could not be found out", ": no such file or directory\""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -69,5 +74,44 @@ func TestWarn_AnotherOwner(t *testing.T) {
 	var out bytes.Buffer
 	if Warn(slog.New(slog.NewTextHandler(&out, nil)), dir, "tools", ""); !strings.Contains(out.String(), `account="user 4242"`) {
 		t.Errorf("log = %q, want user 4242 named", out.String())
+	}
+}
+
+// TestExplain covers the verdicts only root, or a filesystem not at hand, could
+// bring about.
+func TestExplain(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	depth := strings.Count(dir, "/")
+	for name, tc := range map[string]struct {
+		verdict         error
+		dir, who, where string
+		unknown         string
+	}{
+		"nobody":             {dir: dir},
+		"an owner":           {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyOwner, Principal: filesafe.PrincipalNamedUser, ID: 4242, Depth: depth}, dir: dir, who: "user 4242", where: "the directory itself"},
+		"a group in a list":  {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyWriter, Principal: filesafe.PrincipalNamedGroup, ID: 568, Depth: depth - 1}, dir: dir, who: "group 568", where: "a directory above it"},
+		"a sticky directory": {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyStickyControl, Principal: filesafe.PrincipalEveryone, ID: -1, Depth: depth - 1}, dir: dir, who: "everyone", where: "a directory above it"},
+		"a link's owner":     {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyLinkOwner, Principal: filesafe.PrincipalNamedUser, ID: 7, Depth: 1}, dir: link, who: "user 7", where: "a link on its path"},
+		"behind a link":      {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyWriter, Principal: filesafe.PrincipalEveryone, ID: -1, Depth: depth}, dir: link, who: "everyone", where: "a directory on its path"},
+		"no owner":           {verdict: &filesafe.CustodyError{Kind: filesafe.CustodyOwner, ID: -1, Depth: depth}, dir: dir, unknown: "the filesystem reports no owner"},
+		"another failure":    {verdict: syscall.EIO, dir: dir, unknown: syscall.EIO.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			who, where, err := explain(tc.verdict, tc.dir)
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if who != tc.who || where != tc.where || got != tc.unknown {
+				t.Errorf("explain = %q, %q, %q; want %q, %q, %q", who, where, got, tc.who, tc.where, tc.unknown)
+			}
+		})
 	}
 }

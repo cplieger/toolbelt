@@ -1,7 +1,8 @@
 package pin
 
 import (
-	"io"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -95,6 +96,10 @@ func TestADirectoryWithOtherFilesIsKept(t *testing.T) {
 		}
 	}
 	leftover := env.placePartial("1.0.0")
+	copied := env.placeVersion("0.9.0")
+	if err := os.Rename(copied, copied+"-old"); err != nil {
+		t.Fatal(err)
+	}
 	if err := env.manager().Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
@@ -107,31 +112,114 @@ func TestADirectoryWithOtherFilesIsKept(t *testing.T) {
 			t.Errorf("warnings = %q, want one naming %s", logs.messages(slog.LevelWarn), rel)
 		}
 	}
+	if !exists(filepath.Join(copied+"-old", toolName)) {
+		t.Error("the sweep removed a person's copy of a version")
+	}
 	if exists(leftover) {
 		t.Errorf("the sweep kept %s, which holds only what an install puts there", leftover)
 	}
 }
 
-// TestAnIncompletePinWithOtherFilesIsReplaced pins the pin's own name under that
-// rule: the sweep keeps the directory, and the install replaces it.
-func TestAnIncompletePinWithOtherFilesIsReplaced(t *testing.T) {
+// TestTheSweepReadsWhatAnEntryIs pins that a name alone removes nothing: a
+// directory called like the binary, and a file called like a staging tree.
+func TestTheSweepReadsWhatAnEntryIs(t *testing.T) {
 	env := newFakeEnv(t)
-	dir := env.placePartial(pinnedVersion)
-	marker := filepath.Join(dir, "marker")
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+	inBinary := filepath.Join(env.versionDir("backup"), toolName, "notes.txt")
+	likeStage := env.versionDir(stagePrefix + "notes")
+	if err := os.MkdirAll(filepath.Dir(inBinary), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	keptToTheFetch := false
-	env.onFetch = func(dst io.Writer) error {
-		keptToTheFetch = exists(marker)
-		_, err := dst.Write(env.archive)
-		return err
+	for _, path := range []string{inBinary, likeStage} {
+		if err := os.WriteFile(path, []byte("a person's"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	m := env.manager()
-	if err := m.Ensure(t.Context()); err != nil {
+	if err := env.manager().Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if !keptToTheFetch || exists(marker) || m.Version() != pinnedVersion {
-		t.Errorf("marker at the fetch = %v, after it = %v, Version() = %q; want it kept, then replaced by the pin", keptToTheFetch, exists(marker), m.Version())
+	for _, path := range []string{inBinary, likeStage} {
+		if !exists(path) {
+			t.Errorf("%s was removed", path)
+		}
+	}
+}
+
+// TestWhatAPersonPutAtThePinsNameIsMovedAside pins that the pin still installs
+// when its name holds a person's file, and that the file survives.
+func TestWhatAPersonPutAtThePinsNameIsMovedAside(t *testing.T) {
+	for name, place := range map[string]func(t *testing.T, env *fakeEnv) string{
+		"an incomplete directory with another file": func(t *testing.T, env *fakeEnv) string {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(env.placePartial(pinnedVersion), "notes.txt"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return "notes.txt"
+		},
+		"a file": func(t *testing.T, env *fakeEnv) string {
+			t.Helper()
+			if err := os.MkdirAll(env.versionsRoot(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(env.versionDir(pinnedVersion), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			env := newFakeEnv(t)
+			file := place(t, env)
+			m := env.manager()
+			for range 2 {
+				if err := m.Ensure(t.Context()); err != nil || m.Version() != pinnedVersion {
+					t.Fatalf("Ensure = %v, Version() = %q, want the pin", err, m.Version())
+				}
+			}
+			kept, err := filepath.Glob(filepath.Join(env.versionDir(keptPrefix+pinnedVersion+"-*"), file))
+			if err != nil || len(kept) != 1 {
+				t.Errorf("moved aside = %q (%v), want one with %q in it", kept, err, file)
+			}
+			if got := countWarnings(logs, "moved a directory away"); got != 1 {
+				t.Errorf("warnings of the move = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// TestACompleteVersionReplacedAfterItsReadIsKept pins that a complete directory
+// is a candidate only while its name still reaches what was read.
+func TestACompleteVersionReplacedAfterItsReadIsKept(t *testing.T) {
+	env := newFakeEnv(t)
+	prev := env.placeVersion(prevVersion)
+	m := env.manager()
+	m.lstat = func(path string) (fs.FileInfo, error) {
+		if path == prev {
+			if err := errors.Join(os.RemoveAll(prev), os.Mkdir(prev, 0o755)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return os.Lstat(path)
+	}
+	inv, err := m.completeVersions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(inv.unknown[prevVersion], errReplaced) || len(inv.complete) != 0 {
+		t.Errorf("unknown = %v, complete = %v, want %s replaced and no candidate", inv.unknown, inv.complete, prevVersion)
+	}
+}
+
+func TestAnotherAccountCanReadTheMarker(t *testing.T) {
+	env := newFakeEnv(t)
+	if err := env.manager().Ensure(t.Context()); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	fi, err := os.Stat(filepath.Join(env.versionDir(pinnedVersion), sentinelName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o044 != 0o044 {
+		t.Errorf("mode of %s = %v, want it readable by all", sentinelName, fi.Mode())
 	}
 }
