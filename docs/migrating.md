@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An installer sees a list of variables, not all of them
+
+A package manager, a `manual` script, an install check and apt now see a fixed list of your server's environment variables, as [Processes the engine starts](security-model.md#processes-the-engine-starts) names them. Before, they saw all of them, your server's tokens included. apt sees a shorter list, and nothing you name.
+
+Steps:
+
+1. If a registry you use or a `manual` script reads another variable, name it in `Config.InstallerEnv`.
+2. If your app sets a variable only so that an installer finds its folder, such as one for a package manager the list does not know, name it there too.
+3. Install each tool your app marks essential once with the new version, on an empty volume.
+
 ## The REST handler refuses a write from another site
 
 `httpapi.Handler` and the handlers of `httpapi.Routes` now refuse a write that a page of another site sends, with `403 cross_origin_refused`. Requests from your own page and from programs pass, as [Mounting it](http-api.md#mounting-it) describes. Each write in `Routes` lists the code.

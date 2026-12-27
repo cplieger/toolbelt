@@ -59,7 +59,22 @@ Two host settings are preconditions, because the engine does not detect them:
 
 The engine signals only process groups it created, so it never needs more privilege than the account it runs as, and the same rules hold when your server runs as a non-root user. A member of the group that switched to another user ID, such as a helper that drops to another account, is out of that account's reach: the engine cannot signal it, and once the grace runs out the command fails with an error naming it and `operation not permitted`.
 
-A command the engine starts inherits your server's environment, like every other child process your server starts, minus the few variables the engine sets or drops for a package manager. `xz` and `zstd` are the exception, with `PATH` alone. A secret in your server's environment therefore reaches every package manager, `manual` script and package install hook. When the engine's children are not your users' own shells, keep secrets your server does not need to pass on out of its environment, for example by reading them from a file. When your users already run shells as the same user ID, those shells can read your server's environment anyway, and keeping a token there for them is a choice the engine does not change.
+A command the engine starts sees a short list of your server's environment variables, not all of them. It has these names, where your server sets them:
+
+- For every program: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TZ`, `TERM`, `LANG`, `LANGUAGE`, the 13 standard `LC_` variables, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_RUNTIME_DIR`.
+- For the network: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in capital or small letters, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and `REQUESTS_CA_BUNDLE`.
+- For an image that needs them to start programs: `LD_LIBRARY_PATH`, `LD_PRELOAD`, `NSS_WRAPPER_PASSWD` and `NSS_WRAPPER_GROUP`.
+- For apt alone: `APT_CONFIG`.
+
+Package managers, `manual` scripts and install checks see these too:
+
+- For Go: `GOPROXY`, `GOSUMDB`, `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB`, `GOINSECURE`, `GOFLAGS`, `GOTOOLCHAIN`, `GOCACHE`, `GOMODCACHE`, `CGO_ENABLED`, `CC` and `CXX`.
+- For npm: `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_CACHE`, `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_CAFILE`, in capital or small letters.
+- For Python and Rust: `UV_CACHE_DIR`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER` and `RUSTUP_UPDATE_ROOT`.
+
+If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` alone.
+
+The address of a proxy or a registry can hold a password. It is passed on, because the installer has to use it. Every other secret in your server's environment stays out of what an installer sees at its start. That does not stop a script that looks for secrets: it runs as your server's user, who can read the environment of your server's own process.
 
 The engine never repairs dpkg. When apt refuses an install because an earlier dpkg run was interrupted, the job fails with `tool_dpkg_interrupted`, and running `dpkg --configure -a` is left to an operator.
 
@@ -67,7 +82,7 @@ The engine never repairs dpkg. When apt refuses an install because an earlier dp
 
 A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. An archive that fails to decompress adds the start of the decompressor's error output. A job that fails to install several tools lists each tool with its error.
 
-The text an installer prints can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer inherits your server's environment, as [Processes the engine starts](#processes-the-engine-starts) says, so a script that prints a secret puts the secret in the job.
+The text an installer prints can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer sees the variables [Processes the engine starts](#processes-the-engine-starts) lists, so a script that prints one of them puts it in the job.
 
 The engine delivers and keeps that text in these places:
 
