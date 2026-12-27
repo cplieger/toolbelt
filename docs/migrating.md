@@ -9,6 +9,16 @@ When npm, PyPI or crates.io answers for a package it knows and names no version,
 Steps:
 
 1. If your app shows a different text for the two codes, change nothing. If it treats `400` from this route as a typing mistake, it is right more often now.
+## An app can hold a tool at a version
+
+`version` on an overlay entry now holds the tool there, for every source but `manual`. An install without a version takes it, as before, and every update goes to it too, even when the installed version is newer. An overlay patch without a `source` may carry it as well. A user who wants another version sets it with `pin` on their own entry.
+
+`typescript-language-server` needs this. It cannot work with TypeScript 7, which has not shipped `lib/tsserver.js` since July 2026, and it ends at its start with `Could not find a valid TypeScript installation`.
+
+Steps:
+
+1. If your overlay has a `typescript` entry for `typescript-language-server`, add `"version": "6.0.3"` to it. Existing installations move to it at their next update. The `tsc` command outside a project is then version 6 too, so say it in your release note.
+2. If an overlay entry of yours that is not `manual` has a `version` already, check that you want the tool held there.
 
 ## Each overlay file counts by itself, and a misspelled word in one is an error
 

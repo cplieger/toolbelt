@@ -234,7 +234,11 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		v.InstalledAt = unixMilli(s.InstalledAt)
 		v.UpdatedAt = unixMilli(s.UpdatedAt)
 	}
-	if latest := e.versions.Cached(t, e.aquaDef(t.Source)); latest != "" && latest != t.Version {
+	latest := e.heldVersion(name, t)
+	if latest == "" {
+		latest = e.versions.Cached(t, e.aquaDef(t.Source))
+	}
+	if latest != t.Version {
 		v.Latest = latest
 	}
 	return v
@@ -2258,7 +2262,25 @@ func (e *Engine) runUpdate(ctx context.Context, j *job, output func(string)) err
 // version check.
 var errUpdateRaced = errors.New("changed during the version check")
 
-// updateOne checks one tool for a newer upstream version and records the
+// heldVersion is the version the catalog holds name's tool at, "" for none
+// (CatalogEntry.Version). An entry of another source than the row's says
+// nothing about it, as in mergeCatalogDefaults.
+func (e *Engine) heldVersion(name string, t *Tool) string {
+	if cat, ok := e.cat().Lookup(name); ok && cat.Source == t.Source && t.Source != SourceManual {
+		return cat.Version
+	}
+	return ""
+}
+
+// updateTarget is the version an update brings name's row to.
+func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool) (string, error) {
+	if held := e.heldVersion(name, t); held != "" {
+		return held, nil
+	}
+	return e.versions.Latest(ctx, t, e.aquaDef(t.Source))
+}
+
+// updateOne checks one tool for another version than its row's and records the
 // bump in the manifest, reporting whether it committed one. Disabled
 // templates stay offline; pinned tools are skipped unless explicitly named;
 // manual tools have no upstream source. lookup is the failed version check;
@@ -2274,7 +2296,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 		output(fmt.Sprintf("%s pinned at %s, skipping", n, t.Version))
 		return false, nil, nil
 	}
-	latest, err := e.versions.Latest(ctx, &t, e.aquaDef(t.Source))
+	latest, err := e.updateTarget(ctx, n, &t)
 	if err != nil {
 		output(fmt.Sprintf("%s: version check failed: %v", n, err))
 		return false, err, nil
