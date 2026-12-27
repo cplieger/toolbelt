@@ -8,7 +8,7 @@ The engine passes over a word it does not know in a hand-edited `tools.json`, as
 
 Steps:
 
-1. Change nothing. If the line appears, look at that place in the file: a misspelled `pin`, for example, does not pin.
+1. Change nothing. If the line appears, look at that place in the file: a misspelled `pin`, for example, does not pin. Only the first such word is named. If the engine wrote the file in the meantime, the word is gone from it already.
 
 ## A registry's answer without a version is the registry's fault
 

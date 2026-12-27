@@ -444,6 +444,7 @@ func (s *store) commitManifestLocked(data []byte) error {
 		return storefault.Wrap(fmt.Errorf("write %s: %w", manifestFile, err))
 	}
 	s.applied = manifestRead{kind: SeenValid, data: data}
+	s.looked = sha256.Sum256(data)
 	if !durable {
 		// Intent is recoverable (the file is user-editable and re-read
 		// per operation), so a non-durable manifest commit is reported

@@ -2089,3 +2089,14 @@ func TestLatest_ARegistryThatNamesNoVersionIsAtFault(t *testing.T) {
 		}
 	}
 }
+
+// TestLatest_AFilterThatMatchesNothingIsNotTheFeedsFault pins the other side: a
+// release list that names versions has done its part.
+func TestLatest_AFilterThatMatchesNothingIsNotTheFeedsFault(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[{"version":"v26.0.0"}]`) }))
+	v := newTestVersionResolver(srv.Client())
+	_, err := v.Latest(t.Context(), &Tool{Source: "aqua:nodejs/node"}, &AquaPackage{VersionFilter: `Version startsWith "x"`})
+	if err == nil || errors.Is(err, ErrUpstream) {
+		t.Errorf("Latest = %v, want a failure that is not ErrUpstream", err)
+	}
+}

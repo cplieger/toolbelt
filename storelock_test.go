@@ -119,4 +119,11 @@ func TestStore_NamesAnUnknownWordOnce(t *testing.T) {
 			t.Errorf("lines after edit %d = %d, want %d", i, got, step.want)
 		}
 	}
+	// The engine writes the word away, and the editor saves it once more.
+	if err := e.store.MutateManifest(func(*Manifest) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := edit(misspelled + "\n"); got != 3 {
+		t.Errorf("lines after the same text came back = %d, want 3", got)
+	}
 }
