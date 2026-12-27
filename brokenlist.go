@@ -82,6 +82,8 @@ func (s *store) recheck(gone bool) (usable, absent bool, err error) {
 	return false, r.kind == SeenAbsent, nil
 }
 
-// refusedList reports whether err, of initFiles, is a tools.json that a person
-// has to repair, and not one the disk withholds.
-func refusedList(err error) bool { return errors.Is(err, ErrManifestInvalid) }
+// awaitsRepair reports whether err, of initFiles, is a tools.json that a person
+// has to repair, and not one the disk withholds or a seed the app got wrong.
+func (s *store) awaitsRepair(err error) bool {
+	return s.applied.kind == SeenUnreadable && errors.Is(err, ErrManifestInvalid)
+}

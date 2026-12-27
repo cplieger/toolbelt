@@ -106,8 +106,7 @@ func TestStoredRowWithBadSourceIsReportedNotEchoed(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, manifestFile), bad, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
-		check(t, "New", err)
+		check(t, "ManifestProblem", problemAtStart(t, dir))
 	})
 	t.Run("hand edit under a running engine", func(t *testing.T) {
 		e := newTestEngineClient(t, nil, offlineClient(), nil)

@@ -40,6 +40,18 @@ func brokenEngine(t *testing.T) (e *Engine, file string, logged *lockedBuffer) {
 	return e, file, logged
 }
 
+// problemAtStart starts an engine over the tools.json in dir and is what it says
+// about the file.
+func problemAtStart(t *testing.T, dir string) error {
+	t.Helper()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
+	if err != nil {
+		t.Fatalf("New = %v, want an engine that waits for the repair", err)
+	}
+	defer shutdownForTest(t, e)
+	return e.ManifestProblem()
+}
+
 // until waits for ok, for at most ten seconds.
 func until(t *testing.T, what string, ok func() bool) {
 	t.Helper()
