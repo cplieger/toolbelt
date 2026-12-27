@@ -151,6 +151,16 @@ func validatePython(source, python string) error {
 	return errors.New("python applies only to pip: sources")
 }
 
+// validateAllowScripts refuses Tool.AllowScripts on a source other than npm:,
+// where it would say something the install does not do. An empty source is a
+// template the catalog hydrates later.
+func validateAllowScripts(t *Tool) error {
+	if kind := sourceKind(t.Source); t.AllowScripts && kind != "" && kind != SourceNpm {
+		return errors.New("allow_scripts applies only to npm: sources")
+	}
+	return nil
+}
+
 // validateVersionArgs refuses an element execve(2) cannot pass: arguments are
 // NUL-terminated, so the probe could never run the tool.
 func validateVersionArgs(args []string) error {

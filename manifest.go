@@ -80,6 +80,11 @@ type Tool struct {
 	VersionArgs []string `json:"version_args,omitempty"`
 	// Pin freezes the version: update runs skip this tool.
 	Pin bool `json:"pin,omitempty"`
+	// AllowScripts lets the packages of an npm: entry run their install
+	// scripts, with every right of this process. Without it none runs, and
+	// ToolStatus.SkippedScripts names the packages that had one. The catalog
+	// cannot set it. Only an npm: or not-yet-hydrated entry may carry it.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
 	// Disabled marks the entry a template: recorded intent whose
 	// install is explicitly bypassed. The reconciler uninstalls a
 	// disabled tool's engine-owned footprint and keeps the entry.
@@ -127,6 +132,12 @@ type ToolStatus struct {
 	// PMBins are package-manager bin names discovered by diffing the
 	// pm's bin dir (npm/pip), symlinked into the bin dir.
 	PMBins []string `json:"pm_bins,omitempty"`
+	// SkippedScripts names, sorted, the npm packages of the last install whose
+	// install script did not run.
+	SkippedScripts []string `json:"skipped_scripts,omitempty"`
+	// AllowScripts is the Tool.AllowScripts the last install ran with; a
+	// manifest entry that differs makes the next install run again.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
 }
 
 // owned reports whether the engine has recorded install state for the
@@ -376,6 +387,9 @@ func validateTool(t *Tool) error {
 	}
 	if err := validatePython(t.Source, t.Python); err != nil {
 		return &rowError{field: "python", err: err}
+	}
+	if err := validateAllowScripts(t); err != nil {
+		return &rowError{field: "allow_scripts", err: err}
 	}
 	if err := validateRequires(t.Requires); err != nil {
 		return &rowError{field: "requires", err: err}
