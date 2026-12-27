@@ -611,7 +611,7 @@ func (m *Manager) artifactFailure(err error) error {
 // install, not against an account that can write in the tree.
 func (m *Manager) writeSentinel(dir string) error {
 	path := filepath.Join(dir, sentinelName)
-	// Readable by all, so a later start as another account can use the version.
+	// #nosec G306 -- a later start as another account has to read it, and it holds a version.
 	if err := os.WriteFile(path, []byte(m.cfg.Version+"\n"), 0o644); err != nil {
 		return oserr.Failure("writing the completion sentinel", err)
 	}
