@@ -40,11 +40,9 @@ var (
 	// never enqueued, or the job ended before the Wait began and its
 	// result has since been dropped from the retained history.
 	ErrUnknownJob = errors.New("unknown job")
-	// ErrRootIntegrity marks a New refused by the opt-in root-integrity
-	// check (Config.VerifyRootIntegrity): a managed root is a symlink,
-	// is not a directory, is owned or writable by another account (itself
-	// or a directory above it), cannot be inspected, or resolves outside
-	// the tool tree. *RootIntegrityError names each one.
+	// ErrRootIntegrity marks a New refused because a managed root is not a
+	// directory, cannot be inspected or, beneath ToolsDir, leads outside it.
+	// *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("managed root failed the integrity check")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
 	// reconcile already wait. Transient: the request may be retried, and a

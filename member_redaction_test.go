@@ -177,12 +177,3 @@ func TestPlatformOverrideTemplateErrorNamesItsPath(t *testing.T) {
 		})
 	}
 }
-
-// TestTrustedUIDIsNotEchoed names a refused uid by its index.
-func TestTrustedUIDIsNotEchoed(t *testing.T) {
-	root := t.TempDir()
-	_, err := New(&Config{ConfigDir: filepath.Join(root, "c"), ToolsDir: filepath.Join(root, "t"), TrustedUIDs: []int{0, -98765}})
-	if err == nil || strings.Contains(err.Error(), "98765") || !strings.Contains(err.Error(), "TrustedUIDs[1]") {
-		t.Errorf("New = %v, want TrustedUIDs[1] refused without its value", err)
-	}
-}

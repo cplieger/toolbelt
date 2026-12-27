@@ -65,8 +65,7 @@ const (
 // It is for a consumer with no engine running on configDir (use
 // Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not
-// be fsynced is not an error, as for the engine's own manifest writes.
-// filesafe's warnings go to [slog.Default] as it is when called.
+// be fsynced is no error but a warning on slog.Default.
 func WriteManifest(configDir string, content []byte) error {
 	if configDir == "" {
 		return errors.New("toolbelt: WriteManifest needs a config dir")
@@ -74,8 +73,12 @@ func WriteManifest(configDir string, content []byte) error {
 	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
-	if _, err := atomicWrite(context.Background(), slog.Default(), filepath.Join(configDir, manifestFile), content); err != nil {
+	durable, err := atomicWrite(context.Background(), filepath.Join(configDir, manifestFile), content)
+	if err != nil {
 		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
+	}
+	if !durable {
+		slog.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
 	}
 	return nil
 }

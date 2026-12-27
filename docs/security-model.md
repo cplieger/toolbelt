@@ -24,7 +24,7 @@ Every extracted file and the staging directory are flushed to disk before the re
 
 Downloads are capped at 1 GiB. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
 
-The managed directories the engine creates are created owner-writable only and are otherwise left as they are. [`VerifyRootIntegrity`](configuration.md#root-integrity-check) reports one another account owns or can write, by mode or access-control list, including a root `New` has just created and every directory above it. It reads the list itself, because a POSIX.1e list's mask sits in the mode's group bits: when the list grants a named user, the mode shows the owning group as a writer and cannot tell the two apart. It cannot see a filesystem that does not decide access by mode and list at all, such as a CIFS mount with `noperm`.
+The engine asks for directories that only its own account can write, and leaves an existing directory as it is. Another account that can write to one of its folders can replace a program it runs. `New` warns about that and starts, as [The two folders](configuration.md#the-two-folders) describes. It cannot see a filesystem that decides access by something other than the mode and the access-control list, such as a CIFS mount with `noperm`.
 
 ## Network
 
@@ -131,7 +131,7 @@ Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 
-`VerifyRootIntegrity` limits which other accounts can reach that tree, as [Configuration](configuration.md#root-integrity-check) describes. It cannot separate the engine from a shell command running beside it as the same user. On a volume where someone else holds a shell as that user, those binaries are theirs to replace. The engine is built for a volume with one user.
+Nothing separates the engine from a shell command running beside it as the same user. On a volume where someone else holds a shell as that user, those binaries are theirs to replace. The engine is built for a volume with one user.
 
 ## Pinned releases
 

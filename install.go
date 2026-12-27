@@ -24,6 +24,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -142,14 +143,10 @@ func (in *installer) pythonDir() string { return pythonDir(in.toolsDir) }
 // tree, writable only by the uid the engine runs as.
 const managedDirMode os.FileMode = 0o755
 
-// ensureManagedDir creates dir and, when THIS call created it, verifies
-// the filesystem stored managedDirMode rather than assuming it did:
-// mkdir(2) takes the mode through the umask, and a group-write ACE or a
-// setgid parent can both store a wider mode than requested. bin/ is why
-// this matters — a group-writable bin/ lets any group member repoint a
-// published PATH entry. Only a directory THIS call created is
-// chmod'ed; a pre-existing one is left alone. dir lies under toolsDir,
-// which the refusal names it relative to.
+// ensureManagedDir creates dir and, when this call created it, asks for
+// managedDirMode, since mkdir(2) takes the mode through the umask. An existing
+// one is left alone. dir lies under toolsDir, which the refusal names it
+// relative to.
 func ensureManagedDir(toolsDir, dir string) error {
 	name := managedName(pathinside.Root(toolsDir), dir)
 	if err := os.MkdirAll(filepath.Dir(dir), managedDirMode); err != nil {
@@ -170,8 +167,10 @@ func ensureManagedDir(toolsDir, dir string) error {
 		}
 		return nil
 	}
-	if err := enforceDirMode(dir, managedDirMode); err != nil {
-		return fmt.Errorf("%s: %w", name, err)
+	// A filesystem that refuses the change or stores another mode keeps its own.
+	if d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0); err == nil {
+		_ = changeMode(d, managedDirMode)
+		_ = d.Close()
 	}
 	return nil
 }
@@ -191,9 +190,8 @@ func managedName(toolsDir pathinside.Root, file string) string {
 }
 
 // ensureManagedDirs establishes several levels, outermost first, so each
-// gets its own verdict. The caller decides where engine ownership starts
-// (ToolsDir stays a plain MkdirAll; opt/, opt/<tool>/, npm/, npm/bin/ are
-// certified).
+// gets its own mode. The caller decides where engine ownership starts (ToolsDir
+// stays a plain MkdirAll).
 func ensureManagedDirs(toolsDir string, dirs ...string) error {
 	for _, dir := range dirs {
 		if err := ensureManagedDir(toolsDir, dir); err != nil {
@@ -438,8 +436,6 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := os.RemoveAll(staging); err != nil {
 		return nil, oserr.Failure("clear "+managedName(pathinside.Root(in.toolsDir), staging), err)
 	}
-	// The mode certified on staging carries across: the publish is a
-	// rename of this same inode.
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
 		return nil, err
 	}
@@ -567,6 +563,11 @@ func (r fileRef) fail(op string, err error) error {
 // declared paths are guesses and a miss falls back to finding the file in
 // the tree.
 func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
+	// Each file is compared resolved, and the way to tree may lead over a link.
+	tree, err := filepath.EvalSymlinks(tree)
+	if err != nil {
+		return nil, oserr.Failure("locate the install dir", err)
+	}
 	// The tree IS the confinement boundary for every declared file, so
 	// the Root is constructed once here rather than at each check:
 	// pathinside/v2 buys its misuse-resistance at the construction site.
@@ -631,7 +632,7 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 // resolved BEFORE stat/chmod/link, because extraction keeps an archive's
 // in-tree symlink members and a declared name can be one.
 // Residual gap: containment is a name-based TOCTOU, since no inode
-// identity carries into enforceExecutable's open or linkBin's publish.
+// identity carries into makeExecutable's open or linkBin's publish.
 // A failure returns the failed operation as fixed text, with its cause.
 func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved, op string, err error) {
 	resolved, err = filepath.EvalSymlinks(target)
@@ -641,7 +642,7 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 	if !insideStrictly(installRoot, resolved) {
 		return "", "escapes the install dir via symlink", nil
 	}
-	if err := enforceExecutable(resolved); err != nil {
+	if err := makeExecutable(resolved); err != nil {
 		return "", "could not be made executable", err
 	}
 	return resolved, "", nil
@@ -990,6 +991,14 @@ func isHexDigest(s string, n int) bool {
 func (in *installer) pruneOldVersions(name, version string, keep int) {
 	current := versionDirName(version)
 	root := filepath.Join(in.optDir(), name)
+	resolved, err := filepath.EvalSymlinks(in.toolsDir)
+	if err != nil {
+		return
+	}
+	if reason := inspectContainment(pathinside.Root(resolved), root); reason != "" {
+		in.logf("not pruning old versions of %s: its directory %s", name, reason)
+		return
+	}
 	dirents, err := os.ReadDir(root)
 	if err != nil {
 		return

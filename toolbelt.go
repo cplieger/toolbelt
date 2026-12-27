@@ -36,9 +36,10 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
+	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
 
 // Source prefixes for Tool.Source. A source is "<kind>:<ref>" except
@@ -128,12 +129,6 @@ type Config struct {
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).
 	System []string
-	// TrustedUIDs lists users, beside root and this process's uid, whose
-	// ownership of, or write access to, a managed root or a directory above
-	// it VerifyRootIntegrity accepts: an account the operator knows is
-	// already privileged on the host. They are the users filesafe's
-	// Trust.UIDs declares. New rejects a negative entry.
-	TrustedUIDs []int
 	// KeepVersions is how many SUPERSEDED versions of a tool to retain
 	// under <ToolsDir>/opt/<name>/ (the current version is always kept),
 	// so a bad update can be rolled back. 0 means DefaultKeepVersions; a
@@ -146,14 +141,6 @@ type Config struct {
 	// Name one a registry or a script needs. A variable the engine sets itself,
 	// such as GOBIN, keeps the engine's value, and apt sees none named here.
 	InstallerEnv []string
-	// VerifyRootIntegrity makes New REFUSE to construct an Engine over
-	// managed roots it cannot safely execute from (see rootintegrity.go).
-	// Off by default; turn it on when the tool tree lives on an
-	// operator-controlled volume and the process runs privileged. New
-	// checks before it writes anything and again after it creates
-	// ConfigDir and the managed tree under ToolsDir. A failure returns ErrRootIntegrity as a
-	// *RootIntegrityError (errors.As), logged at Error before New returns.
-	VerifyRootIntegrity bool
 }
 
 // Engine is the tools subsystem: the single owner of the manifest and
@@ -259,8 +246,8 @@ func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
 		return errors.New("toolbelt: ConfigDir and ToolsDir are required")
 	}
-	// The root-integrity walk resolves ".." after a symlink while every managed
-	// path is Join-cleaned, so the two would judge and write different directories.
+	// The root check resolves ".." after a symlink while every managed path is
+	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
 			return fmt.Errorf("toolbelt: %s %q must not contain a \"..\" component", f.name, f.dir)
@@ -276,11 +263,6 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
 		}
 	}
-	for i, uid := range cfg.TrustedUIDs {
-		if uid < 0 {
-			return fmt.Errorf("toolbelt: TrustedUIDs[%d] is not a uid, which is a non-negative integer", i)
-		}
-	}
 	return nil
 }
 
@@ -288,40 +270,42 @@ func (cfg *Config) validate() error {
 // (seeding when absent; another schema version is an error), refuses a
 // ConfigDir that fails a probe write, and launches the job worker.
 //
-// With Config.VerifyRootIntegrity set (that field says when it checks),
-// an unfit managed root refuses construction with ErrRootIntegrity. New
-// is the seam because Inventory and EnsureInstalled probe synchronously too.
+// A managed directory that is no directory or leads outside ToolsDir refuses
+// construction with ErrRootIntegrity. New logs one warning for ConfigDir and
+// one for the tools tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	trust := filesafe.Trust{UIDs: slices.Clone(cfg.TrustedUIDs)}
 	log := cmp.Or(cfg.Logger, slog.Default())
-	// Before newStore and the managed-tree creation, so an unfit root that
-	// already exists is refused before anything is written through it (only a
-	// leaf mkdir refuses a symlink); before newJobQueue, whose worker an error
-	// returned afterwards would leak.
-	if cfg.VerifyRootIntegrity {
-		if err := verifyRootIntegrity(log, cfg.ConfigDir, cfg.ToolsDir, trust); err != nil {
-			return nil, fmt.Errorf("toolbelt: %w", err)
-		}
+	// Before newStore and the managed-tree creation, so nothing is written
+	// through an unfit root; before newJobQueue, whose worker an error returned
+	// afterwards would leak.
+	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
+		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
 	if err := st.initFiles(); err != nil {
 		return nil, fmt.Errorf("toolbelt: init manifest: %w", err)
 	}
-	if err := verifyConfigWritable(log, cfg.ConfigDir); err != nil {
+	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
+	if err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
-	// ensureManagedDirs, not MkdirAll: where the tree is born is the only place
-	// its stored mode can still be certified.
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Again: the first check skipped every absent root New has now created.
-	if cfg.VerifyRootIntegrity {
-		if err := verifyRootIntegrity(log, cfg.ConfigDir, cfg.ToolsDir, trust); err != nil {
-			return nil, fmt.Errorf("toolbelt: %w", err)
+	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
+	// write to ToolsDir to all in it, so the first line of a tree says it all.
+	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
+	if !others && reach != nil {
+		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+	}
+	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
+		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
+			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
+				break
+			}
 		}
 	}
 	client := newEngineClient(cfg.Proxy, log)

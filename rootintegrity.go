@@ -9,34 +9,24 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
-// Root integrity: an opt-in prerequisite check (Config.VerifyRootIntegrity).
-// The install probe EXECUTES what it finds in the tool tree, and that
-// bin dir goes first on PATH, so a managed root another account can write,
-// or redirect, is a root-code-execution surface for a root process.
-//
-// REPORT-ONLY (repair belongs to the consumer's entrypoint); absence is
-// not a finding (a fresh volume has almost none of these yet); a
-// failing root deliberately cascades findings onto paths beneath it.
+// Root integrity: New refuses a managed directory that is no directory or
+// leads out of ToolsDir, because an install or a prune through it would change
+// files outside the folder the operator named. Who else can write to the tree
+// is the operator's to decide and only warned of.
 
 // RootIntegrityFinding is one managed root that failed the integrity
 // check, and why.
 type RootIntegrityFinding struct {
 	// Path names the offending directory: "ConfigDir" or "ToolsDir" for
 	// those roots, or a directory beneath ToolsDir by its path relative to
-	// ToolsDir, such as "bin". It is never an absolute path. A ConfigDir
-	// that cleans to the same path as ToolsDir is judged once and named
-	// "ToolsDir".
+	// ToolsDir, such as "bin". It is never an absolute path.
 	Path string
-	// Reason states the first thing that disqualified it, in operator
-	// terms ("is a symlink", "fails the custody check: filesafe: not under
-	// this process's exclusive control: the directory at depth 1, mode
-	// 0775, can be modified by gid 1001"). It names no path: Path does, and
-	// a custody refusal locates the refused directory by its depth.
+	// Reason states what disqualified it, in operator terms ("is not a
+	// directory", "leads outside the tools folder"). It names no path.
 	Reason string
 }
 
@@ -67,112 +57,76 @@ func findingLines(findings []RootIntegrityFinding) []string {
 	return lines
 }
 
-// verifyRootIntegrity inspects the managed roots and, when any of them
-// is unfit, logs the refusal where an operator will see it and returns
-// the *RootIntegrityError naming every one. Nil means every root that
-// exists is a real directory under the exclusive control of this process
-// (filesafe.Trust.CheckCustody) that still resolves inside the tool tree.
-func verifyRootIntegrity(log *slog.Logger, configDir, toolsDir string, trust filesafe.Trust) error {
-	found := inspectRoots(configDir, toolsDir, trust)
+// verifyRoots logs and returns a *RootIntegrityError naming every managed root
+// that exists and is unfit; an absent one is not a finding, since New makes it.
+func verifyRoots(log *slog.Logger, configDir, toolsDir string) error {
+	// Cleaned, since Lstat follows a link that is written with a "/." behind it.
+	found := inspectRoots(filepath.Clean(configDir), filepath.Clean(toolsDir))
 	if len(found) == 0 {
 		return nil
 	}
-	log.Error("toolbelt: REFUSING to start: a managed root is not fit to execute from",
+	log.Error("toolbelt: REFUSING to start: a managed root is no directory or leads outside the tools folder",
 		"finding_count", len(found), "findings", strings.Join(findingLines(found), "; "))
 	return &RootIntegrityError{Findings: found}
 }
 
-// inspectRoots judges every managed root, ConfigDir, ToolsDir and the
-// managedDirs beneath it, and reports at most one finding per root: the first
-// leg it fails. Two different paths to one directory are judged apart, since
-// each passes its own directories.
-func inspectRoots(configDir, toolsDir string, trust filesafe.Trust) []RootIntegrityFinding {
+// inspectRoots reports at most one finding per root, for one that is both as
+// ToolsDir. The two may be symlinks: that is where the operator put them.
+func inspectRoots(configDir, toolsDir string) []RootIntegrityFinding {
 	var out []RootIntegrityFinding
 	add := func(name, reason string) {
 		if reason != "" {
 			out = append(out, RootIntegrityFinding{Path: name, Reason: reason})
 		}
 	}
-	// Cleaned before any Lstat: a trailing "/" or "/." makes Lstat follow a
-	// final symlink. A ConfigDir that cleans to ToolsDir takes ToolsDir's route.
-	configDir, toolsDir = filepath.Clean(configDir), filepath.Clean(toolsDir)
 	if configDir != toolsDir {
-		configReason, _ := inspectRootDir(configDir, trust)
-		add("ConfigDir", configReason)
+		add("ConfigDir", inspectDir(configDir))
 	}
-	toolsReason, toolsIsDir := inspectRootDir(toolsDir, trust)
-
-	// The managedDirs alone take the containment leg, judged against the
-	// RESOLVED ToolsDir: a volume may sit behind a symlinked ancestor
-	// (/config -> /mnt/config), and comparing against the unresolved root
-	// would report every child as escaping.
-	toolsRoot, contained := pathinside.Root(""), false
-	if toolsIsDir {
-		resolved, err := filepath.EvalSymlinks(toolsDir)
-		if err != nil && toolsReason == "" {
-			toolsReason = oserr.Failure("cannot be resolved", err).Error()
-		} else if err == nil {
-			toolsRoot, contained = pathinside.Root(resolved), true
-		}
-	}
-	add("ToolsDir", toolsReason)
-
+	add("ToolsDir", inspectDir(toolsDir))
+	// Containment is judged against the resolved ToolsDir: a volume may sit
+	// behind a symlink, and every child would read as leading outside otherwise.
+	// One that cannot be resolved contains nothing.
+	resolved, _ := filepath.EvalSymlinks(toolsDir)
 	for _, path := range managedDirs(toolsDir) {
-		reason, isDir := inspectRootDir(path, trust)
-		if reason == "" && isDir && contained {
-			reason = inspectContainment(toolsRoot, path)
+		reason := inspectDir(path)
+		if reason == "" {
+			reason = inspectContainment(pathinside.Root(resolved), path)
 		}
 		add(managedName(pathinside.Root(toolsDir), path), reason)
 	}
-
-	slices.SortFunc(out, func(a, b RootIntegrityFinding) int {
-		if c := strings.Compare(a.Path, b.Path); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Reason, b.Reason)
-	})
+	slices.SortFunc(out, func(a, b RootIntegrityFinding) int { return strings.Compare(a.Path, b.Path) })
 	return out
 }
 
-// inspectRootDir returns the first leg path fails ("" for none) and whether it
-// is a real directory, which the containment leg needs. Lstat,
-// so a root that is a symlink is refused, not followed; an unreadable root
-// is not assumed clean. Writers are judged by principal, not mode bits:
-// under a POSIX.1e list the group bits are its mask, so a mode test would
-// refuse a writer TrustedUIDs declares.
-func inspectRootDir(path string, trust filesafe.Trust) (reason string, isDir bool) {
-	fi, err := os.Lstat(path)
+// inspectDir says why path is no directory the engine can use, "" for one that
+// is or that does not exist. A symlink that reaches nothing is a finding.
+func inspectDir(path string) string {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
+			return ""
+		}
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		// Nothing to judge: a fresh volume has almost none of these yet.
-		return "", false
 	case err != nil:
-		return oserr.Failure("cannot be inspected", err).Error(), false
-	case fi.Mode()&os.ModeSymlink != 0:
-		return "is a symlink", false
+		return oserr.Failure("cannot be inspected", err).Error()
 	case !fi.IsDir():
-		return "is not a directory", false
+		return "is not a directory"
 	}
-	if err := trust.CheckCustody(path, true); err != nil {
-		return "fails the custody check: " + err.Error(), true
-	}
-	return "", true
+	return ""
 }
 
-// inspectContainment resolves a real directory and confirms it is still
-// inside the tool tree. The mode legs are name-level; this is the leg
-// that catches a redirect through an intermediate symlink, which is how
-// a launcher directory ends up somewhere the operator never granted.
-//
-// The tree travels as a pathinside.Root constructed once by inspectRoots,
-// so the containment pair cannot be supplied transposed.
-func inspectContainment(toolsRoot pathinside.Root, path string) (reason string) {
+// inspectContainment says why path, an existing directory or nothing, leads
+// out of the tools folder, "" when it does not.
+func inspectContainment(toolsRoot pathinside.Root, path string) string {
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return ""
+	case err != nil:
 		return oserr.Failure("cannot be resolved", err).Error()
-	}
-	if !toolsRoot.Contains(resolved) {
-		return "resolves outside the tool tree"
+	case !toolsRoot.Contains(resolved):
+		return "leads outside the tools folder"
 	}
 	return ""
 }
