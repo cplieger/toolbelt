@@ -716,8 +716,7 @@ func (d *flatDef) githubArtifactURL(p *AquaPackage, vars *templateVars) (string,
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s",
-			repo, vars.Version, asset), nil
+		return releaseAssetURL(repo, vars.Version, asset), nil
 	case aquaTypeGitHubContent:
 		if p.Path == "" {
 			return "", errors.New("aqua: github_content package without path")
@@ -726,12 +725,24 @@ func (d *flatDef) githubArtifactURL(p *AquaPackage, vars *templateVars) (string,
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s",
-			repo, vars.Version, path), nil
+		return httpsURL("raw.githubusercontent.com", repo, vars.Version, path), nil
+	case aquaTypeGitHubArchive:
+		return httpsURL("github.com", repo, "archive/refs/tags", vars.Version+".tar.gz"), nil
 	default:
-		return fmt.Sprintf("https://github.com/%s/archive/refs/tags/%s.tar.gz",
-			repo, vars.Version), nil
+		return "", fmt.Errorf("aqua: %s%w", d.typeScope, errPackageType)
 	}
+}
+
+func releaseAssetURL(repo, tag, asset string) string {
+	return httpsURL("github.com", repo, "releases/download", tag, asset)
+}
+
+// httpsURL joins parts into a path on host. A slash in a part stays one, as in
+// a tag such as cli/v1.2.0, and anything else that would end the path or be
+// read as an escape is escaped.
+func httpsURL(host string, parts ...string) string {
+	u := url.URL{Scheme: "https", Host: host, Path: "/" + strings.Join(parts, "/")}
+	return u.String()
 }
 
 // checksumURL renders the checksum artifact URL. Every failure mode —
@@ -753,8 +764,7 @@ func (d *flatDef) checksumURL(c *AquaChecksum, vars *templateVars) (string, erro
 		if asset == "" {
 			return "", fmt.Errorf("aqua: %schecksum.asset template rendered empty", scope)
 		}
-		return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s",
-			repo, vars.Version, asset), nil
+		return releaseAssetURL(repo, vars.Version, asset), nil
 	case aquaTypeHTTP:
 		u, err := renderTemplate(scope+"checksum.url", c.URL, vars)
 		if err != nil {

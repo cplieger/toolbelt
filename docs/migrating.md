@@ -2,6 +2,13 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A registry's answer without a version is the registry's fault
+
+When npm, PyPI or crates.io answers for a package it knows and names no version, or the release list of Node.js or Go names none, `POST {prefix}` now answers `502 tool_upstream_failed`, and the error matches `ErrUpstream`. It used to answer `400 bad_request`, which blames the caller. A package the registry does not know stays `400`.
+
+Steps:
+
+1. If your app shows a different text for the two codes, change nothing. If it treats `400` from this route as a typing mistake, it is right more often now.
 ## An app can hold a tool at a version
 
 `version` on an overlay entry now holds the tool there, for every source but `manual` and `apt:`. An install without a version takes it, as before, and every update goes to it too, even when the installed version is newer. An overlay patch without a `source` may carry it as well. A user who wants another version sets it with `pin` on their own entry.

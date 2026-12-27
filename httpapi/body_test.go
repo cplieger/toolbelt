@@ -106,8 +106,8 @@ func TestRequestBodies_MissingNamesTheFix(t *testing.T) {
 	for _, body := range []string{"", " \r\n\t", "null", " null\n"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/tools/update", strings.NewReader(body)))
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), noBodyReason) {
-			t.Errorf("body %q answers %d %s, want the %q message", body, rec.Code, rec.Body.String(), noBodyReason)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "a JSON request body is required") {
+			t.Errorf("body %q answers %d %s, want it asked for", body, rec.Code, rec.Body.String())
 		}
 	}
 }
