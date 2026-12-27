@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -73,5 +74,56 @@ func TestStore_WritesNothingItCouldNotRead(t *testing.T) {
 	inv, err := e.Inventory()
 	if err != nil || len(inv.Tools) != 1 || !inv.Tools[0].Installed || inv.Tools[0].Description != "" {
 		t.Errorf("Inventory after both refusals: %v, want the row as it was", err)
+	}
+}
+
+// TestStore_NamesAnUnknownWordOnce pins the only sign of a misspelled word in a
+// hand edit: one line for each edit of the file, with the place and without
+// the word or the tool's name.
+func TestStore_NamesAnUnknownWordOnce(t *testing.T) {
+	e := newTestEngine(t, nil)
+	logs := &logCapture{}
+	e.store.log, e.store.gate = heldlog.New(slog.New(logs))
+	edit := func(doc string) int {
+		t.Helper()
+		if err := os.WriteFile(e.store.manifestPath, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if _, err := e.Inventory(); err != nil {
+				t.Fatalf("Inventory over %s = %v, want it read", doc, err)
+			}
+		}
+		n := 0
+		for _, line := range logs.all() {
+			if strings.Contains(line, "a word the engine does not know") {
+				n++
+				if !strings.Contains(line, "at byte ") || strings.Contains(line, "pinned") || strings.Contains(line, "secret-tool") {
+					t.Errorf("line = %q, want the place and no content", line)
+				}
+			}
+		}
+		return n
+	}
+	misspelled := `{"version":2,"tools":{"secret-tool":{"source":"npm:x","disabled":true,"pinned":true}}}`
+	for i, step := range []struct {
+		doc  string
+		want int
+	}{
+		{`{"version":2,"_comment":["mine"],"tools":{"secret-tool":{"source":"npm:x","disabled":true}}}`, 0},
+		{misspelled, 1},
+		{misspelled, 1},
+		{misspelled + "\n", 2},
+	} {
+		if got := edit(step.doc); got != step.want {
+			t.Errorf("lines after edit %d = %d, want %d", i, got, step.want)
+		}
+	}
+	// The engine writes the word away, and the editor saves it once more.
+	if err := e.store.MutateManifest(func(*Manifest) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got := edit(misspelled + "\n"); got != 3 {
+		t.Errorf("lines after the same text came back = %d, want 3", got)
 	}
 }

@@ -816,7 +816,7 @@ func (s *server) bodyRefusal(w http.ResponseWriter, r *http.Request, err error) 
 }
 
 const (
-	noBodyReason       = "a JSON request body is required; send {} for the defaults"
+	noBodyReason       = "a JSON request body is required; the API reference lists its members"
 	bodyTextReason     = "a string in the request body is not valid Unicode text; remove that character and resend"
 	bodyRepeatReason   = "the request body names one member twice; send each member once"
 	bodyTrailingReason = "the request body has data after its JSON value; send one JSON value and nothing after it"

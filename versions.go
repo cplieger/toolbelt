@@ -325,12 +325,17 @@ func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL
 		return "", err
 	}
 	var candidates []string
+	named := false
 	for _, r := range releases {
+		named = named || r.Version != ""
 		if r.Version != "" && tagPasses(r.Version, prefix, filter) {
 			candidates = append(candidates, r.Version)
 		}
 	}
-	if len(candidates) == 0 {
+	switch {
+	case !named:
+		return "", weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
+	case len(candidates) == 0:
 		return "", fmt.Errorf("no version in %s passes the version filter", feedURL)
 	}
 	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
@@ -485,7 +490,7 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string) (string, er
 		return "", err
 	}
 	if doc.Version == "" {
-		return "", fmt.Errorf("npm package %q has no latest version", pkg)
+		return "", noVersion("npm package", pkg)
 	}
 	return doc.Version, nil
 }
@@ -505,7 +510,7 @@ func (v *versionResolver) latestPyPI(ctx context.Context, pkg string) (string, e
 		return "", requestError(hostRequest(u), err)
 	}
 	if version == "" {
-		return "", fmt.Errorf("pypi package %q has no version", pkg)
+		return "", noVersion("pypi package", pkg)
 	}
 	return version, nil
 }
@@ -612,7 +617,13 @@ func (v *versionResolver) latestCrate(ctx context.Context, name string) (string,
 	if doc.Crate.Newest != "" {
 		return doc.Crate.Newest, nil
 	}
-	return "", fmt.Errorf("crate %q has no versions", name)
+	return "", noVersion("crate", name)
+}
+
+// noVersion is the failure of a registry that knows what was asked and names no
+// version of it, which each of them promises: its fault, not the caller's.
+func noVersion(kind, name string) error {
+	return weburl.Fixed(fmt.Sprintf("the registry's answer for %s %q names no version", kind, name), ErrUpstream)
 }
 
 // latestGoModule resolves a go: package path to the latest version of the
