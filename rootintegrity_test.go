@@ -45,6 +45,7 @@ func newLogged(t *testing.T, configDir, toolsDir string) (log *bytes.Buffer, err
 func TestNew_RefusesARootThatLeadsOut(t *testing.T) {
 	for name, tc := range map[string]struct {
 		setup func(t *testing.T, configDir, toolsDir, outside string)
+		dot   string
 		want  []RootIntegrityFinding
 	}{
 		"npm leads out": {
@@ -63,6 +64,11 @@ func TestNew_RefusesARootThatLeadsOut(t *testing.T) {
 				symlink(t, "gone", filepath.Join(toolsDir, "bin"))
 			},
 			want: []RootIntegrityFinding{{Path: "bin", Reason: "cannot be inspected: " + syscall.ENOENT.Error()}},
+		},
+		"the tools dir leads nowhere, written with a dot": {
+			setup: func(t *testing.T, _, toolsDir, _ string) { symlink(t, "gone", toolsDir) },
+			dot:   "/.",
+			want:  []RootIntegrityFinding{{Path: "ToolsDir", Reason: "cannot be inspected: " + syscall.ENOENT.Error()}},
 		},
 		"opt is a file": {
 			setup: func(t *testing.T, _, toolsDir, _ string) {
@@ -88,7 +94,7 @@ func TestNew_RefusesARootThatLeadsOut(t *testing.T) {
 			tc.setup(t, configDir, toolsDir, outside)
 			before := treeOf(t, root)
 
-			log, err := newLogged(t, configDir, toolsDir)
+			log, err := newLogged(t, configDir, toolsDir+tc.dot)
 			detail, ok := errors.AsType[*RootIntegrityError](err)
 			if !ok || !errors.Is(err, ErrRootIntegrity) {
 				t.Fatalf("New = %v, want a *RootIntegrityError matching ErrRootIntegrity", err)
@@ -155,12 +161,13 @@ func TestNew_WarnsOfOtherWritersOnce(t *testing.T) {
 		"nobody else":          {"config/tools", nil, nil},
 		"the folder above all": {"config/tools", []string{"config"}, []string{"dir=ConfigDir"}},
 		"the tools alone":      {"config/tools", []string{"config/tools"}, []string{"dir=ToolsDir"}},
+		"bin alone":            {"config/tools", []string{"config/tools/bin"}, []string{"dir=bin"}},
 		"both, apart":          {"tools", []string{"config", "tools"}, []string{"dir=ConfigDir", "dir=ToolsDir"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			configDir, toolsDir := filepath.Join(root, "config"), filepath.Join(root, tc.tools)
-			mkdirs(t, configDir, toolsDir)
+			mkdirs(t, configDir, filepath.Join(toolsDir, "bin"))
 			for _, dir := range tc.open {
 				if err := os.Chmod(filepath.Join(root, dir), 0o777); err != nil {
 					t.Fatal(err)

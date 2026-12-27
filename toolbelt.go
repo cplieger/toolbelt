@@ -272,7 +272,7 @@ func (cfg *Config) validate() error {
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
 // construction with ErrRootIntegrity. New logs one warning for ConfigDir and
-// one for ToolsDir when another account can write there, and goes on.
+// one for the tools tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -294,10 +294,14 @@ func New(cfg *Config) (*Engine, error) {
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Who can write to ConfigDir can write to a ToolsDir below it, so one line
-	// says both.
+	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
+	// write to ToolsDir to all in it, so the first line of a tree says it all.
 	if writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") == "" || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
-		writers.Warn(log, cfg.ToolsDir, "ToolsDir", "")
+		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
+			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
+				break
+			}
+		}
 	}
 	client := newEngineClient(cfg.Proxy, log)
 	reads := forges{

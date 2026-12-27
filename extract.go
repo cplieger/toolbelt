@@ -98,10 +98,10 @@ var changeMode = (*os.File).Chmod
 
 // makeExecutable asks for binExecMode on the file at path and accepts what the
 // filesystem stores: a share with fixed modes ignores the request, and an
-// inherited access-control list widens it. It fails when the file can then not
-// be executed. O_NOFOLLOW refuses a symlink at the name and O_NONBLOCK keeps a
-// FIFO there from blocking the open. Its errors name no path: the caller names
-// the file.
+// inherited access-control list widens it. It fails when this process can then
+// not execute the file, a noexec mount included. O_NOFOLLOW refuses a symlink at
+// the name and O_NONBLOCK keeps a FIFO there from blocking the open. Its errors
+// name no path: the caller names the file.
 func makeExecutable(path string) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -110,15 +110,18 @@ func makeExecutable(path string) error {
 	defer func() { _ = f.Close() }()
 	chmodErr := changeMode(f, binExecMode)
 	fi, err := f.Stat()
+	const execute = 1 // X_OK
 	switch {
 	case err != nil:
 		return oserr.Reduce(err)
-	case fi.Mode().Perm()&0o111 != 0:
+	// Both, since access(2) lets root execute a file without the bit on ZFS and
+	// execve(2) does not.
+	case fi.Mode().Perm()&0o111 != 0 && syscall.Access(path, execute) == nil:
 		return nil
 	case chmodErr != nil:
 		return oserr.Reduce(chmodErr)
 	}
-	return errors.New("the filesystem stores no executable bit")
+	return errors.New("the filesystem does not let this server run it")
 }
 
 // insideStrictly reports whether target lies lexically beneath root and is

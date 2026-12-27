@@ -505,6 +505,23 @@ func TestExtractArtifact_RawLandsAsBinExecMode(t *testing.T) {
 	}
 }
 
+// TestResolveDeclaredFiles_BehindALink pins that a tools folder, or opt/ in it,
+// may be reached over a link: only a file that leaves the tree is refused.
+func TestResolveDeclaredFiles_BehindALink(t *testing.T) {
+	disk, tools := t.TempDir(), filepath.Join(t.TempDir(), "tools")
+	symlink(t, disk, tools)
+	bin := filepath.Join(disk, "opt", "rg", "bin", "rg")
+	mkdirs(t, filepath.Dir(bin))
+	if err := os.WriteFile(bin, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := &installer{toolsDir: tools}
+	bins, err := in.resolveDeclaredFiles(filepath.Join(tools, "opt", "rg"), &InstallSpec{Files: []AquaFile{{Name: "rg", Src: "bin/rg"}}})
+	if want := filepath.Join("bin", "rg"); err != nil || len(bins) != 1 || bins[0].rel != want {
+		t.Errorf("resolveDeclaredFiles = %+v, %v; want %s", bins, err, want)
+	}
+}
+
 // TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode pins the same
 // property on the publish path, where a declared file's stored mode is
 // whatever the filesystem kept: an inheritable group ACE can widen what the
@@ -784,7 +801,7 @@ func TestMakeExecutable_TakesWhatTheFilesystemStores(t *testing.T) {
 		"a filesystem that stores it": {(*os.File).Chmod, 0o600, ""},
 		"ignored, already executable": {ignore, 0o777, ""},
 		"refused, already executable": {refuse, 0o777, ""},
-		"ignored, not executable":     {ignore, 0o600, "the filesystem stores no executable bit"},
+		"ignored, not executable":     {ignore, 0o600, "the filesystem does not let this server run it"},
 		"refused, not executable":     {refuse, 0o600, syscall.EPERM.Error()},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -803,5 +820,26 @@ func TestMakeExecutable_TakesWhatTheFilesystemStores(t *testing.T) {
 				t.Errorf("makeExecutable = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestMakeExecutable_AsksForThisAccount pins whose right counts: a file that
+// only other accounts may run is not executable for its owner.
+func TestMakeExecutable_AsksForThisAccount(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may run a file that anybody may run")
+	}
+	bin := filepath.Join(t.TempDir(), "rg")
+	if err := os.WriteFile(bin, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bin, 0o641); err != nil {
+		t.Fatal(err)
+	}
+	orig := changeMode
+	t.Cleanup(func() { changeMode = orig })
+	changeMode = func(*os.File, os.FileMode) error { return nil }
+	if err := makeExecutable(bin); err == nil {
+		t.Error("makeExecutable = nil for a file its owner may not run")
 	}
 }

@@ -60,7 +60,8 @@ func findingLines(findings []RootIntegrityFinding) []string {
 // verifyRoots logs and returns a *RootIntegrityError naming every managed root
 // that exists and is unfit; an absent one is not a finding, since New makes it.
 func verifyRoots(log *slog.Logger, configDir, toolsDir string) error {
-	found := inspectRoots(configDir, toolsDir)
+	// Cleaned, since Lstat follows a link that is written with a "/." behind it.
+	found := inspectRoots(filepath.Clean(configDir), filepath.Clean(toolsDir))
 	if len(found) == 0 {
 		return nil
 	}

@@ -566,6 +566,11 @@ func (r fileRef) fail(op string, err error) error {
 // declared paths are guesses and a miss falls back to finding the file in
 // the tree.
 func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
+	// Each file is compared resolved, and the way to tree may lead over a link.
+	tree, err := filepath.EvalSymlinks(tree)
+	if err != nil {
+		return nil, oserr.Failure("locate the install dir", err)
+	}
 	// The tree IS the confinement boundary for every declared file, so
 	// the Root is constructed once here rather than at each check:
 	// pathinside/v2 buys its misuse-resistance at the construction site.

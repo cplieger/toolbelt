@@ -29,13 +29,13 @@ An overlay patch carries display fields and `essential`, which makes the engine 
 
 ### The two folders
 
-`New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write there. Its own files, `tools.json` and `tools-state.json`, are readable by that account alone. When your server changes the account it runs as, give both folders to the new one.
+`New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write to `ConfigDir`. A `ToolsDir` it cannot write to fails each install, with the system's reason. It asks the filesystem to keep its own files, `tools.json` and `tools-state.json`, readable by that account alone. When your server changes the account it runs as, give both folders to the new one.
 
-The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, or to a directory above one, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names `ConfigDir` or `ToolsDir`, the account, such as `group 568`, and whether the grant is on `the directory itself` or on `a directory above it`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
+The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, to a directory above one or to one of the directories named here, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names the directory, such as `ToolsDir` or `bin`, the account, such as `group 568`, and whether the grant is on `the directory itself` or on `a directory above it`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
 
 When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/main/filesafe) before `New`.
 
-A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. An install fails with `the filesystem stores no executable bit` when it does not.
+A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. When it does not, as on a mount with `noexec`, the install fails and says so.
 
 `New` refuses to start with an error that matches `ErrRootIntegrity` in these cases:
 
