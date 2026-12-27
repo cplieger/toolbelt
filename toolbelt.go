@@ -141,8 +141,10 @@ type Config struct {
 	KeepVersions int
 	// InstallerEnv names variables of this process that package managers,
 	// manual scripts and version probes see, besides the fixed list in
-	// docs/security-model.md. No other variable reaches them, so a secret of
-	// the server stays out. Name one a registry or a script needs.
+	// docs/security-model.md, which holds the addresses of proxies and
+	// registries with any password in them. No other variable is passed on.
+	// Name one a registry or a script needs. A variable the engine sets itself,
+	// such as GOBIN, keeps the engine's value, and apt sees none named here.
 	InstallerEnv []string
 	// VerifyRootIntegrity makes New REFUSE to construct an Engine over
 	// managed roots it cannot safely execute from (see rootintegrity.go).

@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## An installer sees a list of variables, not all of them
 
-A package manager, a `manual` script, an install check and apt now see a fixed list of your server's environment variables, as [Processes the engine starts](security-model.md#processes-the-engine-starts) names them. Before, they saw all of them, your server's tokens included.
+A package manager, a `manual` script, an install check and apt now see a fixed list of your server's environment variables, as [Processes the engine starts](security-model.md#processes-the-engine-starts) names them. Before, they saw all of them, your server's tokens included. apt sees a shorter list, and nothing you name.
 
 Steps:
 

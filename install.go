@@ -1135,7 +1135,7 @@ func (in *installer) retireLinks(name string, prev, cur []string) {
 var pmEnvDropped = []string{"UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_NO_MANAGED_PYTHON"}
 
 // pmEnv builds the environment for package-manager subprocesses from
-// installerEnviron: the engine's bin dir leads PATH so freshly installed
+// installerVars and Config.InstallerEnv: the engine's bin dir leads PATH so freshly installed
 // runtimes resolve, behind any dir in lead.
 func (in *installer) pmEnv(lead ...string) []string {
 	set := []string{
@@ -1156,7 +1156,7 @@ func (in *installer) pmEnv(lead ...string) []string {
 		k, _, _ := strings.Cut(kv, "=")
 		drop = append(drop, k)
 	}
-	out := slices.DeleteFunc(installerEnviron(in.passEnv), func(kv string) bool {
+	out := slices.DeleteFunc(environOf(installerVars, in.passEnv), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(drop, k)
 	})
