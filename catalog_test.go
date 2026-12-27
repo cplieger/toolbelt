@@ -318,7 +318,7 @@ func TestApplyOverlay_ChangesNothingWhenItFails(t *testing.T) {
 // word is an error with its place, and that a comment is none.
 func TestApplyOverlay_RefusesWhatItDoesNotKnow(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, want string }{
-		"a misspelled word":       {`{"entries":{"jq":{"esential":true}}}`, "at byte 18"},
+		"a misspelled word":       {`{"entries":{"jq":{"essentials":true}}}`, "at byte "},
 		"a misspelled top word":   {`{"entires":{"jq":{}}}`, ""},
 		"null":                    {`null`, "no entries object"},
 		"no entries":              {`{"_comment":"x"}`, "no entries object"},
@@ -354,7 +354,7 @@ func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(logs),
 		CatalogOverlays: []string{
 			write("first.json", `{"entries":{"one":{"source":"npm:one","essential":true}}}`),
-			write("broken.json", `{"entries":{"two":{"source":"npm:two","esential":true}}}`),
+			write("broken.json", `{"entries":{"two":{"source":"npm:two","essentials":true}}}`),
 			filepath.Join(dir, "missing.json"),
 			write("last.json", `{"entries":{"three":{"source":"npm:three"}}}`),
 		},

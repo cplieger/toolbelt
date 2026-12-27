@@ -142,23 +142,23 @@ func (e *Engine) initCatalog(cfg *Config) {
 
 // cachedCatalog is the refresh cache prepared for use with its digest, nil
 // when there is none, baked is newer or the cache cannot be used.
-func (e *Engine) cachedCatalog(baked *Catalog) (*Catalog, [sha256.Size]byte) {
+func (e *Engine) cachedCatalog(baked *Catalog) (prepared *Catalog, digest [sha256.Size]byte) {
 	raw, cached, err := readCachedCatalog(e.cachedCatalogPath())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return nil, [sha256.Size]byte{}
+		return nil, digest
 	case err != nil:
 		e.log.Warn("toolbelt: refresh cache unreadable, falling back to baked catalog", "error", err)
-		return nil, [sha256.Size]byte{}
+		return nil, digest
 	case bakedIsNewer(baked.Generated, cached.Generated):
 		e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
 			"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
-		return nil, [sha256.Size]byte{}
+		return nil, digest
 	}
-	prepared, err := e.prepareCatalog(cached)
+	prepared, err = e.prepareCatalog(cached)
 	if err != nil {
 		e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", err)
-		return nil, [sha256.Size]byte{}
+		return nil, digest
 	}
 	e.log.Info("toolbelt: catalog loaded from refresh cache",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)

@@ -622,7 +622,7 @@ func (s *store) MutateState(fn func(*State)) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	if _, err := decodeState(data); err != nil {
+	if _, err = decodeState(data); err != nil {
 		return fmt.Errorf("%s could not be read again: %w", stateFile, err)
 	}
 	durable, err := atomicWrite(context.Background(), s.statePath, append(data, '\n'))
