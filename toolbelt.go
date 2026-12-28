@@ -258,7 +258,7 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 	return weburl.New(r.URL)
 }
 
-// validRoot refuses a relative dir, since no file can be written below one. It
+// validRoot refuses a relative dir, since filesafe writes by full paths only. It
 // refuses "..", since the root check resolves it after a symlink while every managed
 // path is Join-cleaned, so the two would judge and write different directories.
 func validRoot(name, dir string) error {
