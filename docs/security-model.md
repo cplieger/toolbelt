@@ -10,6 +10,15 @@ A definition can declare no checksum, or its upstream can have turned checksums 
 
 Some publishers offer a checksum that the registry does not mention. The catalog compiler adds it for Node.js, Go, Docker, Blender, Crossplane, dbt Fusion, SonarScanner and the SonarQube CLI, for the versions that have one. Go 1.6 and older have none, so their install is refused. The published catalog carries these additions, so an app gets them with its next catalog refresh.
 
+A file from a GitHub release is also asked about: did the publisher's own build make it? Many publishers let GitHub sign what their build made. The engine asks GitHub for that signature before it unpacks the file, and checks with Go's own packages that it comes from a build of the same repository and is for this very file. The row then says `"provenance": "attested"`.
+
+- A file that somebody uploaded by hand, with a stolen key for example, has no such signature. So when a new version has none and the version in use had one, an update of all tools leaves it out for a week, and `last_error` says why. An update that names the tool takes it, because publishers do change how they build.
+- A signature that does not fit is refused, whoever asks.
+- When GitHub does not answer, a tool whose version in use was signed waits for the next start. Every other tool is installed.
+- It does not help against somebody who changes the publisher's code and lets the real build run. The engine does not ask Sigstore's public log, which is there to find misuse afterwards.
+
+The question costs one or two of the 60 requests an hour that GitHub allows without a token, and only for a file that is about to be installed.
+
 The definition names the algorithm: SHA-256, SHA-512, SHA-1 or MD5. Some upstreams publish only SHA-1 or MD5 digests. Those still catch a corrupt or swapped download, but a collision can be crafted for either, so they protect less than the SHA-2 pair. An algorithm outside these four fails the install of an explicit version before anything is fetched. Adding a tool without a version first fetches its latest version, then fails the same way. The definition's `file_format` says how to read the checksum file. `raw` takes the whole file as the digest. `regexp` takes the first capture group of `pattern.checksum`, on the last line whose `pattern.file` capture is the asset's name. With no `pattern.file`, every line that matches must give the same digest. Without a format, the engine reads a file that holds a single digest, or finds the asset's line in a `sha256sum`-style or BSD-style list by the whole file name. A line naming the asset under a directory, such as `linux-amd64/tool`, counts only when no line names it exactly, and only when every such line gives the same digest. When what it reads is not a hex digest of the algorithm's length, the install fails without quoting the file.
 
 A `release:` install checks the release's own checksum file when the release publishes one. A release without one is handled like a definition that declares none.

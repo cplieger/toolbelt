@@ -147,6 +147,9 @@ type ToolStatus struct {
 	// cargo, go, manual). This is the durable answer to "was this tool
 	// installed unverified?".
 	Checksum string `json:"checksum,omitempty"`
+	// Provenance is "attested" for a file from GitHub that the publisher's own
+	// build signed, as GitHub's attestation of it shows, and else empty.
+	Provenance string `json:"provenance,omitempty"`
 	// Bins are the names this tool owns in the bin dir (symlinks),
 	// removed on uninstall.
 	Bins []string `json:"bins,omitempty"`

@@ -166,8 +166,10 @@ type ToolInfo struct {
 	// no artifact to checksum). A "no checksum" badge reads THIS, not
 	// the source kind — 252 of the catalog's aqua entries declare no
 	// checksum while the other 402 do.
-	Checksum string   `json:"checksum,omitempty"`
-	Requires []string `json:"requires,omitempty"`
+	Checksum string `json:"checksum,omitempty"`
+	// Provenance is ToolStatus.Provenance.
+	Provenance string   `json:"provenance,omitempty"`
+	Requires   []string `json:"requires,omitempty"`
 	// Commands names what an installed row puts on PATH, sorted: the bin
 	// names the engine linked for it or, for an apt: row, the entries dpkg
 	// records it placing directly in /usr/bin, /usr/sbin, /bin or /sbin.

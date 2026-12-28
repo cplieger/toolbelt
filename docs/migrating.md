@@ -2,6 +2,16 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool that its publisher's build signed stays signed
+
+For a file from a GitHub release, the engine asks GitHub whether the publisher's own build made it, and `ToolInfo.Provenance`, `provenance` on the row, says `attested` when it did. An update of all tools leaves out a new version without that signature when the version in use has one. [Checksums](security-model.md#checksums) has the rule.
+
+Steps:
+
+1. If your app shows tools to a person, you can show `attested` beside `verified`.
+2. If your app passes a reader of its own in `Config.GitHub`, give it a method `ForgeClient() *forgeapi.Client` that answers the client it reads through now. Without it, the engine asks this one question anonymously.
+3. To go back to an older version of your app after using it, first remove every `provenance` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
 ## Language servers are asked in a job of their own
 
 The engine asked an overlay's language servers whether they can serve at the end of an install, update or reconcile job, and a server that said nothing held the job for 30 seconds. Now the job ends when everything is installed. If there is a server to ask, a job of the new kind `check-servers` follows. It installs nothing.
