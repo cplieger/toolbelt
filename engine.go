@@ -507,7 +507,7 @@ func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 const aptCandidateBudget = 10 * time.Second
 
 // Jobs returns the active job, the jobs that wait behind it in the order they will
-// run, and the ended ones, newest first. Each has its output tail.
+// run, and the ended ones, newest first. Those that have run have their output tail.
 func (e *Engine) Jobs() (active *Job, waiting, recent []*Job) { return e.queue.Snapshot() }
 
 // CancelJob aborts a queued or running job. The cancellation is
@@ -878,13 +878,11 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	out.unmetDeps = out.requiresChanged && !t.Disabled && !depsSatisfied(m, name, &t, c.Backends)
 	// A dependent left enabled would declare intent against a disabled
 	// prerequisite, and Reconcile would enable the prerequisite again.
-	if out.disabledChanged && out.nowDisabled {
-		for _, d := range deps {
-			dt := m.Tools[d]
-			dt.Disabled = true
-			m.Tools[d] = dt
-			out.cascaded = append(out.cascaded, d)
-		}
+	for _, d := range deps {
+		dt := m.Tools[d]
+		dt.Disabled = true
+		m.Tools[d] = dt
+		out.cascaded = append(out.cascaded, d)
 	}
 	return nil
 }

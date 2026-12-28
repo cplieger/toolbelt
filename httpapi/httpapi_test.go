@@ -350,6 +350,22 @@ func TestRoutes_JobsWithTheOutputOfOne(t *testing.T) {
 			t.Errorf("GET jobs%s has the output of %q, want %q", query, with, want)
 		}
 	}
+
+	var running JobResponse
+	call(t, srv, http.MethodPost, "/api/tools", `{"name":"slow","source":"manual","version":"1","install":"echo begun; exec sleep 30"}`, &running)
+	hasOutput := func(query string) bool {
+		var jobs JobsResponse
+		call(t, srv, http.MethodGet, "/api/tools/jobs"+query, "", &jobs)
+		return jobs.Active != nil && jobs.Active.ID == running.Job.ID && len(jobs.Active.OutputTail) > 0
+	}
+	for deadline := time.Now().Add(5 * time.Second); !hasOutput("?output=" + running.Job.ID); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("GET jobs?output=<the running job> never had its output")
+		}
+	}
+	if hasOutput("?output=") {
+		t.Error("GET jobs?output= has the running job's output, want none")
+	}
 }
 
 func TestRoutes_SearchAndBadBody(t *testing.T) {

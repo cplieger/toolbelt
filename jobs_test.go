@@ -346,6 +346,9 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	if a := q.Active(); a == nil || a.ID != later.ID || a.State != JobQueued {
 		t.Errorf("Active = %+v, want %s still queued behind the reservation", a, later.ID)
 	}
+	if a, waiting, _ := q.Snapshot(); a == nil || a.ID != later.ID || len(waiting) != 0 {
+		t.Errorf("Snapshot = %+v and %d waiting, want %s once, as the active one", a, len(waiting), later.ID)
+	}
 
 	published := q.publish(res)
 	if published.ID != string(res) || published.State != JobQueued {

@@ -267,6 +267,7 @@ func (q *jobQueue) Active() *Job {
 
 func (q *jobQueue) Snapshot() (active *Job, waiting, recent []*Job) {
 	a, queued, finished := q.adm.Snapshot()
+	waiting, recent = []*Job{}, []*Job{}
 	if a != nil {
 		active = q.view(*a, true)
 	}

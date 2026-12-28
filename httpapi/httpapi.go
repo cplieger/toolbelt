@@ -617,15 +617,7 @@ func getJobs(s *server, w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpserver.WriteJSON(w, JobsResponse{Active: active, Waiting: orEmpty(waiting), Recent: orEmpty(recent)})
-}
-
-// orEmpty makes a nil list one that reads [] on the wire.
-func orEmpty(jobs []*toolbelt.Job) []*toolbelt.Job {
-	if jobs == nil {
-		return []*toolbelt.Job{}
-	}
-	return jobs
+	httpserver.WriteJSON(w, JobsResponse{Active: active, Waiting: waiting, Recent: recent})
 }
 
 func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
