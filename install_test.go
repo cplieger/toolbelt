@@ -286,6 +286,14 @@ func TestExtractAndSwap_PublishesTheOneFileUnderEachName(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("published %q, want %q", got, tc.want)
 			}
+			if _, err := in.linkDeclaredBins(versDir, bins); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.want {
+				if data, err := os.ReadFile(filepath.Join(in.binDir(), name)); err != nil || string(data) != script {
+					t.Errorf("bin/%s = %q, %v; want the file", name, data, err)
+				}
+			}
 		})
 	}
 }

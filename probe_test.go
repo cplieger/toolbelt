@@ -15,6 +15,10 @@ import (
 func writeStub(t *testing.T, e *Engine, name, body string) {
 	t.Helper()
 	p := filepath.Join(e.binDir(), name)
+	// A program that another test starts meanwhile would hold the file open for
+	// writing, and then it cannot run (https://go.dev/issue/22315).
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
