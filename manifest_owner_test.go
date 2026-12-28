@@ -257,8 +257,13 @@ func TestParseManifest_ErrorsMatchErrManifestInvalid(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "tools.json"), []byte(tc.doc), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")}); !errors.Is(err, ErrManifestInvalid) {
-				t.Errorf("New over %s = %v, want ErrManifestInvalid", tc.doc, err)
+			e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
+			if err != nil {
+				t.Fatalf("New over %s = %v, want an engine that waits", tc.doc, err)
+			}
+			defer shutdownForTest(t, e)
+			if err := e.ManifestProblem(); !errors.Is(err, ErrManifestInvalid) {
+				t.Errorf("ManifestProblem over %s = %v, want ErrManifestInvalid", tc.doc, err)
 			}
 		})
 	}

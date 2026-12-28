@@ -236,8 +236,9 @@ func (s *store) lock() (unlock func()) {
 
 // initFiles adopts the first read of the manifest: a valid file as it is,
 // an absent one as the seed, written. An unreadable or wrong-version
-// manifest is an error (the engine refuses to guess at or rewrite user
-// intent), surfaced from New. Called once at engine start.
+// manifest is an error, since the engine neither guesses at nor rewrites what a
+// person wrote, and is adopted as such, so that an absence after it never reads
+// as the seed. Called once at engine start.
 func (s *store) initFiles() error {
 	defer s.lock()()
 	r := s.readManifestLocked()
@@ -245,6 +246,7 @@ func (s *store) initFiles() error {
 	case SeenAbsent:
 		return s.writeSeedLocked()
 	case SeenUnreadable:
+		s.applied = r
 		return r.err
 	default:
 		s.applied = r
@@ -334,7 +336,8 @@ func (s *store) warnUnknownWord(data []byte) {
 // ManifestVersion, or a name, source, version, requires or python value
 // outside its grammar, names the field as tools.<name>.<field>. Neither
 // quotes a value, and every error matches ErrManifestInvalid. Call it before
-// writing tools.json for a user: New fails on a document it refuses.
+// writing tools.json for a user: the engine does nothing over a document it
+// refuses.
 func ParseManifest(data []byte) (*Manifest, error) {
 	return parseManifest(data, false)
 }
