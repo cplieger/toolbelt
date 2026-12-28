@@ -4,7 +4,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 
 ## Config fields
 
-`ConfigDir` and `ToolsDir` are required. Every other field is optional.
+`ConfigDir` and `ToolsDir` are required, and both are absolute paths. Every other field is optional.
 
 | Field | Purpose |
 | --- | --- |

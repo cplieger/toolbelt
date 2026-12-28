@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -61,7 +62,8 @@ const (
 // version (or one that fails to parse) is an error at engine start.
 const ManifestVersion = 2
 
-// Config wires an Engine. ConfigDir and ToolsDir are required, with no ".." component.
+// Config wires an Engine. ConfigDir and ToolsDir are required, each an absolute path
+// with no ".." component.
 type Config struct {
 	// OnJobChanged, when non-nil, receives every job state transition with
 	// the job as it stood then (never nil, no output tail), outside the job
@@ -264,6 +266,9 @@ func (cfg *Config) validate() error {
 	// The root check resolves ".." after a symlink while every managed path is
 	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
+		if !filepath.IsAbs(f.dir) {
+			return fmt.Errorf("%w: %s must be an absolute path", ErrConfig, f.name)
+		}
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
 			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
 		}
