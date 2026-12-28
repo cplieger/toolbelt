@@ -138,3 +138,39 @@ func TestInstall_FromAnotherSource(t *testing.T) {
 		t.Errorf("opt/tool holds %q, want nothing from before the change", got)
 	}
 }
+
+// A person who names the tool gets the version the row asks for tried again, and is
+// not told that all is up to date.
+func TestUpdate_ByNameOfARowStillToInstall(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1", "v2.0.0": "#!/bin/sh\necho tool 2"}
+	e := brokenInUse(t, files)
+	two := files["v2.0.0"]
+	files["v2.0.0"] = "#!/bin/sh\nexit 127\n"
+	if final := reconcile(t, e); final.State != JobFailed || rowOf(t, e).InstalledVersion != "v1.0.0" || rowOf(t, e).Version != "v2.0.0" {
+		t.Fatalf("the repair = %s, row %+v; want v1.0.0 in use and v2.0.0 asked for", final.State, rowOf(t, e))
+	}
+	files["v2.0.0"] = two
+	if final := update(t, e, "tool"); final.State != JobDone || runTool(e, "tool") != "tool 2" {
+		t.Errorf("update by name = %s %q, tool answers %q; want v2.0.0", final.State, final.OutputTail, runTool(e, "tool"))
+	}
+}
+
+// A tool whose probe is another tool's command says nothing about its own folder.
+func TestFallBack_LeavesAToolAnotherOneAnswersFor(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1", "v2.0.0": "#!/bin/sh\necho tool 2"}
+	client, cat := releaseFixture(t, files)
+	entry := cat.Entries["tool"]
+	entry.Probe = "other"
+	cat.Entries["tool"] = entry
+	e := newTestEngineClient(t, cat, client, nil)
+	writeStub(t, e, "other", "echo other")
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if final := update(t, e); final.State != JobDone {
+		t.Fatalf("update = %s %s", final.State, final.Error)
+	}
+	clear(files)
+	writeStub(t, e, "other", "exit 127")
+	if final := reconcile(t, e); final.State != JobFailed || runTool(e, "tool") != "tool 2" {
+		t.Errorf("the repair = %s, tool answers %q; want it failed and v2.0.0 left in place", final.State, runTool(e, "tool"))
+	}
+}
