@@ -267,7 +267,8 @@ func (q *jobQueue) Active() *Job {
 
 func (q *jobQueue) Snapshot() (active *Job, waiting, recent []*Job) {
 	a, queued, finished := q.adm.Snapshot()
-	waiting, recent = []*Job{}, []*Job{}
+	finished = finished[:min(len(finished), jobHistory)]
+	waiting, recent = make([]*Job, 0, len(queued)), make([]*Job, 0, len(finished))
 	if a != nil {
 		active = q.view(*a, true)
 	}
@@ -277,7 +278,7 @@ func (q *jobQueue) Snapshot() (active *Job, waiting, recent []*Job) {
 			waiting = append(waiting, q.view(v, true))
 		}
 	}
-	for _, v := range finished[:min(len(finished), jobHistory)] {
+	for _, v := range finished {
 		recent = append(recent, q.view(v, true))
 	}
 	return active, waiting, recent
