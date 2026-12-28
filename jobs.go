@@ -401,6 +401,8 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 func (q *jobQueue) callApp(name string, call func()) {
 	defer func() {
 		if v := recover(); v != nil {
+			// The app's log handler can panic as well.
+			defer func() { _ = recover() }()
 			q.log.LogAttrs(context.Background(), slog.LevelError, "toolbelt: a callback of the app panicked",
 				append([]slog.Attr{slog.String("callback", name)}, slogx.PanicAttrs(v)...)...)
 		}

@@ -27,6 +27,7 @@ type Gate struct {
 
 type record struct {
 	ctx   context.Context
+	to    slog.Handler
 	scope []scope
 	rec   slog.Record
 }
@@ -38,8 +39,8 @@ type scope struct {
 }
 
 // New returns a logger that logs to to through a new gate, and the gate. With a
-// nil to it logs to slog.Default as that is when a record is delivered, since an
-// app may set its logger after it built what logs here.
+// nil to it logs to slog.Default as that is when a line is logged, since an app
+// may set its logger after it built what logs here.
 func New(to *slog.Logger) (*slog.Logger, *Gate) {
 	g := &Gate{to: to}
 	return slog.New(&handler{gate: g}), g
@@ -95,11 +96,7 @@ func (g *Gate) drain() {
 // judges its level now, and each WithAttrs gets its own copy of the attrs: a
 // destination may keep and change the slice it is handed.
 func (g *Gate) deliver(r *record) {
-	to := g.to
-	if to == nil {
-		to = slog.Default()
-	}
-	h := to.Handler()
+	h := r.to
 	for _, s := range r.scope {
 		if s.group != "" {
 			h = h.WithGroup(s.group)
@@ -123,8 +120,12 @@ func (*handler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *handler) Handle(ctx context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler's own signature
 	g := h.gate
+	to := g.to
+	if to == nil {
+		to = slog.Default()
+	}
 	g.mu.Lock()
-	g.queue = append(g.queue, record{ctx: ctx, scope: h.scope, rec: r.Clone()})
+	g.queue = append(g.queue, record{ctx: ctx, to: to.Handler(), scope: h.scope, rec: r.Clone()})
 	g.drain()
 	return nil
 }
