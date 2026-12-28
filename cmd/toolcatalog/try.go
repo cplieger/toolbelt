@@ -26,9 +26,12 @@ import (
 // tryWait is how long one tool may take: a Rust tool is compiled.
 const tryWait = 20 * time.Minute
 
-// notTried is the error of a tool whose turn did not come. The daily run tries it
-// again the next day, like one that failed.
-const notTried = "not tried, because GitHub's request limit was reached"
+// The errors of a tool whose turn did not come. The daily run tries it again the next
+// day, like one that failed.
+const (
+	atLimit = "not tried, because the request limit was reached"
+	noTime  = "not tried, because the time was up"
+)
 
 // tried is what one tool's installation came to.
 type tried struct {
@@ -56,6 +59,7 @@ func runTry(args []string) {
 	part := fl.Int("part", 1, "which of -parts parts of the catalog to install, from 1")
 	parts := fl.Int("parts", 1, "how many parts the catalog is cut into, by each tool's name")
 	also := fl.String("also", "", "comma-separated tools to install too, whichever part they are in")
+	limit := fl.Duration("for", 0, "how long to begin new tools, no limit when 0")
 	outPath := fl.String("out", "tries.json", "where to write the report")
 	parseFlags(fl, args)
 	if *parts < 1 || *part < 1 || *part > *parts {
@@ -73,7 +77,8 @@ func runTry(args []string) {
 			fatalf("toolcatalog try: %v", err)
 		}
 	}
-	report := tryAll(catalog, partOf(catalog, *part, *parts, strings.Split(*also, ",")), func(name string) (toolbelt.ToolInfo, error) {
+	until := time.Now().Add(cmp.Or(*limit, 1000*time.Hour))
+	report := tryAll(catalog, partOf(catalog, *part, *parts, strings.Split(*also, ",")), until, func(name string) (toolbelt.ToolInfo, error) {
 		return tryOne(ctx, cfg, name)
 	})
 	data, err := json.MarshalIndent(report, "", "  ")
@@ -109,23 +114,28 @@ func tryClient(ctx context.Context, token string) (*forgeapi.Client, error) {
 	return forgeapi.Open(ctx, conn, forgeapi.WithMutations(false))
 }
 
-// tryAll gives each of names to try and reports what came of it.
-func tryAll(catalog *toolbelt.Catalog, names []string, try func(name string) (toolbelt.ToolInfo, error)) *tryReport {
+// tryAll gives each of names to try, beginning none after until, and reports what came
+// of it.
+func tryAll(catalog *toolbelt.Catalog, names []string, until time.Time, try func(name string) (toolbelt.ToolInfo, error)) *tryReport {
 	report := &tryReport{Catalog: catalog.Generated, Tools: []tried{}}
-	limited := false
+	stopped := "" // why no further tool is begun
 	for i, name := range names {
-		got := tried{Name: name, Source: catalog.Entries[name].Source, Error: notTried}
-		if !limited {
+		got := tried{Name: name, Source: catalog.Entries[name].Source}
+		if stopped == "" && time.Now().After(until) {
+			stopped = noTime
+		}
+		if stopped == "" {
 			start := time.Now()
 			row, err := try(name)
 			got.Version, got.Checksum, got.Provenance = row.Version, row.Checksum, row.Provenance
 			got.Seconds = int(time.Since(start).Seconds())
-			if _, limited = toolbelt.ForgeRateLimitOf(err); err == nil {
-				got.Error = ""
-			} else if !limited {
+			if _, limited := toolbelt.ForgeRateLimitOf(err); limited {
+				stopped = atLimit
+			} else if err != nil {
 				got.Error = strings.ReplaceAll(err.Error(), "toolbelt: ", "")
 			}
 		}
+		got.Error = cmp.Or(got.Error, stopped)
 		fmt.Fprintf(stdout, "%3d of %d  %-30s %-12s %s\n", i+1, len(names), name, got.Version, cmp.Or(got.Error, "ok"))
 		report.Tools = append(report.Tools, got)
 	}

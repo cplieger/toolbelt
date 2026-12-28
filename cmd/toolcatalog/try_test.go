@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/toolbelt/v3"
@@ -57,7 +58,8 @@ func TestTryAll(t *testing.T) {
 		"d": &forgeapi.Error{Kind: forgeapi.KindRateLimited},
 	}
 	var asked []string
-	got := tryAll(c, []string{"a", "b", "c", "d", "e"}, func(name string) (toolbelt.ToolInfo, error) {
+	names := []string{"a", "b", "c", "d", "e"}
+	got := tryAll(c, names, time.Now().Add(time.Hour), func(name string) (toolbelt.ToolInfo, error) {
 		asked = append(asked, name)
 		if err := answers[name]; err != nil {
 			return toolbelt.ToolInfo{}, err
@@ -68,13 +70,21 @@ func TestTryAll(t *testing.T) {
 		{Name: "a", Source: "npm:a", Version: "1.0.0", Checksum: "verified", Provenance: "attested"},
 		{Name: "b", Source: "aqua:o/b", Error: "no version was found"},
 		{Name: "c", Source: "aqua:o/c", Version: "1.0.0", Checksum: "verified", Provenance: "attested"},
-		{Name: "d", Source: "aqua:o/d", Error: notTried},
-		{Name: "e", Source: "aqua:o/e", Error: notTried},
+		{Name: "d", Source: "aqua:o/d", Error: atLimit},
+		{Name: "e", Source: "aqua:o/e", Error: atLimit},
 	}
 	if got.Catalog != "today" || !slices.Equal(got.Tools, want) {
 		t.Errorf("tryAll = %+v, want %+v", got, want)
 	}
 	if strings.Join(asked, " ") != "a b c d" {
 		t.Errorf("asked for %q, want nothing after GitHub's limit", asked)
+	}
+	asked = nil
+	late := tryAll(c, names, time.Now().Add(-time.Second), func(name string) (toolbelt.ToolInfo, error) {
+		asked = append(asked, name)
+		return ok, nil
+	})
+	if len(asked) != 0 || len(late.Tools) != len(names) || late.Tools[0].Error != noTime {
+		t.Errorf("with no time left, asked for %q and reported %+v; want each tool reported as not tried", asked, late.Tools)
 	}
 }
