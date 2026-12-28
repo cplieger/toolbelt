@@ -406,12 +406,13 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 		if digest != "" {
 			return in.compareDigest(name, version, art, digest, "GitHub")
 		}
-		attrs := []any{"tool", name, "version", version}
+		log := in.logger()
 		if err != nil {
-			attrs = append(attrs, "error", err)
+			log = log.With("error", err)
 			in.logf("GitHub could not be asked for the checksum: %s", errtext.Plain(err))
 		}
-		in.logger().Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source", attrs...)
+		log.Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source",
+			"tool", name, "version", version)
 		in.logf("No checksum source is declared for %s %s, so it is installed without verification",
 			name, version)
 		return checksumUnverified, nil
