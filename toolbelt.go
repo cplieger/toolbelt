@@ -296,6 +296,9 @@ func New(cfg *Config) (*Engine, error) {
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
 	listErr := st.initFiles()
 	if listErr != nil && !st.awaitsRepair(listErr) {
+		if errors.Is(listErr, ErrManifestInvalid) {
+			return nil, fmt.Errorf("%w: Seed: %w", ErrConfig, listErr)
+		}
 		return nil, fmt.Errorf("toolbelt: init manifest: %w", listErr)
 	}
 	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
