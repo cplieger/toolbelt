@@ -1,7 +1,7 @@
 github.com/BurntSushi/toml v1.6.0 h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
 github.com/BurntSushi/toml v1.6.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/cplieger/forgeapi/v3 v3.0.0-dev.121.0.20261228045824-ad9e7207b9c8 h1:4FqvxBBpxEXdzPqlh4qcoRPG7+G/VAMEERBmMVGyh/M=
-github.com/cplieger/forgeapi/v3 v3.0.0-dev.121.0.20261228045824-ad9e7207b9c8/go.mod h1:UM8nErdsJO8YsPhGrUn/6zLE68QWtKJtZyW5ga4BnJU=
+github.com/cplieger/forgeapi/v3 v3.0.0-dev.123 h1:VqnqulHZP9I+Ii0YXaUqYV9B1ZeR1a67SQeqd3wfbbI=
+github.com/cplieger/forgeapi/v3 v3.0.0-dev.123/go.mod h1:/VXUsE2lhJlAMjJJb4t0g+Oq9yqy29gg8OFroj17I4Q=
 github.com/cplieger/go/apptest v1.0.0-dev.27 h1:++0X+wOcD31GyDvijV2CVCrgh4xJFJ57hZfG8dCqdwY=
 github.com/cplieger/go/apptest v1.0.0-dev.27/go.mod h1:KkVUOocFNAgd3uFI6yV8gWGeINyGF4a/cgl3I+/mtPg=
 github.com/cplieger/go/errcode v1.0.0-dev.9 h1:EiWsHdI7gobSlYHJZiY8zWpR83GqfjLBAr+z5ITMldQ=
