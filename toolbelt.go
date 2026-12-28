@@ -245,23 +245,23 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
-		return errors.New("ConfigDir and ToolsDir are required")
+		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
 	// The root check resolves ".." after a symlink while every managed path is
 	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
-			return fmt.Errorf("%s %q must not contain a \"..\" component", f.name, f.dir)
+			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
 		}
 	}
 	for i, b := range cfg.System {
 		if !validToolName(b) {
-			return fmt.Errorf("System[%d] is not a binary name, which is %s", i, toolNameGrammar)
+			return fmt.Errorf("%w: System[%d] is not a binary name, which is %s", ErrConfig, i, toolNameGrammar)
 		}
 	}
 	for i, name := range cfg.InstallerEnv {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
-			return fmt.Errorf("InstallerEnv[%d] is not a variable's name", i)
+			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
 		}
 	}
 	return nil
@@ -276,7 +276,7 @@ func (cfg *Config) validate() error {
 // one for the tools tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrConfig, err)
+		return nil, err
 	}
 	log := cfg.Logger
 	if log == nil {
