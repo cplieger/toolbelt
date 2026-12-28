@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,10 @@ func markUsed(tree string) {
 func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolStatus, output func(string)) string {
 	kind := sourceKind(t.Source)
 	if kind != SourceAqua && kind != SourceRelease || st.InstalledVersion == "" || !st.sameSource(t) {
+		return ""
+	}
+	// One that another tool's command answers for cannot be judged from its folder.
+	if bins := recordedBins(name, t, st); !slices.Contains(bins, probeBin(name, t, bins)) {
 		return ""
 	}
 	// A busy machine is no reason to go back.
