@@ -56,13 +56,22 @@ func (in *installer) githubDigest(ctx context.Context, spec *InstallSpec) (strin
 	return "", nil
 }
 
+// sum is the file's SHA-256.
+func (d downloaded) sum() (sum [sha256.Size]byte, err error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(d.data, 0, d.data.Size())); err != nil {
+		return sum, oserr.Failure("read the download", err)
+	}
+	return [sha256.Size]byte(h.Sum(nil)), nil
+}
+
 // compareDigest holds art against want, the SHA-256 that by states for it.
 func (in *installer) compareDigest(name, version string, art downloaded, want, by string) (string, error) {
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
-		return "", oserr.Failure("read the download", err)
+	sum, err := art.sum()
+	if err != nil {
+		return "", err
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+	if got := hex.EncodeToString(sum[:]); got != want {
 		return "", in.refuseUnverified(name, version, fmt.Errorf("%s states SHA-256 %s for the download, which has %s", by, want, got))
 	}
 	in.logf("checksum verified (sha256, stated by %s)", by)

@@ -127,9 +127,11 @@ type installOutcome struct {
 	pmBins  []string
 	// skippedScripts names the npm packages whose install script did not run.
 	skippedScripts []string
-	// signed marks a file that its publisher's own build signed, kept a version that
-	// was on disk already.
-	signed, kept bool
+	// signed is the GitHub number of the repository whose build signed the file, 0
+	// for none.
+	signed int64
+	// kept marks a version that was on disk already.
+	kept bool
 	// apt marks an install whose artifacts this engine does not own: an
 	// apt package lands in /usr, on the container layer, so it produces
 	// no bins to link and nothing to remove on uninstall. Recorded so the

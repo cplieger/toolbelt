@@ -20,16 +20,19 @@ import (
 type signedTool struct {
 	files map[string]string
 	fake  *githubtest.Fake
+	// id is the number of the repository that has the name now.
+	id int64
 	*Engine
 }
 
 func newSignedTool(t *testing.T, files map[string]string) *signedTool {
 	t.Helper()
+	s := &signedTool{files: files, id: 42}
 	prev := checkAttestation
 	t.Cleanup(func() { checkAttestation = prev })
 	checkAttestation = func(raw []byte, repositoryID int64, digest string) (bool, error) {
-		if repositoryID != 42 {
-			t.Errorf("asked with repository %d, want 42", repositoryID)
+		if repositoryID != s.id {
+			t.Errorf("asked with repository %d, want %d", repositoryID, s.id)
 		}
 		switch string(raw) {
 		case `{"for":"` + digest + `"}`:
@@ -40,12 +43,22 @@ func newSignedTool(t *testing.T, files map[string]string) *signedTool {
 		return true, errors.New("the signature is for another file")
 	}
 	client, cat := releaseFixture(t, files)
-	e := newTestEngineClient(t, cat, client, nil)
-	fake := githubtest.New(t, forgeapi.ProductGitHubCom)
-	fake.AddRepo(&githubtest.Repo{Owner: forgeapi.Owner{Login: "o"}, Name: "tool", ID: 42, DefaultBranch: "main"})
-	s := &signedTool{files: files, fake: fake, Engine: e}
-	e.inst.forges.github = newForge(forgeapi.FamilyGitHub, &signedReader{ForgeReader: &restForge{client: client}, c: fake.Client(t, "")}, nil, slog.Default())
+	s.Engine = newTestEngineClient(t, cat, client, nil)
+	s.serve(t, s.id)
 	return s
+}
+
+// serve lets the repository with this number have the name, without a signature.
+func (s *signedTool) serve(t *testing.T, id int64) {
+	t.Helper()
+	s.id, s.fake = id, githubtest.New(t, forgeapi.ProductGitHubCom)
+	s.fake.AddRepo(&githubtest.Repo{Owner: forgeapi.Owner{Login: "o"}, Name: "tool", ID: id, DefaultBranch: "main"})
+	s.ask(s.fake.Client(t, ""))
+}
+
+// ask lets the engine ask c who built a file.
+func (s *signedTool) ask(c *forgeapi.Client) {
+	s.inst.forges.github = newForge(forgeapi.FamilyGitHub, &signedReader{ForgeReader: &restForge{client: s.client}, c: c}, nil, slog.Default())
 }
 
 // signedReader is an app's own reader that says which client it reads through.
@@ -78,7 +91,7 @@ func TestSigned_WhatAnUpdateTakes(t *testing.T) {
 		"both are signed":             {before: fits, now: fits, all: "v2.0.0", named: "v2.0.0", provenance: provenanceAttested},
 		"neither is":                  {all: "v2.0.0", named: "v2.0.0"},
 		"only the new one is":         {now: fits, all: "v2.0.0", named: "v2.0.0", provenance: provenanceAttested},
-		"the new one is not":          {before: fits, all: "v1.0.0", named: "v2.0.0", allErr: "v2.0.0 has no signature of the publisher's own build, as v1.0.0 has"},
+		"the new one is not":          {before: fits, all: "v1.0.0", named: "v2.0.0", allErr: "v2.0.0 has no signature of the publisher's own build, and the publisher's own build signed v1.0.0"},
 		"it has another file's":       {now: `{"for":"another"}`, all: "v1.0.0", named: "v1.0.0", allErr: "the signature that GitHub holds for v2.0.0 does not fit"},
 		"GitHub's word on a release":  {now: `{"says":"release"}`, all: "v2.0.0", named: "v2.0.0"},
 		"no answer, and none before":  {notReachable: true, all: "v2.0.0", named: "v2.0.0"},
@@ -95,20 +108,11 @@ func TestSigned_WhatAnUpdateTakes(t *testing.T) {
 				s.sign("v2.0.0", tc.now)
 			}
 			if tc.notReachable {
-				reader := &restForge{client: s.client}
-				s.inst.forges.github = newForge(forgeapi.FamilyGitHub, &signedReader{ForgeReader: reader, c: unreachable(t)}, nil, slog.Default())
+				s.ask(noClient())
 			}
 			final := update(t, s.Engine)
 			if row := rowOf(t, s.Engine); row.InstalledVersion != tc.all || (final.State == JobFailed) != (tc.allErr != "") || !strings.Contains(final.Error, tc.allErr) || !strings.Contains(row.LastError, tc.allErr) {
 				t.Errorf("an update of all = %s %q, installed %s, last_error %q; want %s and %q", final.State, final.Error, row.InstalledVersion, row.LastError, tc.all, tc.allErr)
-			}
-			if tc.notReachable && tc.before != "" {
-				// The row goes on asking for v2.0.0, so naming the tool is an install.
-				job, err := s.Install("tool")
-				if err != nil {
-					t.Fatal(err)
-				}
-				waitJob(t, s.Engine, job.ID)
 			}
 			final = update(t, s.Engine, "tool")
 			if row := rowOf(t, s.Engine); row.InstalledVersion != tc.named || row.Provenance != tc.provenance {
@@ -116,15 +120,6 @@ func TestSigned_WhatAnUpdateTakes(t *testing.T) {
 			}
 		})
 	}
-}
-
-// unreachable is a client whose every request is answered with a fault.
-func unreachable(t *testing.T) *forgeapi.Client {
-	t.Helper()
-	fake := githubtest.New(t, forgeapi.ProductGitHubCom)
-	c := fake.Client(t, "")
-	c.Close()
-	return c
 }
 
 // A file from elsewhere is not asked about.
@@ -135,9 +130,73 @@ func TestSignedBy_OnlyGitHubsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	art := downloaded{data: openArtifact(t, path), asset: "x"}
-	got, err := s.signedBy(t.Context(), &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}, &ToolStatus{Signed: "v0", InstalledVersion: "v0"}, "https://dl.example.com/v1.0.0/x", art)
-	if got || err != nil {
+	got, err := s.signedBy(t.Context(), "tool", &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}, &ToolStatus{Signed: "v0", InstalledVersion: "v0"}, "https://dl.example.com/v1.0.0/x", art)
+	if got != 0 || err != nil {
 		t.Errorf("signedBy = %v, %v; want nothing asked and nothing held", got, err)
+	}
+}
+
+// Whoever takes over a repository's name signs with a repository of another number,
+// which is no signature of the publisher that signed before.
+func TestSigned_ANameSomebodyElseHasNow(t *testing.T) {
+	s := newSignedTool(t, map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1"})
+	s.sign("v1.0.0", fits)
+	addFixtureTool(t, s.Engine, "tool", "v1.0.0", false)
+	s.serve(t, 43)
+	s.files["v2.0.0"] = "#!/bin/sh\necho tool 2"
+	s.sign("v2.0.0", fits)
+	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "another repository that has the name now") || rowOf(t, s.Engine).InstalledVersion != "v1.0.0" {
+		t.Errorf("an update of all = %s %q, installed %s; want v1.0.0 kept", final.State, final.Error, rowOf(t, s.Engine).InstalledVersion)
+	}
+	if update(t, s.Engine, "tool"); rowOf(t, s.Engine).InstalledVersion != "v2.0.0" || rowOf(t, s.Engine).Provenance != provenanceAttested {
+		t.Errorf("an update by name left %+v, want v2.0.0, signed by its new owner", rowOf(t, s.Engine))
+	}
+}
+
+// Naming a tool names that one, and not what it needs.
+func TestSigned_ADependencyOfANamedTool(t *testing.T) {
+	s := newSignedTool(t, map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1"})
+	s.sign("v1.0.0", fits)
+	addFixtureTool(t, s.Engine, "tool", "v1.0.0", false)
+	s.files["v2.0.0"] = "#!/bin/sh\necho tool 2"
+	s.ask(noClient())
+	update(t, s.Engine) // GitHub does not answer, so the row goes on asking for v2.0.0
+	s.serve(t, 42)
+	job, err := s.Add(t.Context(), &AddRequest{Name: "other", Source: SourceManual, Version: "1", Install: "true", Probe: "tool", Requires: []string{"tool"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, s.Engine, job.ID)
+	st, err := s.store.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Tools["tool"]; got.InstalledVersion != "v1.0.0" || got.Signed != "v1.0.0" || got.SignedBy != 42 {
+		t.Errorf("tool = %+v, want v1.0.0 in use and its signature remembered", got)
+	}
+}
+
+// A GitHub that does not answer is waited for once in a job, where nothing hangs on
+// the answer.
+func TestSignedBy_OneSilenceIsEnough(t *testing.T) {
+	s := newSignedTool(t, map[string]string{"v1.0.0": "x"})
+	path := filepath.Join(t.TempDir(), "artifact")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	art := downloaded{data: openArtifact(t, path), asset: "x"}
+	const address = "https://github.com/o/tool/releases/download/v1.0.0/x"
+	s.ask(noClient())
+	if by, err := s.signedBy(t.Context(), "tool", &Tool{Version: "v1.0.0"}, &ToolStatus{}, address, art); by != 0 || err != nil || !s.noAnswer {
+		t.Fatalf("signedBy without an answer = %d, %v; want it to go on and remember", by, err)
+	}
+	s.serve(t, 42)
+	s.sign("v1.0.0", fits)
+	if by, err := s.signedBy(t.Context(), "tool", &Tool{Version: "v1.0.0"}, &ToolStatus{}, address, art); by != 0 || err != nil {
+		t.Errorf("the next tool of the job = %d, %v; want nobody asked", by, err)
+	}
+	if by, err := s.signedBy(t.Context(), "tool", &Tool{Version: "v1.0.0"}, &ToolStatus{Signed: "v0", SignedBy: 42}, address, art); by != 42 || err != nil {
+		t.Errorf("one that was signed before = %d, %v; want it asked about", by, err)
 	}
 }
 
@@ -145,10 +204,14 @@ func TestSignedBy_OnlyGitHubsFiles(t *testing.T) {
 // take it.
 func TestSigned_AHeldVersionIsPassedOver(t *testing.T) {
 	s := newSignedTool(t, map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1"})
+	logs := captureLogs(s.Engine)
 	s.sign("v1.0.0", fits)
 	addFixtureTool(t, s.Engine, "tool", "v1.0.0", false)
 	s.files["v2.0.0"] = "#!/bin/sh\necho tool 2"
 	update(t, s.Engine)
+	if !logs.has("WARN", "waits for a person", "tool=tool", "version=v2.0.0", "signed_before=v1.0.0", `POST {prefix}/update {"names":["tool"]}`) {
+		t.Error("no line of the log says how to take the version that waits")
+	}
 	final := update(t, s.Engine)
 	if out := strings.Join(final.OutputTail, "\n"); final.State != JobDone || !strings.Contains(out, "v2.0.0") {
 		t.Errorf("the next update of all = %s %q, output %q; want it to pass over v2.0.0", final.State, final.Error, out)
@@ -201,7 +264,7 @@ func TestSigned_AKeptVersionInUse(t *testing.T) {
 		t.Fatalf("row = %s, provenance %q; want v1.0.0 in use and nothing said of it", row.InstalledVersion, row.Provenance)
 	}
 	files["v3.0.0"] = "#!/bin/sh\necho tool 3"
-	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "v3.0.0 has no signature of the publisher's own build, as v2.0.0 has") {
+	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "v3.0.0 has no signature of the publisher's own build, and the publisher's own build signed v2.0.0") {
 		t.Errorf("an update of all = %s %q, want v3.0.0 held back for v2.0.0's signature", final.State, final.Error)
 	}
 }
