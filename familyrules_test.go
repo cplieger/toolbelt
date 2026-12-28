@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestNew_WithoutALoggerFollowsTheDefault pins that an app may set its logger
@@ -25,8 +26,16 @@ func TestNew_WithoutALoggerFollowsTheDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, e, job.ID)
-	if !strings.Contains(later.String(), "toolbelt: job failed") {
-		t.Errorf("the later default got %q, want the failed job", later.String())
+	wantLogged(t, &later, "toolbelt: job failed")
+}
+
+// wantLogged waits for text in b: a job's last lines can come after its end.
+func wantLogged(t *testing.T, b *lockedBuffer, text string) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); !strings.Contains(b.String(), text); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("log = %q, want %s", b.String(), text)
+		}
 	}
 }
 
@@ -53,8 +62,6 @@ func TestCallbacks_APanicCostsOneCall(t *testing.T) {
 		t.Errorf("job = %s %q, want it done", final.State, final.Error)
 	}
 	for _, name := range []string{"callback=OnJobChanged", "callback=OnJobOutput"} {
-		if !strings.Contains(logged.String(), name) {
-			t.Errorf("log = %q, want %s", logged.String(), name)
-		}
+		wantLogged(t, &logged, name)
 	}
 }
