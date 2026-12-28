@@ -80,7 +80,7 @@ func TestToolNameRefusalTexts(t *testing.T) {
 		"System": {func(t *testing.T) error {
 			_, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: t.TempDir(), System: []string{scopedToolName}})
 			return err
-		}, "toolbelt: System[0] is not a binary name, which is " + toolNameGrammarText},
+		}, "toolbelt: invalid config: System[0] is not a binary name, which is " + toolNameGrammarText},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -67,7 +67,7 @@ func TestInstallerEnv_IsWhatAProgramSees(t *testing.T) {
 		},
 		"a package manager": func() error { return e.inst.runPM(t.Context(), "dump-env") },
 		"an install check": func() error {
-			_, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "dump-env"), nil)
+			_, _, err := e.execProbe(t.Context(), filepath.Join(e.binDir(), "dump-env"), nil)
 			return err
 		},
 	}
@@ -125,7 +125,7 @@ func TestNew_RefusesANameThatIsNoVariable(t *testing.T) {
 	for _, name := range []string{"", "A=B", "=", "A\x00B"} {
 		dir := t.TempDir()
 		_, err := New(&Config{ConfigDir: dir, ToolsDir: dir, InstallerEnv: []string{"OK", name}})
-		if err == nil || err.Error() != "toolbelt: InstallerEnv[1] is not a variable's name" {
+		if !errors.Is(err, ErrConfig) || err.Error() != "toolbelt: invalid config: InstallerEnv[1] is not a variable's name" {
 			t.Errorf("New with InstallerEnv %q = %v, want entry 1 refused without its text", name, err)
 		}
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {

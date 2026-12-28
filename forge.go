@@ -18,8 +18,8 @@ import (
 
 // ForgeReader is the forge reads the engine makes for its GitHub and GitLab
 // sources: a release source's latest release and the assets of the release it
-// installs, and an aqua package's latest release or tag. *forgeapi.Client
-// satisfies it. The engine never asserts it to another type, and every lookup
+// installs, an aqua package's latest release or tag, and the newest releases of
+// a tool with Tool.Prereleases. *forgeapi.Client satisfies it. The engine never asserts it to another type, and every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
 // current. An error a read returns is read once, when it fails, and stays
@@ -166,6 +166,42 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 	})
 	return rels, err
 }
+
+// newestReleases gives visit the releases of the repository at path, newest
+// first, a small page at a time until visit has enough: a page of 100 can pass
+// forgeapi's limit for one answer where a release has hundreds of files. It
+// ends after pages; drafts the reader may see are included.
+func (f *forge) newestReleases(ctx context.Context, path string, pages int, visit func([]forgeapi.Release) (enough bool)) error {
+	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
+		var after forgeapi.Cursor
+		for range pages {
+			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
+			switch {
+			case err != nil:
+				return struct{}{}, nil, err
+			case page.Moved != nil:
+				return struct{}{}, page.Moved, nil
+			case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
+				return struct{}{}, nil, partialList(page.Partial.Reason)
+			}
+			if visit(page.Items) || page.Next == "" || page.Next == after {
+				break
+			}
+			after = page.Next
+		}
+		return struct{}{}, nil, nil
+	})
+	return err
+}
+
+// Each page costs one of the 60 requests an hour that GitHub gives an anonymous
+// client, so a search for a prerelease ends after 30 releases. One for a version
+// that is old enough goes on to 100, since a repository can publish several a day.
+const (
+	newestReleasePageSize = 10
+	prereleasePages       = 3
+	olderReleasePages     = 10
+)
 
 // tags is every tag of the repository at path, in no documented order.
 func (f *forge) tags(ctx context.Context, path string) ([]forgeapi.Tag, error) {
@@ -365,7 +401,7 @@ func (f *forge) render(err error, fault readFault) error {
 		return &forgeReadError{msg: op + " failed", cause: err}
 	}
 	fe := fault.fe
-	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err}
+	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err, missing: fe.Status == http.StatusNotFound}
 	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {
 	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
@@ -385,6 +421,8 @@ type forgeReadError struct {
 	mark  error
 	limit *ForgeRateLimit
 	msg   string
+	// missing is a forge's 404.
+	missing bool
 }
 
 var _ verdict.Decided = (*forgeReadError)(nil)

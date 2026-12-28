@@ -22,7 +22,6 @@
 package toolbelt
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +37,7 @@ import (
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -245,31 +245,35 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
-		return errors.New("toolbelt: ConfigDir and ToolsDir are required")
+		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
 	// The root check resolves ".." after a symlink while every managed path is
 	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
-			return fmt.Errorf("toolbelt: %s %q must not contain a \"..\" component", f.name, f.dir)
+			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
 		}
 	}
 	for i, b := range cfg.System {
 		if !validToolName(b) {
-			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is %s", i, toolNameGrammar)
+			return fmt.Errorf("%w: System[%d] is not a binary name, which is %s", ErrConfig, i, toolNameGrammar)
 		}
 	}
 	for i, name := range cfg.InstallerEnv {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
-			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
+			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
 		}
 	}
 	return nil
 }
 
 // New constructs and starts an Engine: initializes the manifest files
-// (seeding when absent; another schema version is an error), refuses a
-// ConfigDir that fails a probe write, and launches the job worker.
+// (seeding when absent), refuses a ConfigDir that fails a probe write, and
+// launches the job worker.
+//
+// Over a tools.json it refuses, one with another schema version included, it
+// starts all the same, logs an error and changes nothing until the file is
+// repaired: ManifestProblem says what is wrong.
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
 // construction with ErrRootIntegrity. New logs one warning for ConfigDir and
@@ -278,7 +282,10 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cmp.Or(cfg.Logger, slog.Default())
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
@@ -286,8 +293,9 @@ func New(cfg *Config) (*Engine, error) {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
-	if err := st.initFiles(); err != nil {
-		return nil, fmt.Errorf("toolbelt: init manifest: %w", err)
+	listErr := st.initFiles()
+	if listErr != nil && !st.awaitsRepair(listErr) {
+		return nil, fmt.Errorf("toolbelt: init manifest: %w", listErr)
 	}
 	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
 	if err != nil {
@@ -345,6 +353,7 @@ func New(cfg *Config) (*Engine, error) {
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
 	e.startCatalogSchedule()
+	e.watchBrokenList(listErr)
 	return e, nil
 }
 

@@ -31,7 +31,7 @@ func TestParseManifest_EmptyToolsIsAnEmptyMap(t *testing.T) {
 	}
 }
 
-func TestParseManifest_RefusesWhatNewRefuses(t *testing.T) {
+func TestParseManifest_RefusesWhatTheEngineRefuses(t *testing.T) {
 	cases := []struct {
 		name, doc, want string
 	}{
@@ -50,8 +50,8 @@ func TestParseManifest_RefusesWhatNewRefuses(t *testing.T) {
 			if werr := os.WriteFile(filepath.Join(dir, "tools.json"), []byte(tc.doc), 0o600); werr != nil {
 				t.Fatal(werr)
 			}
-			if _, nerr := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")}); nerr == nil {
-				t.Errorf("New accepted %s, which ParseManifest refuses", tc.doc)
+			if nerr := problemAtStart(t, dir); nerr == nil || !strings.Contains(nerr.Error(), tc.want) {
+				t.Errorf("an engine over %s says %v, want what ParseManifest says", tc.doc, nerr)
 			}
 		})
 	}

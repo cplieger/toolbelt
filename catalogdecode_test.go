@@ -26,8 +26,8 @@ func TestParseCatalogBounds(t *testing.T) {
 	})
 	t.Run("a repeated member is refused by its byte", func(t *testing.T) {
 		const doc = `{"entries":{"SECRET-a":{},"SECRET-a":{}}}`
-		const want = "duplicate object key at byte 26"
-		if _, err := parseCatalog([]byte(doc)); !errors.Is(err, jsonx.ErrDuplicateKey) || err.Error() != want {
+		const want = "duplicate name at byte 26 in entries[*]"
+		if _, err := parseCatalog([]byte(doc)); !refusedAs(err, jsonx.DuplicateName) || err.Error() != want {
 			t.Errorf("parseCatalog = %v, want %q", err, want)
 		}
 	})
@@ -38,7 +38,7 @@ func TestParseCatalogBounds(t *testing.T) {
 	})
 	t.Run("one element past the bound is refused", func(t *testing.T) {
 		_, err := parseCatalog(zeros(maxCatalogElements))
-		if !errors.Is(err, jsonx.ErrLimit) || !strings.HasPrefix(err.Error(), "element count over 1048576 at byte ") {
+		if !refusedAs(err, jsonx.TooManyElements) || !strings.HasPrefix(err.Error(), "too many elements, over 1048576 at byte ") {
 			t.Errorf("parseCatalog of %d elements = %v, want the element bound", maxCatalogElements+1, err)
 		}
 	})
@@ -51,8 +51,14 @@ func TestParseCatalogBounds(t *testing.T) {
 	t.Run("a document past maxCatalogBytes is refused", func(t *testing.T) {
 		doc := `{"generated":"` + strings.Repeat("a", maxCatalogBytes) + `"}`
 		_, err := parseCatalog([]byte(doc))
-		if !errors.Is(err, jsonx.ErrLimit) || err.Error() != "document longer than 16777216 bytes" {
+		if !refusedAs(err, jsonx.TooLong) || err.Error() != "too long, over 16777216" {
 			t.Errorf("parseCatalog of %d bytes = %v, want the byte bound", len(doc), err)
 		}
 	})
+}
+
+// refusedAs reports whether err is jsonx's refusal of kind.
+func refusedAs(err error, kind jsonx.Kind) bool {
+	refused, ok := errors.AsType[*jsonx.Error](err)
+	return ok && refused.Kind == kind
 }

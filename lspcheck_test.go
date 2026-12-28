@@ -59,14 +59,11 @@ func TestAskServer(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			e := newTestEngine(t, nil)
 			placeServer(t, e, `: > "$(mktemp)"; `+tc.script)
-			start := time.Now()
+			// A wait that goes on after the answer ends with ctx, which is no answer.
 			why, answered, err := e.askServer(ctx, []string{"srv", "--stdio"})
 			why = strings.TrimSuffix(why, " (core dumped)") // the host's choice
 			if err != nil || why != tc.why || answered != tc.answered {
 				t.Errorf("askServer = %q, %v, %v; want %q, %v", why, answered, err, tc.why, tc.answered)
-			}
-			if took := time.Since(start); took > 20*time.Second {
-				t.Errorf("askServer took %s, want it to end with the answer", took)
 			}
 			if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) != 0 {
 				t.Errorf("%v, %v left in the temporary folder, want nothing", left, err)

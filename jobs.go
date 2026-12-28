@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3/admit"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
@@ -391,8 +392,22 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		}
 	}
 	if q.onChanged != nil {
-		q.onChanged(jv)
+		q.callApp("OnJobChanged", func() { q.onChanged(jv) })
 	}
+}
+
+// callApp runs a callback of the app. A panic in it costs that one call: the
+// job goes on, and the log says which callback it was.
+func (q *jobQueue) callApp(name string, call func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			// The app's log handler can panic as well.
+			defer func() { _ = recover() }()
+			q.log.LogAttrs(context.Background(), slog.LevelError, "toolbelt: a callback of the app panicked",
+				append([]slog.Attr{slog.String("callback", name)}, slogx.PanicAttrs(v)...)...)
+		}
+	}()
+	call()
 }
 
 // withDropNote ends a batch of lines, size bytes long, that dropped n more
@@ -424,7 +439,7 @@ func (q *jobQueue) runOne(ctx context.Context, id admit.ID, j *job) error {
 		if len(lines) == 0 || q.onOutput == nil {
 			return
 		}
-		q.onOutput(string(id), lines)
+		q.callApp("OnJobOutput", func() { q.onOutput(string(id), lines) })
 	}
 	done := make(chan struct{})
 	// flushed closes after the ticker goroutine's FINAL flush() returns.

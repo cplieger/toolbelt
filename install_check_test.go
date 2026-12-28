@@ -1,6 +1,8 @@
 package toolbelt
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // releaseFixture serves tool's releases as raw files, keyed on version, and
@@ -60,6 +63,16 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			wantReason: "cannot execute: bin/tool: error while loading shared libraries: libfoo.so.1",
 			wantLog:    "the probe did not run",
 		},
+		"a missing library of another command": {
+			update:     "#!/bin/sh\necho \"${0%/*}/tool-part: error while loading shared libraries: libfoo.so.1\" >&2; exit 127",
+			wantReason: "cannot execute: bin/tool-part: error while loading shared libraries: libfoo.so.1",
+			wantLog:    "the probe did not run",
+		},
+		"a launcher that says what it starts": {
+			update:     "#!/bin/sh\necho \"+ tool-real --version\" >&2; echo \"tool-real: not found\" >&2; exit 127",
+			wantReason: "ended with exit status 127, and the installed version ends it without an error",
+			wantLog:    "bin/tool --version ended with exit status 127",
+		},
 		"another processor": {
 			update:     "\x7fELF",
 			wantReason: "cannot execute bin/tool",
@@ -72,6 +85,11 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 		},
 		"its own folder for an answer": {
 			update: "#!/bin/sh\nd=${0%/*}\necho \"${d##*/}\"", versionArgs: []string{"--version"},
+			wantReason: `recorded version is "v2.0.0"`,
+			wantLog:    "the probe did not report the recorded version",
+		},
+		"the file it crashed in for an answer": {
+			update: "#!/bin/sh\necho \"$(readlink -f \"$0\"):12\" >&2; echo 'Error: no such module' >&2; exit 1", versionArgs: []string{"--version"},
 			wantReason: `recorded version is "v2.0.0"`,
 			wantLog:    "the probe did not report the recorded version",
 		},
@@ -205,5 +223,120 @@ func TestInstall_AProbeOutsideTheVersionIsLeftToTheLastCheck(t *testing.T) {
 	}
 	if final := waitJob(t, e, job.ID); final.State != JobDone {
 		t.Errorf("install = %s %q, want done", final.State, final.Error)
+	}
+}
+
+// A version that crashes on its start and a tool that ends --version with an
+// error by habit both answer with an error status; the version in use tells
+// which, unless the answer names the argument it does not know.
+func TestUpdate_AnErrorStatusIsHeldAgainstTheInstalledVersion(t *testing.T) {
+	const (
+		knows   = "#!/bin/sh\necho tool"
+		crashes = "#!/bin/sh\necho 'Error: no such module' >&2; exit 1"
+		refuses = "#!/bin/sh\necho 'flag provided but not defined: -version' >&2; exit 2"
+		missing = "#!/bin/sh\nexit 127"
+	)
+	for name, tc := range map[string]struct {
+		old, update, want string
+		versionArgs       []string
+		reason            string
+		breaks            string // the installed file afterwards
+	}{
+		"the working one answers it":        {old: knows, update: crashes, want: "v1.0.0", reason: "bin/tool --version ended with exit status 1, and the installed version ends it without an error"},
+		"neither knows the argument":        {old: refuses, update: refuses, want: "v2.0.0"},
+		"the update became stricter":        {old: knows, update: refuses, want: "v2.0.0"},
+		"the installed one crashes too":     {old: crashes, update: crashes, want: "v2.0.0"},
+		"the installed one cannot start":    {old: knows, breaks: missing, update: crashes, want: "v2.0.0"},
+		"the update answers it":             {old: crashes, update: knows, want: "v2.0.0"},
+		"both answer it":                    {old: knows, update: knows, want: "v2.0.0"},
+		"a crash that prints a build path":  {old: "#!/bin/sh\necho tool 1.0.0", update: "#!/bin/sh\necho 'panicked at /build/tool-2.0.0/src/main.rs' >&2; exit 101", versionArgs: []string{"--version"}, want: "v1.0.0", reason: "ended with exit status 101"},
+		"a wrapper whose program died":      {old: refuses, update: "#!/bin/sh\necho 'Segmentation fault' >&2; exit 139", want: "v1.0.0", reason: "cannot execute: Segmentation fault"},
+		"a wrapper that may not run it":     {old: refuses, update: "#!/bin/sh\necho 'tool: Permission denied' >&2; exit 126", want: "v1.0.0", reason: "cannot execute: tool: Permission denied"},
+		"a status that only looks like one": {old: refuses, update: "#!/bin/sh\necho 'unknown option' >&2; exit 255", want: "v2.0.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, cat := releaseFixture(t, map[string]string{"v1.0.0": tc.old, "v2.0.0": tc.update}, tc.versionArgs...)
+			e := newTestEngineClient(t, cat, client, nil)
+			addFixtureTool(t, e, "tool", "v1.0.0", false)
+			if tc.breaks != "" {
+				installed, err := filepath.EvalSymlinks(filepath.Join(e.binDir(), "tool"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(installed, []byte(tc.breaks), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			jv, err := e.Update()
+			if err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			final := waitJob(t, e, jv.ID)
+			if got := mustState(t, e.store).Tools["tool"].InstalledVersion; got != tc.want {
+				t.Errorf("installed version = %s, want %s (%s %s)", got, tc.want, final.State, final.Error)
+			}
+			if refused := tc.want == "v1.0.0"; refused != (final.State == JobFailed) || !strings.Contains(final.Error, tc.reason) {
+				t.Errorf("update job = %s %q, want %q", final.State, final.Error, tc.reason)
+			}
+		})
+	}
+}
+
+// TestCheckStaged_ACancelledCheckPublishesNothing pins that a check cut off
+// while it asks the installed version is no pass.
+func TestCheckStaged_ACancelledCheckPublishesNothing(t *testing.T) {
+	client, cat := releaseFixture(t, map[string]string{"v1.0.0": "#!/bin/sh\necho tool"})
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	asked := filepath.Join(t.TempDir(), "asked")
+	installed, err := filepath.EvalSymlinks(filepath.Join(e.binDir(), "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(installed, []byte("#!/bin/sh\n: > '"+asked+"'; exec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(asked); err == nil {
+				cancel()
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	if err := e.checkStaged(ctx, "tool", &Tool{Source: "aqua:o/tool", Version: "v2.0.0"}, dir, []string{"tool"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("checkStaged = %v, want the cancellation", err)
+	}
+}
+
+// Both spellings of the install folder are left out of an answer, up to the
+// end of the path alone.
+func TestWithoutTreePaths(t *testing.T) {
+	tree := t.TempDir()
+	link := filepath.Join(t.TempDir(), "tools")
+	if err := os.MkdirAll(filepath.Join(tree, "opt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(tree, link); err != nil {
+		t.Fatal(err)
+	}
+	e := newTestEngine(t, nil)
+	e.inst.toolsDir = link
+	for out, want := range map[string]string{
+		link + "/opt/tool/v2.0.0/cli.js:12":               ":12",
+		"file://" + tree + "/opt/tool/v2.0.0/cli.js:12":   "file://:12",
+		"(" + tree + "/opt/tool/v2.0.0/cli.js) 1.0":       "() 1.0",
+		link + "/opt/tool/current/tool:2.0.0":             ":2.0.0",
+		"/elsewhere/opt/tool/v2.0.0/cli.js version 2.0.0": "/elsewhere/opt/tool/v2.0.0/cli.js version 2.0.0",
+	} {
+		if got := e.withoutTreePaths(out); got != want {
+			t.Errorf("withoutTreePaths(%q) = %q, want %q", out, got, want)
+		}
 	}
 }

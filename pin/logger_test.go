@@ -97,10 +97,10 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 	}
 }
 
-// TestArchiveFetchLogsOnTheLoggerNewResolved: with Config.Logger nil, the
-// archive fetch's outbound checks log on slog.Default as it was when New ran,
-// as every other line of the manager does, not on a default set later.
-func TestArchiveFetchLogsOnTheLoggerNewResolved(t *testing.T) {
+// TestArchiveFetchLogsOnTheDefaultOfTheMoment: with Config.Logger nil, the
+// archive fetch's outbound checks log on slog.Default as it is when the line is
+// written, as every other line of the manager does.
+func TestArchiveFetchLogsOnTheDefaultOfTheMoment(t *testing.T) {
 	const refused = "ssrf proxy failed"
 	atNew := captureLogs(t)
 	resolveTo(t, publicAddr)
@@ -115,10 +115,10 @@ func TestArchiveFetchLogsOnTheLoggerNewResolved(t *testing.T) {
 	if err := m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard); err == nil {
 		t.Fatal("fetch through a refusing proxy function succeeded")
 	}
-	if !slices.Contains(atNew.messages(slog.LevelWarn), refused) {
-		t.Errorf("logs of the default New resolved = %q, want %q", atNew.messages(slog.LevelWarn), refused)
+	if got := later.messages(slog.LevelWarn); !slices.Contains(got, refused) {
+		t.Errorf("logs of the default set after New = %q, want %q", got, refused)
 	}
-	if got := later.messages(slog.LevelWarn); slices.Contains(got, refused) {
-		t.Errorf("logs of the default set after New = %q, want no %q", got, refused)
+	if got := atNew.messages(slog.LevelWarn); slices.Contains(got, refused) {
+		t.Errorf("logs of the default from before = %q, want no %q", got, refused)
 	}
 }

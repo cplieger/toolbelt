@@ -160,9 +160,11 @@ func TestNew_RefusesRetiredManifest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tools.json"), []byte(retired), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
-	if err == nil || !strings.Contains(err.Error(), "manifest schema version") {
-		t.Errorf("New accepted a retired-format manifest: %v", err)
+	if err := problemAtStart(t, dir); err == nil || !strings.Contains(err.Error(), "manifest schema version") {
+		t.Errorf("a retired-format manifest is accepted: %v", err)
+	}
+	if left, err := os.ReadFile(filepath.Join(dir, "tools.json")); err != nil || string(left) != retired {
+		t.Errorf("tools.json = %s, %v; want it left alone", left, err)
 	}
 }
 
@@ -191,8 +193,8 @@ func TestStore_RefusesTraversingManifestKey(t *testing.T) {
 			if !strings.Contains(err.Error(), "invalid tool name") {
 				t.Errorf("error %q does not name the invalid key", err)
 			}
-			if _, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")}); err == nil {
-				t.Errorf("New accepted a manifest holding tool name %q", name)
+			if err := problemAtStart(t, dir); err == nil {
+				t.Errorf("an engine started over tool name %q finds nothing wrong", name)
 			}
 		})
 	}
@@ -1868,9 +1870,9 @@ func TestInventory_LatestFromCacheAndSystem(t *testing.T) {
 	}
 	// Seed the version cache as an update job would.
 	e.versions.mu.Lock()
-	e.versions.cache[latestKey{source: SourceManual}] = "" // manual: never cached
-	e.versions.cache[latestKey{source: "npm:x"}] = "9.9.9"
-	e.versions.cache[latestKey{source: "npm:y"}] = "9.9.9"
+	e.versions.cache[latestKey{source: SourceManual}] = decision{} // manual: never cached
+	e.versions.cache[latestKey{source: "npm:x"}] = decision{take: "9.9.9"}
+	e.versions.cache[latestKey{source: "npm:y"}] = decision{take: "9.9.9"}
 	e.versions.mu.Unlock()
 
 	inv, err := e.Inventory()

@@ -106,9 +106,6 @@ func aptListsOnDisk() bool {
 }
 
 func newAptIndex(log *slog.Logger) *aptIndex {
-	if log == nil {
-		log = slog.Default()
-	}
 	return &aptIndex{log: log}
 }
 
