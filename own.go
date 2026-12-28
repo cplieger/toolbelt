@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,7 +30,8 @@ type OwnTool struct {
 	Description string
 	// Version is the version to run. Nothing but the app changes it.
 	Version string
-	// VersionArgs make the program print its version, as in Tool.VersionArgs.
+	// VersionArgs make the program print its version, which must be Version, and
+	// end without an error. Empty means --version.
 	VersionArgs []string
 	// Package says where the download is and which files it holds, by the rules
 	// of an entry in the catalog. The first file is the program that is checked
@@ -72,6 +74,9 @@ func (o *ownTools) hold(own map[string]OwnTool, inst installer) {
 	o.inst.trees = ownDir(inst.toolsDir)
 	for name, t := range o.tools {
 		t.Digests, t.VersionArgs = maps.Clone(t.Digests), slices.Clone(t.VersionArgs)
+		if len(t.VersionArgs) == 0 {
+			t.VersionArgs = defaultVersionArgs
+		}
 		o.tools[name] = t
 	}
 }
@@ -102,14 +107,17 @@ func (t *OwnTool) digest() string {
 	return strings.ToLower(digest)
 }
 
-// prune removes every version but the wanted one and the one used last besides
-// it, and none while the wanted one is still to come. It runs in New alone: no
-// program has been started from any of these folders yet.
+// prune removes what cut-short installs left, and every version but the wanted
+// one and the one used last besides it. While the wanted one is still to come, no
+// version goes. It runs in New alone: no program has been started from any of
+// these folders yet.
 func (o *ownTools) prune() {
 	for name, t := range o.tools {
-		if _, err := os.Stat(o.inst.versionDir(name, t.Version)); err == nil {
-			o.inst.pruneOldVersions(name, t.Version, 1)
+		keep := 1
+		if _, err := os.Stat(o.inst.versionDir(name, t.Version)); err != nil {
+			keep = math.MaxInt
 		}
+		o.inst.pruneOldVersions(name, t.Version, keep)
 	}
 }
 
@@ -234,9 +242,19 @@ func (e *Engine) checkOwn(ctx context.Context, name string, t *OwnTool, version 
 	}
 	path := filepath.Join(tree, files[0].rel)
 	verdict := e.probeFile(ctx, ownDirName+"/"+name+"/"+version, path, version, t.VersionArgs, "")
-	// A file that cannot be executed is nothing the app could start.
-	verdict.OK = verdict.OK && verdict.Mode != probeModePresence
-	return ownVersion{Version: version, Path: path, tree: tree, files: files}, verdict
+	return ownVersion{Version: version, Path: path, tree: tree, files: files}, strict(verdict)
+}
+
+// strict is v for an own tool. The app chose how to ask it, so nothing but its
+// version and a good end is an answer.
+func strict(v probeVerdict) probeVerdict {
+	switch {
+	case v.OK && v.Mode == probeModePresence:
+		v.OK = false
+	case v.OK && v.exit != 0:
+		v.OK, v.Reason = false, fmt.Sprintf("it ended with exit status %d", v.exit)
+	}
+	return v
 }
 
 func (e *Engine) ensureOwn(ctx context.Context, name string, t *OwnTool) error {
@@ -312,9 +330,12 @@ func (e *Engine) fetchOwn(ctx context.Context, in *installer, name string, t *Ow
 		return err
 	}
 	spec.digest = t.digest()
-	row := Tool{Version: t.Version, VersionArgs: t.VersionArgs, Probe: spec.Files[0].Name}
 	in.check = func(ctx context.Context, dir string, bins []string) error {
-		return e.checkStaged(ctx, ownDirName+"/"+name, &row, dir, bins)
+		v := strict(e.runProbe(ctx, filepath.Join(dir, bins[0]), t.VersionArgs, t.Version, true))
+		if ctx.Err() != nil || v.OK {
+			return ctx.Err()
+		}
+		return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
 	}
 	if _, _, _, err := in.fetch(ctx, name, t.Version, spec); err != nil {
 		return err

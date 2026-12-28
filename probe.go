@@ -208,8 +208,12 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	bins := recordedBins(name, t, s)
 	for _, b := range bins {
-		if _, err := os.Stat(filepath.Join(e.binDir(), b)); err != nil {
+		link := filepath.Join(e.binDir(), b)
+		if _, err := os.Stat(link); err != nil {
 			return probeVerdict{OK: false, Mode: probeModePresence, Reason: "bin " + b + " is missing"}
+		}
+		if linkInto(link, ownDir(e.toolsDir)) {
+			return probeVerdict{OK: false, Mode: probeModePresence, Reason: "bin " + b + " is the app's own"}
 		}
 	}
 	var interpreter string
