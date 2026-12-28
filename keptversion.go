@@ -49,16 +49,7 @@ func markUsed(tree string) {
 // returns that version, "" for none. Every folder is of st's source: an install
 // from another one removes them (installRow).
 func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolStatus, output func(string)) string {
-	kind := sourceKind(t.Source)
-	if kind != SourceAqua && kind != SourceRelease || st.InstalledVersion == "" || !st.sameSource(t) {
-		return ""
-	}
-	// One that another tool's command answers for cannot be judged from its folder.
-	if bins := recordedBins(name, t, st); !slices.Contains(bins, probeBin(name, t, bins)) {
-		return ""
-	}
-	// A busy machine is no reason to go back.
-	if v := e.probeTool(ctx, name, t, st); v.OK || v.unsure {
+	if !e.canFallBack(ctx, name, t, st) {
 		return ""
 	}
 	for _, version := range e.inst.keptVersions(name) {
@@ -85,6 +76,18 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 		return version
 	}
 	return ""
+}
+
+// canFallBack reports whether the version in use, st's, does not run, and a version
+// on disk could tell by its own command that it does.
+func (e *Engine) canFallBack(ctx context.Context, name string, t *Tool, st *ToolStatus) bool {
+	kind, bins := sourceKind(t.Source), recordedBins(name, t, st)
+	if kind != SourceAqua && kind != SourceRelease || st.InstalledVersion == "" || !st.sameSource(t) || !slices.Contains(bins, probeBin(name, t, bins)) {
+		return false
+	}
+	v := e.probeTool(ctx, name, t, st)
+	// A busy machine is no reason to go back.
+	return !v.OK && !v.unsure
 }
 
 // useKept checks old's version in its folder, links it and returns its bins.
