@@ -1956,9 +1956,9 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 		return serr
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	if verr := e.verifyInstalled(ctx, name, t, &before, output); verr != nil {
+	if verr := e.verifyInstalled(ctx, name, t, before, output); verr != nil {
 		if before.Version != "" && ctx.Err() == nil {
-			return e.takeBack(ctx, name, t, &before, verr, output)
+			return e.takeBack(ctx, name, t, before, verr, output)
 		}
 		return verr
 	}
@@ -2148,7 +2148,7 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // so a failed check keeps the predecessor on disk. before is the version this
 // one was installed over, zero for none. A check ctx cut short returns ctx's
 // error and records nothing against the row.
-func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before *ReplacedVersion, output func(string)) error {
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before ReplacedVersion, output func(string)) error {
 	state, err := e.store.State()
 	if err != nil {
 		return err

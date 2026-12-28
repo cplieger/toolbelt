@@ -86,7 +86,7 @@ func (s *ToolStatus) unproven() bool {
 
 // crashed grades v, the answer of the version that replaced p: an error status
 // that names no unknown argument is a crash where p answered without one.
-func (p *ReplacedVersion) crashed(v *probeVerdict) bool {
+func (p ReplacedVersion) crashed(v *probeVerdict) bool {
 	return p.Answered && v.OK && v.exit != 0 && !v.refused
 }
 
@@ -94,7 +94,7 @@ func (p *ReplacedVersion) crashed(v *probeVerdict) bool {
 // error, which says both. The row goes back first, so that whatever stops the way
 // back, the next reconcile goes on with it. Install scripts run only where the
 // person allows them now.
-func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p *ReplacedVersion, cause error, output func(string)) error {
+func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p ReplacedVersion, cause error, output func(string)) error {
 	back := *t
 	back.Version, back.Python, back.AllowScripts = p.Version, p.Python, p.AllowScripts && t.AllowScripts
 	old := &back
@@ -130,7 +130,7 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 		return err
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	return e.verifyInstalled(ctx, name, old, &ReplacedVersion{}, output)
+	return e.verifyInstalled(ctx, name, old, ReplacedVersion{}, output)
 }
 
 // refuse writes installed, the version that stays in use, back onto the row that
