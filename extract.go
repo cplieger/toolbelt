@@ -79,6 +79,16 @@ func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, de
 	}
 }
 
+// singleFile reports whether an artifact of a canonical format is one file and no
+// archive.
+func singleFile(format string) bool {
+	switch format {
+	case formatRaw, formatGz, formatBz2, formatXz, formatZst:
+		return true
+	}
+	return false
+}
+
 func withRoot(dir string, fn func(*os.Root) error) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

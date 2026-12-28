@@ -158,6 +158,25 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: probeModeExec,
 		},
 		{
+			// skaffold ends a wrong invocation with 127. Only a program that ran
+			// repeats the option it was given.
+			name: "a program refuses the option with 127",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "unknown flag: --version" >&2; exit 127`)
+				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: true, wantMode: probeModeExec,
+		},
+		{
+			name: "a launcher names a missing command that ends in the option's word",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "exec: tool-version: not found" >&2; exit 127`)
+				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			wantReason: "tool-version: not found",
+		},
+		{
 			name: "present but not executable falls back to presence",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				p := filepath.Join(e.binDir(), "tool")
