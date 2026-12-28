@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -129,7 +130,7 @@ func (a *authority) bundle(t *testing.T, who, repository, digest string, use x50
 	var b bundle
 	b.VerificationMaterial.Certificate.RawBytes = der
 	b.DSSEEnvelope.PayloadType = payloadType
-	b.DSSEEnvelope.Payload = fmt.Appendf(nil, `{"predicateType":%q,"subject":[{"digest":{"sha256":"aa"}},{"digest":{"sha256":%q}}]}`, predicateType, digest)
+	b.DSSEEnvelope.Payload = fmt.Appendf(nil, `{"_type":%q,"predicateType":%q,"subject":[{"digest":{"sha256":"aa"}},{"digest":{"sha256":%q}}]}`, statementType, predicateType, digest)
 	sum := sha256.Sum256(fmt.Appendf(nil, "DSSEv1 %d %s %d %s", len(payloadType), payloadType, len(b.DSSEEnvelope.Payload), b.DSSEEnvelope.Payload))
 	sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
 	if err != nil {
@@ -173,6 +174,18 @@ func TestCheck_WhoSigned(t *testing.T) {
 		if about == tc.unknown || (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%s: check = %v, %v; want %q", name, about, err, tc.wantErr)
 		}
+	}
+	var b bundle
+	if err := json.Unmarshal(ours.bundle(t, issuer, "7", digest, x509.ExtKeyUsageCodeSigning), &b); err != nil {
+		t.Fatal(err)
+	}
+	b.DSSEEnvelope.Payload = bytes.Replace(b.DSSEEnvelope.Payload, []byte("Statement/v1"), []byte("Statement/v2"), 1)
+	raw, err := json.Marshal(&b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if about, err := check(raw, 7, digest, roots, x509.NewCertPool()); about || err != nil {
+		t.Errorf("a kind of statement this version does not know: check = %v, %v; want it to count as none", about, err)
 	}
 }
 

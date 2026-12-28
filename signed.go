@@ -42,7 +42,10 @@ var checkAttestation = provenance.Check
 func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolStatus, address string, art downloaded) (int64, error) {
 	file, ok := githubFileAt(address)
 	held := st.Signed != "" && st.sameSource(t) && !slices.Contains(e.named, name)
-	if !ok || e.inst.forges.github == nil || e.noAnswer && !held {
+	switch {
+	case !ok:
+		return 0, e.unsigned(name, t, st, held, 0, nil)
+	case e.noAnswer && !held:
 		return 0, nil
 	}
 	sum, err := art.sum()
