@@ -194,25 +194,20 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 }
 
 // installFailed records err, a failed install of t over st, and returns the
-// job's error, which names the version in use. A version refused by its check
-// leaves the row at the one before it, also while a kept one stands in for that.
+// job's error, which names the version in use. A new version refused by its check
+// leaves the row at the one before it. A kept one that stands in changes no row.
 func (e *Engine) installFailed(ctx context.Context, name string, t *Tool, st *ToolStatus, err error, output func(string)) error {
-	refused := checkFailed(err) && st.InstalledVersion != "" && st.sameSource(t)
-	before := ReplacedVersion{Version: st.InstalledVersion, Python: st.Python}
-	if refused && before.Version != t.Version {
-		e.refuse(name, t, before)
+	refused := checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t)
+	if refused {
+		e.refuse(name, t, ReplacedVersion{Version: st.InstalledVersion, Python: st.Python})
 	}
 	back := e.fallBack(ctx, name, t, st, output)
-	switch {
-	case back == t.Version && !refused:
-		// It was whole on disk, and only its link or its download was at fault.
+	if back == t.Version {
+		// It was whole on disk, and only its link was at fault.
 		return nil
-	case refused && before.Version == t.Version && back != "":
-		before.Version = back
-		e.refuse(name, t, before)
 	}
-	if inUse := cmp.Or(back, before.Version); back != "" || refused && inUse != t.Version {
-		err = staysInUse(err, inUse)
+	if back != "" || refused {
+		err = staysInUse(err, cmp.Or(back, st.InstalledVersion))
 	}
 	return e.noteFailure(name, err)
 }
