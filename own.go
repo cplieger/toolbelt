@@ -38,7 +38,8 @@ type OwnTool struct {
 type Installed struct {
 	Version string
 	// Path is the program's absolute path in the folder of its version. The
-	// engine deletes no such folder until its next New.
+	// engine deletes no such folder until its next New, and replaces one only when
+	// the program in it does not work any more.
 	Path string
 }
 
@@ -61,16 +62,15 @@ type ownVersion struct {
 	files []declaredBin
 }
 
-// take keeps a copy of own, whose tools passed their check, to be installed by
-// inst below ownDir, and prunes what is there.
-func (o *ownTools) take(own map[string]OwnTool, inst installer) {
+// hold keeps a copy of own, whose tools passed their check, to be installed by
+// inst below ownDir.
+func (o *ownTools) hold(own map[string]OwnTool, inst installer) {
 	o.tools, o.failed, o.inst = maps.Clone(own), map[string]string{}, inst
 	o.inst.trees = ownDir(inst.toolsDir)
 	for name, t := range o.tools {
 		t.Digests, t.VersionArgs = maps.Clone(t.Digests), slices.Clone(t.VersionArgs)
 		o.tools[name] = t
 	}
-	o.prune()
 }
 
 // check reports what t, the tool called name, lacks to be installed here.
@@ -99,12 +99,14 @@ func (t *OwnTool) digest() string {
 	return strings.ToLower(digest)
 }
 
-// prune removes what cut-short installs left and every version but the wanted
-// one and the one used last besides it. It runs in New alone: no program has been
-// started from any of these folders yet.
+// prune removes every version but the wanted one and the one used last besides
+// it, and none while the wanted one is still to come. It runs in New alone: no
+// program has been started from any of these folders yet.
 func (o *ownTools) prune() {
 	for name, t := range o.tools {
-		o.inst.pruneOldVersions(name, t.Version, 1)
+		if _, err := os.Stat(o.inst.versionDir(name, t.Version)); err == nil {
+			o.inst.pruneOldVersions(name, t.Version, 1)
+		}
 	}
 }
 
@@ -134,25 +136,52 @@ func (e *Engine) Installed(ctx context.Context, name string) (Installed, bool, e
 		return Installed{}, false, ErrNotFound
 	}
 	v, err := e.ownInUse(ctx, name, &t)
-	return v.Installed, v.Version != "", err
+	if err != nil {
+		return Installed{}, false, err
+	}
+	return v.Installed, v.Version != "", nil
+}
+
+// InstalledOwn is Engine.Installed for an app whose New refused cfg. A full disk
+// or a folder that is no folder keeps the engine from starting, and not a program
+// that is on disk. It changes nothing.
+func InstalledOwn(ctx context.Context, cfg *Config, name string) (Installed, bool, error) {
+	if err := cfg.validate(); err != nil {
+		return Installed{}, false, err
+	}
+	e := &Engine{log: cfg.logger(), toolsDir: cfg.ToolsDir}
+	e.inst = &installer{toolsDir: cfg.ToolsDir, output: func(string) {}, passEnv: cfg.InstallerEnv}
+	e.initLife()
+	defer e.endLife(context.Canceled)
+	e.own.hold(cfg.Own, *e.inst)
+	return e.Installed(ctx, name)
 }
 
 // ownInUse is the version of name that works, the wanted one before the one used
-// last, and the zero value for none. A wanted version that did not answer in time
-// is an error: the machine can be busy, and that is no reason to go back.
+// last, and the zero value for none. A version that could not be checked comes
+// with an error: the wanted one at once, since a busy machine is no reason to go
+// back, and an older one when no other works.
 func (e *Engine) ownInUse(ctx context.Context, name string, t *OwnTool) (ownVersion, error) {
-	for _, version := range append([]string{t.Version}, e.own.inst.keptVersions(name)...) {
+	var doubt ownVersion
+	var unsure error
+	older := slices.DeleteFunc(e.own.inst.keptVersions(name), func(v string) bool { return v == t.Version })
+	for _, version := range append([]string{t.Version}, older...) {
 		v, verdict := e.checkOwn(ctx, name, t, version)
 		switch {
 		case ctx.Err() != nil:
 			return ownVersion{}, ctx.Err()
 		case verdict.OK:
 			return v, nil
-		case verdict.timedOut && version == t.Version:
-			return ownVersion{}, fmt.Errorf("%s %s is installed, but %w within %s", name, version, errProbeTimeout, probeTimeout)
+		case e.shuttingDown():
+			return ownVersion{}, ErrShuttingDown
+		case verdict.unsure && unsure == nil:
+			doubt, unsure = v, fmt.Errorf("%s %s is on disk, but could not be checked: %s", name, version, verdict.Reason)
+			if version == t.Version {
+				return doubt, unsure
+			}
 		}
 	}
-	return ownVersion{}, nil
+	return doubt, unsure
 }
 
 // checkOwn runs version of name where it is on disk.
@@ -164,6 +193,9 @@ func (e *Engine) checkOwn(ctx context.Context, name string, t *OwnTool, version 
 	if err != nil {
 		return absent(err)
 	}
+	// Package describes the wanted version. An older archive can have been laid
+	// out in another way.
+	spec.SearchFiles = version != t.Version
 	tree := e.own.inst.versionDir(name, version)
 	files, err := e.own.inst.declaredIn(tree, name, spec)
 	if err != nil {
@@ -171,6 +203,8 @@ func (e *Engine) checkOwn(ctx context.Context, name string, t *OwnTool, version 
 	}
 	path := filepath.Join(tree, files[0].rel)
 	verdict := e.probeFile(ctx, ownDirName+"/"+name+"/"+version, path, version, t.VersionArgs, "")
+	// A file that cannot be executed is nothing the app could start.
+	verdict.OK = verdict.OK && verdict.Mode != probeModePresence
 	return ownVersion{Version: version, Path: path, tree: tree, files: files}, verdict
 }
 
@@ -181,7 +215,7 @@ func (e *Engine) ensureOwn(ctx context.Context, name string, t *OwnTool) error {
 	}
 	v, err := e.ownInUse(ctx, name, t)
 	done()
-	if err != nil {
+	if err != nil && (v.Version == "" || v.Version == t.Version) {
 		return err
 	}
 	if v.Version == t.Version && len(e.own.inst.unlinked(name, &v)) == 0 {
@@ -206,8 +240,12 @@ func (e *Engine) runOwn(ctx context.Context, name string, output func(string)) e
 	in := e.own.inst
 	in.output = output
 	v, err := e.ownInUse(ctx, name, &t)
-	if err == nil && v.Version != t.Version {
-		before := v
+	if v.Version != t.Version && ctx.Err() == nil && !e.shuttingDown() {
+		var before ownVersion
+		if err == nil && v.Version != "" {
+			before = v
+			markUsed(v.tree)
+		}
 		if err = e.fetchOwn(ctx, &in, name, &t); err == nil {
 			v, err = e.ownInUse(ctx, name, &t)
 		}
@@ -245,7 +283,7 @@ func (e *Engine) fetchOwn(ctx context.Context, in *installer, name string, t *Ow
 	spec.digest = t.digest()
 	row := Tool{Version: t.Version, VersionArgs: t.VersionArgs, Probe: spec.Files[0].Name}
 	in.check = func(ctx context.Context, dir string, bins []string) error {
-		return e.checkStaged(ctx, name, &row, dir, bins)
+		return e.checkStaged(ctx, ownDirName+"/"+name, &row, dir, bins)
 	}
 	if _, _, _, err := in.fetch(ctx, name, t.Version, spec); err != nil {
 		return err
@@ -300,8 +338,9 @@ func (e *Engine) ownInventory(ctx context.Context) []OwnToolInfo {
 		v, err := e.ownInUse(ctx, name, &t)
 		if err != nil {
 			info.LastError = errtext.Plain(err)
+		} else {
+			info.InstalledVersion = v.Version
 		}
-		info.InstalledVersion = v.Version
 		e.own.mu.Lock()
 		if failed := e.own.failed[name]; failed != "" {
 			info.LastError = failed

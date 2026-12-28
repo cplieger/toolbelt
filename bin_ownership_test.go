@@ -61,7 +61,7 @@ func TestLinkBin_RefusesAnEntryItDidNotMake(t *testing.T) {
 
 			err := in.linkBin("tool", target)
 
-			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, npm or python tree") {
+			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, own, npm or python tree") {
 				t.Errorf("linkBin over a %s = %v, want a refusal naming tool", name, err)
 			}
 			if after, aerr := os.Lstat(link); aerr != nil || after.Mode() != before.Mode() || after.Size() != before.Size() {
@@ -165,7 +165,7 @@ func TestUninstall_RefusesAnEntryItDidNotMake(t *testing.T) {
 
 			err := in.uninstall(t.Context(), "tool", &Tool{Source: "aqua:o/tool"}, &ToolStatus{InstalledVersion: "1", Bins: []string{"tool"}})
 
-			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, npm or python tree") {
+			if err == nil || !strings.Contains(err.Error(), "bin/tool is not a link into this engine's opt, own, npm or python tree") {
 				t.Errorf("uninstall over a %s = %v, want a refusal naming tool", name, err)
 			}
 			if _, err := os.Lstat(link); err != nil {

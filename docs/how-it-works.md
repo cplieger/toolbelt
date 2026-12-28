@@ -137,17 +137,18 @@ Own: map[string]toolbelt.OwnTool{"kiro-cli": {
         Files:        []toolbelt.AquaFile{{Name: "kiro-cli", Src: "kirocli/bin/kiro-cli"}},
     },
 }},
+InstallerEnv: []string{"KIRO_NO_AUTO_UPDATE"},
 ```
 
-`EnsureInstalled(ctx, "kiro-cli")` brings that version onto disk. `Installed(ctx, "kiro-cli")` says which version works now and where its program is, also while a job runs.
+`EnsureInstalled(ctx, "kiro-cli")` brings that version onto disk. `Installed(ctx, "kiro-cli")` says which version works now and where its program is, also while a job runs. The engine runs the program to find out, with the variables that `InstallerEnv` names. When `New` returns an error, for example on a full disk, `toolbelt.InstalledOwn(ctx, cfg, "kiro-cli")` still answers.
 
-These tools live in `own/<name>/<version>/`, apart from the tools of a person. No file lists them and no call changes them, so they install while `tools.json` or `tools-state.json` cannot be read. The engine finds out what works by running it. The inventory has them in a list of their own, `own`.
+These tools live in `own/<name>/<version>/`, apart from the tools of a person. No file lists them and no call changes them, so they install while `tools.json` or `tools-state.json` cannot be read. The inventory has them in a list of their own, `own`.
 
 - The engine runs one job at a time. Ask for your own tools before you start the others.
 - A new version has to match its digest and answer when it is run, before it is used. Until then the one before stays in use, and `Installed` names that one. Compare its version with yours, and tell the person when they differ.
 - A version already on disk that works is used without a download. When yours stops working and cannot be downloaded again, the one before it is used.
 - After a failure, wait before you call `EnsureInstalled` again. Each call can download the whole file.
-- No version's folder is deleted while your app runs. The next `New` keeps your version and the one used last, and deletes older ones.
+- No version's folder is deleted while your app runs. Only one whose program does not work any more is replaced. Once your version is there, the next `New` keeps it and the one used last, and deletes the others.
 - `bin/` leads to the version in use, for a person's shell. If a person installs another tool with the same command, theirs gets the name. Your app starts the program from the path that `Installed` gives, so this changes nothing for it.
 
 ## Engine calls

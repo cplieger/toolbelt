@@ -244,8 +244,8 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 // to it.
 var faultSignals = []syscall.Signal{syscall.SIGABRT, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGILL, syscall.SIGSEGV, syscall.SIGSYS, syscall.SIGTRAP}
 
-// saysSomething reports whether err, how a server's run ended, is about the
-// server: its own end, or a file that is missing or no program. A host out of
+// saysSomething reports whether err, how a program's run ended, is about the
+// program: its own end, or a file that is missing or no program. A host out of
 // memory or file handles is not.
 func saysSomething(err error) bool {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
