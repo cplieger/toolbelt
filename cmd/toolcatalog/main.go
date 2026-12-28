@@ -13,6 +13,12 @@
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
 //	    verify -catalog tool-catalog.json -require required-tools.txt \
 //	        [-overlay bundled-tools.json]
+//
+//	GITHUB_TOKEN=... go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
+//	    try -catalog tool-catalog.json -part 3 -parts 28 -out tries.json
+//
+// The last one installs a part of the catalog's tools for real, each into an empty
+// place, and writes what came of it. It runs every program it installs.
 package main
 
 import (
@@ -41,11 +47,18 @@ import (
 
 func main() {
 	log.SetOutput(stderr)
-	if len(os.Args) > 1 && os.Args[1] == "verify" {
-		runVerify(os.Args[2:])
-		return
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
 	}
-	runCompile(os.Args[1:])
+	switch command {
+	case "verify":
+		runVerify(os.Args[2:])
+	case "try":
+		runTry(os.Args[2:])
+	default:
+		runCompile(os.Args[1:])
+	}
 }
 
 // stderr and stdout are the program's only writers. Operator paths, registry
