@@ -111,21 +111,22 @@ func (r *restRelease) release(gitlab bool) forgeapi.Release {
 	if gitlab {
 		out.PublishedAt = r.Released
 	}
-	var names []struct {
-		Name string `json:"name"`
+	var files []struct {
+		Updated time.Time `json:"updated_at"`
+		Name    string    `json:"name"`
 	}
 	if gitlab {
 		var links struct {
 			Links json.RawMessage `json:"links"`
 		}
 		if json.Unmarshal(r.Assets, &links) == nil {
-			_ = json.Unmarshal(links.Links, &names)
+			_ = json.Unmarshal(links.Links, &files)
 		}
 	} else {
-		_ = json.Unmarshal(r.Assets, &names)
+		_ = json.Unmarshal(r.Assets, &files)
 	}
-	for _, n := range names {
-		out.Assets = append(out.Assets, forgeapi.Asset{Name: n.Name})
+	for _, file := range files {
+		out.Assets = append(out.Assets, forgeapi.Asset{Name: file.Name, UpdatedAt: file.Updated})
 	}
 	return out
 }

@@ -115,7 +115,7 @@ func (e *Engine) keepInstalled(name string, t *Tool, installed string, cause err
 	if err != nil {
 		cause = errors.Join(cause, fmt.Errorf("record %s's version %s: %w", name, installed, err))
 	}
-	if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused, s.RefusedAt = refusalOf(t), time.Now().UTC() }); serr != nil {
+	if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused = RefusedVersion{At: time.Now().UTC(), Choice: refusalOf(t)} }); serr != nil {
 		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", serr)
 	}
 	return e.noteFailure(name, cause)
@@ -149,8 +149,8 @@ func refusalOf(t *Tool) string {
 func (s *ToolStatus) refusedUntil(t *Tool, version string, now time.Time) time.Time {
 	wanted := *t
 	wanted.Version = version
-	until := s.RefusedAt.Add(refusedRetry)
-	if s.Refused == "" || s.Refused != refusalOf(&wanted) || !now.Before(until) {
+	until := s.Refused.At.Add(refusedRetry)
+	if s.Refused.Choice != refusalOf(&wanted) || !now.Before(until) {
 		return time.Time{}
 	}
 	return until
@@ -173,7 +173,7 @@ func (e *Engine) passesOver(name string, t *Tool, version string, explicit bool,
 		return false, nil
 	}
 	output(fmt.Sprintf("%s: %s did not work here on %s, so %s stays. It is tried again after %s, or at once when you update this tool alone",
-		name, version, st.RefusedAt.UTC().Format(time.DateOnly), t.Version, until.UTC().Format(time.DateOnly)))
+		name, version, st.Refused.At.UTC().Format(time.DateOnly), t.Version, until.UTC().Format(time.DateOnly)))
 	return true, nil
 }
 

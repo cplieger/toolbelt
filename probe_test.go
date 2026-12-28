@@ -507,7 +507,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"version":`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantExactReason: "the package.json of tool does not decode: malformed JSON at byte 11; bin tool is missing",
+			want: false, wantExactReason: "the package.json of tool is malformed at byte 11; bin tool is missing",
 		},
 		{
 			name: "nothing installed at all",

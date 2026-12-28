@@ -2,18 +2,22 @@ package toolbelt
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
+	"golang.org/x/mod/module"
 )
 
 // Which version an update takes while Manifest.MinReleaseAgeDays holds new ones
@@ -27,7 +31,10 @@ const day = 24 * time.Hour
 // offer is one version a source lists. out is when it came out by the source's
 // own clock, zero where the source does not say or lets the maker write it.
 type offer struct {
-	out     time.Time
+	out time.Time
+	// made is when a forge published it, which its files may have changed since;
+	// zero for a registry, whose versions have an order of their own.
+	made    time.Time
 	version string
 	// withdrawn is a version its maker took back or warns against.
 	withdrawn bool
@@ -35,10 +42,14 @@ type offer struct {
 
 // decision is the version an update takes and the newer one that waits.
 type decision struct {
-	until   time.Time
-	take    string
+	// since is when waiting came out, or was first seen.
+	since time.Time
+	take  string
+	// waiting is the version the wait of age holds back.
 	waiting string
-	// seen is the version whose wait began when the engine first saw it.
+	age     time.Duration
+	// seen is the version to remember until the next update: it waits, and by
+	// then its source may no longer say since when.
 	seen offer
 	// undated marks a version taken although nobody knows how old it is.
 	undated bool
@@ -50,7 +61,7 @@ var errTooYoung = errors.New("no version has been out long enough")
 // releaseAge is m's wait for a new version.
 func (m *Manifest) releaseAge() time.Duration { return time.Duration(m.MinReleaseAgeDays) * day }
 
-// updateAge is the wait of an update, none for a person who asked for one tool.
+// updateAge is the wait of an update, none for a tool a person named.
 func (m *Manifest) updateAge(explicit bool) time.Duration {
 	if explicit {
 		return 0
@@ -65,52 +76,99 @@ func validateReleaseAge(days int) error {
 	return nil
 }
 
-// Choose is Latest held back by age: the newest version if it has been out that
-// long, else the highest one below it that has. seen is what the last call for
-// this row answered in decision.seen.
+// offerQuery is what an update asks a source for.
+type offerQuery struct {
+	// cutoff is the moment a version must be out before to be taken now.
+	cutoff time.Time
+	aq     *AquaPackage
+	hints  *ReleaseHints
+	source string
+	newest string
+	// row is the row's version, "" for a first install.
+	row string
+	// seen is decision.seen's version of the last update.
+	seen     string
+	by       ordering
+	allowPre bool
+}
+
+// Choose is Latest held back by age, and remembers its answer for Cached: the
+// newest version if it has been out that long, else the highest one below it
+// that has. seen is what the last call for this row answered in decision.seen.
 func (v *versionResolver) Choose(ctx context.Context, t *Tool, aq *AquaPackage, age time.Duration, seen offer) (decision, error) {
 	newest, err := v.Latest(ctx, t, aq)
-	if err != nil || age <= 0 || newest == t.Version || strings.HasPrefix(t.Source, SourceApt+":") {
-		return decision{take: newest}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, latestResolutionBudget)
-	defer cancel()
-	now := time.Now()
-	offers, err := v.offers(ctx, t.Source, t.Prereleases, aq, newest, now.Add(-age))
-	if err != nil {
-		return decision{}, fmt.Errorf("since when its versions are out: %w", err)
-	}
-	d, err := choose(newest, t.Version, orderOf(t.Source, aq), offers, age, seen, now)
 	if err != nil {
 		return decision{}, err
 	}
+	d := decision{take: newest}
+	if age > 0 && newest != t.Version && !strings.HasPrefix(t.Source, SourceApt+":") {
+		if d, err = v.hold(ctx, t, aq, newest, age, seen); err != nil {
+			return decision{}, err
+		}
+	}
+	d.age = age
 	v.mu.Lock()
 	v.cache[toolLatestKey(t, aq)] = d
 	v.mu.Unlock()
 	return d, nil
 }
 
-// choose is Choose over what the source answered. A row never goes back because
+// hold is Choose for a newest version other than the row's.
+func (v *versionResolver) hold(ctx context.Context, t *Tool, aq *AquaPackage, newest string, age time.Duration, seen offer) (decision, error) {
+	ctx, cancel := context.WithTimeout(ctx, latestResolutionBudget)
+	defer cancel()
+	now := time.Now()
+	by := orderOf(t.Source, aq)
+	by.odd = !t.Prereleases && by.prerelease(newest)
+	if seen.out.After(now) || !t.Prereleases && !by.odd && by.prerelease(seen.version) {
+		// The clock was set back, or the tool took prereleases then.
+		seen = offer{}
+	}
+	q := &offerQuery{source: t.Source, aq: aq, hints: t.Release, allowPre: t.Prereleases, newest: newest, row: t.Version, seen: seen.version, by: by, cutoff: now.Add(-age)}
+	offers, err := v.offers(ctx, q)
+	if err != nil {
+		return decision{}, fmt.Errorf("since when its versions are out: %w", err)
+	}
+	d, err := choose(newest, t.Version, by, offers, age, seen, now)
+	if err != nil || d.take == newest || d.take == t.Version || by.find(offers, d.take) >= 0 {
+		return d, err
+	}
+	listed, err := v.stillListed(ctx, q, d.take)
+	if err != nil {
+		return decision{}, fmt.Errorf("whether %s is still offered: %w", d.take, err)
+	}
+	if !listed {
+		return choose(newest, t.Version, by, offers, age, offer{}, now)
+	}
+	return d, nil
+}
+
+// choose is hold over what the source answered. A row never goes back because
 // of the wait, only because its maker names an older version as the newest.
 func choose(newest, row string, by ordering, offers []offer, age time.Duration, seen offer, now time.Time) (decision, error) {
-	i := slices.IndexFunc(offers, func(o offer) bool { return o.version == newest })
+	i := by.find(offers, newest)
 	if i < 0 || offers[i].out.IsZero() {
 		return chooseBySight(newest, row, by, age, seen, now), nil
 	}
-	until := offers[i].out.Add(age)
-	if !now.Before(until) {
+	if !now.Before(offers[i].out.Add(age)) {
 		return decision{take: newest}, nil
 	}
-	d := decision{take: row, waiting: newest, until: until}
+	d := decision{take: row, waiting: newest, since: offers[i].out}
 	best := offer{version: row}
+	if j := by.find(offers, row); j >= 0 {
+		best = offers[j]
+	}
 	for _, o := range offers {
 		old := !o.withdrawn && !o.out.IsZero() && !now.Before(o.out.Add(age))
 		if old && by.above(&offers[i], &o) && (best.version == "" || by.above(&o, &best)) {
 			best, d.take = o, o.version
 		}
 	}
-	if d.take == "" {
+	switch d.take {
+	case "":
 		return d, fmt.Errorf("%w: %s is out since %s. Name a version, or lower min_release_age_days", errTooYoung, newest, clock(offers[i].out))
+	case row:
+		d.seen = by.firstDue(offers, &offers[i], &best)
 	}
 	return d, nil
 }
@@ -126,14 +184,13 @@ func chooseBySight(newest, row string, by ordering, age time.Duration, seen offe
 	if seen.version == "" || seen.version != newest && !between {
 		seen = offer{version: newest, out: now}
 	}
-	until := seen.out.Add(age)
-	if now.Before(until) {
-		return decision{take: row, waiting: seen.version, until: until, seen: seen}
+	if now.Before(seen.out.Add(age)) {
+		return decision{take: row, waiting: seen.version, since: seen.out, seen: seen}
 	}
 	d := decision{take: seen.version}
 	if seen.version != newest {
 		d.seen = offer{version: newest, out: now}
-		d.waiting, d.until = newest, now.Add(age)
+		d.waiting, d.since = newest, now
 	}
 	return d
 }
@@ -142,6 +199,9 @@ func chooseBySight(newest, row string, by ordering, age time.Duration, seen offe
 type ordering struct {
 	prefix string
 	python bool
+	// odd is a maker whose finished versions read as prereleases, such as
+	// 4.7.2-stable or 3.8a: the forge's own mark and the dates decide there.
+	odd bool
 }
 
 func orderOf(source string, aq *AquaPackage) ordering {
@@ -159,6 +219,26 @@ func (by ordering) parse(version string) *goversion.Version {
 	return parseTagVersion(version, by.prefix)
 }
 
+func (by ordering) prerelease(version string) bool {
+	if by.python {
+		version = pythonTag(version)
+	}
+	return isPrereleaseTag(version, by.prefix)
+}
+
+// find is the place of version in offers, -1 for none. Python writes one version
+// in several ways: 1.37 is 1.37.0.
+func (by ordering) find(offers []offer, version string) int {
+	i := slices.IndexFunc(offers, func(o offer) bool { return o.version == version })
+	if ver := by.parse(version); i < 0 && by.python && ver != nil {
+		i = slices.IndexFunc(offers, func(o offer) bool {
+			other := by.parse(o.version)
+			return other != nil && other.Equal(ver)
+		})
+	}
+	return i
+}
+
 // higher reports whether a is a higher version than b. One that parses as no
 // version is neither higher nor lower than another.
 func (by ordering) higher(a, b string) bool {
@@ -166,29 +246,42 @@ func (by ordering) higher(a, b string) bool {
 	return av != nil && bv != nil && av.GreaterThan(bv)
 }
 
-// above is higher, but for two prereleases of the same number, where the later
-// one counts: makers name builds by a commit.
+// above is higher, but for two prereleases of the same number on a forge, where
+// the one published later counts: makers name builds by a commit.
 func (by ordering) above(a, b *offer) bool {
 	av, bv := by.parse(a.version), by.parse(b.version)
 	if av == nil || bv == nil {
 		return false
 	}
-	if av.Prerelease() != "" && bv.Prerelease() != "" && !a.out.IsZero() && !b.out.IsZero() && av.Core().Equal(bv.Core()) {
-		return a.out.After(b.out)
+	dated := by.odd || av.Prerelease() != "" && bv.Prerelease() != ""
+	if dated && !a.made.IsZero() && !b.made.IsZero() && av.Core().Equal(bv.Core()) {
+		return a.made.After(b.made)
 	}
 	return av.GreaterThan(bv)
+}
+
+// firstDue is the version above row, up to newest, that will be old enough
+// first. It is remembered, since a forge's list may end before it by then.
+func (by ordering) firstDue(offers []offer, newest, row *offer) offer {
+	first := offer{version: newest.version, out: newest.out}
+	for _, o := range offers {
+		if !o.withdrawn && !o.out.IsZero() && o.out.Before(first.out) && by.above(newest, &o) && by.above(&o, row) {
+			first = offer{version: o.version, out: o.out}
+		}
+	}
+	return first
 }
 
 // clock writes a moment for a person.
 func clock(at time.Time) string { return at.UTC().Format("2006-01-02 15:04 UTC") }
 
-// offers lists the versions of source that a row may take, with the time each
+// offers lists the versions of q.source that a row may take, with the time each
 // came out: finished ones, or with allowPre all of them. newest is among them
 // unless the source gives no time that its maker cannot write, as for a tag, a
 // commit or go.dev's index. A forge's list is read until it holds one out before
 // cutoff.
-func (v *versionResolver) offers(ctx context.Context, source string, allowPre bool, aq *AquaPackage, newest string, cutoff time.Time) ([]offer, error) {
-	kind, ref, _ := strings.Cut(source, ":")
+func (v *versionResolver) offers(ctx context.Context, q *offerQuery) ([]offer, error) {
+	kind, ref, _ := strings.Cut(q.source, ":")
 	var all []offer
 	var err error
 	switch kind {
@@ -206,22 +299,53 @@ func (v *versionResolver) offers(ctx context.Context, source string, allowPre bo
 		if perr != nil {
 			return nil, perr
 		}
-		all, err = v.forgeOffers(ctx, rr, nil, newest, allowPre, cutoff)
+		all, err = v.forgeOffers(ctx, rr, q)
 	case SourceAqua:
 		if ref == "nodejs/node" {
 			all, err = v.nodeOffers(ctx)
-		} else if owner, repo, rerr := aquaRepo(ref, aq); rerr == nil && !fromTags(ref, aq) {
-			all, err = v.forgeOffers(ctx, releaseRef{Host: releaseHostGitHub, Path: owner + "/" + repo}, aq, newest, allowPre, cutoff)
+		} else if owner, repo, rerr := aquaRepo(ref, q.aq); rerr == nil && !fromTags(ref, q.aq) {
+			all, err = v.forgeOffers(ctx, releaseRef{Host: releaseHostGitHub, Path: owner + "/" + repo}, q)
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	by := orderOf(source, aq)
 	return slices.DeleteFunc(all, func(o offer) bool {
-		ver := by.parse(o.version)
-		return !allowPre && o.version != newest && ver != nil && ver.Prerelease() != "" && !isoDateVersion.MatchString(trimTagPrefix(o.version, by.prefix))
+		return !q.allowPre && !q.by.odd && o.version != q.newest && q.by.prerelease(o.version)
 	}), nil
+}
+
+// stillListed reports whether q.source, which says of no version since when it
+// is out, still offers version: a maker may have retracted it or taken its tag
+// back while it waited.
+func (v *versionResolver) stillListed(ctx context.Context, q *offerQuery, version string) (bool, error) {
+	kind, ref, _ := strings.Cut(q.source, ":")
+	var versions []string
+	var err error
+	switch {
+	case kind == SourceGo && module.IsPseudoVersion(version):
+		// A commit, which the proxy keeps and no list names.
+		return true, nil
+	case kind == SourceGo:
+		_, err = v.goModuleVersion(ctx, ref, func(all []string) string {
+			if slices.Contains(all, version) {
+				return version
+			}
+			return ""
+		})
+		if verdict.Is(err, errNoRelease) || verdict.Is(err, errAllRetracted) || verdict.Is(err, errModuleRenamed) || verdict.Is(err, errModuleDirectives) {
+			return false, nil
+		}
+		return err == nil, err
+	case ref == golangGo:
+		versions, err = v.feedVersions(ctx, weburl.New(runtimeVersionFeeds[ref]+allGoVersions), q.aq, q.allowPre)
+	case kind == SourceAqua:
+		var owner, repo string
+		if owner, repo, err = aquaRepo(ref, q.aq); err == nil {
+			versions, err = v.taggedVersions(ctx, owner, repo, q.aq, q.allowPre)
+		}
+	}
+	return slices.Contains(versions, version), err
 }
 
 // fromTags reports whether latestAqua reads ref's versions from a list that
@@ -232,59 +356,106 @@ func fromTags(ref string, aq *AquaPackage) bool {
 }
 
 // forgeOffers lists a repository's releases.
-func (v *versionResolver) forgeOffers(ctx context.Context, rr releaseRef, aq *AquaPackage, newest string, allowPre bool, cutoff time.Time) ([]offer, error) {
-	var out []offer
-	add := func(rels []forgeapi.Release) (enough bool) {
-		for i := range rels {
-			if r := &rels[i]; r.TagName == newest || offered(r, newest, aq, allowPre) {
-				at := releasedAt(r, rr.Host)
-				out = append(out, offer{version: r.TagName, out: at})
-				enough = enough || !at.IsZero() && !at.After(cutoff)
-			}
-		}
-		return enough
-	}
-	f := v.forges.github
-	var err error
-	if rr.Host == releaseHostGitLab {
-		f = v.forges.gitlab
-		var rels []forgeapi.Release
-		rels, err = f.releases(ctx, rr.Path)
-		add(rels)
-	} else {
-		err = f.newestReleases(ctx, rr.Path, olderReleasePages, add)
-	}
-	if err != nil {
+func (v *versionResolver) forgeOffers(ctx context.Context, rr releaseRef, q *offerQuery) ([]offer, error) {
+	l := &releaseList{q: q, host: rr.Host}
+	f := v.forges.of(rr.Host)
+	if err := l.walk(ctx, f, rr.Path); err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(out, func(o offer) bool { return o.version == newest }) {
-		// Older than what was read, or a tag without a release.
-		if rel, _, terr := f.releaseByTag(ctx, rr.Path, newest); terr == nil {
-			add([]forgeapi.Release{rel})
+	// Older than what was read, or a tag without a release.
+	for _, tag := range []string{q.newest, q.seen} {
+		if tag == "" || slices.ContainsFunc(l.offers, func(o offer) bool { return o.version == tag }) {
+			continue
+		}
+		rel, _, err := f.releaseByTag(ctx, rr.Path, tag)
+		if failed, ok := err.(*forgeReadError); ok && failed.missing {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		l.add([]forgeapi.Release{rel})
+	}
+	return l.offers, nil
+}
+
+// releaseList gathers the releases that answer q.
+type releaseList struct {
+	q      *offerQuery
+	host   string
+	offers []offer
+}
+
+// walk reads the releases of the repository at path. GitLab's are read whole,
+// as latestGitLabRelease does.
+func (l *releaseList) walk(ctx context.Context, f *forge, path string) error {
+	if l.host != releaseHostGitLab {
+		return f.newestReleases(ctx, path, olderReleasePages, l.add)
+	}
+	rels, err := f.releases(ctx, path)
+	l.add(rels)
+	return err
+}
+
+// add takes the releases of a page. The walk has enough once one is old enough
+// and not below the row: a repair of an older line may stand before it.
+func (l *releaseList) add(rels []forgeapi.Release) (enough bool) {
+	row := offer{version: l.q.row}
+	for i := range rels {
+		r := &rels[i]
+		if r.TagName != l.q.newest && !l.q.offered(r) {
+			continue
+		}
+		o := offer{version: r.TagName, out: releasedAt(r, l.host), made: r.PublishedAt}
+		l.offers = append(l.offers, o)
+		enough = enough || !o.out.IsZero() && !o.out.After(l.q.cutoff) && !l.q.by.above(&row, &o)
+	}
+	return enough
+}
+
+// offered reports whether an update may take r while newest waits. Left out are
+// what takesPrerelease leaves out too: a tag of another product of the
+// repository, and a release without the file that is installed.
+func (q *offerQuery) offered(r *forgeapi.Release) bool {
+	prefix, filter := "", ""
+	if q.aq != nil {
+		prefix, filter = q.aq.VersionPrefix, q.aq.VersionFilter
+	}
+	if r.Prerelease || !q.by.odd && isPrereleaseTag(r.TagName, prefix) {
+		return q.allowPre && takesPrerelease(r, q.newest, q.aq) && q.hasFile(r)
+	}
+	return !r.Draft && r.TagName != "" && tagPasses(r.TagName, prefix, filter) &&
+		tagWords(r.TagName) == tagWords(q.newest) && carriesAsset(r, q.aq) && q.hasFile(r)
+}
+
+// hasFile reports whether an install from a release: source finds a file for
+// this machine in r. carriesAsset judges an aqua: source.
+func (q *offerQuery) hasFile(r *forgeapi.Release) bool {
+	if q.aq != nil {
+		return true
+	}
+	names := make([]string, 0, len(r.Assets))
+	for i := range r.Assets {
+		names = append(names, r.Assets[i].Name)
+	}
+	_, err := chooseReleaseAssetWithHints(names, "", runtime.GOARCH, q.hints)
+	return err == nil
+}
+
+// releasedAt is when r came out, or when the last of its files was replaced.
+// GitLab lets a maker write released_at, so the later of it and created_at
+// counts there.
+func releasedAt(r *forgeapi.Release, host string) time.Time {
+	at := r.PublishedAt
+	if host == releaseHostGitLab && r.CreatedAt.After(at) {
+		at = r.CreatedAt
+	}
+	for i := range r.Assets {
+		if changed := r.Assets[i].UpdatedAt; changed.After(at) {
+			at = changed
 		}
 	}
-	return out, nil
-}
-
-// offered reports whether an update may take r while newest waits.
-func offered(r *forgeapi.Release, newest string, aq *AquaPackage, allowPre bool) bool {
-	prefix, filter := "", ""
-	if aq != nil {
-		prefix, filter = aq.VersionPrefix, aq.VersionFilter
-	}
-	if r.Prerelease || isPrereleaseTag(r.TagName, prefix) {
-		return allowPre && takesPrerelease(r, newest, aq)
-	}
-	return !r.Draft && r.TagName != "" && tagPasses(r.TagName, prefix, filter)
-}
-
-// releasedAt is when r came out. GitLab lets a maker write released_at, so the
-// later of it and created_at counts there.
-func releasedAt(r *forgeapi.Release, host string) time.Time {
-	if host == releaseHostGitLab && r.CreatedAt.After(r.PublishedAt) {
-		return r.CreatedAt
-	}
-	return r.PublishedAt
+	return at
 }
 
 // nodeOffers reads the day each version of Node came out from its own index. A
@@ -330,17 +501,17 @@ func (v *versionResolver) crateOffers(ctx context.Context, name string) ([]offer
 // (https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md),
 // whose "time" also holds versions that are gone and two entries that are none.
 func npmOffers(r io.Reader) ([]offer, error) {
-	dec := jsonx.NewDecoder(r, 0)
+	dec := jsontext.NewDecoder(r)
 	deprecated := map[string]bool{}
 	times := map[string]time.Time{}
-	err := dec.Object(func(key string) error {
+	err := eachMember(dec, func(key string) error {
 		switch key {
 		case "versions":
-			return dec.Object(func(version string) error {
+			return eachMember(dec, func(version string) error {
 				var v struct {
 					Deprecated any `json:"deprecated"`
 				}
-				if err := dec.Decode(&v); err != nil {
+				if err := jsonv2.UnmarshalDecode(dec, &v); err != nil {
 					return err
 				}
 				// The field is a text, and false or "" where a maker took it back.
@@ -348,9 +519,9 @@ func npmOffers(r io.Reader) ([]offer, error) {
 				return nil
 			})
 		case "time":
-			return dec.Decode(&times)
+			return jsonv2.UnmarshalDecode(dec, &times)
 		}
-		return dec.Skip()
+		return dec.SkipValue()
 	})
 	if err != nil {
 		return nil, err
@@ -372,24 +543,28 @@ func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool, age tim
 	if err != nil {
 		return decision{}, err
 	}
-	status, installed := st.Tools[name]
-	seen := offer{version: status.SeenVersion, out: status.SeenAt}
+	var seen offer
+	if was := st.Tools[name].Seen; was.Source == t.Source {
+		seen = offer{version: was.Version, out: was.Since}
+	}
 	d, err := e.versions.Choose(ctx, t, e.aquaDef(t.Source), age, seen)
-	if err != nil || !installed || d.seen == seen {
+	if err != nil || d.seen == seen {
 		return d, err
 	}
 	return d, e.store.MutateState(func(s *State) {
-		if row, ok := s.Tools[name]; ok {
-			row.SeenVersion, row.SeenAt = d.seen.version, d.seen.out
-			s.Tools[name] = row
+		row := s.Tools[name]
+		row.Seen = SeenVersion{}
+		if d.seen.version != "" {
+			row.Seen = SeenVersion{Version: d.seen.version, Since: d.seen.out, Source: t.Source}
 		}
+		s.Tools[name] = row
 	})
 }
 
-// tell writes what waits into a job's output.
-func (d *decision) tell(name string, output func(string)) {
+// tell writes what waits for age into a job's output.
+func (d *decision) tell(name string, age time.Duration, output func(string)) {
 	if d.waiting != "" {
-		output(fmt.Sprintf("%s: %s waits until %s", name, d.waiting, clock(d.until)))
+		output(fmt.Sprintf("%s: %s waits until %s", name, d.waiting, clock(d.since.Add(age))))
 	}
 }
 
@@ -410,25 +585,34 @@ func (e *Engine) firstVersion(ctx context.Context, name string, t *Tool) (string
 	return d.take, nil
 }
 
+// partsWithin is how long after a version its maker may publish what it needs.
+// A package that is one name for one binary a platform, such as Biome's, took
+// up to two hours.
+const partsWithin = 6 * time.Hour
+
 // dependencyCutoff is the moment after which nothing that t brings along may
-// have been published, zero for no limit: the wait's, or the day of t's own
-// version where that is later, since nothing older may exist that it works with.
+// have been published, zero for no limit: the wait's, or partsWithin after t's
+// own version where that is later, since nothing older may exist that it works
+// with.
 func (e *Engine) dependencyCutoff(ctx context.Context, t *Tool) (time.Time, error) {
 	m, err := e.store.LoadManifest()
 	if err != nil || m.MinReleaseAgeDays == 0 {
 		return time.Time{}, err
 	}
-	offers, err := e.versions.offers(ctx, t.Source, true, nil, t.Version, time.Time{})
-	if err != nil {
+	now := time.Now()
+	cutoff := now.Add(-m.releaseAge())
+	by := orderOf(t.Source, nil)
+	offers, err := e.versions.offers(ctx, &offerQuery{source: t.Source, allowPre: true, newest: t.Version, by: by})
+	if err != nil && !isNotFound(err) {
 		return time.Time{}, fmt.Errorf("since when %s is out: %w", t.Version, err)
 	}
-	cutoff := time.Now().Add(-m.releaseAge())
-	i := slices.IndexFunc(offers, func(o offer) bool { return o.version == t.Version })
-	if i < 0 || offers[i].out.IsZero() {
-		return time.Time{}, weburl.Fixed("the registry does not say since when "+t.Version+" is out", ErrUpstream)
+	// A registry of the operator's own may have a version that the public one does
+	// not know.
+	if i := by.find(offers, t.Version); i >= 0 && offers[i].out.Add(partsWithin).After(cutoff) {
+		cutoff = offers[i].out.Add(partsWithin)
 	}
-	if own := offers[i].out.Add(time.Minute); own.After(cutoff) {
-		cutoff = own
+	if !cutoff.Before(now) {
+		return time.Time{}, nil
 	}
 	return cutoff.UTC().Truncate(time.Second), nil
 }
@@ -459,23 +643,8 @@ func (e *Engine) SetSettings(s Settings) error {
 	if bad := validateReleaseAge(s.MinReleaseAgeDays); bad != nil {
 		return bad
 	}
-	err = e.store.MutateManifest(func(m *Manifest) error {
+	return e.store.MutateManifest(func(m *Manifest) error {
 		m.MinReleaseAgeDays = s.MinReleaseAgeDays
 		return nil
 	})
-	if err == nil {
-		e.versions.forgetWaits()
-	}
-	return err
-}
-
-// forgetWaits drops what waits: the next update decides by the new setting.
-func (v *versionResolver) forgetWaits() {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	for key, d := range v.cache {
-		if d.waiting != "" {
-			delete(v.cache, key)
-		}
-	}
 }

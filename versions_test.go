@@ -686,7 +686,7 @@ func TestVersionCache_KeysThePrereleaseLine(t *testing.T) {
 	stable := &Tool{Source: "aqua:nodejs/node", Version: "v27.0.0-alpha.0.0.0"}
 	alpha := &Tool{Source: "aqua:nodejs/node", Version: "v26.12.1", Prereleases: true}
 	for _, tool := range []*Tool{stable, alpha} {
-		if _, err := v.Latest(t.Context(), tool, aq); err != nil {
+		if _, err := v.Choose(t.Context(), tool, aq, 0, offer{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -722,8 +722,8 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 			v := newTestVersionResolver(srv.Client())
 			tool := &Tool{Source: "aqua:nodejs/node", Version: "cli-0.9.0"}
 			before := old
-			if got, err := v.Latest(t.Context(), tool, &before); err != nil || got != "cli-1.0.0" {
-				t.Fatalf("Latest(old definition) = %q, %v; want cli-1.0.0", got, err)
+			if got, err := v.Choose(t.Context(), tool, &before, 0, offer{}); err != nil || got.take != "cli-1.0.0" {
+				t.Fatalf("Choose(old definition) = %q, %v; want cli-1.0.0", got.take, err)
 			}
 			after := old
 			tc.edit(&after)
@@ -736,11 +736,11 @@ func TestVersionCache_KeysTheAquaDefinition(t *testing.T) {
 			if tc.latest == "" {
 				return
 			}
-			if got, err := v.Latest(t.Context(), tool, &after); err != nil || got != tc.latest {
-				t.Fatalf("Latest(changed %s) = %q, %v; want %q", tc.name, got, err, tc.latest)
+			if got, err := v.Choose(t.Context(), tool, &after, 0, offer{}); err != nil || got.take != tc.latest {
+				t.Fatalf("Choose(changed %s) = %q, %v; want %q", tc.name, got.take, err, tc.latest)
 			}
 			if got := v.Cached(tool, &after).take; got != tc.latest {
-				t.Errorf("Cached(changed %s) after Latest = %q, want %q", tc.name, got, tc.latest)
+				t.Errorf("Cached(changed %s) after Choose = %q, want %q", tc.name, got, tc.latest)
 			}
 		})
 	}

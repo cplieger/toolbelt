@@ -134,7 +134,7 @@ func TestUpdate_ARefusedDownloadLeavesTheRow(t *testing.T) {
 func TestToolStatus_RefusedUntil(t *testing.T) {
 	now := time.Date(2027, 1, 8, 0, 0, 0, 0, time.UTC)
 	refused := Tool{Source: "npm:x", Version: "2.0.0"}
-	st := ToolStatus{Refused: refusalOf(&refused), RefusedAt: now.Add(-6 * day)}
+	st := ToolStatus{Refused: RefusedVersion{At: now.Add(-6 * day), Choice: refusalOf(&refused)}}
 	row := Tool{Source: "npm:x", Version: "1.0.0"}
 	if got := st.refusedUntil(&row, "2.0.0", now); !got.Equal(now.Add(day)) {
 		t.Errorf("refused until %s, want one more day", got)
