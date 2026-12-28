@@ -409,8 +409,15 @@ func TestJobQueue_SnapshotHasTheJobsThatWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i, want := range [][3]string{{"a", "b c", ""}, {"b", "c", "a"}, {"c", "", "b a"}} {
+	for i, want := range [][3]string{{"a", "b c", "d"}, {"b", "c", "a d"}, {"c", "", "b a d"}} {
 		<-started
+		if i == 0 {
+			// One that is cancelled while it waits has ended.
+			d, err := q.Enqueue(JobKindInstall, []string{"d"})
+			if err != nil || !q.Cancel(d.ID) {
+				t.Fatalf("Enqueue and Cancel of a fourth job: %v", err)
+			}
+		}
 		active, waiting, recent := q.Snapshot()
 		if got := [3]string{strings.Join(names(active), " "), strings.Join(names(waiting...), " "), strings.Join(names(recent...), " ")}; got != want {
 			t.Errorf("while job %d runs: active, waiting, recent = %q, want %q", i+1, got, want)

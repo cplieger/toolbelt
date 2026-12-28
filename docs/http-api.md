@@ -46,7 +46,7 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 | `POST {prefix}/{name}/install` | `Install` | 409 `tool_disabled` on a template |
 | `POST {prefix}/update` | `Update` | `{"names": [...]}`, or `{}` for every unpinned, enabled tool. A missing body is 400 |
 | `DELETE {prefix}/{name}?force=<name>,<name>` | `Remove` | 202 `{job, dependents}`. 409 `tool_has_dependents` when `force` leaves out an enabled entry that needs the tool. 409 `tool_essential` whatever `force` says |
-| `GET {prefix}/jobs` | `Jobs` | `{active, waiting, recent}`: the running job, those behind it in the order they will run, and up to 10 ended ones, newest first. While no job runs, `active` is the first that waits. Each carries `output_tail`, as [Job output](security-model.md#job-output) describes. A cancelled job carries `cancel_cause` when the engine knows who cancelled it. A failed job carries `error_code` when the engine names its reason: `forge_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
+| `GET {prefix}/jobs` | `Jobs` | `{active, waiting, recent}`: the running job, those behind it in the order they will run, and up to 10 ended ones, newest first. While no job runs, `active` is the first that waits, so read its `state`. Those that have run carry `output_tail`, as [Job output](security-model.md#job-output) describes. A cancelled job carries `cancel_cause` when the engine knows who cancelled it. A failed job carries `error_code` when the engine names its reason: `forge_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
 | `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named. `url` carries only the refresh URL's scheme and host. `skipped` counts the entries that need a newer version of your app |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
@@ -93,7 +93,7 @@ A client branches on these statuses and codes. A `4xx` or `503` refusal changes 
 | `PATCH {prefix}/{name}` | `400 bad_request` for an invalid field, `404 not_found`, `409 tool_has_dependents`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/{name}/install` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/update` | `400 bad_request` for a missing or `null` body or an invalid name, `503 tool_queue_full` |
-| `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` without `force`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
+| `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` when `force` leaves one out, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
 | `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
 | `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
 

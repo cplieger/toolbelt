@@ -12,8 +12,9 @@ Removing or disabling a tool that others need took a yes to all of them, whichev
 
 Steps:
 
-1. After a 409 `tool_has_dependents`, show the `dependents` it names, and send back those the person said yes to. A second 409 names the set of now, so ask again.
+1. After a 409 `tool_has_dependents`, show the `dependents` it names, and send back those the person said yes to. A second one names the set of now, so ask again. A 409 `tool_essential` can also come second, when one of them is needed by your app: then say so, and send nothing more.
 2. In Go, replace `active, recent := e.Jobs()` by `active, waiting, recent := e.Jobs()`.
+3. If your page polls the jobs, add `?output=` with the id of the job whose output it shows, and with nothing when it shows none.
 
 ## The module requires httpclient v2.0.0-dev.42 and httpserver v3.0.0-dev.85
 

@@ -808,9 +808,8 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return nil, aerr
 	}
 	defer done()
-	c := e.cat()
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if err := patchManifest(m, name, &req, &out, c); err != nil {
+		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
 		}
 		kind, names := out.job(name)
@@ -1087,10 +1086,10 @@ func (e *Engine) Remove(name string, with ...string) (job *Job, dependents []str
 		return nil, nil, aerr
 	}
 	defer done()
-	// One catalog snapshot per removal: a swap partway through a cascade
-	// would otherwise change the rules mid-decision.
-	c := e.cat()
 	err = e.store.MutateManifest(func(m *Manifest) error {
+		// One catalog snapshot per removal, taken under the manifest's lock: a swap
+		// partway through a cascade would change the rules mid-decision.
+		c := e.cat()
 		if merr := removeFromManifest(m, name, with, &dependents, removed, c); merr != nil {
 			return merr
 		}

@@ -265,7 +265,6 @@ func (q *jobQueue) Active() *Job {
 	return q.view(*active, false)
 }
 
-// Snapshot is Engine.Jobs.
 func (q *jobQueue) Snapshot() (active *Job, waiting, recent []*Job) {
 	a, queued, finished := q.adm.Snapshot()
 	if a != nil {
