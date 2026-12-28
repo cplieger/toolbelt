@@ -52,7 +52,7 @@ A tool is in one of three states, and the engine enforces each one in both direc
 - A disabled tool, marked `"disabled": true`, is a template. It records the intent and has nothing on disk. If the engine installed it earlier, the engine uninstalls the files it owns.
 - An enabled tool is present with no flag. It is installed, and updated when it is not pinned.
 
-Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/` or `python/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
+Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/`, `python/` or `own/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
 
 ## Sources
 
@@ -117,6 +117,36 @@ Each inventory row reports its `dependents`, the enabled entries that need it th
 A catalog overlay can mark a tool `essential`. That is your product saying a feature stops working without the binary, which registry data can never say. The engine reads the flag from the live catalog when a removal is requested and refuses it with `ErrEssential`, or `409 tool_essential` over HTTP. `force` does not override it, and a cascade whose dependents include an essential tool is refused whole.
 
 Disabling an essential tool still works. It uninstalls the files and keeps the entry. `Inventory` reports the flag on each row, so a client can hide a delete button the engine would refuse.
+
+## The app's own tools
+
+`Config.Own` holds the programs your app itself cannot do without, such as the engine it drives. Your code gives everything about one: the version, the SHA-256 of its download for each processor, and where the download is. `New` refuses a tool that lacks one of them.
+
+```go
+Own: map[string]toolbelt.OwnTool{"kiro-cli": {
+    Version:     "3.14.0",
+    VersionArgs: []string{"--version"},
+    Digests:     map[string]string{"amd64": "sha256:<64 hex digits>", "arm64": "sha256:<64 hex digits>"},
+    Package: toolbelt.AquaPackage{
+        Type:         "http",
+        URL:          "https://prod.download.cli.kiro.dev/stable/{{.Version}}/kirocli-{{.Arch}}-linux.zip",
+        Format:       "zip",
+        Replacements: map[string]string{"amd64": "x86_64", "arm64": "aarch64"},
+        Files:        []toolbelt.AquaFile{{Name: "kiro-cli", Src: "kirocli/bin/kiro-cli"}},
+    },
+}},
+```
+
+`EnsureInstalled(ctx, "kiro-cli")` brings that version onto disk. `Installed(ctx, "kiro-cli")` says which version works now and where its program is, also while a job runs.
+
+These tools live in `own/<name>/<version>/`, apart from the tools of a person. No file lists them and no call changes them, so they install while `tools.json` or `tools-state.json` cannot be read. The engine finds out what works by running it. The inventory has them in a list of their own, `own`.
+
+- The engine runs one job at a time. Ask for your own tools before you start the others.
+- A new version has to match its digest and answer when it is run, before it is used. Until then the one before stays in use, and `Installed` names that one. Compare its version with yours, and tell the person when they differ.
+- A version already on disk that works is used without a download. When yours stops working and cannot be downloaded again, the one before it is used.
+- After a failure, wait before you call `EnsureInstalled` again. Each call can download the whole file.
+- No version's folder is deleted while your app runs. The next `New` keeps your version and the one used last, and deletes older ones.
+- `bin/` leads to the version in use, for a person's shell. If a person installs another tool with the same command, theirs gets the name. Your app starts the program from the path that `Installed` gives, so this changes nothing for it.
 
 ## Engine calls
 

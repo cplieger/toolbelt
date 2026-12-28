@@ -290,7 +290,7 @@ func (q *jobQueue) InstallingSet() map[string]bool {
 	out := map[string]bool{}
 	for _, v := range jobs {
 		j := v.Job
-		if j.kind == JobKindUninstall || j.kind == JobKindDisable {
+		if j.kind == JobKindUninstall || j.kind == JobKindDisable || j.kind == JobKindOwn {
 			continue
 		}
 		names := j.names

@@ -130,6 +130,12 @@ type Config struct {
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).
 	System []string
+	// Own are the tools the app itself cannot do without, by name, at the version
+	// it was built for. They live below <ToolsDir>/own/, apart from the tools of a
+	// person: no file lists them and no call changes them, so they install while
+	// tools.json is broken. EnsureInstalled installs one, Installed says which
+	// version works, and Inventory has them in Own.
+	Own map[string]OwnTool
 	// KeepVersions is how many SUPERSEDED versions of a tool to retain
 	// under <ToolsDir>/opt/<name>/ (the current version is always kept),
 	// so a bad update can be rolled back. 0 means DefaultKeepVersions; a
@@ -194,6 +200,7 @@ type Engine struct {
 	active       sync.WaitGroup
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
+	own          ownTools
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }
@@ -263,6 +270,11 @@ func (cfg *Config) validate() error {
 	for i, name := range cfg.InstallerEnv {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
 			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
+		}
+	}
+	for name, t := range cfg.Own {
+		if err := t.check(name); err != nil {
+			return fmt.Errorf("%w: Own[%q]: %w", ErrConfig, name, err)
 		}
 	}
 	return nil
@@ -342,6 +354,7 @@ func New(cfg *Config) (*Engine, error) {
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
 	e.inst.sweepDownloads()
+	e.own.take(cfg.Own, *e.inst)
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil

@@ -63,6 +63,9 @@ type installer struct {
 	// cutoff is the running install's Engine.dependencyCutoff, nil for none.
 	cutoff   func(ctx context.Context) (time.Time, error)
 	toolsDir string
+	// trees is the folder that holds one folder a tool, with one a version, when
+	// it is not opt/. What goes there is not refused for its name in bin/.
+	trees string
 	// passEnv is Config.InstallerEnv.
 	passEnv []string
 }
@@ -138,7 +141,7 @@ func (in *installer) logger() *slog.Logger {
 }
 
 func (in *installer) binDir() string    { return binDir(in.toolsDir) }
-func (in *installer) optDir() string    { return optDir(in.toolsDir) }
+func (in *installer) optDir() string    { return cmp.Or(in.trees, optDir(in.toolsDir)) }
 func (in *installer) npmDir() string    { return npmDir(in.toolsDir) }
 func (in *installer) pythonDir() string { return pythonDir(in.toolsDir) }
 
@@ -307,37 +310,7 @@ func (in *installer) install(ctx context.Context, name string, t *Tool, aq *Aqua
 // symlink declared files into bin. Shared by the aqua and release
 // sources so the verify-then-swap ordering is not duplicated.
 func (in *installer) installFromSpec(ctx context.Context, name, version string, spec *InstallSpec) (bins []string, checksum string, err error) {
-	in.logf("downloading %s %s", name, version)
-
-	tmp, err := os.MkdirTemp(in.toolsDir, downloadPrefix+name+"-*")
-	if err != nil {
-		return nil, "", oserr.Failure("create the download directory", err)
-	}
-	defer os.RemoveAll(tmp)
-
-	dl := filepath.Join(tmp, "artifact")
-	artifact := weburl.New(spec.URL)
-	if derr := in.download(ctx, artifact, dl); derr != nil {
-		return nil, "", derr
-	}
-	f, err := os.Open(dl)
-	if err != nil {
-		return nil, "", oserr.Failure("open the download", err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return nil, "", oserr.Failure("inspect the download", err)
-	}
-	// One descriptor for the digest and the extraction: what is unpacked is
-	// what was verified, whatever happens to the name in between.
-	art := downloaded{data: io.NewSectionReader(f, 0, fi.Size()), asset: lastPathSegment(artifact.Raw())}
-	checksum, err = in.verifyArtifact(ctx, name, version, art, spec)
-	if err != nil {
-		return nil, "", err
-	}
-
-	versDir, declared, err := in.extractAndSwap(ctx, name, version, spec, art.data)
+	versDir, declared, checksum, err := in.fetch(ctx, name, version, spec)
 	if err != nil {
 		return nil, "", err
 	}
@@ -347,6 +320,41 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 	}
 	in.logf("installed %s %s (%s)", name, version, strings.Join(bins, ", "))
 	return bins, checksum, nil
+}
+
+// fetch is installFromSpec up to the version in its directory.
+func (in *installer) fetch(ctx context.Context, name, version string, spec *InstallSpec) (versDir string, declared []declaredBin, checksum string, err error) {
+	in.logf("downloading %s %s", name, version)
+
+	tmp, err := os.MkdirTemp(in.toolsDir, downloadPrefix+name+"-*")
+	if err != nil {
+		return "", nil, "", oserr.Failure("create the download directory", err)
+	}
+	defer os.RemoveAll(tmp)
+
+	dl := filepath.Join(tmp, "artifact")
+	artifact := weburl.New(spec.URL)
+	if derr := in.download(ctx, artifact, dl); derr != nil {
+		return "", nil, "", derr
+	}
+	f, err := os.Open(dl)
+	if err != nil {
+		return "", nil, "", oserr.Failure("open the download", err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", nil, "", oserr.Failure("inspect the download", err)
+	}
+	// One descriptor for the digest and the extraction: what is unpacked is
+	// what was verified, whatever happens to the name in between.
+	art := downloaded{data: io.NewSectionReader(f, 0, fi.Size()), asset: lastPathSegment(artifact.Raw())}
+	checksum, err = in.verifyArtifact(ctx, name, version, art, spec)
+	if err != nil {
+		return "", nil, "", err
+	}
+	versDir, declared, err = in.extractAndSwap(ctx, name, version, spec, art.data)
+	return versDir, declared, checksum, err
 }
 
 func (in *installer) installAqua(ctx context.Context, name, version string, aq *AquaPackage) (bins []string, checksum string, err error) {
@@ -375,6 +383,16 @@ type downloaded struct {
 // inferred.
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
+	case spec.digest != "":
+		h := sha256.New()
+		if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
+			return "", oserr.Failure("read the download", err)
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != spec.digest {
+			return "", in.refuseUnverified(name, version, fmt.Errorf("the app fixed SHA-256 %s for the download, which has %s", spec.digest, got))
+		}
+		in.logf("checksum verified (the app's own)")
+		return checksumVerified, nil
 	case spec.ChecksumURL != "":
 		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
 			return "", in.refuseUnverified(name, version, verr)
@@ -418,16 +436,11 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 	if !pathComponent(dir) {
 		return "", nil, fmt.Errorf("refusing to install %s: the version does not encode as one path component", name)
 	}
-	versDir := filepath.Join(in.optDir(), name, dir)
+	versDir := in.versionDir(name, version)
 	staging := residue(versDir, stagingSuffix)
 	declared, err := in.stageArtifact(ctx, name, version, spec, artifact, staging)
-	for _, b := range declared {
-		if err != nil {
-			break
-		}
-		if cerr := in.claimBin(b.name); cerr != nil {
-			err = b.file.fail("could not be linked", cerr)
-		}
+	if err == nil && in.trees == "" {
+		err = in.claimAll(declared)
 	}
 	if err == nil {
 		err = in.checkStaged(ctx, staging, filepath.Join(filepath.Dir(versDir), checkPrefix+rand.Text()), declared)
@@ -463,24 +476,62 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
 		return nil, err
 	}
-	binName := name
-	if len(spec.Files) > 0 {
-		binName = spec.Files[0].Name
-	}
-	if err := extractArtifact(ctx, artifact, spec.Format, staging, binName); err != nil {
+	if err := extractArtifact(ctx, artifact, spec.Format, staging, artifactName(name, spec)); err != nil {
 		return nil, err
 	}
-	if singleFile(spec.Format) {
-		spec = publishingAll(spec, binName)
-	}
-	declared, err := in.resolveDeclaredFiles(staging, spec)
+	declared, err := in.declaredIn(staging, name, spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := makeAllExecutable(staging, declared); err != nil {
 		return nil, err
 	}
 	if err := syncTree(staging); err != nil {
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// makeAllExecutable is makeExecutable for each program declared in tree.
+func makeAllExecutable(tree string, declared []declaredBin) error {
+	for _, b := range declared {
+		if err := makeExecutable(filepath.Join(tree, b.rel)); err != nil {
+			return b.file.fail("could not be made executable", err)
+		}
+	}
+	return nil
+}
+
+// declaredIn locates spec's programs in tree, which its artifact was extracted
+// into.
+func (in *installer) declaredIn(tree, name string, spec *InstallSpec) ([]declaredBin, error) {
+	if singleFile(spec.Format) {
+		spec = publishingAll(spec, artifactName(name, spec))
+	}
+	return in.resolveDeclaredFiles(tree, spec)
+}
+
+// artifactName is the name an artifact that is one file is written under.
+func artifactName(name string, spec *InstallSpec) string {
+	if len(spec.Files) > 0 {
+		return spec.Files[0].Name
+	}
+	return name
+}
+
+// versionDir is where version of name lies.
+func (in *installer) versionDir(name, version string) string {
+	return filepath.Join(in.optDir(), name, versionDirName(version))
+}
+
+// claimAll is claimBin for every declared program.
+func (in *installer) claimAll(declared []declaredBin) error {
+	for _, b := range declared {
+		if err := in.claimBin(b.name); err != nil {
+			return b.file.fail("could not be linked", err)
+		}
+	}
+	return nil
 }
 
 // publishingAll is spec with every declared name on file, the one file of an
@@ -597,10 +648,9 @@ func (r fileRef) fail(op string, err error) error {
 	return oserr.Failure(msg, err)
 }
 
-// resolveDeclaredFiles locates each declared binary inside tree, proves it
-// sits inside it and leaves it executable. When spec.SearchFiles is set the
-// declared paths are guesses and a miss falls back to finding the file in
-// the tree.
+// resolveDeclaredFiles locates each declared binary inside tree and proves it
+// sits inside it, changing nothing. When spec.SearchFiles is set the declared
+// paths are guesses and a miss falls back to finding the file in the tree.
 func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
 	// Each file is compared resolved, and the way to tree may lead over a link.
 	tree, err := filepath.EvalSymlinks(tree)
@@ -667,9 +717,9 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 }
 
 // resolveInsideInstall resolves one declared file to a real path proven
-// to sit inside the install dir, and leaves it executable. Symlinks are
-// resolved BEFORE stat/chmod/link, because extraction keeps an archive's
-// in-tree symlink members and a declared name can be one.
+// to sit inside the install dir. Symlinks are resolved BEFORE stat/chmod/link,
+// because extraction keeps an archive's in-tree symlink members and a declared
+// name can be one.
 // Residual gap: containment is a name-based TOCTOU, since no inode
 // identity carries into makeExecutable's open or linkBin's publish.
 // A failure returns the failed operation as fixed text, with its cause.
@@ -680,9 +730,6 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 	}
 	if !insideStrictly(installRoot, resolved) {
 		return "", "escapes the install dir via symlink", nil
-	}
-	if err := makeExecutable(resolved); err != nil {
-		return "", "could not be made executable", err
 	}
 	return resolved, "", nil
 }
@@ -1095,7 +1142,7 @@ func (in *installer) claimBin(name string) error {
 		return nil
 	case err != nil:
 		return oserr.Failure("look up the bin/ entry", err)
-	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir()):
+	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir(), ownDir(in.toolsDir)):
 		return nil
 	}
 	return fmt.Errorf("bin/%s is not a link into this engine's opt, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
@@ -1114,16 +1161,21 @@ func linkInto(link string, trees ...string) bool {
 	return slices.ContainsFunc(trees, func(tree string) bool { return insideStrictly(pathinside.Root(tree), target) })
 }
 
-// linkBin publishes bin/<name> as a symlink to target by renaming a
+// linkBin is publishLink for a name claimBin grants.
+func (in *installer) linkBin(name, target string) error {
+	if err := in.claimBin(name); err != nil {
+		return err
+	}
+	return in.publishLink(name, target)
+}
+
+// publishLink publishes bin/<name> as a symlink to target by renaming a
 // temp-named link over it, so PATH never lacks the name, then flushes the
 // bin dir's entry list so the link survives a crash. A failed barrier
 // restores the previous link: the install is failing, and the tool that was
 // on PATH before must stay the one on PATH.
-func (in *installer) linkBin(name, target string) error {
+func (in *installer) publishLink(name, target string) error {
 	if err := ensureManagedDir(in.toolsDir, in.binDir()); err != nil {
-		return err
-	}
-	if err := in.claimBin(name); err != nil {
 		return err
 	}
 	link := filepath.Join(in.binDir(), name)

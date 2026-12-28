@@ -56,6 +56,7 @@ const (
 	JobKindUpdate         = "update"
 	JobKindReconcile      = "reconcile"       // converge disk to intent (install missing + disable extras)
 	JobKindCatalogRefresh = "catalog-refresh" // fetch + verify + swap the published catalog
+	JobKindOwn            = "own"             // install a tool of Config.Own
 )
 
 // ErrorCodeForgeRateLimited is Job.ErrorCode for a job a GitHub or GitLab
@@ -224,12 +225,28 @@ type SystemTool struct {
 	Installed bool   `json:"installed"`
 }
 
+// OwnToolInfo is one tool of Config.Own in Inventory.
+type OwnToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Version is the one the app wants, InstalledVersion the one that works now,
+	// empty for none. They differ while the wanted one cannot be had.
+	Version          string `json:"version"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	// LastError is why the wanted version could not be installed or checked.
+	LastError string `json:"last_error,omitempty"`
+}
+
 // Inventory is the full read-side snapshot: every manifest entry joined
 // with state, the system group, and the active job.
 type Inventory struct {
 	Job    *Job         `json:"job,omitempty"`
 	Tools  []ToolInfo   `json:"tools"`
 	System []SystemTool `json:"system"`
+	// Own are the tools the app itself fixed (Config.Own), sorted by name. No
+	// call changes or removes one, and a tool of the same name in Tools is
+	// another one.
+	Own []OwnToolInfo `json:"own,omitempty"`
 	// AptPackages are installed Debian packages with no manifest row: the
 	// ones a user or an agent installed themselves. Absent when apt is not
 	// this host's package manager, or when the enumeration failed — an

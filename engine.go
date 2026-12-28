@@ -181,7 +181,7 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	}
 	installing := e.queue.InstallingSet()
 
-	res := &Inventory{Tools: []ToolInfo{}, System: e.systemTools(), Job: e.queue.Active()}
+	res := &Inventory{Tools: []ToolInfo{}, System: e.systemTools(), Own: e.ownInventory(ctx), Job: e.queue.Active()}
 	// Discovered packages exclude anything the manifest holds, whatever its
 	// source: a name in Tools is already rendered there, and a package that
 	// appeared in both groups would offer a delete control in one and not the
@@ -1237,6 +1237,9 @@ func (e *Engine) reconcile() (*Job, error) {
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	if t, own := e.own.tools[name]; own {
+		return e.ensureOwn(ctx, name, &t)
+	}
 	row, ready, err := e.ensureVerdict(ctx, name)
 	if err != nil {
 		return err
@@ -1253,7 +1256,12 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	final, err := e.queue.Wait(ctx, jv.ID)
+	return e.waitInstalled(ctx, name, jv)
+}
+
+// waitInstalled waits for job, an install of name, and returns its error.
+func (e *Engine) waitInstalled(ctx context.Context, name string, job *Job) error {
+	final, err := e.queue.Wait(ctx, job.ID)
 	if err != nil {
 		return err
 	}
@@ -1351,6 +1359,8 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		return e.runUpdate(ctx, j, output)
 	case JobKindReconcile:
 		return e.runReconcile(ctx, j, output)
+	case JobKindOwn:
+		return e.runOwn(ctx, j.names[0], output)
 	case JobKindCatalogRefresh:
 		// No hydration first: the refresh REPLACES the knowledge
 		// hydration reads. Sparse entries pick up the fresh catalog on
