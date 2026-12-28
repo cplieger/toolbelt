@@ -22,43 +22,39 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 		"schema version": {`{"version":` + marker + `}`, "unsupported manifest schema version, want 2"},
 		"overflowing version": {
 			`{"version":9` + marker + marker + marker + `}`,
-			"parse: value does not fit its Go type at byte 42 in version",
+			"parse: wrong type at byte 11 in version",
 		},
 		"wrong type under a key": {
 			fmt.Sprintf(`{"version":%d,"tools":{"k%s":{"disabled":"%s"}}}`, ManifestVersion, marker, marker),
-			"parse: value does not fit its Go type at byte 60 in tools[*].disabled: want boolean, got string",
+			"parse: wrong type at byte 48 in tools[*].disabled: want boolean, got string",
 		},
 		"dotted key": {
 			fmt.Sprintf(`{"version":%d,"tools":{"a.%s.b":{"requires":"%s"}}}`, ManifestVersion, marker, marker),
-			"parse: value does not fit its Go type at byte 63 in tools[*].requires: want array, got string",
+			"parse: wrong type at byte 51 in tools[*].requires: want array, got string",
 		},
 		"wrong type in a list": {
 			fmt.Sprintf(`{"version":%d,"tools":{"k%s":{"requires":["a",%s]}}}`, ManifestVersion, marker, marker),
-			"parse: value does not fit its Go type at byte 63 in tools[*].requires[1]: want string, got number",
+			"parse: wrong type at byte 53 in tools[*].requires[1]: want string, got number",
 		},
-		"syntax": {`{"version":2,"tools":{"` + marker + `" x}}`, "parse: malformed JSON at byte 34"},
+		"syntax": {`{"version":2,"tools":{"` + marker + `" x}}`, "parse: malformed at byte 35 in tools[*]"},
 		"invalid UTF-8": {
 			fmt.Sprintf(`{"version":%d,"tools":{"t":{"version":"%s`+"\xff"+`"}}}`, ManifestVersion, marker),
-			"parse: invalid Unicode text in a string at byte 37",
+			"parse: invalid utf8 at byte 48 in tools[*].version",
 		},
 		"lone surrogate": {
 			fmt.Sprintf(`{"version":%d,"tools":{"t":{"version":"%s\ud800"}}}`, ManifestVersion, marker),
-			"parse: invalid Unicode text in a string at byte 37",
+			"parse: invalid utf8 at byte 48 in tools[*].version",
 		},
 		"repeated tool": {
 			fmt.Sprintf(`{"version":%d,"tools":{"k%s":{},"k%s":{}}}`, ManifestVersion, marker, marker),
-			"parse: duplicate object key at byte 39",
-		},
-		"repeated member in another case": {
-			fmt.Sprintf(`{"version":%d,"Version":%s}`, ManifestVersion, marker),
-			"parse: duplicate object key at byte 13",
+			"parse: duplicate name at byte 39 in tools[*]",
 		},
 		"nesting past the bound": {
 			fmt.Sprintf(`{"version":%d,"tools":{"t":{"requires":%s"%s"%s}}}`, ManifestVersion, strings.Repeat("[", 62), marker, strings.Repeat("]", 62)),
-			// The 65th opener is the 62nd "[", whose following byte is 38+62.
-			"parse: nesting depth over 64 at byte 100",
+			// The 65th opener is the 62nd "[", at byte 38+61.
+			"parse: too deep, over 64 at byte 99",
 		},
-		"trailing data": {fmt.Sprintf(`{"version":%d} {"k":"%s"}`, ManifestVersion, marker), "parse: trailing data after top-level value at byte 14"},
+		"trailing data": {fmt.Sprintf(`{"version":%d} {"k":"%s"}`, ManifestVersion, marker), "parse: trailing data at byte 14"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseManifest([]byte(tc.doc))
@@ -77,12 +73,12 @@ func TestManifestDecodeErrorsOmitTheValue(t *testing.T) {
 func TestStateDecodeErrorOmitsTheValue(t *testing.T) {
 	const marker = "MARKER-ts"
 	for name, tc := range map[string]struct{ doc, want string }{
-		"timestamp":      {`{"tools":{"jq":{"installed_at":"` + marker + `"}}}`, "a timestamp is not RFC 3339 in tools[*].updated_at or tools[*].installed_at"},
-		"timestamp type": {`{"tools":{"` + marker + `":{"updated_at":false}}}`, "value does not fit its Go type at byte 41 in tools[*].updated_at"},
-		"wrong type":     {`{"tools":{"` + marker + `":{"bins":"` + marker + `"}}}`, "value does not fit its Go type at byte 41 in tools[*].bins: want array, got string"},
-		"repeated tool":  {`{"tools":{"` + marker + `":{},"` + marker + `":{}}}`, "duplicate object key at byte 25"},
-		"unknown member": {`{"tools":{},"` + marker + `":1}`, "object member names no struct field at byte 12"},
-		"trailing data":  {`{"tools":{}} {"` + marker + `":1}`, "trailing data after top-level value at byte 13"},
+		"timestamp":      {`{"tools":{"jq":{"installed_at":"` + marker + `"}}}`, "a timestamp is not RFC 3339 in tools[*].installed_at"},
+		"timestamp type": {`{"tools":{"` + marker + `":{"updated_at":false}}}`, "wrong type at byte 36 in tools[*].updated_at"},
+		"wrong type":     {`{"tools":{"` + marker + `":{"bins":"` + marker + `"}}}`, "wrong type at byte 30 in tools[*].bins: want array, got string"},
+		"repeated tool":  {`{"tools":{"` + marker + `":{},"` + marker + `":{}}}`, "duplicate name at byte 25 in tools[*]"},
+		"unknown member": {`{"tools":{},"` + marker + `":1}`, "unknown field at byte 12"},
+		"trailing data":  {`{"tools":{}} {"` + marker + `":1}`, "trailing data at byte 13"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -121,16 +117,16 @@ func TestCatalogDecodeErrorNamesNoKey(t *testing.T) {
 // decoded with one row lost or the text replaced.
 func TestOverlayRefusesARepeatedNameOrInvalidText(t *testing.T) {
 	for name, tc := range map[string]struct {
-		doc    string
-		target error
+		doc  string
+		kind jsonx.Kind
 	}{
-		"repeated tool":  {`{"entries":{"SECRET-a":{"description":"one"},"SECRET-a":{"description":"two"}}}`, jsonx.ErrDuplicateKey},
-		"invalid UTF-8":  {`{"entries":{"tool-a":{"description":"` + "\xff" + `"}}}`, jsonx.ErrInvalidUTF8},
-		"lone surrogate": {`{"entries":{"tool-a":{"description":"\ud800"}}}`, jsonx.ErrInvalidUTF8},
+		"repeated tool":  {`{"entries":{"SECRET-a":{"description":"one"},"SECRET-a":{"description":"two"}}}`, jsonx.DuplicateName},
+		"invalid UTF-8":  {`{"entries":{"tool-a":{"description":"` + "\xff" + `"}}}`, jsonx.InvalidUTF8},
+		"lone surrogate": {`{"entries":{"tool-a":{"description":"\ud800"}}}`, jsonx.InvalidUTF8},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeOverlay([]byte(tc.doc)); !errors.Is(err, tc.target) || strings.Contains(err.Error(), "SECRET") {
-				t.Errorf("decodeOverlay = %v, want %v naming no key", err, tc.target)
+			if _, err := decodeOverlay([]byte(tc.doc)); !refusedAs(err, tc.kind) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("decodeOverlay = %v, want %s naming no key", err, tc.kind)
 			}
 		})
 	}
@@ -140,7 +136,7 @@ func TestOverlayRefusesARepeatedNameOrInvalidText(t *testing.T) {
 // opening quote of the second "SECRET-a" instead of quoting it.
 func TestOverlayRepeatedNameNamesItsByte(t *testing.T) {
 	const doc = `{"entries":{"SECRET-a":{"description":"one"},"SECRET-a":{"description":"two"}}}`
-	const want = "duplicate object key at byte 45"
+	const want = "duplicate name at byte 45 in entries[*]"
 	if _, err := decodeOverlay([]byte(doc)); err == nil || err.Error() != want {
 		t.Errorf("decodeOverlay = %v, want %q", err, want)
 	}
@@ -152,8 +148,8 @@ func TestOverlayRepeatedNameNamesItsByte(t *testing.T) {
 func TestWriteManifestRefusesAnUnknownMemberByName(t *testing.T) {
 	const marker = "SECRETFIELD4242"
 	for name, tc := range map[string]struct{ doc, want string }{
-		"at the top": {fmt.Sprintf(`{"version":%d,"tools":{},"%s":1}`, ManifestVersion, marker), "parse: object member names no struct field at byte 24"},
-		"in a row":   {fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","%s":1}}}`, ManifestVersion, marker), "parse: object member names no struct field at byte 45"},
+		"at the top": {fmt.Sprintf(`{"version":%d,"tools":{},"%s":1}`, ManifestVersion, marker), "parse: unknown field at byte 24"},
+		"in a row":   {fmt.Sprintf(`{"version":%d,"tools":{"t":{"source":"manual","%s":1}}}`, ManifestVersion, marker), "parse: unknown field at byte 45 in tools[*]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := WriteManifest(t.TempDir(), []byte(tc.doc))
@@ -170,11 +166,13 @@ func TestWriteManifestRefusesAnUnknownMemberByName(t *testing.T) {
 func TestPublicDecodeBoundariesNameNoKey(t *testing.T) {
 	const marker = "SECRETKEY4242"
 	repeated := fmt.Sprintf(`{"version":%d,"tools":{"%s":{},"%s":{}}}`, ManifestVersion, marker, marker)
-	// The member is spelled Disabled: the path names the declared field.
-	wrongType := fmt.Sprintf(`{"version":%d,"tools":{"%s":{"Disabled":1}}}`, ManifestVersion, marker)
+	wrongType := fmt.Sprintf(`{"version":%d,"tools":{"%s":{"disabled":1}}}`, ManifestVersion, marker)
+	// A name counts as it is written, so this one is no "disabled".
+	otherCase := fmt.Sprintf(`{"version":%d,"tools":{"%s":{"Disabled":1}}}`, ManifestVersion, marker)
 	for name, tc := range map[string]struct{ doc, want string }{
-		"repeated tool": {repeated, "parse: duplicate object key at byte 41"},
-		"wrong type":    {wrongType, "parse: value does not fit its Go type at byte 51 in tools[*].disabled: want boolean, got number"},
+		"repeated tool": {repeated, "parse: duplicate name at byte 41 in tools[*]"},
+		"wrong type":    {wrongType, "parse: wrong type at byte 50 in tools[*].disabled: want boolean, got number"},
+		"another case":  {otherCase, "parse: unknown field at byte 39 in tools[*]"},
 	} {
 		t.Run("WriteManifest "+name, func(t *testing.T) {
 			if err := WriteManifest(t.TempDir(), []byte(tc.doc)); !errors.Is(err, ErrManifestInvalid) || err.Error() != tc.want {

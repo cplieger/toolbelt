@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +22,6 @@ import (
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/jsonx/v2"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	goversion "github.com/hashicorp/go-version"
@@ -770,20 +771,20 @@ var errInfoRead = errors.New("info read")
 // member's "version", reading no further, or with allowPre the highest of it
 // and the prereleases among the "releases".
 func pypiVersion(r io.Reader, allowPre bool) (string, error) {
-	dec := jsonx.NewDecoder(r, 0)
+	dec := jsontext.NewDecoder(r)
 	var version string
 	releases := make([]string, 0, 64)
-	err := dec.Object(func(key string) error {
+	err := eachMember(dec, func(key string) error {
 		switch {
 		case key == "releases" && allowPre:
 			return pypiReleases(dec, &releases)
 		case key != "info":
-			return dec.Skip()
+			return dec.SkipValue()
 		}
 		var info struct {
 			Version string `json:"version"`
 		}
-		if err := dec.Decode(&info); err != nil {
+		if err := jsonv2.UnmarshalDecode(dec, &info); err != nil {
 			return err
 		}
 		version = info.Version
@@ -804,13 +805,13 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 
 // pypiReleases adds each release that holds a file its maker did not withdraw
 // ("yanked", https://peps.python.org/pep-0592/).
-func pypiReleases(dec *jsonx.Decoder, releases *[]string) error {
+func pypiReleases(dec *jsontext.Decoder, releases *[]string) error {
 	type file struct {
 		Yanked bool `json:"yanked"`
 	}
-	return dec.Object(func(release string) error {
+	return eachMember(dec, func(release string) error {
 		var files []file
-		if err := dec.Decode(&files); err != nil {
+		if err := jsonv2.UnmarshalDecode(dec, &files); err != nil {
 			return err
 		}
 		if slices.ContainsFunc(files, func(f file) bool { return !f.Yanked }) {
