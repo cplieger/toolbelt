@@ -592,7 +592,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 		return v
 	}
 	if !declared || want == "" {
-		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: namesArgument(out, args)}
+		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 	}
 	if !versionAnswered(e.withoutTreePaths(out), want) {
 		reason := fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want)
@@ -602,7 +602,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 			failure:   &outputError{op: probeOp, text: reason, class: "reported another version"},
 		}
 	}
-	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: namesArgument(out, args)}
+	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 }
 
 // execProbe runs the probe command through runOwned with the engine's PATH
@@ -652,7 +652,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (a
 	if !isExit {
 		return answer, 0, nil
 	}
-	if couldNotExecute(exit.ExitCode()) {
+	if couldNotExecute(exit.ExitCode()) && !refusedOption(exit.ExitCode(), answer, args) {
 		return answer, 0, &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(answer), cause: exit}
 	}
 	return answer, exit.ExitCode(), nil
@@ -706,6 +706,17 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 // signal), so the answer is the launcher's and not the program's.
 func couldNotExecute(status int) bool {
 	return status == exitCannotRun || status == exitCouldNotExecute || slices.Contains(faultSignals, syscall.Signal(status-128))
+}
+
+// refusedOption reports a program that ran and refused an option of args with a
+// status a shell gives for one it could not run, as skaffold does: it repeats the
+// option as it was given, as a word of its own. In tool-v1.2.3, the name of a
+// missing file, -v is none. A launcher that prints what it starts can do that
+// too, so the answer is no more than any other error status (runProbe).
+func refusedOption(status int, out string, args []string) bool {
+	return (status == exitCannotRun || status == exitCouldNotExecute) && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "-") && regexp.MustCompile(`(^|[^\w-])`+regexp.QuoteMeta(arg)+`($|[^\w-])`).MatchString(out)
+	})
 }
 
 // namesArgument reports whether out repeats an option of args, whatever its
