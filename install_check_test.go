@@ -68,6 +68,11 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			wantReason: "cannot execute: bin/tool-part: error while loading shared libraries: libfoo.so.1",
 			wantLog:    "the probe did not run",
 		},
+		"a launcher that says what it starts": {
+			update:     "#!/bin/sh\necho \"+ tool-real --version\" >&2; echo \"tool-real: not found\" >&2; exit 127",
+			wantReason: "ended with exit status 127, and the installed version ends it without an error",
+			wantLog:    "bin/tool --version ended with exit status 127",
+		},
 		"another processor": {
 			update:     "\x7fELF",
 			wantReason: "cannot execute bin/tool",
