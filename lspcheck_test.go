@@ -318,6 +318,34 @@ func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
 	}
 }
 
+// A server that can never be asked, before one that says nothing, keeps no job
+// coming back.
+func TestCheckServers_ComeToAnEnd(t *testing.T) {
+	orig := lspAnswerWait
+	t.Cleanup(func() { lspAnswerWait = orig })
+	lspAnswerWait = 500 * time.Millisecond
+	e := serverEngine(t)
+	turn := filepath.Join(t.TempDir(), "turn")
+	asked := placeServer(t, e, `echo >> '`+turn+`'; [ $(($(wc -l < '`+turn+`') % 2)) = 1 ] && kill -KILL $$; exec sleep 60`)
+	seedManifest(t, e, map[string]Tool{
+		"srv":  {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+		"srv2": {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+	})
+	for _, name := range []string{"srv", "srv2"} {
+		if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.InstalledVersion = "1" }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, err := e.queue.Enqueue(JobKindCheckServers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
+	if active, _ := e.Jobs(); active != nil || asked() != 2 {
+		t.Errorf("after one round: %d questions and the job %+v, want two and none", asked(), active)
+	}
+}
+
 func TestServerWords_KeepsBothEndsOfALongText(t *testing.T) {
 	e := newTestEngine(t, nil)
 	var said bothEnds

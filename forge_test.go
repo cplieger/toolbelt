@@ -51,6 +51,21 @@ func (f *restForge) repoURL(repo forgeapi.RepoRef) string {
 	return "https://api.github.com/repos/" + repo.Selector
 }
 
+// noClient answers every question with an error of its own, so that no test asks the
+// real GitHub who built a file.
+var noClient = sync.OnceValue(func() *forgeapi.Client {
+	c, err := forgeapi.Open(context.Background(), forgeapi.Connection{WebBaseURL: "https://github.com", APIBaseURL: "https://api.github.com", Anonymous: true}, forgeapi.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		panic(err)
+	}
+	c.Close()
+	return c
+})
+
+func (f *restForge) ForgeClient() *forgeapi.Client { return noClient() }
+
+func (f *fakeForge) ForgeClient() *forgeapi.Client { return noClient() }
+
 // get answers few of the codes forgeapi's clients give, so a test of the
 // engine's failure classes reads through forgeapi's own fakes instead.
 func (f *restForge) get(ctx context.Context, op, u string, out any) error {

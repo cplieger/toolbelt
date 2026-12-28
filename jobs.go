@@ -24,7 +24,7 @@ const (
 	// the lines past it are dropped from the stream (the ring still keeps
 	// them) and counted.
 	outputBatchBytes = 256 << 10
-	// jobQueueCap bounds queued (not yet running) jobs; a reconcile is
+	// jobQueueCap bounds queued (not yet running) jobs; a kind that joins is
 	// exempt, neither counted nor refused, because enqueue coalesces it to
 	// one.
 	jobQueueCap = 8

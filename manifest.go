@@ -141,15 +141,14 @@ type ToolStatus struct {
 	// attempt; cleared on success.
 	LastError string `json:"last_error,omitempty"`
 	// Checksum records how the installed artifact's integrity was
-	// established: "verified" (the definition declared a checksum
-	// source and the digest matched) or "unverified" (it declared
-	// none). Empty for sources without artifact checksums (npm, pip,
+	// established: "verified" (it matched the checksum the publisher or
+	// GitHub states) or "unverified" (neither states one). Empty for sources without artifact checksums (npm, pip,
 	// cargo, go, manual). This is the durable answer to "was this tool
 	// installed unverified?".
 	Checksum string `json:"checksum,omitempty"`
-	// Provenance is "attested" for a file from GitHub that the publisher's own
-	// build signed, as GitHub's attestation of it shows, and else empty.
-	Provenance string `json:"provenance,omitempty"`
+	// Signed is the last version in use that its publisher's own build signed, as
+	// GitHub's attestation showed. A person who takes one without ends it.
+	Signed string `json:"signed,omitempty"`
 	// Bins are the names this tool owns in the bin dir (symlinks),
 	// removed on uninstall.
 	Bins []string `json:"bins,omitempty"`

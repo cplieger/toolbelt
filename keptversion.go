@@ -42,10 +42,11 @@ func markUsed(tree string) {
 	_ = os.Chtimes(tree, now, now)
 }
 
-// fallBack puts the newest kept version of name that passes its check into use,
-// after t could not be installed and the version in use, st's, does not run
-// either. It returns that version, "" for none. Every folder is of st's source:
-// an install from another one removes them (installRow).
+// fallBack puts the version of name on disk that was used last and passes its
+// check into use, after t could not be installed and the version in use, st's, does
+// not run either. That can be st's own, when only its link was at fault. It
+// returns that version, "" for none. Every folder is of st's source: an install
+// from another one removes them (installRow).
 func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolStatus, output func(string)) string {
 	kind := sourceKind(t.Source)
 	if kind != SourceAqua && kind != SourceRelease || st.InstalledVersion == "" || !st.sameSource(t) {
@@ -59,14 +60,16 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 		if ctx.Err() != nil {
 			return ""
 		}
-		if version == t.Version || version == st.InstalledVersion {
-			continue
-		}
 		old := *t
 		old.Version = version
 		bins, err := e.useKept(ctx, name, &old)
 		if err == nil {
-			err = e.commitInstall(name, &old, &installOutcome{bins: bins, provenance: st.Provenance})
+			// Of an older version nobody noted how it was verified.
+			res := installOutcome{bins: bins, checksum: checksumUnverified, kept: true}
+			if version == st.InstalledVersion {
+				res.checksum = st.Checksum
+			}
+			err = e.commitInstall(name, &old, &res)
 		}
 		if err != nil {
 			e.log.Warn("toolbelt: a kept version does not work either", "tool", name, "version", version, "error", err)

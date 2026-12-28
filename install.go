@@ -119,8 +119,6 @@ var checksumAlgs = map[string]struct {
 // the ecosystem backends, which carry their own integrity checks).
 type installOutcome struct {
 	checksum string
-	// provenance is ToolStatus.Provenance.
-	provenance string
 	// version is the version the package manager reports it installed,
 	// set by sources whose install can land on another version than the
 	// row's (apt); empty means the row's version is what landed.
@@ -129,6 +127,9 @@ type installOutcome struct {
 	pmBins  []string
 	// skippedScripts names the npm packages whose install script did not run.
 	skippedScripts []string
+	// signed marks a file that its publisher's own build signed, kept a version that
+	// was on disk already.
+	signed, kept bool
 	// apt marks an install whose artifacts this engine does not own: an
 	// apt package lands in /usr, on the container layer, so it produces
 	// no bins to link and nothing to remove on uninstall. Recorded so the
@@ -362,8 +363,8 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 		return "", nil, "", err
 	}
 	if in.signed != nil {
-		if err = in.signed(ctx, spec.URL, art); err != nil {
-			return "", nil, "", err
+		if serr := in.signed(ctx, spec.URL, art); serr != nil {
+			return "", nil, "", serr
 		}
 	}
 	versDir, declared, err = in.extractAndSwap(ctx, name, version, spec, art.data)
@@ -411,7 +412,7 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 		return "", in.refuseUnverified(name, version,
 			errors.New("the definition declares a checksum source but it resolved to no URL"))
 	default:
-		digest, err := in.githubDigest(ctx, spec.URL)
+		digest, err := in.githubDigest(ctx, spec)
 		if cerr := ctx.Err(); cerr != nil {
 			return "", cerr
 		}

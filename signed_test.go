@@ -135,9 +135,9 @@ func TestSignedBy_OnlyGitHubsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	art := downloaded{data: openArtifact(t, path), asset: "x"}
-	got, err := s.signedBy(t.Context(), &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}, &ToolStatus{Provenance: provenanceAttested, InstalledVersion: "v0"}, "https://dl.example.com/v1.0.0/x", art)
-	if got != "" || err != nil {
-		t.Errorf("signedBy = %q, %v; want nothing asked and nothing held", got, err)
+	got, err := s.signedBy(t.Context(), &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}, &ToolStatus{Signed: "v0", InstalledVersion: "v0"}, "https://dl.example.com/v1.0.0/x", art)
+	if got || err != nil {
+		t.Errorf("signedBy = %v, %v; want nothing asked and nothing held", got, err)
 	}
 }
 
@@ -169,12 +169,39 @@ func TestForge_Client(t *testing.T) {
 		"the client itself":      {c, c},
 		"a reader that names it": {&signedReader{c: c}, c},
 		"a reader that has none": {&signedReader{}, nil},
-		"another reader":         {&restForge{}, nil},
+		"another reader":         {struct{ ForgeReader }{&restForge{}}, nil},
 		"nothing":                {nil, nil},
 	} {
 		got, err := newForge(forgeapi.FamilyGitHub, tc.passed, nil, slog.Default()).client(t.Context())
 		if err != nil || got == nil || tc.want != nil && got != tc.want || tc.want == nil && got == c {
 			t.Errorf("%s: client = %p, %v; want %p or one of the engine's own", name, got, err, tc.want)
 		}
+	}
+}
+
+// The version that stands in for a broken one does not end the rule, and is not
+// called signed.
+func TestSigned_AKeptVersionInUse(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1"}
+	s := newSignedTool(t, files)
+	addFixtureTool(t, s.Engine, "tool", "v1.0.0", false)
+	files["v2.0.0"] = "#!/bin/sh\necho tool 2"
+	s.sign("v2.0.0", fits)
+	update(t, s.Engine)
+	path, err := filepath.EvalSymlinks(filepath.Join(s.binDir(), "tool"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	delete(files, "v2.0.0")
+	reconcile(t, s.Engine)
+	if row := rowOf(t, s.Engine); row.InstalledVersion != "v1.0.0" || row.Provenance != "" {
+		t.Fatalf("row = %s, provenance %q; want v1.0.0 in use and nothing said of it", row.InstalledVersion, row.Provenance)
+	}
+	files["v3.0.0"] = "#!/bin/sh\necho tool 3"
+	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "v3.0.0 has no signature of the publisher's own build, as v2.0.0 has") {
+		t.Errorf("an update of all = %s %q, want v3.0.0 held back for v2.0.0's signature", final.State, final.Error)
 	}
 }
