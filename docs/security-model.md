@@ -12,10 +12,10 @@ Some publishers offer a checksum that the registry does not mention. The catalog
 
 A file from a GitHub release is also asked about: did the publisher's own build make it? Many publishers let GitHub sign what their build made. The engine asks GitHub for that signature before it unpacks the file, and checks with Go's own packages that it comes from a build of that repository and is for this very file. The row then says `"provenance": "attested"`.
 
-- A file that somebody uploaded by hand, with a stolen key for example, has no such signature. The exception is an older file of the publisher's own under a new number.
-- When a new version has no signature and an earlier one in use had one, an update of all tools leaves it out. It asks again after a week. `last_error` and one line of the log say why. An update that names the tool takes it, because publishers do change how they build.
+- A file that somebody uploaded by hand, with a stolen key for example, has no such signature. The exception is another file that the publisher's own build made, such as an older one under a new number.
+- When a new version has no signature and an earlier one in use had one, an update of all tools leaves it out. A file from another site than GitHub has none. It asks again after a week. `last_error` and one line of the log say why. An update that names the tool takes it, because publishers do change how they build.
 - The same holds for a signature of another repository that has the name now. GitHub gives a name that was given up to whoever asks for it, so the engine remembers the number of the repository.
-- A signature that this version of the engine cannot judge, for example after Sigstore changed its certificates, counts as none. One of another repository, or for another file, is refused, whoever asks.
+- A signature that this version of the engine cannot judge, for example after Sigstore changed its certificates, counts as none. One that contradicts what GitHub says of it, because it names another repository or another file, is refused, whoever asks.
 - When GitHub does not answer, a tool with a signed version waits for the next start. Every other tool is installed.
 - It does not help against somebody who changes the publisher's code and lets the real build run. Whoever ran code once in the publisher's build can also have kept the key they got there, and sign files with it later. Sigstore's public log would show that, and the engine does not ask it.
 - The two certificates of Sigstore's authority are part of the engine. If that authority were ever withdrawn, an older version of your app would go on trusting it.
