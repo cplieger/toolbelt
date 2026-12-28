@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // ownSource serves the app's own tool at each version of files, until it is
@@ -213,7 +212,13 @@ func TestOwn_TheVersionBeforeComesBack(t *testing.T) {
 		t.Errorf("EnsureInstalled = %v, want what kept 2.0.0 away", err)
 	}
 	wantOwn(t, e, "1.0.0")
-	src.down = false
+	next := src.start(t, src.tool("3.0.0"))
+	if err := next.EnsureInstalled(t.Context(), "kiro"); err == nil {
+		t.Error("EnsureInstalled of a version that is nowhere = nil")
+	}
+	wantOwn(t, next, "1.0.0")
+	src.files["2.0.0"], src.down = kiro("2.0.0"), false
+	e = src.start(t, src.tool("2.0.0"))
 	if err := e.EnsureInstalled(t.Context(), "kiro"); err != nil {
 		t.Errorf("EnsureInstalled once it can be had = %v", err)
 	}
@@ -274,14 +279,7 @@ func TestOwn_WhatStaysOnDisk(t *testing.T) {
 	}
 	src.installed(t, "1.0.0")
 	src.installed(t, "2.0.0")
-	// The app goes back to 1.0.0, so that is the one used last.
-	past := time.Now().Add(-time.Hour)
-	for _, version := range []string{"1.0.0", "2.0.0"} {
-		if err := os.Chtimes(filepath.Join(src.toolsDir(), "own", "kiro", version), past, past); err != nil {
-			t.Fatal(err)
-		}
-	}
-	src.installed(t, "1.0.0")
+	src.installed(t, "1.0.0") // the app goes back, so this is the one used last
 	if err := os.Mkdir(filepath.Join(src.toolsDir(), "own", "kiro", ".3.0.0.staging"), 0o755); err != nil {
 		t.Fatal(err)
 	}

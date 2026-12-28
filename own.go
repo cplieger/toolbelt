@@ -106,11 +106,15 @@ func (t *OwnTool) digest() string {
 // started from any of these folders yet.
 func (o *ownTools) prune() {
 	for name, t := range o.tools {
-		// The wanted version counts as used now, so that a later New keeps it.
-		now := time.Now()
-		_ = os.Chtimes(o.inst.versionDir(name, t.Version), now, now)
 		o.inst.pruneOldVersions(name, t.Version, 1)
 	}
+}
+
+// used marks v's folder as the one used last. A failure costs only which older
+// version the next New keeps.
+func (v *ownVersion) used() {
+	now := time.Now()
+	_ = os.Chtimes(v.tree, now, now)
 }
 
 // note records err as why name's last install failed, nil for one that did not.
@@ -211,6 +215,7 @@ func (e *Engine) ensureOwn(ctx context.Context, name string, t *OwnTool) error {
 		return err
 	}
 	if v.Version == t.Version && len(e.own.inst.unlinked(name, &v)) == 0 {
+		v.used()
 		e.own.note(name, nil)
 		return nil
 	}
@@ -247,6 +252,7 @@ func (e *Engine) runOwn(ctx context.Context, name string, output func(string)) e
 		return cerr
 	}
 	if v.Version != "" {
+		v.used()
 		in.linkOwn(name, &v)
 		if err != nil {
 			err = fmt.Errorf("%w; %s stays in use", err, v.Version)
