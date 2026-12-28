@@ -57,6 +57,9 @@ go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
 
 go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
     verify -catalog tool-catalog.json -require required-tools.txt
+
+go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@latest \
+    try -catalog tool-catalog.json -part 1 -parts 28 -out tries.json
 ```
 
 Compiling requires `-mise <dir>` and `-aqua <dir>`. It also takes any number of `-overlay <file>`, plus `-refs name=<tag>@<commit>,...` and `-out <file>`, which defaults to `tool-catalog.json`. The compiler has no curated tool set of its own. Your bundled tools reach the catalog through `-overlay`, or at run time through `Config.CatalogOverlays`.
@@ -74,6 +77,10 @@ For an `aqua:` entry, `verify` resolves the root definition and every version ov
 It fails when one of these resolutions names a package type, archive format, template, checksum type, checksum algorithm or checksum file format the engine does not implement. It also fails on a `version_prefix` that forms no version an install accepts. The error names the override, such as `(version_overrides[2] on linux/arm64)`. It also fails when no version of the definition installs on one of the two architectures, and names that architecture.
 
 `verify` skips a version range upstream fences off with `no_asset`, `error_message` or `supported_envs`. It also skips a version or platform override that switches to a package type the `aqua:` source does not install, such as an old `go_install` range. Registry changes then show up when you publish or build an image, not in a boot job.
+
+`try` installs tools of the catalog for real. Each one gets an empty folder of its own, which `try` deletes afterwards. The file that `-out` names, `tries.json` by default, then says for each tool which version came, how it was checked and why it failed. `-parts` cuts the catalog into that many parts and `-part` chooses one of them, so a daily run can go through the catalog in a month. `-also` takes more names, separated by commas.
+
+`try` runs the programs that it installs, so give it a machine that you throw away, such as a CI job without rights. For more than a few tools it needs a GitHub token in `GITHUB_TOKEN`, and one that can only read is enough. Once GitHub's request limit is reached, `try` reports the tools that are left as not tried.
 
 Overlays merge with `ApplyOverlay`, as at run time. Three checks differ. `verify` fails on an overlay file with a mistake, where the engine leaves the file out. It fails on a display patch for a tool the catalog lacks, where the engine skips it with a warning. It also skips the 400-entry floor that the compiler and the engine apply. Pin the command to the toolbelt version your server uses with `@vX.Y.Z`.
 
