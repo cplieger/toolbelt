@@ -119,11 +119,12 @@ type SearchResponse struct {
 	Truncated bool `json:"truncated"`
 }
 
-// JobsResponse is the jobs route's body: the active job (with output
-// tail) and recent history.
+// JobsResponse is the jobs route's body: the active job, those that wait behind it
+// in the order they will run, and the ended ones, newest first.
 type JobsResponse struct {
-	Active *toolbelt.Job   `json:"active,omitempty"`
-	Recent []*toolbelt.Job `json:"recent"`
+	Active  *toolbelt.Job   `json:"active,omitempty"`
+	Waiting []*toolbelt.Job `json:"waiting"`
+	Recent  []*toolbelt.Job `json:"recent"`
 }
 
 // DependentsResponse is the 409 tool_has_dependents envelope.
@@ -161,8 +162,8 @@ type RateLimitDetail struct {
 }
 
 // RemoveResponse rides a 409-free DELETE alongside the job (dependents
-// is populated on forced cascades so the client can report what else
-// was removed).
+// is populated when others were removed with it, so the client can report
+// them).
 type RemoveResponse struct {
 	Job        *toolbelt.Job `json:"job"`
 	Dependents []string      `json:"dependents,omitempty"`
@@ -199,9 +200,16 @@ type SearchQuery struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-// RemoveQuery is the delete route's query: Force 1 or true cascades.
+// RemoveQuery is the delete route's query. Force names the tools that need this one
+// and may be removed with it, separated by commas.
 type RemoveQuery struct {
 	Force string `json:"force,omitempty"`
+}
+
+// JobsQuery is the jobs route's query. With Output, only the job with that id carries
+// its output.
+type JobsQuery struct {
+	Output string `json:"output,omitempty"`
 }
 
 // NameParams is the path of the routes under /{name}.
@@ -347,8 +355,8 @@ var routes = []route{
 		codes: []Code{codeShuttingDown}, status: http.StatusOK,
 	},
 	{
-		method: http.MethodGet, suffix: "/jobs", name: "jobs.list", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getJobs(s.e, w) },
-		response: reflect.TypeFor[JobsResponse](), status: http.StatusOK,
+		method: http.MethodGet, suffix: "/jobs", name: "jobs.list", h: getJobs,
+		query: reflect.TypeFor[JobsQuery](), response: reflect.TypeFor[JobsResponse](), status: http.StatusOK,
 	},
 	{
 		method: http.MethodGet, suffix: "/catalog", name: "catalog.info", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getCatalog(s.e, w) },
@@ -600,12 +608,24 @@ func searchHit(e *toolbelt.CatalogEntry, unavailable bool) SearchHit {
 	}
 }
 
-func getJobs(e *toolbelt.Engine, w http.ResponseWriter) {
-	active, recent := e.Jobs()
-	if recent == nil {
-		recent = []*toolbelt.Job{}
+func getJobs(s *server, w http.ResponseWriter, r *http.Request) {
+	active, waiting, recent := s.e.Jobs()
+	if q := r.URL.Query(); q.Has("output") {
+		for _, j := range slices.Concat([]*toolbelt.Job{active}, waiting, recent) {
+			if j != nil && j.ID != q.Get("output") {
+				j.OutputTail = nil
+			}
+		}
 	}
-	httpserver.WriteJSON(w, JobsResponse{Active: active, Recent: recent})
+	httpserver.WriteJSON(w, JobsResponse{Active: active, Waiting: orEmpty(waiting), Recent: orEmpty(recent)})
+}
+
+// orEmpty makes a nil list one that reads [] on the wire.
+func orEmpty(jobs []*toolbelt.Job) []*toolbelt.Job {
+	if jobs == nil {
+		return []*toolbelt.Job{}
+	}
+	return jobs
 }
 
 func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
@@ -728,15 +748,7 @@ func postInstall(s *server, w http.ResponseWriter, r *http.Request) {
 }
 
 func deleteTool(s *server, w http.ResponseWriter, r *http.Request) {
-	e := s.e
-	// The route's ?force=1 is the caller's cascade intent; the two engine
-	// methods are what that intent selects.
-	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
-	remove := e.Remove
-	if force {
-		remove = e.RemoveWithDependents
-	}
-	job, dependents, err := remove(r.PathValue("name"))
+	job, dependents, err := s.e.Remove(r.PathValue("name"), strings.Split(r.URL.Query().Get("force"), ",")...)
 	if err != nil {
 		s.writeEngineError(w, r, err)
 		return

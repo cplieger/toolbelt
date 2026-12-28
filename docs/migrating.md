@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A yes to removing other tools names them, and the waiting jobs are listed
+
+Removing or disabling a tool that others need took a yes to all of them, whichever they were by then. Now the yes names the tools. If another one needs the tool in the meantime, nothing is removed and the call answers with all of them.
+
+- `RemoveWithDependents(name)` is gone, and `Remove(name, with...)` takes the names. `PatchRequest.Force` is a list of names, where it was a bool.
+- `DELETE {prefix}/{name}` takes the names in `force`, separated by commas, and `PATCH` a list. `force=1` is refused with 409 as a yes to nobody, and `"force": true` with 400.
+- `Jobs()` returns the active job, those that wait and the ended ones, and `GET {prefix}/jobs` has them in `waiting`. With `?output=<id>` only that job carries its output.
+
+Steps:
+
+1. After a 409 `tool_has_dependents`, show the `dependents` it names, and send back those the person said yes to. A second 409 names the set of now, so ask again.
+2. In Go, replace `active, recent := e.Jobs()` by `active, waiting, recent := e.Jobs()`.
+
 ## The module requires httpclient v2.0.0-dev.42 and httpserver v3.0.0-dev.85
 
 An app that pins an older version of these two is raised to them, and to scheduler `v3.0.0-dev.32`. Code that only calls toolbelt changes nothing.

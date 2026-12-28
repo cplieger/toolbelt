@@ -60,7 +60,7 @@ func TestWrites_RefuseAnotherSitesPage(t *testing.T) {
 			}
 		}
 	}
-	if active, recent := e.Jobs(); active != nil || len(recent) != 0 {
+	if active, _, recent := e.Jobs(); active != nil || len(recent) != 0 {
 		t.Errorf("jobs after refused writes = %v, %v, want none", active, recent)
 	}
 }

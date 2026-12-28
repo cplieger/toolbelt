@@ -459,7 +459,7 @@ func TestUpdateJob_AReaderErrorIsReadOnce(t *testing.T) {
 	final := endedJob(t, ended)
 	shutdownForTest(t, e)
 	adapter.armed.Store(true)
-	_, recent := e.Jobs()
+	_, _, recent := e.Jobs()
 	if _, limited := ForgeRateLimitOf(final.Err()); final.State != JobFailed || limited || final.ErrorCode != "" || len(recent) == 0 || recent[0].ErrorCode != "" {
 		t.Errorf("a read the engine found no limit in reads as limited later: %+v", final)
 	}

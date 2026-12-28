@@ -35,7 +35,7 @@ func waitAsked(t *testing.T, e *Engine, id string) *Job {
 	t.Helper()
 	done := waitJob(t, e, id)
 	for {
-		active, recent := e.Jobs()
+		active, _, recent := e.Jobs()
 		switch {
 		case active != nil:
 			waitJob(t, e, active.ID)
@@ -243,7 +243,7 @@ func TestCheckServers_NoJobWaitsForThem(t *testing.T) {
 		t.Fatalf("install = %s %s", final.State, final.Error)
 	}
 	waitFor(t, "the server is asked", func() bool { return asked() == 1 })
-	active, _ := e.Jobs()
+	active, _, _ := e.Jobs()
 	if active == nil || active.Kind != JobKindCheckServers || active.State != JobRunning {
 		t.Fatalf("the job after it = %+v, want the question", active)
 	}
@@ -341,7 +341,7 @@ func TestCheckServers_ComeToAnEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, e, job.ID)
-	if active, _ := e.Jobs(); active != nil || asked() != 2 {
+	if active, _, _ := e.Jobs(); active != nil || asked() != 2 {
 		t.Errorf("after one round: %d questions and the job %+v, want two and none", asked(), active)
 	}
 }

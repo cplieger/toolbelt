@@ -309,13 +309,46 @@ func TestRoutes_DependentsConflict(t *testing.T) {
 		t.Fatalf("conflict body = %+v", conflict)
 	}
 
-	// Forced: 202, cascade recorded.
+	// A yes that leaves dep out is no yes to it.
+	for _, force := range []string{"1", "other"} {
+		if code := call(t, srv, http.MethodDelete, "/api/tools/base?force="+force, "", &conflict); code != http.StatusConflict {
+			t.Fatalf("DELETE with force=%s = %d, want 409", force, code)
+		}
+	}
 	var rm RemoveResponse
-	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=1", "", &rm); code != http.StatusAccepted {
-		t.Fatalf("forced DELETE = %d", code)
+	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=dep,other", "", &rm); code != http.StatusAccepted {
+		t.Fatalf("DELETE that names dep = %d", code)
 	}
 	if rm.Job == nil || len(rm.Dependents) != 1 {
 		t.Fatalf("remove response = %+v", rm)
+	}
+}
+
+// Whoever polls takes the output of one job and not of all.
+func TestRoutes_JobsWithTheOutputOfOne(t *testing.T) {
+	srv := newServer(t)
+	ids := map[string]string{}
+	for _, name := range []string{"one", "two"} {
+		var jr JobResponse
+		call(t, srv, http.MethodPost, "/api/tools", addBody(name), &jr)
+		waitDone(t, srv, jr.Job.ID)
+		ids[name] = jr.Job.ID
+	}
+	for query, want := range map[string][]string{"": {"one", "two"}, "?output=" + ids["one"]: {"one"}, "?output=": nil} {
+		var jobs JobsResponse
+		if code := call(t, srv, http.MethodGet, "/api/tools/jobs"+query, "", &jobs); code != http.StatusOK || jobs.Waiting == nil {
+			t.Fatalf("GET jobs%s = %d, waiting %v; want 200 and a list", query, code, jobs.Waiting)
+		}
+		var with []string
+		for _, j := range jobs.Recent {
+			if len(j.OutputTail) > 0 {
+				with = append(with, j.Names...)
+			}
+		}
+		slices.Sort(with)
+		if !slices.Equal(with, want) {
+			t.Errorf("GET jobs%s has the output of %q, want %q", query, with, want)
+		}
 	}
 }
 
@@ -451,7 +484,7 @@ func TestQueueRefusals(t *testing.T) {
 			t.Fatalf("Setup: %v", err)
 		}
 		deadline := time.Now().Add(5 * time.Second)
-		for active, _ := e.Jobs(); active == nil || active.ID != slow.ID || active.State != toolbelt.JobRunning; active, _ = e.Jobs() {
+		for active, _, _ := e.Jobs(); active == nil || active.ID != slow.ID || active.State != toolbelt.JobRunning; active, _, _ = e.Jobs() {
 			if time.Now().After(deadline) {
 				t.Fatal("Setup: slow job never started")
 			}
