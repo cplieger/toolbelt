@@ -174,6 +174,7 @@ func TestOwn_ANewVersionThatCannotBeHad(t *testing.T) {
 		"it is not there":                           {want: "HTTP 404"},
 		"it is another file":                        {file: kiro("2.0.0"), digest: sha256Of("another"), want: "the app states SHA-256 " + sha256Of("another")[7:]},
 		"it does not start":                         {file: "#!/bin/sh\nexit 127\n", want: "failed its install check"},
+		"it ends with an error":                     {file: kiro("2.0.0") + "exit 3\n", want: "it ended with exit status 3"},
 		"it says another version":                   {file: kiro("3.0.0"), want: "failed its install check"},
 		"it crashes and names a file of its folder": {file: "#!/bin/sh\necho \"Cannot find module '$TREE/own/kiro/2.0.0/lib/main.js'\"\nexit 1\n", want: "failed its install check"},
 	} {
@@ -383,6 +384,30 @@ func TestInstalled_AfterShutdown(t *testing.T) {
 	shutdownForTest(t, e)
 	if _, ok, err := e.Installed(t.Context(), "kiro"); ok || !errors.Is(err, ErrShuttingDown) {
 		t.Errorf("Installed = %v, %v; want ErrShuttingDown", ok, err)
+	}
+}
+
+// The app's link is no sign of a person's tool that was never installed.
+func TestOwn_IsNotTakenForAPersonsTool(t *testing.T) {
+	e := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")}).installed(t, "1.0.0")
+	seedManifest(t, e, map[string]Tool{"kiro": {Source: SourceManual, Version: "9", Install: "exit 1"}})
+	inv, err := e.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Tools) != 1 || inv.Tools[0].Installed {
+		t.Errorf("the person's row = %+v, want it not installed", inv.Tools)
+	}
+}
+
+// Without VersionArgs the program is asked for its --version, and the answer
+// counts all the same.
+func TestOwn_TheVersionIsAlwaysChecked(t *testing.T) {
+	src := newOwnSource(t, map[string]string{"1.0.0": kiro("7.0.0")})
+	own := src.tool("1.0.0")
+	own.VersionArgs = nil
+	if err := src.start(t, own).EnsureInstalled(t.Context(), "kiro"); err == nil || !strings.Contains(err.Error(), "failed its install check") {
+		t.Errorf("EnsureInstalled = %v, want another version refused", err)
 	}
 }
 

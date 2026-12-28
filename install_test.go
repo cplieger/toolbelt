@@ -1615,6 +1615,27 @@ func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
 	}
 }
 
+// A full disk that such a download filled is what keeps the next start from
+// writing, so the sweep comes before the first write.
+func TestNew_SweepsBeforeItWrites(t *testing.T) {
+	configDir, toolsDir := t.TempDir(), t.TempDir()
+	left := filepath.Join(toolsDir, ".dl-kiro-123")
+	if err := os.Mkdir(left, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No file can take the place of a folder, so the first write fails.
+	if err := os.Mkdir(filepath.Join(configDir, "tools.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir}); err == nil {
+		shutdownForTest(t, e)
+		t.Fatal("New with a folder for tools.json = nil")
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the download that was cut short: %v, want it gone", err)
+	}
+}
+
 // TestDownloadOnce_TheSpeedOfTheLineIsNoLimit pins that a slow download ends well
 // however long it takes, and that one to which nothing comes is ended and tried
 // again.
