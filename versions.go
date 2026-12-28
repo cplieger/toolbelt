@@ -315,21 +315,31 @@ func releaseTag(tag string) string {
 }
 
 // carriesAsset reports whether r has the file aq's definition builds for it.
-// A definition that downloads no release file is not judged, and without a
-// definition any file will do: the install picks among them.
+// Without a definition any file will do: the install picks among them.
 func carriesAsset(r *forgeapi.Release, aq *AquaPackage) bool {
-	switch {
-	case aq == nil:
+	if aq == nil {
 		return len(r.Assets) > 0
-	case aq.Type != aquaTypeGitHubRelease:
-		return true
+	}
+	_, ok := assetOf(r, aq)
+	return ok
+}
+
+// assetOf is the file aq's definition builds for r, "" for a definition that
+// downloads no release file, which is not judged.
+func assetOf(r *forgeapi.Release, aq *AquaPackage) (name string, ok bool) {
+	if aq.Type != aquaTypeGitHubRelease {
+		return "", true
 	}
 	spec, err := aq.ResolveSpec(r.TagName)
 	if err != nil {
-		return false
+		return "", false
 	}
 	u, err := url.Parse(spec.URL)
-	return err == nil && slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == path.Base(u.Path) })
+	if err != nil {
+		return "", false
+	}
+	name = path.Base(u.Path)
+	return name, slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == name })
 }
 
 // latestGitLabRelease picks by version across every release, because GitLab
