@@ -130,7 +130,7 @@ func TestNew_createsTheWholeManagedTree(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer shutdownForTest(t, e)
-	for _, rel := range []string{"bin", "opt", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
+	for _, rel := range []string{"bin", "opt", "own", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
 		if got := storedDirMode(t, filepath.Join(toolsDir, rel)); got != managedDirStoredMode {
 			t.Errorf("mode of %s after New = %v, want %v", rel, got, managedDirStoredMode)
 		}

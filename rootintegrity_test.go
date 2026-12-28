@@ -249,7 +249,7 @@ func TestNew_RefusesADotDotRoot(t *testing.T) {
 func TestManagedDirs_IsTheJudgedSet(t *testing.T) {
 	got := managedDirs("/t")
 	want := []string{
-		"/t/bin", "/t/opt", "/t/npm", "/t/npm/bin", "/t/npm/lib", "/t/npm/lib/node_modules",
+		"/t/bin", "/t/opt", "/t/own", "/t/npm", "/t/npm/bin", "/t/npm/lib", "/t/npm/lib/node_modules",
 		"/t/python", "/t/python/bin", "/t/python/tools", "/t/python/interpreters",
 	}
 	if !slices.Equal(got, want) {

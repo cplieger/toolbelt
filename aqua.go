@@ -178,6 +178,9 @@ type InstallSpec struct {
 	// from "verification was declared and we failed to obtain it" — the
 	// second must refuse the install, never install unverified.
 	ChecksumDeclared bool
+	// digest is the artifact's SHA-256 in lower-case hex, where an app fixed it
+	// (OwnTool). It stands in for every checksum source.
+	digest string
 }
 
 // templateVars is the variable set aqua templates reference. OS and Arch

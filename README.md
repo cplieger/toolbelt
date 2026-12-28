@@ -30,7 +30,7 @@ go get github.com/cplieger/toolbelt/v3@latest
 ```go
 engine, err := toolbelt.New(&toolbelt.Config{
     ConfigDir:   "/config",                    // tools.json and tools-state.json
-    ToolsDir:    "/config/tools",              // bin/, opt/, npm/, python/
+    ToolsDir:    "/config/tools",              // bin/, opt/, own/, npm/, python/
     CatalogPath: "/opt/app/tool-catalog.json", // the catalog baked into your image
     Seed:        toolbelt.DefaultSeed(),       // four disabled templates
     Refresh: &toolbelt.CatalogRefresh{         // optional: runtime catalog refresh

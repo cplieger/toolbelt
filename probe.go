@@ -219,30 +219,35 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 			return failed
 		}
 	}
-	target := filepath.Join(e.binDir(), probeBin(name, t, bins))
-	args := t.VersionArgs
+	return e.probeFile(ctx, name, filepath.Join(e.binDir(), probeBin(name, t, bins)), s.InstalledVersion, t.VersionArgs, interpreter)
+}
+
+// probeFile runs target, which must answer versionArgs with want where they are
+// declared. The verdict is cached under key while target, and with it also, stays
+// the same.
+func (e *Engine) probeFile(ctx context.Context, key, target, want string, versionArgs []string, also string) probeVerdict {
+	args := versionArgs
 	if len(args) == 0 {
 		args = defaultVersionArgs
 	}
-	want := s.InstalledVersion
-	fingerprint, err := probeFingerprint(target, want, t.VersionArgs)
+	fingerprint, err := probeFingerprint(target, want, versionArgs)
 	if err != nil {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("probe target "+managedName(pathinside.Root(e.toolsDir), target)+" unusable", err).Error()}
 	}
-	if interpreter != "" {
-		fingerprint = keyenc.Join(fingerprint, interpreter)
+	if also != "" {
+		fingerprint = keyenc.Join(fingerprint, also)
 	}
-	if v, ok := e.probes.lookup(name, fingerprint); ok {
+	if v, ok := e.probes.lookup(key, fingerprint); ok {
 		return v
 	}
-	v := e.runProbe(ctx, target, args, want, len(t.VersionArgs) > 0)
+	v := e.runProbe(ctx, target, args, want, len(versionArgs) > 0)
 	if ctx.Err() != nil || e.shuttingDown() {
 		return v
 	}
 	if !v.timedOut {
-		e.probes.store(name, fingerprint, v)
+		e.probes.store(key, fingerprint, v)
 	}
-	e.logVerdict(name, v)
+	e.logVerdict(key, v)
 	return v
 }
 
