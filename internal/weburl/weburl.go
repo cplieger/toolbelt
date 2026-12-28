@@ -8,6 +8,7 @@
 package weburl
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strings"
@@ -44,7 +45,10 @@ func (u URL) Raw() string {
 // shown (urlform.LogOrigin).
 func (u URL) Origin() (string, bool) {
 	o := urlform.LogOrigin(u.Raw())
-	return o, strings.Contains(o, "://")
+	if !strings.Contains(o, "://") {
+		return "", false
+	}
+	return o, true
 }
 
 // Hostname returns the host without its port, or false as Origin does.
@@ -62,10 +66,7 @@ func (u URL) Hostname() (string, bool) {
 
 // String returns the origin, or a fixed text in brackets.
 func (u URL) String() string {
-	if o, _ := u.Origin(); o != "" {
-		return o
-	}
-	return noURL
+	return cmp.Or(urlform.LogOrigin(u.Raw()), noURL)
 }
 
 // GoString returns the origin as a Go-syntax string.

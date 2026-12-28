@@ -84,8 +84,8 @@ func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 			if got := u.String(); got != "[url withheld]" {
 				t.Errorf("String() = %q, want %q", got, "[url withheld]")
 			}
-			if _, ok := u.Origin(); ok {
-				t.Error("Origin() ok = true, want false")
+			if o, ok := u.Origin(); o != "" || ok {
+				t.Errorf("Origin() = %q, %v; want nothing", o, ok)
 			}
 			if _, ok := u.Hostname(); ok {
 				t.Error("Hostname() ok = true, want false")
