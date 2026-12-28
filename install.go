@@ -260,9 +260,12 @@ func residue(versDir, suffix string) string {
 // to instead of only a re-download.
 const DefaultKeepVersions = 1
 
-// downloadAttemptBudget bounds a single download attempt (the retry
-// loop sits outside it).
-const downloadAttemptBudget = 10 * time.Minute
+// downloadStall ends a download attempt to which nothing comes for this long (the
+// retry loop sits outside it). A limit on the whole attempt would be a floor under
+// the speed of the line. A package var so a test need not wait for it.
+var downloadStall = time.Minute
+
+var errDownloadStalled = errors.New("the download stalled")
 
 // install dispatches one tool install and returns what it produced: the
 // bins it now owns in the bin dir (symlinks/wrappers), the pm-owned
@@ -852,15 +855,25 @@ func (in *installer) download(ctx context.Context, u weburl.URL, dest string) er
 }
 
 func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string) error {
-	ctx, cancel := context.WithTimeout(ctx, downloadAttemptBudget)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(downloadStall, func() { cancel(errDownloadStalled) })
+	defer stall.Stop()
+	failed := func(op string, err error) error {
+		if errors.Is(context.Cause(ctx), errDownloadStalled) {
+			return httpclient.AttemptTimeout(fmt.Errorf("%w: nothing came for %s", errDownloadStalled, downloadStall))
+		}
+		return requestError(op, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
 		return requestError("download", err)
 	}
-	res, err := in.client.Do(req)
+	client := *in.client
+	client.Timeout = 0
+	res, err := client.Do(req)
 	if err != nil {
-		return requestError("download", err)
+		return failed("download", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -875,13 +888,13 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 	if err != nil {
 		return oserr.Failure("create the download file", err)
 	}
-	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1)}
+	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1), came: func() { stall.Reset(downloadStall) }}
 	n, err := io.Copy(f, body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if body.err != nil {
-		return requestError("read artifact", body.err)
+		return failed("read artifact", body.err)
 	}
 	if err != nil {
 		return oserr.Failure("write artifact", err)
@@ -894,14 +907,19 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 }
 
 // readTracker keeps the first error its reader returned, so a transfer
-// failure, which can quote server bytes, is told apart from a local write.
+// failure, which can quote server bytes, is told apart from a local write. It
+// calls came for each read that brought something.
 type readTracker struct {
-	r   io.Reader
-	err error
+	r    io.Reader
+	came func()
+	err  error
 }
 
 func (t *readTracker) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
+	if n > 0 {
+		t.came()
+	}
 	if err != nil && err != io.EOF && t.err == nil {
 		t.err = err
 	}
@@ -1145,7 +1163,7 @@ func (in *installer) claimBin(name string) error {
 	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir(), ownDir(in.toolsDir)):
 		return nil
 	}
-	return fmt.Errorf("bin/%s is not a link into this engine's opt, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
+	return fmt.Errorf("bin/%s is not a link into this engine's opt, own, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
 }
 
 // linkInto reports whether link is a symlink whose target, a relative one
@@ -1594,9 +1612,19 @@ func pkgBinName(pkg string) string {
 	return pkg
 }
 
+// yieldName frees bin/<name> of a link to the app's own tool (Config.Own): a
+// command that writes into bin/ itself would write through it, into the app's
+// program.
+func (in *installer) yieldName(name string) {
+	if link := filepath.Join(in.binDir(), name); linkInto(link, ownDir(in.toolsDir)) {
+		_ = os.Remove(link)
+	}
+}
+
 // installCargo builds/installs a crate with binaries landing directly
 // in the engine bin dir (cargo --root writes <root>/bin).
 func (in *installer) installCargo(ctx context.Context, crate, version string, prev []string, fallback string) ([]string, error) {
+	in.yieldName(fallback)
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runPM(ctx, "cargo", "install", crate,
 			"--version", strings.TrimPrefix(version, "v"), "--root", in.toolsDir)
@@ -1613,6 +1641,7 @@ func (in *installer) installGo(ctx context.Context, module, version string, prev
 	if !strings.HasPrefix(ver, "v") {
 		ver = "v" + ver
 	}
+	in.yieldName(fallback)
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runPM(ctx, "go", "install", module+"@"+ver)
 	})
@@ -1633,6 +1662,7 @@ func (in *installer) installManual(ctx context.Context, name string, t *Tool, pr
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), optDir); err != nil {
 		return nil, err
 	}
+	in.yieldName(derivedProbeName(name, t))
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runShell(ctx, t.Install, t.Version, optDir)
 	})

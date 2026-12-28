@@ -30,7 +30,7 @@ A version that failed its check leaves the row at the version in use, a pinned r
 
 Every extracted file and the staging directory are flushed to disk before the rename that publishes a version. The parent directory is flushed after it, and the state file before any replaced version is pruned. A flush failure, a full disk included, fails the install and leaves the previous version live, unless putting the previous directory back also fails, as the next paragraph describes.
 
-Downloads are capped at 1 GiB. A download that the end of the app cut short is deleted at the next start. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
+Downloads are capped at 1 GiB. A download is ended when nothing comes for a minute, and tried once more. A slow one has the 30 minutes of its job. A download that the end of the app cut short is deleted at the next start. Archive extraction refuses a symlink that points outside the install tree. Installs land in versioned directories. A reinstall of the same version moves the live directory aside before it renames the new one in, so the tool is absent between the two renames, and a failed rename or flush puts the previous directory back. A failed restore is part of the install's error, and the next install of that version restores the kept copy before it starts.
 
 The engine asks for directories that only its own account can write, and leaves an existing directory as it is. Another account that can write to one of its folders can replace a program it runs. `New` warns about that and starts, as [The two folders](configuration.md#the-two-folders) describes. It cannot see a filesystem that decides access by something other than the mode and the access-control list, such as a CIFS mount with `noperm`.
 
@@ -146,7 +146,7 @@ A refused archive fails the install, and the previous version keeps serving. A r
 
 ## Binaries the engine installs
 
-Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
+Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `own/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 

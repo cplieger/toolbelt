@@ -280,6 +280,15 @@ func (cfg *Config) validate() error {
 	return nil
 }
 
+// logger is Logger, or slog.Default() at the moment of each line.
+func (cfg *Config) logger() *slog.Logger {
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
+	return log
+}
+
 // New constructs and starts an Engine: initializes the manifest files
 // (seeding when absent), refuses a ConfigDir that fails a probe write, and
 // launches the job worker.
@@ -295,10 +304,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cfg.Logger
-	if log == nil {
-		log, _ = heldlog.New(nil)
-	}
+	log := cfg.logger()
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
@@ -354,7 +360,8 @@ func New(cfg *Config) (*Engine, error) {
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
 	e.inst.sweepDownloads()
-	e.own.take(cfg.Own, *e.inst)
+	e.own.hold(cfg.Own, *e.inst)
+	e.own.prune()
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
