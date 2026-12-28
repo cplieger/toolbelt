@@ -68,9 +68,9 @@ func (noWire) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, errors.New("no test reaches the network")
 }
 
-func (f *restForge) ForgeClient() *forgeapi.Client { return noClient() }
+func (*restForge) ForgeClient() *forgeapi.Client { return noClient() }
 
-func (f *fakeForge) ForgeClient() *forgeapi.Client { return noClient() }
+func (*fakeForge) ForgeClient() *forgeapi.Client { return noClient() }
 
 // get answers few of the codes forgeapi's clients give, so a test of the
 // engine's failure classes reads through forgeapi's own fakes instead.
