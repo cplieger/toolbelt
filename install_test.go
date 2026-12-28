@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1592,3 +1593,91 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 
 // noUndo is a linkPMBins undo for a link that succeeds.
 func noUndo() error { return nil }
+
+// A download that a killed process left goes at the next start, and nothing else
+// in the folder does.
+func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
+	toolsDir := t.TempDir()
+	for dir, file := range map[string]string{".dl-kiro-123": "artifact", ".dl-notes": "mine.txt", "mine": "artifact"} {
+		if err := os.MkdirAll(filepath.Join(toolsDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(toolsDir, dir, file), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shutdownForTest(t, e)
+	for file, want := range map[string]bool{".dl-kiro-123": false, ".dl-notes/mine.txt": true, "mine/artifact": true} {
+		if _, err := os.Stat(filepath.Join(toolsDir, file)); (err == nil) != want {
+			t.Errorf("%s: %v after New, want it kept: %v", file, err, want)
+		}
+	}
+}
+
+// A full disk that such a download filled is what keeps the next start from
+// writing, so the sweep comes before the first write.
+func TestNew_SweepsBeforeItWrites(t *testing.T) {
+	configDir, toolsDir := t.TempDir(), t.TempDir()
+	left := filepath.Join(toolsDir, ".dl-kiro-123")
+	if err := os.Mkdir(left, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No file can take the place of a folder, so the first write fails.
+	if err := os.Mkdir(filepath.Join(configDir, "tools.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir}); err == nil {
+		shutdownForTest(t, e)
+		t.Fatal("New with a folder for tools.json = nil")
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the download that was cut short: %v, want it gone", err)
+	}
+}
+
+// TestDownloadOnce_TheSpeedOfTheLineIsNoLimit pins that a slow download ends well
+// however long it takes, and that one to which nothing comes is ended and tried
+// again.
+func TestDownloadOnce_TheSpeedOfTheLineIsNoLimit(t *testing.T) {
+	prev := downloadStall
+	t.Cleanup(func() { downloadStall = prev })
+	downloadStall = 2 * time.Second
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		for range 8 {
+			fmt.Fprint(w, "x")
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if r.URL.Path == "/stops" {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := srv.Client()
+	client.Timeout = 3 * time.Second
+	in := &installer{client: client, output: func(string) {}}
+	dest := filepath.Join(t.TempDir(), "artifact")
+	if err := in.download(t.Context(), weburl.New(srv.URL+"/slow"), dest); err != nil {
+		t.Errorf("a download of four seconds = %v, want it whole", err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || len(data) != 8 {
+		t.Errorf("the file has %d bytes, %v; want 8", len(data), err)
+	}
+	asked.Store(0)
+	if err := in.download(t.Context(), weburl.New(srv.URL+"/stops"), dest); err == nil || !strings.Contains(err.Error(), "the download stalled: nothing came for 2s") {
+		t.Errorf("a download that stops = %v, want it named", err)
+	}
+	if got := asked.Load(); got != 2 {
+		t.Errorf("asked %d times, want a second try", got)
+	}
+}
