@@ -83,7 +83,7 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 ## What it guarantees
 
 - An uninstall removes only the files the engine recorded when it installed the tool. A binary of the same name that it did not install stays.
-- A download whose publisher states a checksum installs only when it matches. A tool without one installs unverified, and its state says so.
+- A download installs only when it matches the checksum that its publisher, or else GitHub, states. A tool without one installs unverified, and its state says so.
 - A tool counts as installed only when its program runs and answers. A program that is damaged, built for another processor or at the wrong version is installed again.
 - A new version replaces the old one only after it passed that check. npm, uv, cargo and go install over the version in use, so when the new one fails, the engine installs the old one again. apt replaces a version its own way.
 - Adding a tool first installs every tool it depends on. A removal that would break an enabled tool is refused and names it.

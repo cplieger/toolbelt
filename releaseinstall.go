@@ -75,14 +75,15 @@ func (in *installer) installRelease(ctx context.Context, name, ref, version stri
 	if err != nil {
 		return nil, "", err
 	}
-	assets, home, err := in.listReleaseAssets(ctx, rr, version)
+	rel, home, err := in.readRelease(ctx, rr, version)
 	if err != nil {
 		return nil, "", err
 	}
-	spec, err := releaseSpec(home, name, version, assets, hints)
+	spec, err := releaseSpec(home, name, version, assetNames(&rel), hints)
 	if err != nil {
 		return nil, "", err
 	}
+	spec.release = &rel
 	return in.installFromSpec(ctx, name, version, spec)
 }
 
@@ -168,15 +169,25 @@ func releaseFiles(name string, hints *ReleaseHints) []AquaFile {
 // the release was read at, which its files download from. On either forge, a
 // name that is not one file name, such as a link named "bin/tool", is no asset.
 func (in *installer) listReleaseAssets(ctx context.Context, rr releaseRef, version string) ([]string, releaseRef, error) {
+	rel, home, err := in.readRelease(ctx, rr, version)
+	return assetNames(&rel), home, err
+}
+
+// readRelease is one release, and the source at the home it was read at.
+func (in *installer) readRelease(ctx context.Context, rr releaseRef, version string) (forgeapi.Release, releaseRef, error) {
 	rel, home, err := in.forges.of(rr.Host).releaseByTag(ctx, rr.Path, version)
 	if err != nil {
-		return nil, releaseRef{}, fmt.Errorf("list assets for %s %s: %w", rr.Path, version, err)
+		return forgeapi.Release{}, releaseRef{}, fmt.Errorf("list assets for %s %s: %w", rr.Path, version, err)
 	}
+	return rel, releaseRef{Host: rr.Host, Path: home}, nil
+}
+
+func assetNames(rel *forgeapi.Release) []string {
 	names := make([]string, 0, len(rel.Assets))
 	for i := range rel.Assets {
 		if name := rel.Assets[i].Name; name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`) {
 			names = append(names, name)
 		}
 	}
-	return names, releaseRef{Host: rr.Host, Path: home}, nil
+	return names
 }

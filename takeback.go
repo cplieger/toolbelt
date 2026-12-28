@@ -82,7 +82,7 @@ func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Sourc
 
 // recorded reports whether the last install recorded is the one t asks for.
 func (s *ToolStatus) recorded(t *Tool) bool {
-	return s.InstalledVersion == t.Version && s.Python == t.Python && s.AllowScripts == t.AllowScripts
+	return s.sameSource(t) && s.InstalledVersion == t.Version && s.Python == t.Python && s.AllowScripts == t.AllowScripts
 }
 
 // unproven reports an install that wrote over a working version and was stopped
@@ -194,17 +194,25 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 }
 
 // installFailed records err, a failed install of t over st, and returns the
-// job's error, which names a kept version that is used now. A version refused
-// before it replaced the old one leaves the row at the one in use.
+// job's error, which names the version in use. A version refused by its check
+// leaves the row at the one before it, also while a kept one stands in for that.
 func (e *Engine) installFailed(ctx context.Context, name string, t *Tool, st *ToolStatus, err error, output func(string)) error {
+	refused := checkFailed(err) && st.InstalledVersion != "" && st.sameSource(t)
+	before := ReplacedVersion{Version: st.InstalledVersion, Python: st.Python}
+	if refused && before.Version != t.Version {
+		e.refuse(name, t, before)
+	}
 	back := e.fallBack(ctx, name, t, st, output)
-	inUse := cmp.Or(back, st.InstalledVersion)
 	switch {
-	case checkFailed(err) && inUse != "" && inUse != t.Version && st.sameSource(t):
-		e.refuse(name, t, ReplacedVersion{Version: inUse, Python: st.Python})
+	case back == t.Version && !refused:
+		// It was whole on disk, and only its link or its download was at fault.
+		return nil
+	case refused && before.Version == t.Version && back != "":
+		before.Version = back
+		e.refuse(name, t, before)
+	}
+	if inUse := cmp.Or(back, before.Version); back != "" || refused && inUse != t.Version {
 		err = staysInUse(err, inUse)
-	case back != "":
-		err = staysInUse(err, back)
 	}
 	return e.noteFailure(name, err)
 }

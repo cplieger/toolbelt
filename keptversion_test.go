@@ -46,8 +46,8 @@ func TestFallBack_KeepsAskingForTheRowsVersion(t *testing.T) {
 	}
 }
 
-// A newer version that fails its check is refused as ever, and the row goes to
-// the version that works.
+// A newer version that fails its check is refused as ever. The row goes back to
+// the one before it, which is broken, and not to the one that stands in for it.
 func TestFallBack_ANewVersionThatDoesNotWork(t *testing.T) {
 	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1", "v2.0.0": "#!/bin/sh\necho tool 2"}
 	e := brokenInUse(t, files)
@@ -55,8 +55,11 @@ func TestFallBack_ANewVersionThatDoesNotWork(t *testing.T) {
 	if final := update(t, e, "tool"); final.State != JobFailed {
 		t.Errorf("update = %s, want it failed", final.State)
 	}
-	if row := rowOf(t, e); row.Version != "v1.0.0" || row.InstalledVersion != "v1.0.0" || !strings.Contains(row.LastError, "v3.0.0 failed its install check") || runTool(e, "tool") != "tool 1" {
-		t.Errorf("row %s, installed %s, last_error %q, answers %q; want v1.0.0 and the reason", row.Version, row.InstalledVersion, row.LastError, runTool(e, "tool"))
+	if row := rowOf(t, e); row.Version != "v2.0.0" || row.InstalledVersion != "v1.0.0" || row.Checksum != checksumUnverified || !strings.Contains(row.LastError, "v3.0.0 failed its install check") || !strings.Contains(row.LastError, "v1.0.0 stays in use") || runTool(e, "tool") != "tool 1" {
+		t.Errorf("row %s, installed %s, checksum %q, last_error %q, answers %q; want v2.0.0 asked for, v1.0.0 in use and the reason", row.Version, row.InstalledVersion, row.Checksum, row.LastError, runTool(e, "tool"))
+	}
+	if final := reconcile(t, e); final.State != JobDone || runTool(e, "tool") != "tool 2" {
+		t.Errorf("the next pass = %s %q, tool answers %q; want v2.0.0 back", final.State, final.Error, runTool(e, "tool"))
 	}
 }
 
@@ -79,30 +82,59 @@ func TestFallBack_LeavesAWorkingVersion(t *testing.T) {
 	}
 }
 
-// The versions of another source go with the first install from the new one: none
-// can stand in for it.
-func TestPruneSuperseded_AnotherSource(t *testing.T) {
-	for name, tc := range map[string]struct{ before, want string }{
-		"the same source": {"release:github/o/r", "v1.0.0 v2.0.0"},
-		"another source":  {"aqua:o/r", "v2.0.0"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := newTestEngine(t, nil)
-			root := filepath.Join(e.inst.optDir(), "r")
-			mkdirs(t, filepath.Join(root, "v1.0.0"))
-			mkdirs(t, filepath.Join(root, "v2.0.0"))
-			e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v2.0.0"}, &ToolStatus{Source: tc.before})
-			dirents, err := os.ReadDir(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var left []string
-			for _, d := range dirents {
-				left = append(left, d.Name())
-			}
-			if got := strings.Join(left, " "); got != tc.want {
-				t.Errorf("opt/r holds %s, want %s", got, tc.want)
-			}
-		})
+// A version that is whole on disk, whose link alone is gone, is linked again
+// without a network.
+func TestFallBack_TheVersionInUseIsWhole(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1", "v2.0.0": "#!/bin/sh\necho tool 2"}
+	client, cat := releaseFixture(t, files)
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if final := update(t, e); final.State != JobDone {
+		t.Fatalf("update = %s %s", final.State, final.Error)
+	}
+	clear(files)
+	if err := os.Remove(filepath.Join(e.binDir(), "tool")); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobDone || runTool(e, "tool") != "tool 2" || rowOf(t, e).InstalledVersion != "v2.0.0" || rowOf(t, e).LastError != "" {
+		t.Errorf("the repair = %s %q, tool answers %q, row %+v; want v2.0.0 linked again", final.State, final.Error, runTool(e, "tool"), rowOf(t, e))
+	}
+}
+
+// TestInstall_FromAnotherSource pins that a change of the source alone installs
+// the tool again, also at the same version, and that no version of the old source
+// is left to come back.
+func TestInstall_FromAnotherSource(t *testing.T) {
+	files := map[string]string{"v1.0.0": "#!/bin/sh\necho tool 1", "v2.0.0": "#!/bin/sh\necho tool 2"}
+	client, cat := releaseFixture(t, files)
+	e := newTestEngineClient(t, cat, client, nil)
+	addFixtureTool(t, e, "tool", "v1.0.0", false)
+	if final := update(t, e); final.State != JobDone {
+		t.Fatalf("update = %s %s", final.State, final.Error)
+	}
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		row := m.Tools["tool"]
+		row.Source, row.Install = SourceManual, "printf '#!/bin/sh\\necho mine\\n' > \"$OPT/x\"; chmod +x \"$OPT/x\"; ln -sf \"$OPT/x\" \"$BIN/tool\""
+		m.Tools["tool"] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobDone || runTool(e, "tool") != "mine" {
+		t.Errorf("the pass after the change = %s %q, tool answers %q; want the new source's", final.State, final.Error, runTool(e, "tool"))
+	}
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		row := m.Tools["tool"]
+		row.Source, row.Install = "aqua:o/tool", ""
+		m.Tools["tool"] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobDone || runTool(e, "tool") != "tool 2" {
+		t.Errorf("the way back = %s %q, tool answers %q; want v2.0.0", final.State, final.Error, runTool(e, "tool"))
+	}
+	if got := e.inst.keptVersions("tool"); len(got) != 1 || got[0] != "v2.0.0" {
+		t.Errorf("opt/tool holds %q, want nothing from before the change", got)
 	}
 }

@@ -20,49 +20,56 @@ import (
 // version without one, after a version with one, is not taken until a person asks
 // for it by name.
 
-// provenanceAttested is ToolStatus.Provenance of a version its publisher's own
-// build signed.
+// provenanceAttested is ToolInfo.Provenance of a version its publisher's own build
+// signed.
 const provenanceAttested = "attested"
+
+func (s *ToolStatus) provenance() string {
+	if s.Signed == "" || s.Signed != s.InstalledVersion {
+		return ""
+	}
+	return provenanceAttested
+}
 
 // checkAttestation is a package var, since no test can have a file that a real
 // build signed.
 var checkAttestation = provenance.Check
 
-// signedBy asks GitHub about art, downloaded from address for version of t, and
-// returns ToolStatus.Provenance. A signature that does not fit is an error. So is
-// a missing one, or no answer from GitHub, where st, the version in use, was
-// signed and nobody named the tool.
-func (e *Engine) signedBy(ctx context.Context, t *Tool, st *ToolStatus, address string, art downloaded) (string, error) {
+// signedBy asks GitHub whether the publisher's own build signed art, downloaded
+// from address for t's version. A signature that does not fit is an error. So is a
+// missing one, or no answer from GitHub, where st knows a signed version and
+// nobody named the tool.
+func (e *Engine) signedBy(ctx context.Context, t *Tool, st *ToolStatus, address string, art downloaded) (bool, error) {
 	file, ok := githubFileAt(address)
 	if !ok || e.inst.forges.github == nil {
-		return "", nil
+		return false, nil
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
-		return "", oserr.Failure("read the download", err)
+		return false, oserr.Failure("read the download", err)
 	}
-	held := st.Provenance == provenanceAttested && st.sameSource(t) && !e.byName
+	held := st.Signed != "" && st.sameSource(t) && !e.byName
 	statements, err := e.inst.forges.github.attestations(ctx, file.repo, [sha256.Size]byte(h.Sum(nil)))
 	switch {
 	case ctx.Err() != nil:
-		return "", ctx.Err()
+		return false, ctx.Err()
 	case err != nil && held:
-		return "", fmt.Errorf("GitHub could not be asked who built %s, and the publisher's own build signed %s: %w", t.Version, st.InstalledVersion, err)
+		return false, fmt.Errorf("GitHub could not be asked who built %s, and the publisher's own build signed %s: %w", t.Version, st.Signed, err)
 	case err != nil:
 		e.log.Warn("toolbelt: GitHub could not be asked who built a download", "version", t.Version, "repo", file.repo, "error", err)
-		return "", nil
+		return false, nil
 	}
 	signed, misfit := anyFits(statements, hex.EncodeToString(h.Sum(nil)))
 	switch {
 	case signed:
 		e.inst.logf("signed by a build of %s on GitHub", file.repo)
-		return provenanceAttested, nil
+		return true, nil
 	case misfit != nil:
-		return "", checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
+		return false, checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
 	case held:
-		return "", checkError{fmt.Errorf("%s has no signature of the publisher's own build, as %s has. An update of this tool by its name takes it all the same", t.Version, st.InstalledVersion)}
+		return false, checkError{fmt.Errorf("%s has no signature of the publisher's own build, as %s has. An update of this tool by its name takes it all the same", t.Version, st.Signed)}
 	}
-	return "", nil
+	return false, nil
 }
 
 // anyFits reports whether one of statements proves the file whose SHA-256 is
