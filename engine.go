@@ -1971,11 +1971,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	if err != nil {
 		return e.installFailed(ctx, name, t, &st, err, output)
 	}
-	if !st.sameSource(t) {
-		// Before the record names t's source: no version of another one can stand in
-		// for t.
-		e.pruneSuperseded(name, t, -1)
-	}
+	e.pruneOtherSource(name, t, &st)
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
@@ -2208,6 +2204,14 @@ func (e *Engine) recordFailure(name string, cause error) error {
 // tool's last_error and the catalog's last refresh error.
 func storedError(err error) string {
 	return textsafe.SanitizeSingleLine(errtext.Plain(err))
+}
+
+// pruneOtherSource removes the versions of the source st was installed from, when t
+// asks for another: none can stand in for t. It runs before the record names t's.
+func (e *Engine) pruneOtherSource(name string, t *Tool, st *ToolStatus) {
+	if !st.sameSource(t) {
+		e.pruneSuperseded(name, t, -1)
+	}
 }
 
 // pruneSuperseded applies the retention policy to a tool's versioned
