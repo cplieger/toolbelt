@@ -11,9 +11,9 @@ This page lists each change that needs something from your code or your operator
 
 Steps, if your app uses `pin`:
 
-1. Give the program in `Config.Own`, with the version and digests you gave to `pin.Config`.
+1. Give the program in `Config.Own`, with the version and digests you gave to `pin.Config`. Name the variables of its `Env` in `Config.InstallerEnv`, and set them in your process.
 2. Before the other tools start, call `EnsureInstalled` with its name. After a failure, call it again later, for example with `httpclient.JitteredBackoff` between the calls.
-3. In place of `Path` and `Version`, use `Installed`. Say in your app when it names another version than yours.
+3. In place of `Path` and `Version`, use `Installed`. Say in your app when it names another version than yours. If your app goes on after an error of `New`, use `InstalledOwn` there.
 4. Run what you had in `Assertions` yourself, before your app says that it is ready.
 5. Tell people that they can delete `<name>-versions` under the tools folder. The engine takes over the link in `bin/`.
 

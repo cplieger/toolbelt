@@ -146,7 +146,7 @@ A refused archive fails the install, and the previous version keeps serving. A r
 
 ## Binaries the engine installs
 
-Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
+Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `own/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 

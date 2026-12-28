@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // ownSource serves the app's own tool at each version of files, until it is
@@ -170,16 +171,17 @@ func TestOwn_InstallsBesideBrokenFiles(t *testing.T) {
 // version does not come, and what the app and the person are told.
 func TestOwn_ANewVersionThatCannotBeHad(t *testing.T) {
 	for name, tc := range map[string]struct{ file, digest, want string }{
-		"it is not there":         {want: "HTTP 404"},
-		"it is another file":      {file: kiro("2.0.0"), digest: sha256Of("another"), want: "the app fixed SHA-256 " + sha256Of("another")[7:]},
-		"it does not start":       {file: "#!/bin/sh\nexit 127\n", want: "failed its install check"},
-		"it says another version": {file: kiro("3.0.0"), want: "failed its install check"},
+		"it is not there":                           {want: "HTTP 404"},
+		"it is another file":                        {file: kiro("2.0.0"), digest: sha256Of("another"), want: "the app fixed SHA-256 " + sha256Of("another")[7:]},
+		"it does not start":                         {file: "#!/bin/sh\nexit 127\n", want: "failed its install check"},
+		"it says another version":                   {file: kiro("3.0.0"), want: "failed its install check"},
+		"it crashes and names a file of its folder": {file: "#!/bin/sh\necho \"Cannot find module '$TREE/own/kiro/2.0.0/lib/main.js'\"\nexit 1\n", want: "failed its install check"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")})
 			src.installed(t, "1.0.0")
 			if tc.file != "" {
-				src.files["2.0.0"] = tc.file
+				src.files["2.0.0"] = strings.ReplaceAll(tc.file, "$TREE", src.toolsDir())
 			}
 			own := src.tool("2.0.0")
 			if tc.digest != "" {
@@ -225,6 +227,182 @@ func TestOwn_TheVersionBeforeComesBack(t *testing.T) {
 	wantOwn(t, e, "2.0.0")
 	if row := ownRow(t, e); row.LastError != "" {
 		t.Errorf("last_error = %q after the repair, want none", row.LastError)
+	}
+}
+
+// damage is what can happen to an installed program.
+var damage = map[string]func(path string) error{
+	"it is empty":                  func(path string) error { return os.WriteFile(path, nil, 0o755) },
+	"it is gone":                   os.Remove,
+	"it lost the right to execute": func(path string) error { return os.Chmod(path, 0o644) },
+}
+
+func TestOwn_ADamagedProgramIsInstalledAgain(t *testing.T) {
+	for name, harm := range damage {
+		t.Run(name, func(t *testing.T) {
+			e := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")}).installed(t, "1.0.0")
+			if err := harm(wantOwn(t, e, "1.0.0").Path); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok, err := e.Installed(t.Context(), "kiro"); ok || err != nil {
+				t.Errorf("Installed = %+v, %v, %v; want none", got, ok, err)
+			}
+			if err := e.EnsureInstalled(t.Context(), "kiro"); err != nil {
+				t.Fatal(err)
+			}
+			wantOwn(t, e, "1.0.0")
+		})
+	}
+}
+
+// A start of the app deletes nothing while the version it wants is not there yet:
+// the engine does not know which of the others works.
+func TestOwn_AStartKeepsWhatCanStandIn(t *testing.T) {
+	src := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0"), "2.0.0": kiro("2.0.0")})
+	src.installed(t, "1.0.0")
+	e := src.installed(t, "2.0.0")
+	if err := os.WriteFile(wantOwn(t, e, "2.0.0").Path, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := src.start(t, src.tool("3.0.0"))
+	if err := next.EnsureInstalled(t.Context(), "kiro"); err == nil {
+		t.Error("EnsureInstalled of a version that is nowhere = nil")
+	}
+	wantOwn(t, next, "1.0.0")
+	src.files["3.0.0"] = kiro("3.0.0")
+	src.installed(t, "3.0.0")
+	src.start(t, src.tool("3.0.0"))
+	if _, err := os.Stat(filepath.Join(src.toolsDir(), "own", "kiro", "1.0.0")); err != nil {
+		t.Errorf("the version that stood in: %v, want it kept beside 3.0.0", err)
+	}
+	if _, err := os.Stat(filepath.Join(src.toolsDir(), "own", "kiro", "2.0.0")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the broken version: %v, want it gone", err)
+	}
+}
+
+// A program that was killed from outside, or that the machine had no room to
+// start, says nothing about itself, and the next question is a new one.
+func TestOwn_AKillFromOutsideIsNoVerdict(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "kill")
+	program := func(version string) string {
+		return "#!/bin/sh\n[ -e '" + flag + version + "' ] && kill -KILL $$\necho kiro " + version + "\n"
+	}
+	src := newOwnSource(t, map[string]string{"1.0.0": program("1.0.0"), "2.0.0": program("2.0.0")})
+	src.installed(t, "1.0.0")
+	e := src.installed(t, "2.0.0")
+	touch := func(version string) {
+		t.Helper()
+		if err := os.WriteFile(flag+version, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The check of an unchanged file is not repeated.
+		path := filepath.Join(src.toolsDir(), "own", "kiro", version, "kiro")
+		now := time.Now()
+		if err := os.Chtimes(path, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jobs := len(allJobs(e))
+	touch("2.0.0")
+	if got, ok, err := e.Installed(t.Context(), "kiro"); ok || err == nil || !strings.Contains(err.Error(), "kiro 2.0.0 is on disk, but could not be checked") {
+		t.Errorf("Installed = %+v, %v, %v; want no other version and the reason", got, ok, err)
+	}
+	if err := e.EnsureInstalled(t.Context(), "kiro"); err == nil || len(allJobs(e)) != jobs {
+		t.Errorf("EnsureInstalled = %v after %d jobs, want the reason and no job", err, len(allJobs(e))-jobs)
+	}
+	if err := os.Remove(flag + "2.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	wantOwn(t, e, "2.0.0")
+
+	// The same for the older version, once the wanted one is broken.
+	touch("1.0.0")
+	if err := os.WriteFile(filepath.Join(src.toolsDir(), "own", "kiro", "2.0.0", "kiro"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := e.Installed(t.Context(), "kiro"); ok || err == nil || !strings.Contains(err.Error(), "kiro 1.0.0 is on disk") {
+		t.Errorf("Installed = %+v, %v, %v; want the older one named", got, ok, err)
+	}
+	if row := ownRow(t, e); row.InstalledVersion != "" || !strings.Contains(row.LastError, "kiro 1.0.0 is on disk") {
+		t.Errorf("Inventory = %+v, want no version and the reason", row)
+	}
+	if err := e.EnsureInstalled(t.Context(), "kiro"); err != nil {
+		t.Errorf("EnsureInstalled = %v, want 2.0.0 installed again", err)
+	}
+	wantOwn(t, e, "2.0.0")
+}
+
+// The archive of an older version can be laid out in another way than the wanted
+// one, which Package describes.
+func TestOwn_AnOlderLayoutIsFound(t *testing.T) {
+	old := newOwnSource(t, map[string]string{"1.0.0": string(tarGz(t, map[string]string{"kirocli/bin/kiro": kiro("1.0.0")}))})
+	own := old.tool("1.0.0")
+	own.Package.Format, own.Package.Files = "tar.gz", []AquaFile{{Name: "kiro", Src: "kirocli/bin/kiro"}}
+	if err := old.start(t, own).EnsureInstalled(t.Context(), "kiro"); err != nil {
+		t.Fatal(err)
+	}
+	next := own
+	next.Version, next.Package.Files = "2.0.0", []AquaFile{{Name: "kiro", Src: "bin/kiro"}}
+	e := old.start(t, next)
+	if err := e.EnsureInstalled(t.Context(), "kiro"); err == nil || !strings.Contains(err.Error(), "1.0.0 stays in use") {
+		t.Errorf("EnsureInstalled = %v, want 1.0.0 named", err)
+	}
+	if got, ok, err := e.Installed(t.Context(), "kiro"); err != nil || !ok || got.Version != "1.0.0" {
+		t.Errorf("Installed = %+v, %v, %v; want 1.0.0", got, ok, err)
+	}
+}
+
+// Where New refuses, the app can still ask what is on disk.
+func TestInstalledOwn_WithoutAnEngine(t *testing.T) {
+	src := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")})
+	want := wantOwn(t, src.installed(t, "1.0.0"), "1.0.0")
+	npm := filepath.Join(src.toolsDir(), "npm")
+	if err := os.RemoveAll(npm); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(npm, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{ConfigDir: src.root, ToolsDir: src.toolsDir(), Own: map[string]OwnTool{"kiro": src.tool("1.0.0")}}
+	if _, err := New(cfg); err == nil {
+		t.Fatal("New over a file in the place of a folder = nil, want it refused")
+	}
+	if got, ok, err := InstalledOwn(t.Context(), cfg, "kiro"); err != nil || !ok || got != want {
+		t.Errorf("InstalledOwn = %+v, %v, %v; want %+v", got, ok, err, want)
+	}
+	if _, _, err := InstalledOwn(t.Context(), cfg, "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("InstalledOwn of another name = %v, want ErrNotFound", err)
+	}
+	if _, _, err := InstalledOwn(t.Context(), &Config{}, "kiro"); err == nil {
+		t.Error("InstalledOwn without folders = nil")
+	}
+}
+
+func TestInstalled_AfterShutdown(t *testing.T) {
+	e := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")}).installed(t, "1.0.0")
+	shutdownForTest(t, e)
+	if _, ok, err := e.Installed(t.Context(), "kiro"); ok || !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("Installed = %v, %v; want ErrShuttingDown", ok, err)
+	}
+}
+
+// A script of a person that writes the command itself gets the name, and does not
+// write through the link into the app's program.
+func TestOwn_AScriptThatWritesTheSameCommand(t *testing.T) {
+	e := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")}).installed(t, "1.0.0")
+	path := wantOwn(t, e, "1.0.0").Path
+	job, err := e.Add(t.Context(), &AddRequest{Name: "kiro", Source: SourceManual, Version: "9", Install: "printf '#!/bin/sh\\necho mine\\n' > \"$BIN/kiro\"; chmod +x \"$BIN/kiro\""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("the script = %s %s", final.State, final.Error)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != kiro("1.0.0") {
+		t.Errorf("the app's program = %q, %v; want it untouched", data, err)
+	}
+	if got := runTool(e, "kiro"); got != "mine" {
+		t.Errorf("bin/kiro answers %q, want the person's", got)
 	}
 }
 
@@ -284,8 +462,12 @@ func TestOwn_WhatStaysOnDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	src.installed(t, "3.0.0")
+	if got := folders(); got != ".3.0.0.staging 1.0.0 2.0.0 3.0.0" && got != "1.0.0 2.0.0 3.0.0" {
+		t.Errorf("own/kiro holds %s while the app runs, want nothing gone", got)
+	}
+	src.start(t, src.tool("3.0.0"))
 	if got := folders(); got != "1.0.0 3.0.0" {
-		t.Errorf("own/kiro holds %s, want the wanted version and the one used last", got)
+		t.Errorf("own/kiro holds %s after the next start, want the wanted version and the one used last", got)
 	}
 }
 
@@ -401,7 +583,7 @@ func TestOwn_ABusyMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs := len(allJobs(e))
-	if err := e.EnsureInstalled(t.Context(), "kiro"); !errors.Is(err, errProbeTimeout) || len(allJobs(e)) != jobs {
+	if err := e.EnsureInstalled(t.Context(), "kiro"); err == nil || !strings.Contains(err.Error(), errProbeTimeout.Error()) || len(allJobs(e)) != jobs {
 		t.Errorf("EnsureInstalled = %v after %d jobs, want the answer that did not come and no job", err, len(allJobs(e))-jobs)
 	}
 }

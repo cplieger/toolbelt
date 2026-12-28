@@ -1163,7 +1163,7 @@ func (in *installer) claimBin(name string) error {
 	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir(), ownDir(in.toolsDir)):
 		return nil
 	}
-	return fmt.Errorf("bin/%s is not a link into this engine's opt, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
+	return fmt.Errorf("bin/%s is not a link into this engine's opt, own, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))
 }
 
 // linkInto reports whether link is a symlink whose target, a relative one
@@ -1612,9 +1612,19 @@ func pkgBinName(pkg string) string {
 	return pkg
 }
 
+// yieldName frees bin/<name> of a link to the app's own tool (Config.Own): a
+// command that writes into bin/ itself would write through it, into the app's
+// program.
+func (in *installer) yieldName(name string) {
+	if link := filepath.Join(in.binDir(), name); linkInto(link, ownDir(in.toolsDir)) {
+		_ = os.Remove(link)
+	}
+}
+
 // installCargo builds/installs a crate with binaries landing directly
 // in the engine bin dir (cargo --root writes <root>/bin).
 func (in *installer) installCargo(ctx context.Context, crate, version string, prev []string, fallback string) ([]string, error) {
+	in.yieldName(fallback)
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runPM(ctx, "cargo", "install", crate,
 			"--version", strings.TrimPrefix(version, "v"), "--root", in.toolsDir)
@@ -1631,6 +1641,7 @@ func (in *installer) installGo(ctx context.Context, module, version string, prev
 	if !strings.HasPrefix(ver, "v") {
 		ver = "v" + ver
 	}
+	in.yieldName(fallback)
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runPM(ctx, "go", "install", module+"@"+ver)
 	})
@@ -1651,6 +1662,7 @@ func (in *installer) installManual(ctx context.Context, name string, t *Tool, pr
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), optDir); err != nil {
 		return nil, err
 	}
+	in.yieldName(derivedProbeName(name, t))
 	added, err := binDiff(in.binDir(), func() error {
 		return in.runShell(ctx, t.Install, t.Version, optDir)
 	})
