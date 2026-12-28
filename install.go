@@ -219,6 +219,9 @@ const maxArtifactSize = 1 << 30
 // downloadPrefix begins the name of a download's directory in ToolsDir.
 const downloadPrefix = ".dl-"
 
+// downloadFile is the one file in a download's directory.
+const downloadFile = "artifact"
+
 // sweepDownloads removes the downloads that the end of an earlier process cut
 // short. Each can hold up to maxArtifactSize, and nothing else would look for them.
 func sweepDownloads(toolsDir string, log *slog.Logger) {
@@ -227,10 +230,14 @@ func sweepDownloads(toolsDir string, log *slog.Logger) {
 		return
 	}
 	for _, d := range dirents {
-		if !strings.HasPrefix(d.Name(), downloadPrefix) {
+		if !d.IsDir() || !strings.HasPrefix(d.Name(), downloadPrefix) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(toolsDir, d.Name())); err != nil {
+		// One file and then the empty directory: whatever else lies there is not the
+		// engine's, and keeps its directory.
+		dir := filepath.Join(toolsDir, d.Name())
+		_ = os.Remove(filepath.Join(dir, downloadFile))
+		if err := os.Remove(dir); err != nil {
 			log.Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
 		}
 	}
@@ -335,7 +342,7 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 	}
 	defer os.RemoveAll(tmp)
 
-	dl := filepath.Join(tmp, "artifact")
+	dl := filepath.Join(tmp, downloadFile)
 	artifact := weburl.New(spec.URL)
 	if derr := in.download(ctx, artifact, dl); derr != nil {
 		return "", nil, "", derr

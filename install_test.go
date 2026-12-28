@@ -1598,8 +1598,11 @@ func noUndo() error { return nil }
 // in the folder does.
 func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
 	toolsDir := t.TempDir()
-	for _, dir := range []string{".dl-kiro-123", ".dlx", "mine"} {
-		if err := os.MkdirAll(filepath.Join(toolsDir, dir, "sub"), 0o755); err != nil {
+	for dir, file := range map[string]string{".dl-kiro-123": "artifact", ".dl-notes": "mine.txt", "mine": "artifact"} {
+		if err := os.MkdirAll(filepath.Join(toolsDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(toolsDir, dir, file), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1608,9 +1611,9 @@ func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shutdownForTest(t, e)
-	for dir, want := range map[string]bool{".dl-kiro-123": false, ".dlx": true, "mine": true} {
-		if _, err := os.Stat(filepath.Join(toolsDir, dir, "sub")); (err == nil) != want {
-			t.Errorf("%s: %v after New, want it kept: %v", dir, err, want)
+	for file, want := range map[string]bool{".dl-kiro-123": false, ".dl-notes/mine.txt": true, "mine/artifact": true} {
+		if _, err := os.Stat(filepath.Join(toolsDir, file)); (err == nil) != want {
+			t.Errorf("%s: %v after New, want it kept: %v", file, err, want)
 		}
 	}
 }
