@@ -1362,8 +1362,7 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 	case JobKindOwn:
 		return e.runOwn(ctx, j.names[0], output)
 	case JobKindCheckServers:
-		e.checkServers(ctx, output)
-		return nil
+		return e.checkServers(ctx, output)
 	case JobKindCatalogRefresh:
 		// No hydration first: the refresh REPLACES the knowledge
 		// hydration reads. Sparse entries pick up the fresh catalog on

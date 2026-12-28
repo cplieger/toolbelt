@@ -78,31 +78,44 @@ func (c *serverChecks) set(name string, v serverCheck) {
 // queueServerCheck queues a job of its own for checkServers, when there is a
 // server to ask: what waits for an install does not wait for that.
 func (e *Engine) queueServerCheck() {
-	m, st, ok := e.serverRows()
-	if !ok || !slices.ContainsFunc(slices.Collect(maps.Keys(m.Tools)), func(name string) bool {
-		command, _ := e.serverToAsk(name, m, &st)
-		return len(command) > 0
-	}) {
-		return
+	ask, err := e.anyServerToAsk()
+	if ask {
+		_, err = e.queue.Enqueue(JobKindCheckServers, nil)
 	}
-	if _, err := e.queue.Enqueue(JobKindCheckServers, nil); err != nil && !errors.Is(err, ErrShuttingDown) {
+	if err != nil && !errors.Is(err, ErrShuttingDown) {
 		e.log.Warn("toolbelt: the language servers are not asked", "error", err)
 	}
 }
 
-func (e *Engine) serverRows() (*Manifest, State, bool) {
-	m, merr := e.store.LoadManifest()
-	st, serr := e.store.State()
-	return m, st, merr == nil && serr == nil
+func (e *Engine) anyServerToAsk() (bool, error) {
+	m, st, err := e.serverRows()
+	if err != nil {
+		return false, err
+	}
+	for name := range m.Tools {
+		if command, _ := e.serverToAsk(name, m, &st); len(command) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) serverRows() (*Manifest, State, error) {
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return nil, State{}, err
+	}
+	st, err := e.store.State()
+	return m, st, err
 }
 
 // checkServers asks each installed language server that was itself installed, or
 // has a tool it needs that was, since it was last asked. It runs on the job
 // worker, one server after the other, and changes no tool.
-func (e *Engine) checkServers(ctx context.Context, output func(string)) {
-	m, st, ok := e.serverRows()
-	if !ok {
-		return
+func (e *Engine) checkServers(ctx context.Context, output func(string)) error {
+	m, st, err := e.serverRows()
+	if err != nil {
+		return err
 	}
 	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
 	defer cancel()
@@ -114,13 +127,13 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		}
 		why, answered, err := e.askServer(wait, command)
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		if err == nil && !answered && !first {
 			// A server that had only what the ones before it left of the wait is
 			// asked by a job after this one, which has their verdicts.
 			e.queueServerCheck()
-			return
+			return nil
 		}
 		if err != nil {
 			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
@@ -134,6 +147,7 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 		e.servers.set(name, v)
 		e.tellServer(name, why, answered, output)
 	}
+	return nil
 }
 
 // tellServer reports a server that cannot serve or did not say. The log gets
