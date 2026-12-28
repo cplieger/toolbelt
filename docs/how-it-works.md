@@ -26,6 +26,8 @@ The engine reads `tools.json` again on every operation, so a valid hand edit tak
 - An engine write (an install, a patch) over an absent file builds on the applied manifest. Over a file it cannot read, it is refused and writes nothing, so the person's bytes are kept. Over a file `ParseManifest` refuses, the error matches `ErrManifestInvalid` and begins `tools.json on disk is invalid:`.
 - A file `ParseManifest` refuses counts as one the engine cannot read, a row whose source its kind's grammar refuses included. The error names the field, such as `tools.<name>.source`, and the grammar it wants, never the value, and no tool from that file is installed until it is fixed. A file that does not decode names where it failed instead, the byte and the field path where the decoder gives them, with the tool's name as `[*]`, such as `tools[*].disabled`.
 
+The log says once that a good `tools.json` has a mistake now, with its place, and once that it can be used again. The engine notices both when a call or a job reads the file, and `ManifestProblem()` is such a call.
+
 The applied manifest moves only when the engine writes the file or when you call `SyncManifest`:
 
 - `SyncManifest(seen, kind)` takes what your own read of the file found: its bytes, or nil when it found no regular file, and its kind (`SeenValid`, `SeenAbsent` or `SeenUnreadable`). When the file no longer holds that read, it does nothing. A valid edit is applied and a reconcile is queued. An absence is replaced by the configured seed, written back, and a reconcile is queued, which removes the tools the seed does not list. An unreadable file is refused, and its error matches `ErrManifestInvalid` or `filesafe.ErrNotRegular`.

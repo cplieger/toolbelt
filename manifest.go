@@ -240,6 +240,9 @@ type store struct {
 	// foreign marks an engine write whose base was valid bytes the store had
 	// not written, so SyncManifest applies the result although applied holds it.
 	foreign bool
+	// broken says that the last read of a tools.json that was good before found one
+	// the engine cannot use (tellChangeLocked).
+	broken bool
 }
 
 func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
@@ -575,6 +578,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) (reach *filesafe.R
 func (s *store) LoadManifest() (*Manifest, error) {
 	defer s.lock()()
 	r := s.readManifestLocked()
+	s.tellChangeLocked(&r)
 	m, err := s.base(&r, false)
 	if err != nil {
 		return nil, baseError(err)
