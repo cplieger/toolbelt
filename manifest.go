@@ -126,6 +126,9 @@ type ToolStatus struct {
 	// Refused is the last version that failed its install check while an older one
 	// stayed in use.
 	Refused RefusedVersion `json:"refused,omitzero"`
+	// Replaced is the working version that a package manager's install writes over,
+	// from before it starts until the new one has passed its check.
+	Replaced ReplacedVersion `json:"replaced,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Source is where InstalledVersion came from, "" on a row recorded before the
@@ -174,6 +177,17 @@ type RefusedVersion struct {
 	// Choice is the version with the row's choices (refusalOf): another choice is
 	// tried at once.
 	Choice string `json:"choice"`
+}
+
+// ReplacedVersion is ToolStatus.Replaced.
+type ReplacedVersion struct {
+	Version string `json:"version"`
+	Python  string `json:"python,omitempty"`
+	// AllowScripts is ToolStatus.AllowScripts of that version.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Answered is set when it ended its check without an error status, which a
+	// crash of the new one is held against.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // owned reports whether the engine has recorded install state for the

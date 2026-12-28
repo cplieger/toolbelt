@@ -1939,7 +1939,16 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	}
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
-	before := e.predecessorOf(ctx, name, t, &st)
+	before := e.predecessor(ctx, name, t, &st)
+	if before.Version == t.Version {
+		// The way back to it, or a repair of it.
+		before = ReplacedVersion{}
+	}
+	if before.Version != "" && before != st.Replaced {
+		if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Replaced = before }); serr != nil {
+			return serr
+		}
+	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
 		return e.installFailed(name, t, &st, err)
@@ -1948,9 +1957,9 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		return serr
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	if verr := e.verifyInstalled(ctx, name, t, before, output); verr != nil {
-		if before != nil && ctx.Err() == nil {
-			return e.takeBack(ctx, name, t, before, verr, output)
+	if verr := e.verifyInstalled(ctx, name, t, &before, output); verr != nil {
+		if before.Version != "" && ctx.Err() == nil {
+			return e.takeBack(ctx, name, t, &before, verr, output)
 		}
 		return verr
 	}
@@ -1973,7 +1982,7 @@ func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (To
 		return ToolStatus{}, false, err
 	}
 	st := state.Tools[name]
-	present := st.InstalledVersion == t.Version && st.Python == t.Python && st.AllowScripts == t.AllowScripts && e.probeInstalled(ctx, name, t, &st)
+	present := !st.unproven() && st.InstalledVersion == t.Version && st.Python == t.Python && st.AllowScripts == t.AllowScripts && e.probeInstalled(ctx, name, t, &st)
 	return st, present, ctx.Err()
 }
 
@@ -2138,9 +2147,9 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // it published as installed, so a done job never leaves a row Reconcile
 // would install again. It runs after the status write and before pruning,
 // so a failed check keeps the predecessor on disk. before is the version this
-// one was installed over, nil for none. A check ctx cut short returns ctx's
+// one was installed over, zero for none. A check ctx cut short returns ctx's
 // error and records nothing against the row.
-func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before *predecessor, output func(string)) error {
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before *ReplacedVersion, output func(string)) error {
 	state, err := e.store.State()
 	if err != nil {
 		return err
@@ -2161,7 +2170,10 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, befo
 		}
 		return err
 	}
-	return nil
+	if st.Replaced.Version == "" {
+		return nil
+	}
+	return e.store.setToolStatus(name, func(s *ToolStatus) { s.Replaced = ReplacedVersion{} })
 }
 
 // recordFailure stores an install failure on the tool's status row.
@@ -2517,7 +2529,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
+	if s.unproven() || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")

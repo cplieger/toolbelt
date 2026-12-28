@@ -11,8 +11,8 @@ These four package managers install over the version in use. When the new versio
 
 Steps:
 
-1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use.
-2. To go back to an older version of your app, first remove every `source` and `refused` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use, or says that it could not be installed again.
+2. To go back to an older version of your app, first remove every `source`, `refused` and `replaced` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
 
 ## A broken tools.json no longer stops the engine at its start
 

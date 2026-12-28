@@ -225,38 +225,105 @@ func TestRefuse_LeavesAChangedRowAlone(t *testing.T) {
 	if got := rowOf(t, e).Version; got != "3.0.0" {
 		t.Errorf("version = %s, want what the person wrote", got)
 	}
+	e.refuse("x", &Tool{Source: "npm:x", Version: "3.0.0", VersionArgs: []string{"version"}}, "1.0.0")
+	if got := rowOf(t, e).Version; got != "3.0.0" {
+		t.Errorf("version = %s, want it left to the choice the person made since", got)
+	}
 }
 
-// TestPredecessorOf pins what counts as a version to go back to: a working one
-// of the same source that a package manager is about to overwrite, with the
-// choices it was installed with.
-func TestPredecessorOf(t *testing.T) {
+// A stop between an install over the working version and its check leaves a note,
+// so the next pass still knows what to go back to.
+func TestReconcile_AnInstallThatWasStoppedBeforeItsCheck(t *testing.T) {
+	newest := "2.0.0"
+	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+	broken, err := os.ReadFile(filepath.Join(filepath.Dir(argv), "2.0.0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(npmBinDir(e.toolsDir), "x"), broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.MutateManifest(func(m *Manifest) error {
+		row := m.Tools["x"]
+		row.Version = "2.0.0"
+		m.Tools["x"] = row
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
+		s.InstalledVersion, s.Replaced = "2.0.0", ReplacedVersion{Version: "1.0.0", Answered: true}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobFailed || !strings.Contains(final.Error, "1.0.0 stays in use") {
+		t.Errorf("the next pass = %s %q, want 2.0.0 found broken and taken back", final.State, final.Error)
+	}
+	st, err := e.store.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := st.Tools["x"]; runTool(e, "x") != "x 1" || rowOf(t, e).Version != "1.0.0" || s.Replaced != (ReplacedVersion{}) {
+		t.Errorf("x answers %q, row %s, state %+v; want 1.0.0 and the note gone", runTool(e, "x"), rowOf(t, e).Version, s)
+	}
+	if final := reconcile(t, e); final.State != JobDone {
+		t.Errorf("the pass after = %s %q, want nothing to do", final.State, final.Error)
+	}
+}
+
+// The way back runs no install script that the person has forbidden since.
+func TestUpdate_TheWayBackRunsNoForbiddenScript(t *testing.T) {
+	newest := "2.0.0"
+	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+	allow, forbid, version := true, false, "2.0.0"
+	job, err := e.Patch("x", PatchRequest{AllowScripts: &allow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
+	if job, err = e.Patch("x", PatchRequest{AllowScripts: &forbid, Version: &version}); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
+	calls := readArgv(t, argv)
+	if last := calls[len(calls)-1]; !strings.HasSuffix(last, "x@1.0.0") || !strings.Contains(last, "--ignore-scripts=true") {
+		t.Errorf("npm %q, want 1.0.0 back without its scripts", last)
+	}
+}
+
+// TestPredecessor pins what counts as a version to go back to: a working one of
+// the same source that a package manager is about to write over, with the choices
+// it was installed with.
+func TestPredecessor(t *testing.T) {
+	noted := ReplacedVersion{Version: "0.9.0", Answered: true}
+	one := ReplacedVersion{Version: "1.0.0", Python: "3.14", AllowScripts: true, Answered: true}
+	silent := one
+	silent.Answered = false
 	for name, tc := range map[string]struct {
 		source, program string
 		st              ToolStatus
-		want            bool
+		want            ReplacedVersion
 	}{
-		"npm":              {source: "npm:x", want: true},
-		"pip":              {source: "pip:x", want: true},
-		"cargo":            {source: "cargo:x", want: true},
-		"go":               {source: "go:example.com/x", want: true},
-		"a download":       {source: "release:github/o/x"},
-		"a script":         {source: SourceManual},
-		"another source":   {source: "npm:x", st: ToolStatus{Source: "npm:other"}},
-		"the same source":  {source: "npm:x", st: ToolStatus{Source: "npm:x"}, want: true},
-		"it does not work": {source: "npm:x", program: "exit 127"},
+		"npm":                       {source: "npm:x", want: one},
+		"pip":                       {source: "pip:x", want: one},
+		"cargo":                     {source: "cargo:x", want: one},
+		"go":                        {source: "go:example.com/x", want: one},
+		"a download":                {source: "release:github/o/x"},
+		"a script":                  {source: SourceManual},
+		"another source":            {source: "npm:x", st: ToolStatus{Source: "npm:other"}},
+		"another source, noted too": {source: "npm:x", st: ToolStatus{Source: "npm:other", Replaced: noted}},
+		"the same source":           {source: "npm:x", st: ToolStatus{Source: "npm:x"}, want: one},
+		"it does not work":          {source: "npm:x", program: "exit 127"},
+		"it ends with an error":     {source: "npm:x", program: "exit 3", want: silent},
+		"one that was noted":        {source: "npm:x", program: "exit 1", st: ToolStatus{Replaced: noted}, want: noted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newTestEngineClient(t, nil, nil, nil)
 			writeStub(t, e, "x", cmp.Or(tc.program, "echo x 1"))
 			st := tc.st
 			st.InstalledVersion, st.Python, st.AllowScripts, st.Bins = "1.0.0", "3.14", true, []string{"x"}
-			got := e.predecessorOf(t.Context(), "x", &Tool{Source: tc.source, Version: "2.0.0", Python: "3.15"}, &st)
-			if (got != nil) != tc.want {
-				t.Fatalf("predecessor = %+v, want one: %v", got, tc.want)
-			}
-			if got != nil && (got.tool.Version != "1.0.0" || got.tool.Python != "3.14" || !got.tool.AllowScripts) {
-				t.Errorf("predecessor = %+v, want 1.0.0 with its own choices", got.tool)
+			if got := e.predecessor(t.Context(), "x", &Tool{Source: tc.source, Version: "2.0.0", Python: "3.15"}, &st); got != tc.want {
+				t.Errorf("predecessor = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -264,19 +331,18 @@ func TestPredecessorOf(t *testing.T) {
 
 // Only an error status that the old version did not give is a crash, and none
 // that refuses the argument.
-func TestPredecessor_Crashed(t *testing.T) {
-	fine := &predecessor{answer: probeVerdict{OK: true, Mode: probeModeExec}}
+func TestReplacedVersion_Crashed(t *testing.T) {
+	fine := ReplacedVersion{Version: "1.0.0", Answered: true}
 	for name, tc := range map[string]struct {
-		before *predecessor
+		before ReplacedVersion
 		now    probeVerdict
 		want   bool
 	}{
 		"a crash":                {fine, probeVerdict{OK: true, exit: 1}, true},
 		"an answer":              {fine, probeVerdict{OK: true}, false},
 		"an unknown argument":    {fine, probeVerdict{OK: true, exit: 1, refused: true}, false},
-		"no version before":      {nil, probeVerdict{OK: true, exit: 1}, false},
-		"the old one did it too": {&predecessor{answer: probeVerdict{OK: true, Mode: probeModeExec, exit: 1}}, probeVerdict{OK: true, exit: 1}, false},
-		"the old one never ran":  {&predecessor{answer: probeVerdict{OK: true, Mode: probeModePresence}}, probeVerdict{OK: true, exit: 1}, false},
+		"no version before":      {ReplacedVersion{}, probeVerdict{OK: true, exit: 1}, false},
+		"the old one did it too": {ReplacedVersion{Version: "1.0.0"}, probeVerdict{OK: true, exit: 1}, false},
 	} {
 		if got := tc.before.crashed(&tc.now); got != tc.want {
 			t.Errorf("%s: crashed = %v, want %v", name, got, tc.want)

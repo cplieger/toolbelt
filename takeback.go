@@ -33,44 +33,58 @@ func (e checkError) Unwrap() []error { return []error{e.error, errCheckFailed} }
 // LogValue keeps what the program printed out of the log, as outputError does.
 func (e checkError) LogValue() slog.Value { return slog.AnyValue(loggedReason(e.error)) }
 
-// predecessor is the version an install over it replaces, with its answer to
-// the install check.
-type predecessor struct {
-	answer probeVerdict
-	tool   Tool
-}
-
-// predecessorOf is the working version that a package manager's install of t
-// is about to replace, nil for none and for every other source.
-func (e *Engine) predecessorOf(ctx context.Context, name string, t *Tool, st *ToolStatus) *predecessor {
+// predecessor is the working version of the same source that a package manager's
+// install of t is about to write over, zero for none and for every other source.
+// One that was noted before, by an install that never came to its check, still
+// stands: what is on disk by now can be either.
+func (e *Engine) predecessor(ctx context.Context, name string, t *Tool, st *ToolStatus) ReplacedVersion {
 	switch sourceKind(t.Source) {
 	case SourceNpm, SourcePip, SourceCargo, SourceGo:
 	default:
-		return nil
+		return ReplacedVersion{}
 	}
-	if st.InstalledVersion == "" || st.InstalledVersion == t.Version || st.Source != "" && st.Source != t.Source {
-		return nil
+	if !st.sameSource(t) {
+		return ReplacedVersion{}
+	}
+	if st.Replaced.Version != "" {
+		return st.Replaced
+	}
+	if st.InstalledVersion == "" {
+		return ReplacedVersion{}
 	}
 	old := *t
 	old.Version, old.Python, old.AllowScripts = st.InstalledVersion, st.Python, st.AllowScripts
 	answer := e.probeTool(ctx, name, &old, st)
 	if !answer.OK {
-		return nil
+		return ReplacedVersion{}
 	}
-	return &predecessor{answer: answer, tool: old}
+	return ReplacedVersion{Version: old.Version, Python: old.Python, AllowScripts: old.AllowScripts, Answered: answer.exit == 0 && answer.Mode != probeModePresence}
+}
+
+// sameSource reports whether what is installed came from t's source. A row
+// recorded before the field existed does not say.
+func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Source == t.Source }
+
+// unproven reports an install that wrote over a working version and was stopped
+// before its check.
+func (s *ToolStatus) unproven() bool {
+	return s.Replaced.Version != "" && s.Replaced.Version != s.InstalledVersion
 }
 
 // crashed grades v, the answer of the version that replaced p: an error status
 // that names no unknown argument is a crash where p answered without one.
-func (p *predecessor) crashed(v *probeVerdict) bool {
-	return p != nil && v.OK && v.exit != 0 && !v.refused && p.answer.Mode != probeModePresence && p.answer.exit == 0
+func (p *ReplacedVersion) crashed(v *probeVerdict) bool {
+	return p.Answered && v.OK && v.exit != 0 && !v.refused
 }
 
 // takeBack installs p again after t failed with cause, and returns the job's
 // error, which says both. The row goes back first, so that whatever stops the way
-// back, the next reconcile goes on with it.
-func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p *predecessor, cause error, output func(string)) error {
-	old := &p.tool
+// back, the next reconcile goes on with it. Install scripts run only where the
+// person allows them now.
+func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p *ReplacedVersion, cause error, output func(string)) error {
+	back := *t
+	back.Version, back.Python, back.AllowScripts = p.Version, p.Python, p.AllowScripts && t.AllowScripts
+	old := &back
 	output(fmt.Sprintf("installing %s %s again, since %s does not work", name, old.Version, t.Version))
 	e.refuse(name, t, old.Version)
 	err := e.reinstall(ctx, name, old, output)
@@ -103,14 +117,14 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 		return err
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	return e.verifyInstalled(ctx, name, old, nil, output)
+	return e.verifyInstalled(ctx, name, old, &ReplacedVersion{}, output)
 }
 
 // refuse writes installed, the version that stays in use, back onto the row that
 // asked for t, a pinned one too, and notes t's version as refused.
 func (e *Engine) refuse(name string, t *Tool, installed string) {
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) {
+		if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) && refusalOf(&cur) == refusalOf(t) {
 			cur.Version = installed
 			m.Tools[name] = cur
 		}
@@ -128,7 +142,7 @@ func (e *Engine) refuse(name string, t *Tool, installed string) {
 // job's error. A version refused before it replaced the old one leaves the row
 // at that one.
 func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
-	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version {
+	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t) {
 		e.refuse(name, t, st.InstalledVersion)
 		err = staysInUse(err, st.InstalledVersion)
 	}
