@@ -362,7 +362,7 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 		return "", nil, "", err
 	}
 	if in.signed != nil {
-		if err := in.signed(ctx, spec.URL, art); err != nil {
+		if err = in.signed(ctx, spec.URL, art); err != nil {
 			return "", nil, "", err
 		}
 	}
