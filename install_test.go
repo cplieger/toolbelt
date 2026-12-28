@@ -244,6 +244,60 @@ func TestExtractAndSwap_verifiesTheStoredModeOfThePublishedVersionTree(t *testin
 	}
 }
 
+// An artifact that is no archive is one file. aqua's definitions name it after
+// the asset, as restic's does, or give it two names, as grok's does.
+func TestExtractAndSwap_PublishesTheOneFileUnderEachName(t *testing.T) {
+	const script = "#!/bin/sh\necho 1\n"
+	var packed bytes.Buffer
+	z := gzip.NewWriter(&packed)
+	if _, err := z.Write([]byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		content string
+		spec    InstallSpec
+		want    []string
+	}{
+		"named after the asset": {content: packed.String(), spec: InstallSpec{Format: formatGz, Files: []AquaFile{{Name: "tool", Src: "tool_1.0.0_linux_amd64"}}}, want: []string{"tool"}},
+		"with a folder":         {content: script, spec: InstallSpec{Format: formatRaw, Files: []AquaFile{{Name: "tool", Src: "bin/tool-linux"}}}, want: []string{"tool"}},
+		"two names":             {content: script, spec: InstallSpec{Format: formatRaw, Files: []AquaFile{{Name: "tool"}, {Name: "agent"}}}, want: []string{"tool", "agent"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			in := &installer{toolsDir: filepath.Join(dir, "tools"), output: func(string) {}}
+			artifact := filepath.Join(dir, "download")
+			if err := os.WriteFile(artifact, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			versDir, bins, err := in.extractAndSwap(t.Context(), "tool", "1.0.0", &tc.spec, openArtifact(t, artifact))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, b := range bins {
+				got = append(got, b.name)
+				if data, err := os.ReadFile(filepath.Join(versDir, b.rel)); err != nil || string(data) != script {
+					t.Errorf("%s = %q, %v; want the file itself", b.name, data, err)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("published %q, want %q", got, tc.want)
+			}
+			if _, err := in.linkDeclaredBins(versDir, bins); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.want {
+				if data, err := os.ReadFile(filepath.Join(in.binDir(), name)); err != nil || string(data) != script {
+					t.Errorf("bin/%s = %q, %v; want the file", name, data, err)
+				}
+			}
+		})
+	}
+}
+
 // TestEnsureManagedDir_leavesAPreExistingDirectoryAlone pins the
 // deliberate limit: a directory this call did not create is never
 // chmod'ed, so an operator who tightened bin/ to 0o700 does not have it
