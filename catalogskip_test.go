@@ -21,6 +21,7 @@ func TestParseCatalog_LeavesOutWhatItDoesNotKnow(t *testing.T) {
 		"no source at all":           {entry: `"x":{"source":"oci"}`, refused: "entries.x.source"},
 		"a kind that is no word":     {entry: `"x":{"source":"$(x):y"}`, refused: "entries.x.source"},
 		"a name outside the grammar": {entry: `"../x":{"source":"oci:y"}`, refused: "unavailable: key 0"},
+		"a source that is no source": {entry: `"x":{"source":"oci: "}`, refused: "entries.x.source"},
 		"a dependency outside it":    {entry: `"x":{"source":"oci:y","requires":["../z"]}`, refused: "unavailable.x.requires"},
 	} {
 		c, err := parseCatalog([]byte(`{"entries":{` + good + `,` + tc.entry + `}}`))

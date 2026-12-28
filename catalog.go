@@ -187,6 +187,9 @@ func unknownSource(source string) string {
 	switch {
 	case !ok || ref == "" || known || kind == SourceManual || !sourceWord.MatchString(kind):
 		return ""
+	case strings.ContainsFunc(ref, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		// No kind of source has a blank or a control character.
+		return ""
 	case kind != SourceRelease:
 		return kind
 	}
