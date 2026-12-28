@@ -324,7 +324,7 @@ func (v *versionResolver) stillListed(ctx context.Context, q *offerQuery, versio
 	var err error
 	switch {
 	case kind == SourceGo && module.IsPseudoVersion(version):
-		// A commit, which the proxy keeps and no list names.
+		// A commit, which no list names.
 		return true, nil
 	case kind == SourceGo:
 		_, err = v.goModuleVersion(ctx, ref, func(all []string) string {
@@ -362,8 +362,13 @@ func (v *versionResolver) forgeOffers(ctx context.Context, rr releaseRef, q *off
 	if err := l.walk(ctx, f, rr.Path); err != nil {
 		return nil, err
 	}
-	// Older than what was read, or a tag without a release.
-	for _, tag := range []string{q.newest, q.seen} {
+	// Older than what was read, or a tag without a release. The row's date counts
+	// only among builds of one version.
+	missed := []string{q.newest, q.seen}
+	if q.by.odd || q.by.prerelease(q.row) {
+		missed = append(missed, q.row)
+	}
+	for _, tag := range missed {
 		if tag == "" || slices.ContainsFunc(l.offers, func(o offer) bool { return o.version == tag }) {
 			continue
 		}
@@ -406,10 +411,11 @@ func (l *releaseList) add(rels []forgeapi.Release) (enough bool) {
 	row := offer{version: l.q.row}
 	for i := range rels {
 		r := &rels[i]
-		if r.TagName != l.q.newest && !l.q.offered(r) {
+		file, ok := l.q.file(r)
+		if r.TagName != l.q.newest && r.TagName != l.q.row && (!ok || !l.q.offered(r)) {
 			continue
 		}
-		o := offer{version: r.TagName, out: releasedAt(r, l.host), made: r.PublishedAt}
+		o := offer{version: r.TagName, out: releasedAt(r, l.host, file), made: r.PublishedAt}
 		l.offers = append(l.offers, o)
 		old := !o.out.IsZero() && !o.out.After(l.q.cutoff)
 		enough = enough || old && !l.q.by.above(&row, &o)
@@ -418,46 +424,46 @@ func (l *releaseList) add(rels []forgeapi.Release) (enough bool) {
 	return enough || l.aged && l.passed
 }
 
-// offered reports whether an update may take r while newest waits. Left out are
-// what takesPrerelease leaves out too: a tag of another product of the
-// repository, and a release without the file that is installed.
+// offered reports whether an update may take r while newest waits, if it has the
+// file. A tag of another product of the repository is left out, as
+// takesPrerelease does.
 func (q *offerQuery) offered(r *forgeapi.Release) bool {
 	prefix, filter := "", ""
 	if q.aq != nil {
 		prefix, filter = q.aq.VersionPrefix, q.aq.VersionFilter
 	}
 	if r.Prerelease || !q.by.odd && isPrereleaseTag(r.TagName, prefix) {
-		return q.allowPre && takesPrerelease(r, q.newest, q.aq) && q.hasFile(r)
+		return q.allowPre && takesPrerelease(r, q.newest, q.aq)
 	}
-	return !r.Draft && r.TagName != "" && tagPasses(r.TagName, prefix, filter) &&
-		tagWords(r.TagName) == tagWords(q.newest) && carriesAsset(r, q.aq) && q.hasFile(r)
+	return !r.Draft && r.TagName != "" && tagPasses(r.TagName, prefix, filter) && tagWords(r.TagName) == tagWords(q.newest)
 }
 
-// hasFile reports whether an install from a release: source finds a file for
-// this machine in r. carriesAsset judges an aqua: source.
-func (q *offerQuery) hasFile(r *forgeapi.Release) bool {
+// file is the file of r that an install on this machine takes, "" for a
+// definition that downloads none of its files. ok is false for a release that
+// lacks it.
+func (q *offerQuery) file(r *forgeapi.Release) (name string, ok bool) {
 	if q.aq != nil {
-		return true
+		return assetOf(r, q.aq)
 	}
 	names := make([]string, 0, len(r.Assets))
 	for i := range r.Assets {
 		names = append(names, r.Assets[i].Name)
 	}
-	_, err := chooseReleaseAssetWithHints(names, "", runtime.GOARCH, q.hints)
-	return err == nil
+	pick, err := chooseReleaseAssetWithHints(names, "", runtime.GOARCH, q.hints)
+	return pick.Asset, err == nil
 }
 
-// releasedAt is when r came out, or when the last of its files was replaced.
-// GitLab lets a maker write released_at, so the later of it and created_at
-// counts there.
-func releasedAt(r *forgeapi.Release, host string) time.Time {
+// releasedAt is when r came out, or when file, the one an install takes, was
+// replaced. GitLab lets a maker write released_at, so the later of it and
+// created_at counts there.
+func releasedAt(r *forgeapi.Release, host, file string) time.Time {
 	at := r.PublishedAt
 	if host == releaseHostGitLab && r.CreatedAt.After(at) {
 		at = r.CreatedAt
 	}
 	for i := range r.Assets {
-		if changed := r.Assets[i].UpdatedAt; changed.After(at) {
-			at = changed
+		if a := &r.Assets[i]; a.Name == file && a.UpdatedAt.After(at) {
+			at = a.UpdatedAt
 		}
 	}
 	return at

@@ -259,7 +259,7 @@ func TestForgeOffers(t *testing.T) {
 		return fmt.Sprintf(`{"tag_name":%q,"published_at":%q,"assets":[{"name":"r.gz","updated_at":%q}]}`, tag, published, changed)
 	}
 	aq := &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "r", Asset: "r.gz", Format: "gz", Files: []AquaFile{{Name: "r"}}}
-	first := release("v2.0.0", "2027-01-05T00:00:00Z", "2027-01-05T00:00:00Z")
+	first := `{"tag_name":"v2.0.0","published_at":"2027-01-05T00:00:00Z","assets":[{"name":"r.gz","updated_at":"2027-01-05T00:00:00Z"},{"name":"r.sbom","updated_at":"2027-01-09T00:00:00Z"}]}`
 	list := "[" + strings.Join([]string{
 		first,
 		release("v1.9.0", "2027-01-01T00:00:00Z", "2027-01-04T00:00:00Z"),
@@ -570,6 +570,44 @@ func TestChoose_AsksForNoDateInVain(t *testing.T) {
 		if d, err := v.Choose(t.Context(), &Tool{Source: "npm:x", Version: version}, nil, age, offer{}); err != nil || d.take != "2.0.0" {
 			t.Errorf("a row at %s and a wait of %s: %+v, %v; want 2.0.0", version, age, d, err)
 		}
+	}
+}
+
+// Among several files of a release, the one that is installed says since when it
+// waits.
+func TestForgeOffers_TheInstalledFileCounts(t *testing.T) {
+	const day2, day9 = "2027-01-02T00:00:00Z", "2027-01-09T00:00:00Z"
+	file := func(name, at string) string {
+		return fmt.Sprintf(`{"name":"%s-linux-%s","updated_at":%q}`, name, runtime.GOARCH, at)
+	}
+	v := fakeSources(t, map[string]string{"api.github.com/repos/o/r/releases": `[{"tag_name":"v2.0.0","published_at":"2027-01-01T00:00:00Z","assets":[` + file("server", day9) + "," + file("cli", day2) + `]}]`})
+	for matching, want := range map[string]string{"cli": day2, "server": day9} {
+		got, err := v.offers(t.Context(), &offerQuery{source: "release:github/o/r", newest: "v2.0.0", hints: &ReleaseHints{Matching: matching}})
+		if err != nil || len(got) != 1 || got[0].out.Format(time.RFC3339) != want {
+			t.Errorf("with the hint %q: %+v, %v; want out since %s", matching, got, err, want)
+		}
+	}
+}
+
+// A build named by its commit is held against the installed one by date, also
+// when that one is older than the list.
+func TestForgeOffers_KnowsTheInstalledBuildsDate(t *testing.T) {
+	const repo = "api.github.com/repos/o/r/releases"
+	build := func(tag, at string) string {
+		return fmt.Sprintf(`{"tag_name":%q,"prerelease":true,"published_at":%q,"assets":[{"name":"r-linux-%s"}]}`, tag, at, runtime.GOARCH)
+	}
+	v := fakeSources(t, map[string]string{
+		repo:                                  "[" + build("v2.0.0-0aaaaaa-nightly", "2027-01-05T00:00:00Z") + "," + build("v2.0.0-1bbbbbb-nightly", "2027-01-02T00:00:00Z") + "]",
+		repo + "/tags/v2.0.0-fffffff-nightly": build("v2.0.0-fffffff-nightly", "2026-12-01T00:00:00Z"),
+	})
+	q := &offerQuery{source: "release:github/o/r", allowPre: true, newest: "v2.0.0-0aaaaaa-nightly", row: "v2.0.0-fffffff-nightly", cutoff: time.Date(2027, 1, 3, 0, 0, 0, 0, time.UTC)}
+	offers, err := v.offers(t.Context(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := choose(q.newest, q.row, q.by, offers, 3*day, offer{}, q.cutoff.Add(3*day))
+	if err != nil || d.take != "v2.0.0-1bbbbbb-nightly" {
+		t.Errorf("%+v, %v; want the build of 2 January", d, err)
 	}
 }
 
