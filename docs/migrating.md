@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The module requires httpclient v2.0.0-dev.42 and httpserver v3.0.0-dev.85
+
+An app that pins an older version of these two is raised to them, and to scheduler `v3.0.0-dev.32`. Code that only calls toolbelt changes nothing.
+
+Steps:
+
+1. If your app opens a WebSocket or limits failed sign-ins with httpserver, follow the first three sections of [httpserver's page](https://github.com/cplieger/go/blob/dev/httpserver/docs/migrating.md). The first one closes a hole.
+2. If your app takes keys out of texts with httpclient, or gives it a proxy function that reads more than scheme and host, follow the first two sections of [httpclient's page](https://github.com/cplieger/go/blob/dev/httpclient/docs/migrating.md).
+
 ## A tool that its publisher's build signed stays signed
 
 For a file from a GitHub release, the engine asks GitHub whether the publisher's own build made it, and `ToolInfo.Provenance`, `provenance` on the row, says `attested` when it did. An update of all tools leaves out a new version without that signature when the version in use has one. [Checksums](security-model.md#checksums) has the rule.
