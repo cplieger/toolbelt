@@ -61,6 +61,8 @@ type installer struct {
 	// check is the running install's check of a staged version, given a
 	// directory of links named as bin/ names them. Nil skips it.
 	check func(ctx context.Context, dir string, bins []string) error
+	// signed is the running install's Engine.signedBy, nil for none.
+	signed func(ctx context.Context, address string, art downloaded) error
 	// cutoff is the running install's Engine.dependencyCutoff, nil for none.
 	cutoff   func(ctx context.Context) (time.Time, error)
 	toolsDir string
@@ -117,6 +119,8 @@ var checksumAlgs = map[string]struct {
 // the ecosystem backends, which carry their own integrity checks).
 type installOutcome struct {
 	checksum string
+	// provenance is ToolStatus.Provenance.
+	provenance string
 	// version is the version the package manager reports it installed,
 	// set by sources whose install can land on another version than the
 	// row's (apt); empty means the row's version is what landed.
@@ -356,6 +360,11 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 	checksum, err = in.verifyArtifact(ctx, name, version, art, spec)
 	if err != nil {
 		return "", nil, "", err
+	}
+	if in.signed != nil {
+		if err := in.signed(ctx, spec.URL, art); err != nil {
+			return "", nil, "", err
+		}
 	}
 	versDir, declared, err = in.extractAndSwap(ctx, name, version, spec, art.data)
 	return versDir, declared, checksum, err

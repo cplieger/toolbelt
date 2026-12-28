@@ -201,6 +201,9 @@ type Engine struct {
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
 	own          ownTools
+	// byName says that the running job names its tools, so a person or the app
+	// asked for them. Only the job worker reads and writes it.
+	byName bool
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }

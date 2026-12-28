@@ -66,7 +66,7 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 		old.Version = version
 		bins, err := e.useKept(ctx, name, &old)
 		if err == nil {
-			err = e.commitInstall(name, &old, &installOutcome{bins: bins})
+			err = e.commitInstall(name, &old, &installOutcome{bins: bins, provenance: st.Provenance})
 		}
 		if err != nil {
 			e.log.Warn("toolbelt: a kept version does not work either", "tool", name, "version", version, "error", err)
