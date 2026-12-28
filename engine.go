@@ -1974,6 +1974,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	if err != nil {
 		return e.installFailed(ctx, name, t, &st, err, output)
 	}
+	e.pruneOtherSource(name, t, &st)
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
@@ -1986,7 +1987,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 			return merr
 		}
 	}
-	e.pruneSuperseded(name, t, &st)
+	e.pruneSuperseded(name, t, e.keepVersions)
 	return nil
 }
 
@@ -2208,18 +2209,21 @@ func storedError(err error) string {
 	return textsafe.SanitizeSingleLine(errtext.Plain(err))
 }
 
+// pruneOtherSource removes the versions of the source st was installed from, when t
+// asks for another: none can stand in for t. It runs before the record names t's.
+func (e *Engine) pruneOtherSource(name string, t *Tool, st *ToolStatus) {
+	if !st.sameSource(t) {
+		e.pruneSuperseded(name, t, -1)
+	}
+}
+
 // pruneSuperseded applies the retention policy to a tool's versioned
 // install trees, after its new version is durably recorded. Only aqua and
 // release sources publish versioned trees; the other backends own a single
 // unversioned dir that must never be swept.
-// Versions of another source, which before names, all go: none can stand in for t's.
-func (e *Engine) pruneSuperseded(name string, t *Tool, before *ToolStatus) {
+func (e *Engine) pruneSuperseded(name string, t *Tool, keep int) {
 	if kind, _, _ := strings.Cut(t.Source, ":"); kind != SourceAqua && kind != SourceRelease {
 		return
-	}
-	keep := e.keepVersions
-	if !before.sameSource(t) {
-		keep = -1
 	}
 	e.inst.pruneOldVersions(name, t.Version, keep)
 }
@@ -2555,7 +2559,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.unproven() || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
+	if s.unproven() || !s.sameSource(t) || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")

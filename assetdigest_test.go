@@ -3,8 +3,11 @@ package toolbelt
 import (
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -68,7 +71,8 @@ func TestVerifyArtifact_ByGitHubsDigest(t *testing.T) {
 			if err := os.WriteFile(artifact, []byte("bytes"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := in.verifyArtifact(t.Context(), "tool", "v1.0.0", downloaded{data: openArtifact(t, artifact), asset: "x"}, &InstallSpec{URL: tc.address})
+			spec := &InstallSpec{URL: tc.address}
+			got, err := in.verifyArtifact(t.Context(), "tool", "v1.0.0", downloaded{data: openArtifact(t, artifact), asset: "x"}, spec)
 			if got != tc.want || (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("verifyArtifact = %q, %v; want %q, %q", got, err, tc.want, tc.wantErr)
 			}
@@ -77,6 +81,34 @@ func TestVerifyArtifact_ByGitHubsDigest(t *testing.T) {
 			}
 			if logs.has("WARN", "UNVERIFIED", "tool=tool") != (tc.logged != "") {
 				t.Errorf("the warning is there: %v, want %v", tc.logged == "", tc.logged != "")
+			}
+		})
+	}
+}
+
+// A release the install has read already is not asked for again, so the answer it
+// gave decides.
+func TestInstallRelease_TheListHoldsTheDigest(t *testing.T) {
+	file := "r_linux_" + runtime.GOARCH + ".tar.gz"
+	archive := tarGz(t, map[string]string{"r": "#!/bin/sh\necho ok\n"})
+	for name, tc := range map[string]struct{ digest, want string }{
+		"the file":     {sha256Of(string(archive)), ""},
+		"another file": {sha256Of("other"), "GitHub states SHA-256"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(archive) }))
+			asked := 0
+			reader := &fakeForge{t: t, byTag: func(_ forgeapi.RepoRef, tag string) (forgeapi.Release, error) {
+				if asked++; asked > 1 {
+					return forgeapi.Release{}, errors.New("no answer")
+				}
+				return forgeapi.Release{TagName: tag, Assets: []forgeapi.Asset{{Name: file, Digest: tc.digest}}}, nil
+			}}
+			e := newTestEngineClient(t, nil, srv.Client(), nil)
+			e.inst.forges.github = newForge(forgeapi.FamilyGitHub, reader, nil, slog.New(slog.DiscardHandler))
+			_, checksum, err := e.inst.installRelease(t.Context(), "r", "github/o/r", "v1.0.0", nil)
+			if tc.want == "" && (err != nil || checksum != checksumVerified) || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || asked != 1 {
+				t.Errorf("installRelease = %q, %v after %d questions; want %q after one", checksum, err, asked, tc.want)
 			}
 		})
 	}
