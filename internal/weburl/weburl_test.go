@@ -83,8 +83,8 @@ func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := New(raw)
-			if got := u.String(); got != invalid {
-				t.Errorf("String() = %q, want %q", got, invalid)
+			if got := u.String(); got != "[url withheld]" {
+				t.Errorf("String() = %q, want %q", got, "[url withheld]")
 			}
 			if _, ok := u.Origin(); ok {
 				t.Error("Origin() ok = true, want false")
@@ -99,8 +99,8 @@ func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 		if got := u.Raw(); got != "" {
 			t.Errorf("Raw() = %q, want empty", got)
 		}
-		if got := fmt.Sprint(u); got != invalid {
-			t.Errorf("Sprint() = %q, want %q", got, invalid)
+		if got := fmt.Sprint(u); got != "[url withheld]" {
+			t.Errorf("Sprint() = %q, want %q", got, "[url withheld]")
 		}
 	})
 }
@@ -142,26 +142,26 @@ func TestFixedKeepsTheCauseBehindItsText(t *testing.T) {
 // origin; one inside a segment withholds it, a URL with no credential too.
 func TestURLWithACutUserinfoRendersFixedText(t *testing.T) {
 	for raw, want := range map[string]string{
-		"http://user:12#x@host/p":                            invalid,
-		"https://ghp_TOKEN?x@host/a.tgz":                     invalid,
-		"https://user:12/rest@host/a.tgz":                    invalid,
-		"https://tok/en@host/a.tgz":                          invalid,
-		"https://host?email=a@b":                             invalid,
-		"https://user:p@ss/word@example.com/path":            invalid,
-		"https://user:p@ss/x@host/a":                         invalid,
-		"https://user:p@s.s/@host/a":                         invalid,
-		"https://user:12@x#rest@host/p":                      invalid,
-		"https://user:12/ab/cd@host/p":                       invalid,
-		"https://tok/en/more@host/a.tgz":                     invalid,
-		"https://ghp_TOKEN/a/b@host/repo":                    invalid,
-		"https://abc/def/ghi@catalog.example/c.json":         invalid,
-		"https://user:12/@host/p":                            invalid,
-		"https://ghp_TOKEN/@host/p":                          invalid,
-		"https://user:name:12/@host":                         invalid,
-		"https://ghp_TOKEN:abc:443/@evil.example/p":          invalid,
-		"https://user:name:12?@host":                         invalid,
-		"https://dl.example.com/tool@1.2.3.tgz":              invalid,
-		"https://github.com/o/r/releases/download/a@1/x.tgz": invalid,
+		"http://user:12#x@host/p":                            "[url withheld]",
+		"https://ghp_TOKEN?x@host/a.tgz":                     "[url withheld]",
+		"https://user:12/rest@host/a.tgz":                    "[url withheld]",
+		"https://tok/en@host/a.tgz":                          "[url withheld]",
+		"https://host?email=a@b":                             "[url withheld]",
+		"https://user:p@ss/word@example.com/path":            "[url withheld]",
+		"https://user:p@ss/x@host/a":                         "[url withheld]",
+		"https://user:p@s.s/@host/a":                         "[url withheld]",
+		"https://user:12@x#rest@host/p":                      "[url withheld]",
+		"https://user:12/ab/cd@host/p":                       "[url withheld]",
+		"https://tok/en/more@host/a.tgz":                     "[url withheld]",
+		"https://ghp_TOKEN/a/b@host/repo":                    "[url withheld]",
+		"https://abc/def/ghi@catalog.example/c.json":         "[url withheld]",
+		"https://user:12/@host/p":                            "[url withheld]",
+		"https://ghp_TOKEN/@host/p":                          "[url withheld]",
+		"https://user:name:12/@host":                         "[url withheld]",
+		"https://ghp_TOKEN:abc:443/@evil.example/p":          "[url withheld]",
+		"https://user:name:12?@host":                         "[url withheld]",
+		"https://dl.example.com/tool@1.2.3.tgz":              "[url withheld]",
+		"https://github.com/o/r/releases/download/a@1/x.tgz": "[url withheld]",
 		"https://user:pa55@host.example/a.tgz":               "https://host.example",
 		"https://user:pass@[2001:db8::1]:8443/p":             "https://[2001:db8::1]:8443",
 		"https://registry.npmjs.org/@biomejs%2Fbiome/latest": "https://registry.npmjs.org",
