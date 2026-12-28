@@ -79,10 +79,9 @@ func (e *Engine) noteReplaced(ctx context.Context, name string, t *Tool, st *Too
 func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Source == t.Source }
 
 // unproven reports an install that wrote over a working version and was stopped
-// before its check.
-func (s *ToolStatus) unproven() bool {
-	return s.Replaced.Version != "" && s.Replaced.Version != s.InstalledVersion
-}
+// before its check. Where InstalledVersion is still the replaced one, either of
+// the two can be on disk.
+func (s *ToolStatus) unproven() bool { return s.Replaced.Version != "" }
 
 // crashed grades v, the answer of the version that replaced p: an error status
 // that names no unknown argument is a crash where p answered without one.

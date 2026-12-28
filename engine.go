@@ -1930,7 +1930,7 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 
 // installRow brings t onto disk when it is not there already.
 func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output func(string)) error {
-	st, present, err := e.alreadyInstalled(ctx, name, t)
+	st, present, err := e.alreadyInstalled(ctx, name, t, output)
 	if err != nil {
 		return err
 	}
@@ -1975,13 +1975,20 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 // t's version, Python request and scripts on disk. A probe cut by ctx reads as
 // missing, so ctx's error is returned and the job neither reinstalls nor
 // records anything.
-func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (ToolStatus, bool, error) {
+func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool, output func(string)) (ToolStatus, bool, error) {
 	state, err := e.store.State()
 	if err != nil {
 		return ToolStatus{}, false, err
 	}
 	st := state.Tools[name]
-	present := !st.unproven() && st.InstalledVersion == t.Version && st.Python == t.Python && st.AllowScripts == t.AllowScripts && e.probeInstalled(ctx, name, t, &st)
+	var present bool
+	switch {
+	case st.InstalledVersion != t.Version || st.Python != t.Python || st.AllowScripts != t.AllowScripts:
+	case !st.unproven():
+		present = e.probeInstalled(ctx, name, t, &st)
+	case st.Replaced.Version != st.InstalledVersion && st.sameSource(t):
+		present = e.verifyInstalled(ctx, name, t, st.Replaced, output) == nil
+	}
 	return st, present, ctx.Err()
 }
 
@@ -2122,6 +2129,9 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
 		s.LastError = ""
+		if !s.sameSource(t) {
+			s.Replaced = ReplacedVersion{}
+		}
 		s.Source = t.Source
 		if s.Refused.Choice == refusalOf(t) {
 			s.Refused = RefusedVersion{}

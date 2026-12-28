@@ -232,42 +232,90 @@ func TestRefuse_LeavesAChangedRowAlone(t *testing.T) {
 }
 
 // A stop between an install over the working version and its check leaves a note,
-// so the next pass still knows what to go back to.
+// so the next pass proves what is on disk, and still knows what to go back to.
 func TestReconcile_AnInstallThatWasStoppedBeforeItsCheck(t *testing.T) {
-	newest := "2.0.0"
-	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
-	broken, err := os.ReadFile(filepath.Join(filepath.Dir(argv), "2.0.0"))
-	if err != nil {
-		t.Fatal(err)
+	const works, breaks = "echo x 2", "exit 1"
+	for name, tc := range map[string]struct {
+		two, asked, recorded string // the program of 2.0.0, which is on disk, the row's version and the recorded one
+		answer, version      string
+		wantErr              string
+		calls                int
+	}{
+		"the new version is broken":       {breaks, "2.0.0", "2.0.0", "x 1", "1.0.0", "1.0.0 stays in use", 2},
+		"the new version works":           {works, "2.0.0", "2.0.0", "x 2", "2.0.0", "", 0},
+		"put back before it was recorded": {works, "1.0.0", "1.0.0", "x 1", "1.0.0", "", 1},
+		"stopped before it was recorded":  {works, "2.0.0", "1.0.0", "x 2", "2.0.0", "", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newest := "2.0.0"
+			e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": tc.two}, &newest)
+			if err := os.WriteFile(filepath.Join(npmBinDir(e.toolsDir), "x"), []byte("#!/bin/sh\n"+tc.two+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.store.MutateManifest(func(m *Manifest) error {
+				row := m.Tools["x"]
+				row.Version = tc.asked
+				m.Tools["x"] = row
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.store.setToolStatus("x", func(s *ToolStatus) {
+				s.InstalledVersion, s.Replaced = tc.recorded, ReplacedVersion{Version: "1.0.0", Answered: true}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := len(readArgv(t, argv))
+			final := reconcile(t, e)
+			if (final.State == JobFailed) != (tc.wantErr != "") || !strings.Contains(final.Error, tc.wantErr) {
+				t.Errorf("the next pass = %s %q, want an error with %q", final.State, final.Error, tc.wantErr)
+			}
+			if got := len(readArgv(t, argv)) - before; got != tc.calls {
+				t.Errorf("npm ran %d times, want %d", got, tc.calls)
+			}
+			st, err := e.store.State()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s := st.Tools["x"]; runTool(e, "x") != tc.answer || rowOf(t, e).Version != tc.version || s.InstalledVersion != tc.version || s.Replaced != (ReplacedVersion{}) {
+				t.Errorf("x answers %q, row %s, state %+v; want %s and the note gone", runTool(e, "x"), rowOf(t, e).Version, s, tc.version)
+			}
+			before = len(readArgv(t, argv))
+			if final := reconcile(t, e); final.State != JobDone || len(readArgv(t, argv)) != before {
+				t.Errorf("the pass after = %s %q, output %q, want nothing to do", final.State, final.Error, final.OutputTail)
+			}
+		})
 	}
-	if err := os.WriteFile(filepath.Join(npmBinDir(e.toolsDir), "x"), broken, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.store.MutateManifest(func(m *Manifest) error {
-		row := m.Tools["x"]
-		row.Version = "2.0.0"
-		m.Tools["x"] = row
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.store.setToolStatus("x", func(s *ToolStatus) {
-		s.InstalledVersion, s.Replaced = "2.0.0", ReplacedVersion{Version: "1.0.0", Answered: true}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if final := reconcile(t, e); final.State != JobFailed || !strings.Contains(final.Error, "1.0.0 stays in use") {
-		t.Errorf("the next pass = %s %q, want 2.0.0 found broken and taken back", final.State, final.Error)
-	}
-	st, err := e.store.State()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := st.Tools["x"]; runTool(e, "x") != "x 1" || rowOf(t, e).Version != "1.0.0" || s.Replaced != (ReplacedVersion{}) {
-		t.Errorf("x answers %q, row %s, state %+v; want 1.0.0 and the note gone", runTool(e, "x"), rowOf(t, e).Version, s)
-	}
-	if final := reconcile(t, e); final.State != JobDone {
-		t.Errorf("the pass after = %s %q, want nothing to do", final.State, final.Error)
+}
+
+// A note about another source's version is no way back for the new source's.
+func TestCommitInstall_AnotherSourceDropsTheNote(t *testing.T) {
+	note := ReplacedVersion{Version: "1.0.0", Answered: true}
+	for name, tc := range map[string]struct {
+		source string
+		want   ReplacedVersion
+	}{
+		"the same source": {"npm:x", note},
+		"another source":  {"npm:y", ReplacedVersion{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, nil)
+			if err := e.store.setToolStatus("x", func(s *ToolStatus) {
+				s.InstalledVersion, s.Source, s.Replaced = "1.0.0", "npm:x", note
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.commitInstall("x", &Tool{Source: tc.source, Version: "2.0.0"}, &installOutcome{}); err != nil {
+				t.Fatal(err)
+			}
+			st, err := e.store.State()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Tools["x"].Replaced; got != tc.want {
+				t.Errorf("the note = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 
