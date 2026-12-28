@@ -7,12 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/attestations"
-	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/provenance"
 )
 
@@ -47,11 +45,11 @@ func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolSta
 	if !ok || e.inst.forges.github == nil || e.noAnswer && !held {
 		return 0, nil
 	}
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
-		return 0, oserr.Failure("read the download", err)
+	sum, err := art.sum()
+	if err != nil {
+		return 0, err
 	}
-	statements, err := e.inst.forges.github.attestations(ctx, file.repo, [sha256.Size]byte(h.Sum(nil)))
+	statements, err := e.inst.forges.github.attestations(ctx, file.repo, sum)
 	e.noAnswer = err != nil
 	switch {
 	case ctx.Err() != nil:
@@ -62,19 +60,27 @@ func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolSta
 		e.log.Warn("toolbelt: GitHub could not be asked who built a download", "version", t.Version, "repo", file.repo, "error", err)
 		return 0, nil
 	}
-	by, misfit := anyFits(statements, hex.EncodeToString(h.Sum(nil)))
-	switch {
-	case by != 0 && held && by != st.SignedBy:
-		return 0, e.heldBack(name, t, st, "is signed by a build of another repository that has the name now")
-	case by != 0:
+	by, misfit := anyFits(statements, hex.EncodeToString(sum[:]))
+	if by != 0 && (!held || by == st.SignedBy) {
 		e.inst.logf("signed by a build of %s on GitHub", file.repo)
 		return by, nil
-	case misfit != nil:
-		return 0, checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
-	case held:
-		return 0, e.heldBack(name, t, st, "has no signature of the publisher's own build")
 	}
-	return 0, nil
+	return 0, e.unsigned(name, t, st, held, by, misfit)
+}
+
+// unsigned is why t's version is not taken, nil when it is: by is the repository
+// whose build signed it, misfit why a signature proves nothing, and held whether an
+// earlier version was signed.
+func (e *Engine) unsigned(name string, t *Tool, st *ToolStatus, held bool, by int64, misfit error) error {
+	switch {
+	case by != 0:
+		return e.heldBack(name, t, st, "is signed by a build of another repository that has the name now")
+	case misfit != nil:
+		return checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
+	case held:
+		return e.heldBack(name, t, st, "has no signature of the publisher's own build")
+	}
+	return nil
 }
 
 // heldBack is the error of a version that waits for a person, and its line in the
