@@ -281,6 +281,8 @@ type CatalogInfo struct {
 	// Entries falling is upstream moving tools onto a backend the
 	// compiler does not support.
 	Unavailable Count `json:"unavailable"`
+	// Skipped counts those of Unavailable that a newer engine can install.
+	Skipped Count `json:"skipped,omitempty"`
 	// FetchedAt is the last successful refresh (Unix milliseconds; 0
 	// before the first).
 	FetchedAt UnixMillis `json:"fetched_at,omitempty"`

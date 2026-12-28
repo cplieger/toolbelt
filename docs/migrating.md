@@ -2,6 +2,14 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A new kind of catalog entry no longer costs an older app the whole catalog
+
+When the published catalog held an entry with a kind of source the engine did not know, the engine refused the whole file. Now it leaves out that entry, lists it under the tools it cannot install with the reason `its source <kind> needs a newer version of this app`, and uses the rest. `CatalogInfo.Skipped` and `skipped` count these entries. This helps versions from this one on.
+
+Steps:
+
+1. Change nothing. If your app shows the age of the catalog, you can show `skipped` beside it.
+
 ## A broken update of an npm, pip, cargo or go tool is taken back
 
 These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.

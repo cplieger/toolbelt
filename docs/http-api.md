@@ -48,7 +48,7 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `tool_essential` whatever `force` says |
 | `GET {prefix}/jobs` | `Jobs` | The active job and the recent jobs carry `output_tail`, as [Job output](security-model.md#job-output) describes. A cancelled job carries `cancel_cause` when the engine knows who cancelled it. A failed job carries `error_code` when the engine names its reason: `forge_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
-| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named; `url` carries only the refresh URL's scheme and host |
+| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named; `url` carries only the refresh URL's scheme and host. `skipped` counts the entries that need a newer version of your app |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
 | `GET {prefix}/settings` | `Settings` | `{"min_release_age_days": 0}`, the choices that hold for every tool |
 | `PUT {prefix}/settings` | `SetSettings` | The same object, which it also answers. Every field is required. It applies at the next update and starts no job |
