@@ -710,10 +710,11 @@ func couldNotExecute(status int) bool {
 
 // refusedOption reports a program that ran and refused an option of args with a
 // status a shell gives for one it could not run, as skaffold does: only the
-// program itself repeats the option as it was given.
+// program itself repeats the option as it was given, as a word of its own. In
+// tool-v1.2.3, the name of a missing file, -v is none.
 func refusedOption(status int, out string, args []string) bool {
 	return (status == exitCannotRun || status == exitCouldNotExecute) && slices.ContainsFunc(args, func(arg string) bool {
-		return strings.HasPrefix(arg, "-") && strings.Contains(out, arg)
+		return strings.HasPrefix(arg, "-") && regexp.MustCompile(`(^|[^\w-])`+regexp.QuoteMeta(arg)+`($|[^\w-])`).MatchString(out)
 	})
 }
 

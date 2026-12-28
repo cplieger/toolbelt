@@ -168,13 +168,22 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			want: true, wantMode: probeModeExec,
 		},
 		{
-			name: "a launcher names a missing command that ends in the option's word",
+			name: "a launcher names a missing command with the option in its name",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
-				writeStub(t, e, "tool", `echo "exec: tool-version: not found" >&2; exit 127`)
+				writeStub(t, e, "tool", `echo "exec: tool-v1.2.3: not found" >&2; exit 127`)
+				return Tool{Source: SourceManual, VersionArgs: []string{"-v"}}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			wantReason: "tool-v1.2.3: not found",
+		},
+		{
+			name: "a crash after the option was refused",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "unknown flag: --version" >&2; exit 139`)
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
 			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
-			wantReason: "tool-version: not found",
+			wantReason: "unknown flag",
 		},
 		{
 			name: "present but not executable falls back to presence",
