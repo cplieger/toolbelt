@@ -24,7 +24,7 @@ const (
 	// the lines past it are dropped from the stream (the ring still keeps
 	// them) and counted.
 	outputBatchBytes = 256 << 10
-	// jobQueueCap bounds queued (not yet running) jobs; a reconcile is
+	// jobQueueCap bounds queued (not yet running) jobs; a kind that joins is
 	// exempt, neither counted nor refused, because enqueue coalesces it to
 	// one.
 	jobQueueCap = 8
@@ -148,12 +148,12 @@ func newJobQueue(onChanged func(*Job), onOutput func(string, []string), log *slo
 	adm, err := admit.New(admit.Config[*job]{
 		Run:   q.runOne,
 		Moved: q.moved,
-		// A queued reconcile reads the manifest when it starts, so a later
-		// one joins it instead of queueing a second.
+		// A queued reconcile or server check reads what there is to do when it
+		// starts, so a later one joins it instead of queueing a second.
 		Coalesce: func(queued *job, _ bool, arriving *job) bool {
-			return queued.kind == JobKindReconcile && arriving.kind == JobKindReconcile
+			return queued.kind == arriving.kind && joins(arriving)
 		},
-		Exempt:    func(j *job) bool { return j.kind == JobKindReconcile },
+		Exempt:    joins,
 		NewID:     q.newID,
 		MaxQueued: jobQueueCap,
 		Finished:  jobWaitWindow,
@@ -172,6 +172,9 @@ func newJobQueue(onChanged func(*Job), onOutput func(string, []string), log *slo
 	})
 	return q
 }
+
+// joins reports a job of a kind that waits in the queue at most once.
+func joins(j *job) bool { return j.kind == JobKindReconcile || j.kind == JobKindCheckServers }
 
 func (q *jobQueue) newID() admit.ID {
 	q.nextID++

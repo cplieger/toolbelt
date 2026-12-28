@@ -4,13 +4,15 @@ This page describes what the engine checks before it installs or runs a tool, an
 
 ## Checksums
 
-An `aqua:` artifact is checked against the checksum source its registry definition declares, such as an upstream `checksums.txt`. When a declared checksum cannot be fetched, read or matched, the install is refused, and there is no fallback to an unverified install. Only a definition that declares no checksum, or whose upstream turned checksums off, installs unverified. The engine logs a warning and records `"checksum": "unverified"` in `tools-state.json`.
+An `aqua:` artifact is checked against the checksum source its registry definition declares, such as an upstream `checksums.txt`. When a declared checksum cannot be fetched, read or matched, the install is refused, and there is no fallback to an unverified install.
+
+A definition can declare no checksum, or its upstream can have turned checksums off. If the file belongs to a GitHub release, the engine then asks GitHub for the SHA-256 it computed when the file was uploaded, and refuses a download that differs. This finds a damaged or swapped download. It does not find a file that somebody with access to the publisher's account put there. A file that GitHub holds no digest for, such as one from before June 2025, installs unverified, and so does a file from another site or one GitHub could not be asked about. The engine logs a warning and records `"checksum": "unverified"` in `tools-state.json`.
 
 Some publishers offer a checksum that the registry does not mention. The catalog compiler adds it for Node.js, Go, Docker, Blender, Crossplane, dbt Fusion, SonarScanner and the SonarQube CLI, for the versions that have one. Go 1.6 and older have none, so their install is refused. The published catalog carries these additions, so an app gets them with its next catalog refresh.
 
 The definition names the algorithm: SHA-256, SHA-512, SHA-1 or MD5. Some upstreams publish only SHA-1 or MD5 digests. Those still catch a corrupt or swapped download, but a collision can be crafted for either, so they protect less than the SHA-2 pair. An algorithm outside these four fails the install of an explicit version before anything is fetched. Adding a tool without a version first fetches its latest version, then fails the same way. The definition's `file_format` says how to read the checksum file. `raw` takes the whole file as the digest. `regexp` takes the first capture group of `pattern.checksum`, on the last line whose `pattern.file` capture is the asset's name. With no `pattern.file`, every line that matches must give the same digest. Without a format, the engine reads a file that holds a single digest, or finds the asset's line in a `sha256sum`-style or BSD-style list by the whole file name. A line naming the asset under a directory, such as `linux-amd64/tool`, counts only when no line names it exactly, and only when every such line gives the same digest. When what it reads is not a hex digest of the algorithm's length, the install fails without quoting the file.
 
-A `release:` install checks the release's own checksum file when the release publishes one. A release without one installs unverified, and its state says so.
+A `release:` install checks the release's own checksum file when the release publishes one. A release without one is handled like a definition that declares none.
 
 For [the app's own tools](how-it-works.md#the-apps-own-tools), your app states the SHA-256 itself. The engine compares the download with it before it unpacks anything, and asks for no checksum file.
 

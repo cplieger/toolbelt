@@ -57,6 +57,7 @@ const (
 	JobKindReconcile      = "reconcile"       // converge disk to intent (install missing + disable extras)
 	JobKindCatalogRefresh = "catalog-refresh" // fetch + verify + swap the published catalog
 	JobKindOwn            = "own"             // install a tool of Config.Own
+	JobKindCheckServers   = "check-servers"   // ask the language servers a job changed; installs nothing
 )
 
 // ErrorCodeForgeRateLimited is Job.ErrorCode for a job a GitHub or GitLab
@@ -160,7 +161,7 @@ type ToolInfo struct {
 	ServerError string `json:"server_error,omitempty"`
 	// Checksum reports how the INSTALLED artifact's integrity was
 	// established (copied from ToolStatus.Checksum): "verified" or
-	// "unverified" per the definition's declared checksum source, empty
+	// "unverified" per the checksum the publisher or GitHub states, empty
 	// when the question does not apply (not installed, or a source with
 	// no artifact to checksum). A "no checksum" badge reads THIS, not
 	// the source kind — 252 of the catalog's aqua entries declare no

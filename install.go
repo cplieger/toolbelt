@@ -32,6 +32,7 @@ import (
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
@@ -388,21 +389,14 @@ type downloaded struct {
 // verifyArtifact enforces the checksum invariant before the download is
 // extracted or published, and reports how integrity was established. A
 // declared checksum source that fails to resolve, fetch, parse or match
-// REFUSES the install; a definition declaring none still installs, but
+// REFUSES the install. For a definition declaring none, the digest GitHub
+// computed for its release file stands in; without one it still installs, but
 // logs the tool and version at Warn so the gap is observable rather than
 // inferred.
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
 	case spec.digest != "":
-		h := sha256.New()
-		if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
-			return "", oserr.Failure("read the download", err)
-		}
-		if got := hex.EncodeToString(h.Sum(nil)); got != spec.digest {
-			return "", in.refuseUnverified(name, version, fmt.Errorf("the app fixed SHA-256 %s for the download, which has %s", spec.digest, got))
-		}
-		in.logf("checksum verified (the app's own)")
-		return checksumVerified, nil
+		return in.compareDigest(name, version, art, spec.digest, "the app")
 	case spec.ChecksumURL != "":
 		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
 			return "", in.refuseUnverified(name, version, verr)
@@ -415,7 +409,19 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 		return "", in.refuseUnverified(name, version,
 			errors.New("the definition declares a checksum source but it resolved to no URL"))
 	default:
-		in.logger().Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source",
+		digest, err := in.githubDigest(ctx, spec)
+		if cerr := ctx.Err(); cerr != nil {
+			return "", cerr
+		}
+		if digest != "" {
+			return in.compareDigest(name, version, art, digest, "GitHub")
+		}
+		log := in.logger()
+		if err != nil {
+			log = log.With("error", err)
+			in.logf("GitHub could not be asked for the checksum: %s", errtext.Plain(err))
+		}
+		log.Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source",
 			"tool", name, "version", version)
 		in.logf("No checksum source is declared for %s %s, so it is installed without verification",
 			name, version)

@@ -15,6 +15,7 @@ import (
 	"text/template"
 	"unicode"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/expr-lang/expr"
@@ -178,6 +179,8 @@ type InstallSpec struct {
 	// from "verification was declared and we failed to obtain it" — the
 	// second must refuse the install, never install unverified.
 	ChecksumDeclared bool
+	// release is the release of a forge the file is in, where it was read already.
+	release *forgeapi.Release
 	// digest is the artifact's SHA-256 in lower-case hex, where an app fixed it
 	// (OwnTool). It stands in for every checksum source.
 	digest string

@@ -48,7 +48,7 @@ var (
 	// *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("toolbelt: managed root failed the integrity check")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
-	// reconcile already wait. Transient: the request may be retried, and a
+	// reconcile or check-servers job already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
 	ErrQueueFull = errors.New("toolbelt: too many queued tool jobs")
 	// ErrShuttingDown marks a job refused, or a probe cut short, because
@@ -1344,9 +1344,9 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		if err := e.hydrateStatic(); err != nil {
 			return err
 		}
-		// After the job's own work, and after a failed one too: the tools that did
-		// land may have changed what a server runs on.
-		defer e.checkServers(ctx, output)
+		// After a failed one too: the tools that did land may have changed what a
+		// server runs on.
+		defer e.queueServerCheck()
 	}
 	switch j.kind {
 	case JobKindInstall:
@@ -1361,6 +1361,8 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		return e.runReconcile(ctx, j, output)
 	case JobKindOwn:
 		return e.runOwn(ctx, j.names[0], output)
+	case JobKindCheckServers:
+		return e.checkServers(ctx, output)
 	case JobKindCatalogRefresh:
 		// No hydration first: the refresh REPLACES the knowledge
 		// hydration reads. Sparse entries pick up the fresh catalog on
