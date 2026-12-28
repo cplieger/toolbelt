@@ -222,6 +222,22 @@ func TestUpdate_ARepairKeepsTheRefusal(t *testing.T) {
 }
 
 // What a person wrote on the row while the version was tried stays.
+// What cannot be written down is not begun.
+func TestRefuse_WithoutARecord(t *testing.T) {
+	e := newTestEngineClient(t, nil, nil, nil)
+	asked := Tool{Source: "npm:x", Version: "2.0.0"}
+	seedManifest(t, e, map[string]Tool{"x": asked})
+	if err := os.Remove(e.store.statePath); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(e.store.statePath, "in-the-way"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if e.refuse("x", &asked, ReplacedVersion{Version: "1.0.0"}) {
+		t.Error("refuse = true with a state file that cannot be written")
+	}
+}
+
 func TestRefuse_LeavesAChangedRowAlone(t *testing.T) {
 	e := newTestEngineClient(t, nil, nil, nil)
 	seedManifest(t, e, map[string]Tool{"x": {Source: "npm:x", Version: "3.0.0"}})
@@ -279,8 +295,8 @@ func TestNoteReplaced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Version != tc.want || state.Tools["x"].Replaced != got {
-				t.Errorf("noteReplaced = %+v, on record %+v; want version %q in both", got, state.Tools["x"].Replaced, tc.want)
+			if want := map[string]ReplacedVersion{"1.0.0": {Version: "1.0.0", Python: "3.14", Answered: true}}[tc.want]; got != want || state.Tools["x"].Replaced != want {
+				t.Errorf("noteReplaced = %+v, on record %+v; want %+v in both", got, state.Tools["x"].Replaced, want)
 			}
 		})
 	}

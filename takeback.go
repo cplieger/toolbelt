@@ -164,7 +164,7 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 
 // refuse writes p, the version that stays in use, back onto the row that asked for
 // t, a pinned one too, and notes t's version as refused. It returns false when the
-// row is another one by now or could not be written. The record names p from here
+// row is another one by now or a file could not be written. The record names p from here
 // on, and with the note about it says that either version can be on disk.
 func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 	written := false
@@ -186,6 +186,7 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 		}
 	}); err != nil {
 		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", err)
+		return false
 	}
 	return written
 }
@@ -211,7 +212,7 @@ func (e *Engine) noteFailure(name string, cause error) error {
 // refusalOf names what was refused: t's version with every choice of the
 // person that can make it work after all.
 func refusalOf(t *Tool) string {
-	return keyenc.Join(append([]string{t.Source, t.Version, t.Python, strconv.FormatBool(t.AllowScripts)}, t.VersionArgs...)...)
+	return keyenc.Join(append([]string{t.Source, t.Version, t.Python, strconv.FormatBool(t.AllowScripts), t.Probe}, t.VersionArgs...)...)
 }
 
 // refusedUntil is until when an update of all tools passes over version for

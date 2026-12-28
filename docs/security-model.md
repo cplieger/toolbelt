@@ -20,7 +20,7 @@ The same check runs as the last step of an install, and an install that it does 
 
 npm, uv, cargo and go install over the version in use, so the new one can only be checked afterwards. The engine judges it by the same rules, against the answer the old one gave just before. When it fails, the engine installs the old version again in the same job. The job still fails and says both. If the old version cannot be installed at that moment, the row names it all the same, and the next start tries it again.
 
-A version that failed its check leaves the row at the version in use, a pinned row too, with the reason in `last_error`. The exception is an `aqua:` or `release:` entry whose `probe` names another tool's command: it is checked only afterwards, and the new version stays. An update of all tools passes over it for a week, since it would fail at every start again, and takes a newer version as soon as there is one. An update of that one tool tries it at once, and so does a change of its `version_args`, `python` or `allow_scripts`.
+A version that failed its check leaves the row at the version in use, a pinned row too, with the reason in `last_error`. The exception is an `aqua:` or `release:` entry whose `probe` names another tool's command: it is checked only afterwards, and the new version stays. An update of all tools passes over it for a week, since it would fail at every start again, and takes a newer version as soon as there is one. An update of that one tool tries it at once, and so does a change of its `version_args`, `probe`, `python` or `allow_scripts`.
 
 ## Writing to disk
 
