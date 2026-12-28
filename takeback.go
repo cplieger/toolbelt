@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/keyenc"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 
@@ -258,7 +259,7 @@ func (e *Engine) leavesAlone(ctx context.Context, name string, t *Tool, version 
 	reason, lookup := e.candidateUninstallable(ctx, name, t, version)
 	switch {
 	case lookup != nil:
-		output(fmt.Sprintf("%s: version check failed: %v", name, lookup))
+		output(fmt.Sprintf("%s: version check failed: %s", name, errtext.Plain(lookup)))
 	case reason != "":
 		output(reason)
 	default:

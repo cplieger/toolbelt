@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Errors name the library, and a wrong setting is `ErrConfig`
+
+- `New` answers a value your app got wrong in `Config`, such as a missing folder or a name that is none, with an error that matches the new `ErrConfig`.
+- The text of each exported error now begins with `toolbelt:` and a space. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
+- With no logger, a line goes to `slog.Default()` as it is when the line is logged, where it was the one from when `New` ran. A panic in `OnJobChanged` or `OnJobOutput` is logged and ends that one call, where it ended your app.
+
+Steps:
+
+1. If your code or tests compare the text of such an error, use `errors.Is`.
+2. If your app shows an error of a Go call to a person, cut the leading `toolbelt:` and its space off.
+
 ## A new kind of catalog entry no longer costs an older app the whole catalog
 
 When the published catalog held an entry with a kind of source the engine did not know, the engine refused the whole file. Now it leaves out that entry, lists it under the tools it cannot install with the reason `its source <kind> needs a newer version of this app`, and uses the rest. `CatalogInfo.Skipped` and `skipped` count these entries. This helps versions from this one on.

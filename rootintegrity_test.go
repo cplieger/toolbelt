@@ -235,7 +235,7 @@ func TestNew_RefusesADotDotRoot(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			_, err := New(tc.cfg)
-			if err == nil || !strings.Contains(err.Error(), "toolbelt: "+tc.field+" ") || !strings.Contains(err.Error(), `must not contain a ".." component`) {
+			if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), ": "+tc.field+" ") || !strings.Contains(err.Error(), `must not contain a ".." component`) {
 				t.Errorf("New = %v, want the dot-dot %s refused", err, tc.field)
 			}
 		})
@@ -311,5 +311,13 @@ func TestNew_SaysWhenOthersCanReadItsFiles(t *testing.T) {
 	log, err := newLogged(t, dir, filepath.Join(dir, "tools"))
 	if err != nil || strings.Count(log.String(), "another account can read tools.json") != 1 {
 		t.Errorf("New = %v, logging %q; want one line on who can read", err, log)
+	}
+}
+
+// A starter list the app got wrong is the app's mistake, not a fault of a file.
+func TestNew_ASeedThatIsWrong(t *testing.T) {
+	_, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: t.TempDir(), Seed: &Manifest{Version: ManifestVersion, Tools: map[string]Tool{"x": {Source: "nowhere:x"}}}})
+	if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "Seed") {
+		t.Errorf("New = %v, want ErrConfig naming Seed", err)
 	}
 }

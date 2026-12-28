@@ -53,7 +53,7 @@ func AptAvailable() bool { return AptUnavailableReason() == "" }
 
 // ErrAptUnavailable marks an apt operation attempted where apt cannot work.
 // An error that Is this sentinel carries [AptUnavailableReason] as its text.
-var ErrAptUnavailable = errors.New("apt is unavailable")
+var ErrAptUnavailable = errors.New("toolbelt: apt is unavailable")
 
 type aptUnavailableError struct{ reason string }
 
