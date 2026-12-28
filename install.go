@@ -213,6 +213,26 @@ func (in *installer) logf(format string, args ...any) {
 // ~200 MB; anything past this is a broken or hostile URL.
 const maxArtifactSize = 1 << 30
 
+// downloadPrefix begins the name of a download's directory in ToolsDir.
+const downloadPrefix = ".dl-"
+
+// sweepDownloads removes the downloads that the end of an earlier process cut
+// short. Each can hold up to maxArtifactSize, and nothing else would look for them.
+func (in *installer) sweepDownloads() {
+	dirents, err := os.ReadDir(in.toolsDir)
+	if err != nil {
+		return
+	}
+	for _, d := range dirents {
+		if !strings.HasPrefix(d.Name(), downloadPrefix) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(in.toolsDir, d.Name())); err != nil {
+			in.logger().Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
+		}
+	}
+}
+
 // Transient names inside a tool's opt dir: the extraction target
 // (staged before an atomic swap) and the previous tree held during that
 // swap, each "."+version+suffix, and the links an install check runs through,
@@ -289,7 +309,7 @@ func (in *installer) install(ctx context.Context, name string, t *Tool, aq *Aqua
 func (in *installer) installFromSpec(ctx context.Context, name, version string, spec *InstallSpec) (bins []string, checksum string, err error) {
 	in.logf("downloading %s %s", name, version)
 
-	tmp, err := os.MkdirTemp(in.toolsDir, ".dl-"+name+"-*")
+	tmp, err := os.MkdirTemp(in.toolsDir, downloadPrefix+name+"-*")
 	if err != nil {
 		return nil, "", oserr.Failure("create the download directory", err)
 	}

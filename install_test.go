@@ -1592,3 +1592,24 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 
 // noUndo is a linkPMBins undo for a link that succeeds.
 func noUndo() error { return nil }
+
+// A download that a killed process left goes at the next start, and nothing else
+// in the folder does.
+func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
+	toolsDir := t.TempDir()
+	for _, dir := range []string{".dl-kiro-123", ".dlx", "mine"} {
+		if err := os.MkdirAll(filepath.Join(toolsDir, dir, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shutdownForTest(t, e)
+	for dir, want := range map[string]bool{".dl-kiro-123": false, ".dlx": true, "mine": true} {
+		if _, err := os.Stat(filepath.Join(toolsDir, dir, "sub")); (err == nil) != want {
+			t.Errorf("%s: %v after New, want it kept: %v", dir, err, want)
+		}
+	}
+}

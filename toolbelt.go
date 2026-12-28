@@ -352,6 +352,7 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
+	e.inst.sweepDownloads()
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
