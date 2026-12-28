@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -193,12 +194,17 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 }
 
 // installFailed records err, a failed install of t over st, and returns the
-// job's error. A version refused before it replaced the old one leaves the row
-// at that one.
-func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
-	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t) {
-		e.refuse(name, t, ReplacedVersion{Version: st.InstalledVersion, Python: st.Python})
-		err = staysInUse(err, st.InstalledVersion)
+// job's error, which names a kept version that is used now. A version refused
+// before it replaced the old one leaves the row at the one in use.
+func (e *Engine) installFailed(ctx context.Context, name string, t *Tool, st *ToolStatus, err error, output func(string)) error {
+	back := e.fallBack(ctx, name, t, st, output)
+	inUse := cmp.Or(back, st.InstalledVersion)
+	switch {
+	case checkFailed(err) && inUse != "" && inUse != t.Version && st.sameSource(t):
+		e.refuse(name, t, ReplacedVersion{Version: inUse, Python: st.Python})
+		err = staysInUse(err, inUse)
+	case back != "":
+		err = staysInUse(err, back)
 	}
 	return e.noteFailure(name, err)
 }

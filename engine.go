@@ -1969,13 +1969,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
-		if back := e.fallBack(ctx, name, t, &st, output); back != "" {
-			st.InstalledVersion = back
-			if !checkFailed(err) {
-				err = staysInUse(err, back)
-			}
-		}
-		return e.installFailed(name, t, &st, err)
+		return e.installFailed(ctx, name, t, &st, err, output)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
