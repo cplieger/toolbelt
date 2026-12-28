@@ -463,10 +463,23 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err != nil {
 		return nil, err
 	}
+	if err := makeAllExecutable(staging, declared); err != nil {
+		return nil, err
+	}
 	if err := syncTree(staging); err != nil {
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// makeAllExecutable is makeExecutable for each program declared in tree.
+func makeAllExecutable(tree string, declared []declaredBin) error {
+	for _, b := range declared {
+		if err := makeExecutable(filepath.Join(tree, b.rel)); err != nil {
+			return b.file.fail("could not be made executable", err)
+		}
+	}
+	return nil
 }
 
 // declaredIn locates spec's programs in tree, which its artifact was extracted
@@ -615,10 +628,9 @@ func (r fileRef) fail(op string, err error) error {
 	return oserr.Failure(msg, err)
 }
 
-// resolveDeclaredFiles locates each declared binary inside tree, proves it
-// sits inside it and leaves it executable. When spec.SearchFiles is set the
-// declared paths are guesses and a miss falls back to finding the file in
-// the tree.
+// resolveDeclaredFiles locates each declared binary inside tree and proves it
+// sits inside it, changing nothing. When spec.SearchFiles is set the declared
+// paths are guesses and a miss falls back to finding the file in the tree.
 func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
 	// Each file is compared resolved, and the way to tree may lead over a link.
 	tree, err := filepath.EvalSymlinks(tree)
@@ -685,9 +697,9 @@ func (in *installer) linkDeclaredBins(versDir string, bins []declaredBin) ([]str
 }
 
 // resolveInsideInstall resolves one declared file to a real path proven
-// to sit inside the install dir, and leaves it executable. Symlinks are
-// resolved BEFORE stat/chmod/link, because extraction keeps an archive's
-// in-tree symlink members and a declared name can be one.
+// to sit inside the install dir. Symlinks are resolved BEFORE stat/chmod/link,
+// because extraction keeps an archive's in-tree symlink members and a declared
+// name can be one.
 // Residual gap: containment is a name-based TOCTOU, since no inode
 // identity carries into makeExecutable's open or linkBin's publish.
 // A failure returns the failed operation as fixed text, with its cause.
@@ -698,9 +710,6 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 	}
 	if !insideStrictly(installRoot, resolved) {
 		return "", "escapes the install dir via symlink", nil
-	}
-	if err := makeExecutable(resolved); err != nil {
-		return "", "could not be made executable", err
 	}
 	return resolved, "", nil
 }

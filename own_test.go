@@ -151,11 +151,11 @@ func TestOwn_InstallsBesideBrokenFiles(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			src := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0")})
-			e := src.start(t, src.tool("1.0.0"))
 			file := filepath.Join(src.root, tc.file)
 			if err := os.WriteFile(file, []byte(tc.text), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			e := src.start(t, src.tool("1.0.0"))
 			if err := e.EnsureInstalled(t.Context(), "kiro"); err != nil {
 				t.Fatal(err)
 			}
@@ -220,6 +220,26 @@ func TestOwn_TheVersionBeforeComesBack(t *testing.T) {
 	wantOwn(t, e, "2.0.0")
 	if row := ownRow(t, e); row.LastError != "" {
 		t.Errorf("last_error = %q after the repair, want none", row.LastError)
+	}
+}
+
+// Looking changes nothing on disk, so a page that asks again and again does not
+// start the program each time.
+func TestInstalled_RunsTheProgramOnce(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	program := "#!/bin/sh\necho >> '" + ran + "'\necho kiro 1.0.0\n"
+	e := newOwnSource(t, map[string]string{"1.0.0": program}).installed(t, "1.0.0")
+	wantOwn(t, e, "1.0.0")
+	before, err := os.ReadFile(ran)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		wantOwn(t, e, "1.0.0")
+		ownRow(t, e)
+	}
+	if after, err := os.ReadFile(ran); err != nil || len(after) != len(before) {
+		t.Errorf("the program ran %d more times, %v; want none", len(after)-len(before), err)
 	}
 }
 

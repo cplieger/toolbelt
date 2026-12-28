@@ -271,6 +271,11 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
 		}
 	}
+	for name, t := range cfg.Own {
+		if err := t.check(name); err != nil {
+			return fmt.Errorf("toolbelt: Own[%q]: %w", name, err)
+		}
+	}
 	return nil
 }
 
@@ -288,10 +293,6 @@ func (cfg *Config) validate() error {
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
-	}
-	own, ownErr := checkedOwn(cfg.Own)
-	if ownErr != nil {
-		return nil, ownErr
 	}
 	log := cmp.Or(cfg.Logger, slog.Default())
 	// Before newStore and the managed-tree creation, so nothing is written
@@ -360,9 +361,7 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
-	e.own.tools, e.own.failed, e.own.inst = own, map[string]string{}, *e.inst
-	e.own.inst.trees = ownDir(cfg.ToolsDir)
-	e.own.prune()
+	e.own.take(cfg.Own, *e.inst)
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil

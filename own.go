@@ -63,20 +63,19 @@ type ownVersion struct {
 	files []declaredBin
 }
 
-// checkedOwn is a copy of own for the engine to keep, once every tool in it
-// states what it must.
-func checkedOwn(own map[string]OwnTool) (map[string]OwnTool, error) {
-	out := make(map[string]OwnTool, len(own))
-	for name, t := range own {
-		if err := t.check(name); err != nil {
-			return nil, fmt.Errorf("toolbelt: Own[%q]: %w", name, err)
-		}
+// take keeps a copy of own, whose tools passed their check, to be installed by
+// inst below ownDir, and prunes what is there.
+func (o *ownTools) take(own map[string]OwnTool, inst installer) {
+	o.tools, o.failed, o.inst = maps.Clone(own), map[string]string{}, inst
+	o.inst.trees = ownDir(inst.toolsDir)
+	for name, t := range o.tools {
 		t.Digests, t.VersionArgs = maps.Clone(t.Digests), slices.Clone(t.VersionArgs)
-		out[name] = t
+		o.tools[name] = t
 	}
-	return out, nil
+	o.prune()
 }
 
+// check reports what t, the tool called name, lacks to be installed here.
 func (t *OwnTool) check(name string) error {
 	switch {
 	case !validToolName(name):
@@ -256,9 +255,8 @@ func (e *Engine) runOwn(ctx context.Context, name string, output func(string)) e
 	e.own.note(name, err)
 	if err != nil {
 		output(fmt.Sprintf("ERROR %s: %v", name, err))
-		return fmt.Errorf("%s: %w", name, err)
 	}
-	return nil
+	return err
 }
 
 // fetchOwn puts t's version in its place, once its download has the app's digest
