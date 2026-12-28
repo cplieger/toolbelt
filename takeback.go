@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -81,7 +82,7 @@ func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Sourc
 
 // recorded reports whether the last install recorded is the one t asks for.
 func (s *ToolStatus) recorded(t *Tool) bool {
-	return s.InstalledVersion == t.Version && s.Python == t.Python && s.AllowScripts == t.AllowScripts
+	return s.sameSource(t) && s.InstalledVersion == t.Version && s.Python == t.Python && s.AllowScripts == t.AllowScripts
 }
 
 // unproven reports an install that wrote over a working version and was stopped
@@ -193,12 +194,20 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 }
 
 // installFailed records err, a failed install of t over st, and returns the
-// job's error. A version refused before it replaced the old one leaves the row
-// at that one.
-func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
-	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t) {
+// job's error, which names the version in use. A new version refused by its check
+// leaves the row at the one before it. A kept one that stands in changes no row.
+func (e *Engine) installFailed(ctx context.Context, name string, t *Tool, st *ToolStatus, err error, output func(string)) error {
+	refused := checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t)
+	if refused {
 		e.refuse(name, t, ReplacedVersion{Version: st.InstalledVersion, Python: st.Python})
-		err = staysInUse(err, st.InstalledVersion)
+	}
+	back := e.fallBack(ctx, name, t, st, output)
+	if back == t.Version {
+		// It was whole on disk, and only its link was at fault.
+		return nil
+	}
+	if back != "" || refused {
+		err = staysInUse(err, cmp.Or(back, st.InstalledVersion))
 	}
 	return e.noteFailure(name, err)
 }

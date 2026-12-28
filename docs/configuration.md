@@ -9,10 +9,11 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 | Field | Purpose |
 | --- | --- |
 | `ConfigDir` | The directory that holds `tools.json` and `tools-state.json`. Required |
-| `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/` and `python/`. Required |
+| `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/`, `python/`, and `own/` for `Own`. Required |
 | `CatalogPath` | The catalog baked into your image. With `Refresh` set, the engine may start from its refresh cache instead, by the start rule in [Runtime refresh](catalog.md#runtime-refresh) |
 | `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only; `New` keeps a positive one between `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d) and the names checked before each swap. Nil keeps the baked catalog |
 | `CatalogOverlays` | Your overlay files, applied again to every catalog the engine loads, so the patches survive a refresh |
+| `Own` | The tools your app itself cannot do without, by name, each at a version and with a digest your app fixes. See [The app's own tools](how-it-works.md#the-apps-own-tools) |
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
 | `System` | Binaries baked into your image, reported read-only in `Inventory` |
 | `KeepVersions` | How many replaced versions stay under `opt/<name>/` for rollback, the most recently installed first. 0 means the default of 1, and a negative value keeps none |

@@ -131,7 +131,7 @@ func TestNew_createsTheWholeManagedTree(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer shutdownForTest(t, e)
-	for _, rel := range []string{"bin", "opt", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
+	for _, rel := range []string{"bin", "opt", "own", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
 		if got := storedDirMode(t, filepath.Join(toolsDir, rel)); got != managedDirStoredMode {
 			t.Errorf("mode of %s after New = %v, want %v", rel, got, managedDirStoredMode)
 		}
@@ -1420,7 +1420,7 @@ func TestPruneSuperseded_prunesReleaseTrees(t *testing.T) {
 		}
 	}
 
-	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"})
+	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"}, e.keepVersions)
 
 	if _, err := os.Stat(filepath.Join(root, "v2.0.0")); err != nil {
 		t.Errorf("the retained predecessor was pruned: %v", err)

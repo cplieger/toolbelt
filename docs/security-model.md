@@ -12,6 +12,8 @@ The definition names the algorithm: SHA-256, SHA-512, SHA-1 or MD5. Some upstrea
 
 A `release:` install checks the release's own checksum file when the release publishes one. A release without one installs unverified, and its state says so.
 
+For [the app's own tools](how-it-works.md#the-apps-own-tools), your app states the SHA-256 itself. The engine compares the download with it before it unpacks anything, and asks for no checksum file.
+
 ## Install checks
 
 The engine checks an install by running it, not by looking for the file. The recorded binaries must exist, and an executable one must answer when run. With `version_args`, the answer must carry the recorded version as a whole number: a longer one (`1.2.30` or `11.2.3` for `1.2.3`) does not count, and text after it, such as `-rc1`, a commit hash or a platform, is not read. The install asked for that exact version, so the check catches a different binary, not a label in a free-text banner. A path into the tool's own install folder is not read either, because that folder is named after the version, and a program that crashes often names the file it crashed in. A binary that is cut short, built for the wrong architecture or at the wrong version counts as not installed and is installed again. A check's result is reused until the binary changes, and a replacement counts as a change even when it keeps the old file's size and modification time. A recorded binary that is present but not an executable file, such as a regular file without an execute bit, is not run: it counts as installed by its presence, and the engine logs a warning.
@@ -144,7 +146,7 @@ A refused archive fails the install, and the previous version keeps serving. A r
 
 ## Binaries the engine installs
 
-Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
+Before it links an artifact, npm or pip tool into `bin/<name>`, the engine needs that entry absent or a link into its own `opt/`, `own/`, `npm/` or `python/` tree, and refuses anything else by name. go, cargo and `manual` installers write their binaries where their own tool puts them, so this check does not cover them: a `go install` with `GOBIN` set to `bin/` overwrites a file of that name.
 
 A tool the engine installs and then runs itself, `npm`, `uv`, `cargo` or `go`, is still found through the tools tree. Publishing it there is the point, and an absolute path would name the same writable file.
 

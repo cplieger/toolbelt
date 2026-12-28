@@ -181,7 +181,7 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	}
 	installing := e.queue.InstallingSet()
 
-	res := &Inventory{Tools: []ToolInfo{}, System: e.systemTools(), Job: e.queue.Active()}
+	res := &Inventory{Tools: []ToolInfo{}, System: e.systemTools(), Own: e.ownInventory(ctx), Job: e.queue.Active()}
 	// Discovered packages exclude anything the manifest holds, whatever its
 	// source: a name in Tools is already rendered there, and a package that
 	// appeared in both groups would offer a delete control in one and not the
@@ -1237,6 +1237,9 @@ func (e *Engine) reconcile() (*Job, error) {
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	if t, own := e.own.tools[name]; own {
+		return e.ensureOwn(ctx, name, &t)
+	}
 	row, ready, err := e.ensureVerdict(ctx, name)
 	if err != nil {
 		return err
@@ -1253,7 +1256,12 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	final, err := e.queue.Wait(ctx, jv.ID)
+	return e.waitInstalled(ctx, name, jv)
+}
+
+// waitInstalled waits for job, an install of name, and returns its error.
+func (e *Engine) waitInstalled(ctx context.Context, name string, job *Job) error {
+	final, err := e.queue.Wait(ctx, job.ID)
 	if err != nil {
 		return err
 	}
@@ -1351,6 +1359,8 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		return e.runUpdate(ctx, j, output)
 	case JobKindReconcile:
 		return e.runReconcile(ctx, j, output)
+	case JobKindOwn:
+		return e.runOwn(ctx, j.names[0], output)
 	case JobKindCatalogRefresh:
 		// No hydration first: the refresh REPLACES the knowledge
 		// hydration reads. Sparse entries pick up the fresh catalog on
@@ -1959,11 +1969,12 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
-		return e.installFailed(name, t, &st, err)
+		return e.installFailed(ctx, name, t, &st, err, output)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
+	e.pruneOtherSource(name, t, &st)
 	e.inst.retireLinks(name, st.Bins, res.bins)
 	if verr := e.prove(ctx, name, t, before, output); verr != nil {
 		return verr
@@ -1973,7 +1984,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 			return merr
 		}
 	}
-	e.pruneSuperseded(name, t)
+	e.pruneSuperseded(name, t, e.keepVersions)
 	return nil
 }
 
@@ -2195,15 +2206,24 @@ func storedError(err error) string {
 	return textsafe.SanitizeSingleLine(errtext.Plain(err))
 }
 
+// pruneOtherSource removes the versions of the source st was installed from, when t
+// asks for another: none can stand in for t. It runs as soon as the record names
+// t's, whatever the check after that says.
+func (e *Engine) pruneOtherSource(name string, t *Tool, st *ToolStatus) {
+	if !st.sameSource(t) {
+		e.pruneSuperseded(name, t, -1)
+	}
+}
+
 // pruneSuperseded applies the retention policy to a tool's versioned
 // install trees, after its new version is durably recorded. Only aqua and
 // release sources publish versioned trees; the other backends own a single
 // unversioned dir that must never be swept.
-func (e *Engine) pruneSuperseded(name string, t *Tool) {
+func (e *Engine) pruneSuperseded(name string, t *Tool, keep int) {
 	if kind, _, _ := strings.Cut(t.Source, ":"); kind != SourceAqua && kind != SourceRelease {
 		return
 	}
-	e.inst.pruneOldVersions(name, t.Version, e.keepVersions)
+	e.inst.pruneOldVersions(name, t.Version, keep)
 }
 
 // runUninstall removes the named tools' installs. The job carries the
@@ -2377,7 +2397,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	d.tell(n, m.releaseAge(), output)
 	latest := d.take
 	if latest == t.Version {
-		return false, nil, nil
+		again, serr := e.stillToInstall(n, &t, explicit)
+		return again, nil, serr
 	}
 	if leave, failed, serr := e.leavesAlone(ctx, n, &t, latest, explicit, output); leave || serr != nil {
 		return false, failed, serr
@@ -2406,6 +2427,20 @@ func (e *Engine) commitBump(n string, checked *Tool, latest string) error {
 		m.Tools[n] = cur
 		return nil
 	})
+}
+
+// stillToInstall reports whether a person's update of n finds its row at the newest
+// version, t's, and another one in use, since the install failed or was stopped.
+func (e *Engine) stillToInstall(n string, t *Tool, explicit bool) (bool, error) {
+	if !explicit {
+		return false, nil
+	}
+	state, err := e.store.State()
+	if err != nil {
+		return false, err
+	}
+	s := state.Tools[n]
+	return s.InstalledVersion != "" && s.InstalledVersion != t.Version, nil
 }
 
 // sameRow reports whether cur still has the source, version, pin, prereleases
@@ -2537,7 +2572,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.unproven() || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
+	if s.unproven() || !s.sameSource(t) || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")

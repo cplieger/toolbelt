@@ -130,6 +130,12 @@ type Config struct {
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).
 	System []string
+	// Own are the tools the app itself cannot do without, by name, at the version
+	// it was built for. They live below <ToolsDir>/own/, apart from the tools of a
+	// person: no file lists them and no call changes them, so they install while
+	// tools.json is broken. EnsureInstalled installs one, Installed says which
+	// version works, and Inventory has them in Own.
+	Own map[string]OwnTool
 	// KeepVersions is how many SUPERSEDED versions of a tool to retain
 	// under <ToolsDir>/opt/<name>/ (the current version is always kept),
 	// so a bad update can be rolled back. 0 means DefaultKeepVersions; a
@@ -194,6 +200,7 @@ type Engine struct {
 	active       sync.WaitGroup
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
+	own          ownTools
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }
@@ -265,7 +272,21 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
 		}
 	}
+	for name, t := range cfg.Own {
+		if err := t.check(name); err != nil {
+			return fmt.Errorf("%w: Own[%q]: %w", ErrConfig, name, err)
+		}
+	}
 	return nil
+}
+
+// logger is Logger, or slog.Default() at the moment of each line.
+func (cfg *Config) logger() *slog.Logger {
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
+	return log
 }
 
 // New constructs and starts an Engine: initializes the manifest files
@@ -283,10 +304,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cfg.Logger
-	if log == nil {
-		log, _ = heldlog.New(nil)
-	}
+	log := cfg.logger()
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
@@ -346,6 +364,8 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
+	e.own.hold(cfg.Own, *e.inst)
+	e.own.prune()
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil

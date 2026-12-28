@@ -12,6 +12,12 @@ func binDir(toolsDir string) string { return filepath.Join(toolsDir, "bin") }
 // optDir holds one versioned tree per tool.
 func optDir(toolsDir string) string { return filepath.Join(toolsDir, "opt") }
 
+// ownDirName names the folder of the app's own tools (Config.Own), laid out as
+// opt/ is.
+const ownDirName = "own"
+
+func ownDir(toolsDir string) string { return filepath.Join(toolsDir, ownDirName) }
+
 // npmDir is the npm prefix; npmBinDir is the bin dir npm writes under it.
 func npmDir(toolsDir string) string    { return filepath.Join(toolsDir, "npm") }
 func npmBinDir(toolsDir string) string { return filepath.Join(npmDir(toolsDir), "bin") }
@@ -42,6 +48,7 @@ func managedDirs(toolsDir string) []string {
 	return []string{
 		binDir(toolsDir),
 		optDir(toolsDir),
+		ownDir(toolsDir),
 		npmDir(toolsDir),
 		npmBinDir(toolsDir),
 		npmLibDir(toolsDir),

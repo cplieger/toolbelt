@@ -2,6 +2,21 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An app can fix a tool for itself
+
+`Config.Own` holds the tools your app itself cannot do without, at a version and digest your app fixes. [The app's own tools](how-it-works.md#the-apps-own-tools) has the rules. It is meant to take the place of the `pin` package, which will go when no app uses it.
+
+- `GET {prefix}` and `Inventory` have a new list, `own`, and a job can have the kind `own`. Both appear only when your app sets `Config.Own`.
+- `New` makes one more folder, `own/`, under `ToolsDir`.
+
+Steps, if your app uses `pin`:
+
+1. Give the program in `Config.Own`, with the version and digests you gave to `pin.Config`. Name the variables of its `Env` in `Config.InstallerEnv`, and set them in your process.
+2. Before the other tools start, call `EnsureInstalled` with its name. After a failure, call it again later, for example with `httpclient.JitteredBackoff` between the calls.
+3. In place of `Path` and `Version`, use `Installed`. Say in your app when it names another version than yours. If your app goes on after an error of `New`, use `InstalledOwn` there.
+4. Run what you had in `Assertions` yourself, before your app says that it is ready.
+5. Tell people that they can delete `<name>-versions` under the tools folder. The engine takes over the link in `bin/`.
+
 ## More downloads are checked against a checksum
 
 `toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A version that has such a checksum reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
