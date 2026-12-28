@@ -1925,6 +1925,11 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		// WithoutCancel: installApt lifts the hold, so a cancelled job still owes it.
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
+	return e.installRow(ctx, name, t, output)
+}
+
+// installRow brings t onto disk when it is not there already.
+func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output func(string)) error {
 	st, present, err := e.alreadyInstalled(ctx, name, t)
 	if err != nil {
 		return err
