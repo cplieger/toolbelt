@@ -107,6 +107,10 @@ type Manifest struct {
 	// document.
 	Comment []string `json:"_comment,omitempty"`
 	Version int      `json:"version"`
+	// MinReleaseAgeDays is how many days a version must have been out before an
+	// update of all tools, or a first install, takes it. 0 waits for nothing.
+	// Engine.SetSettings writes it.
+	MinReleaseAgeDays int `json:"min_release_age_days,omitempty"`
 }
 
 // ToolStatus is the engine-owned per-tool machine state.
@@ -116,6 +120,9 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
+	// Seen is a version that waits (Manifest.MinReleaseAgeDays), remembered from
+	// one update to the next.
+	Seen SeenVersion `json:"seen,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
@@ -143,6 +150,16 @@ type ToolStatus struct {
 	// AllowScripts is the Tool.AllowScripts the last install ran with; a
 	// manifest entry that differs makes the next install run again.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+}
+
+// SeenVersion is ToolStatus.Seen.
+type SeenVersion struct {
+	// Since is when it came out, or when an update first saw it where its source
+	// does not say.
+	Since   time.Time `json:"since"`
+	Version string    `json:"version"`
+	// Source is the row's source then. Another source starts anew.
+	Source string `json:"source"`
 }
 
 // owned reports whether the engine has recorded install state for the
@@ -246,13 +263,12 @@ func (s *store) seedManifest() *Manifest {
 	if s.seed == nil {
 		return &Manifest{Version: ManifestVersion, Tools: map[string]Tool{}}
 	}
-	cp := &Manifest{
-		Version: ManifestVersion,
-		Comment: append([]string{}, s.seed.Comment...),
-		Tools:   make(map[string]Tool, len(s.seed.Tools)),
-	}
+	cp := *s.seed
+	cp.Version = ManifestVersion
+	cp.Comment = slices.Clone(s.seed.Comment)
+	cp.Tools = make(map[string]Tool, len(s.seed.Tools))
 	maps.Copy(cp.Tools, s.seed.Tools)
-	return cp
+	return &cp
 }
 
 // readManifestLocked requires the caller to hold mu. It follows a final
@@ -360,6 +376,9 @@ func stripBOM(data []byte) []byte {
 // cannot use instead of rewriting it. An error names the key only once the
 // key has passed, and the refused field by its grammar, never its value.
 func validateManifest(m *Manifest) error {
+	if err := validateReleaseAge(m.MinReleaseAgeDays); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		if !validToolName(name) {
 			return errors.New("invalid tool name: a key must be " + toolNameRule)

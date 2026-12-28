@@ -59,7 +59,9 @@ type installer struct {
 	aptIdx *aptIndex
 	// check is the running install's check of a staged version, given a
 	// directory of links named as bin/ names them. Nil skips it.
-	check    func(ctx context.Context, dir string, bins []string) error
+	check func(ctx context.Context, dir string, bins []string) error
+	// cutoff is the running install's Engine.dependencyCutoff, nil for none.
+	cutoff   func(ctx context.Context) (time.Time, error)
 	toolsDir string
 	// passEnv is Config.InstallerEnv.
 	passEnv []string
@@ -1369,6 +1371,11 @@ func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev [
 		// The path is absolute, since a package can bring a true of its own.
 		args = append(args, "--script-shell=/bin/true")
 	}
+	before, err := in.cutoffArg(ctx, "--before")
+	if err != nil {
+		return nil, nil, err
+	}
+	args = append(args, before...)
 	pmBin := npmBinDir(in.toolsDir)
 	added, err := binDiff(pmBin, func() error {
 		return in.runPM(ctx, "npm", append(args, pkg+"@"+t.Version)...)
@@ -1387,6 +1394,19 @@ func (in *installer) installNpm(ctx context.Context, pkg string, t *Tool, prev [
 		in.logf("%s: %s", pkg, strings.TrimPrefix(scriptsHint(skipped), "; "))
 	}
 	return bins, skipped, nil
+}
+
+// cutoffArg is flag with the moment after which no package may have been
+// published, or nothing where there is no such moment.
+func (in *installer) cutoffArg(ctx context.Context, flag string) ([]string, error) {
+	if in.cutoff == nil {
+		return nil, nil
+	}
+	at, err := in.cutoff(ctx)
+	if err != nil || at.IsZero() {
+		return nil, err
+	}
+	return []string{flag + "=" + at.Format(time.RFC3339)}, nil
 }
 
 // uninstallNpm removes one npm package. npm rebuilds what it keeps, so the
@@ -1415,7 +1435,12 @@ func (in *installer) installPip(ctx context.Context, pkg string, t *Tool, prev [
 	// (https://github.com/astral-sh/uv/blob/0.13.6/crates/uv-tool-commands/src/install.rs#L1113),
 	// and resolves before replacing the venv (#L924 there). --force would
 	// also overwrite another tool's launcher of the same name.
-	args := []string{"tool", "install", "--reinstall", "--python", python, pkg + "==" + t.Version}
+	args := []string{"tool", "install", "--reinstall", "--python", python}
+	newer, err := in.cutoffArg(ctx, "--exclude-newer")
+	if err != nil {
+		return nil, err
+	}
+	args = append(append(args, newer...), pkg+"=="+t.Version)
 	pmBin := pythonBinDir(in.toolsDir)
 	added, err := binDiff(pmBin, func() error {
 		return in.runPM(ctx, "uv", args...)

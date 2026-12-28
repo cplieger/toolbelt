@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## New versions can wait a number of days
+
+`min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.
+
+- A version check at crates.io works again. The site refuses the name Go's client gives itself, so every check of a `cargo:` tool failed.
+- `Latest` on an inventory row is now the version an update of all tools would take. A version that waits is in `WaitingVersion` and `WaitingUntil`.
+
+Steps:
+
+1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that an update of a tool by its name takes its newest version at once.
+2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
+3. To go back to an older version of your app after using it, first remove every `seen` from `tools-state.json`. An older engine refuses a state file with fields it does not know. It also drops `min_release_age_days` from `tools.json`, so set the number again when you return.
+
 ## tools.json is read by the rules of encoding/json/v2
 
 The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.

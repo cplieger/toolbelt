@@ -59,7 +59,7 @@ func TestLatestPyPI_StopsAfterInfo(t *testing.T) {
 
 // A list that breaks off is an error, never a shorter list: the newest version
 // may stand in what is missing.
-func TestPyPIVersion_RefusesABrokenDocument(t *testing.T) {
+func TestReadPyPI_RefusesABrokenDocument(t *testing.T) {
 	for _, doc := range []string{
 		``, `[]`, `null`, `{`, `{"info":[]}`, `{"info":{"version":"1.0"}`,
 		`{"info":{"version":"1.0"},"releases":[]}`,
@@ -67,12 +67,12 @@ func TestPyPIVersion_RefusesABrokenDocument(t *testing.T) {
 		`{"info":{"version":"1.0"},"releases":{"1.0":[{}]}`,
 		`{"info":{"version":"1.0"},"releases":{"1.0":[{}]},2:3}`,
 	} {
-		if got, err := pypiVersion(strings.NewReader(doc), true); err == nil {
-			t.Errorf("%s: %q, want an error", doc, got)
+		if got, err := readPyPI(strings.NewReader(doc), true); err == nil {
+			t.Errorf("%s: %+v, want an error", doc, got)
 		}
 	}
-	if got, err := pypiVersion(strings.NewReader(`{"info":{"version":"1.0"},"releases":{"1.0":[{}]}}`), true); err != nil || got != "1.0" {
-		t.Errorf("a whole document: %q, %v; want 1.0", got, err)
+	if got, err := readPyPI(strings.NewReader(`{"info":{"version":"1.0"},"releases":{"1.0":[{}]}}`), true); err != nil || got.latest() != "1.0" {
+		t.Errorf("a whole document: %+v, %v; want 1.0", got, err)
 	}
 }
 

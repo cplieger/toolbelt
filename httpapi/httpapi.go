@@ -173,6 +173,12 @@ type UpdateRequest struct {
 	Names []string `json:"names,omitempty"`
 }
 
+// SettingsRequest is the PUT {prefix}/settings body: the whole of
+// toolbelt.Settings, each field required.
+type SettingsRequest struct {
+	MinReleaseAgeDays *int `json:"min_release_age_days"`
+}
+
 // ReconcileRequest is the reconcile route's body: mode "missing" or "full",
 // as [toolbelt.ReconcileMissing] and [toolbelt.ReconcileFull].
 type ReconcileRequest struct {
@@ -346,6 +352,15 @@ var routes = []route{
 	{
 		method: http.MethodGet, suffix: "/catalog", name: "catalog.info", h: func(s *server, w http.ResponseWriter, _ *http.Request) { getCatalog(s.e, w) },
 		response: reflect.TypeFor[toolbelt.CatalogInfo](), status: http.StatusOK,
+	},
+	{
+		method: http.MethodGet, suffix: "/settings", name: "settings.get", h: getSettings,
+		response: reflect.TypeFor[toolbelt.Settings](), codes: engineCodes, status: http.StatusOK,
+	},
+	{
+		// PUT, since PATCH would take the row of a tool named settings.
+		method: http.MethodPut, suffix: "/settings", name: "settings.put", resend: resendConverging, h: putSettings,
+		request: reflect.TypeFor[SettingsRequest](), response: reflect.TypeFor[toolbelt.Settings](), codes: bodyCodes, status: http.StatusOK,
 	},
 	{
 		method: http.MethodPost, suffix: "/catalog/refresh", name: "catalog.refresh", resend: resendDuplicating, h: postCatalogRefresh,
@@ -658,6 +673,33 @@ func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpserver.WriteJSONStatus(w, http.StatusAccepted, JobResponse{Job: job})
+}
+
+func getSettings(s *server, w http.ResponseWriter, r *http.Request) {
+	settings, err := s.e.Settings()
+	if err != nil {
+		s.writeEngineError(w, r, err)
+		return
+	}
+	httpserver.WriteJSON(w, settings)
+}
+
+func putSettings(s *server, w http.ResponseWriter, r *http.Request) {
+	var req SettingsRequest
+	if !s.decodeBody(w, r, &req) {
+		return
+	}
+	if req.MinReleaseAgeDays == nil {
+		// A body without it must not turn the wait off.
+		s.writeEngineError(w, r, errors.New("min_release_age_days is missing"))
+		return
+	}
+	settings := toolbelt.Settings{MinReleaseAgeDays: *req.MinReleaseAgeDays}
+	if err := s.e.SetSettings(settings); err != nil {
+		s.writeEngineError(w, r, err)
+		return
+	}
+	httpserver.WriteJSON(w, settings)
 }
 
 func patchTool(s *server, w http.ResponseWriter, r *http.Request) {
