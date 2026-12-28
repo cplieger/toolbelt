@@ -1974,10 +1974,10 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	if err != nil {
 		return e.installFailed(ctx, name, t, &st, err, output)
 	}
-	e.pruneOtherSource(name, t, &st)
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
+	e.pruneOtherSource(name, t, &st)
 	e.inst.retireLinks(name, st.Bins, res.bins)
 	if verr := e.prove(ctx, name, t, before, output); verr != nil {
 		return verr
@@ -2210,7 +2210,8 @@ func storedError(err error) string {
 }
 
 // pruneOtherSource removes the versions of the source st was installed from, when t
-// asks for another: none can stand in for t. It runs before the record names t's.
+// asks for another: none can stand in for t. It runs as soon as the record names
+// t's, whatever the check after that says.
 func (e *Engine) pruneOtherSource(name string, t *Tool, st *ToolStatus) {
 	if !st.sameSource(t) {
 		e.pruneSuperseded(name, t, -1)
@@ -2399,7 +2400,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	d.tell(n, m.releaseAge(), output)
 	latest := d.take
 	if latest == t.Version {
-		return false, nil, nil
+		again, serr := e.stillToInstall(n, &t, explicit)
+		return again, nil, serr
 	}
 	if leave, failed, serr := e.leavesAlone(ctx, n, &t, latest, explicit, output); leave || serr != nil {
 		return false, failed, serr
@@ -2428,6 +2430,20 @@ func (e *Engine) commitBump(n string, checked *Tool, latest string) error {
 		m.Tools[n] = cur
 		return nil
 	})
+}
+
+// stillToInstall reports whether a person's update of n finds its row at the newest
+// version, t's, and another one in use, since the install failed or was stopped.
+func (e *Engine) stillToInstall(n string, t *Tool, explicit bool) (bool, error) {
+	if !explicit {
+		return false, nil
+	}
+	state, err := e.store.State()
+	if err != nil {
+		return false, err
+	}
+	s := state.Tools[n]
+	return s.InstalledVersion != "" && s.InstalledVersion != t.Version, nil
 }
 
 // sameRow reports whether cur still has the source, version, pin, prereleases
