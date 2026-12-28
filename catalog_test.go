@@ -253,6 +253,7 @@ func TestMergeOverlayEntry_EveryFieldHasARecordedDecision(t *testing.T) {
 		"Install":     "install knowledge",
 		"Uninstall":   "install knowledge",
 		"VersionArgs": "install knowledge",
+		"Digests":     "read in Config.Own alone, and no list can carry it",
 	}
 
 	decided := make(map[string]bool, len(merged)+len(notMerged))
