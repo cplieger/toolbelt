@@ -85,7 +85,7 @@ func (g *Gate) drain() {
 		r := g.queue[0]
 		g.queue = g.queue[1:]
 		g.mu.Unlock()
-		g.deliver(&r)
+		r.deliver()
 		g.mu.Lock()
 	}
 	g.draining, done = false, true
@@ -95,7 +95,7 @@ func (g *Gate) drain() {
 // deliver hands r to the destination with its logger's scope. The destination
 // judges its level now, and each WithAttrs gets its own copy of the attrs: a
 // destination may keep and change the slice it is handed.
-func (g *Gate) deliver(r *record) {
+func (r *record) deliver() {
 	h := r.to
 	for _, s := range r.scope {
 		if s.group != "" {
