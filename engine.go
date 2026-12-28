@@ -1939,8 +1939,8 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 		return e.clearRecordedFailure(name, &st)
 	}
 	if st.unproven() && st.recorded(t) && st.sameSource(t) && !st.Replaced.is(t) {
-		if err := e.prove(ctx, name, t, st.Replaced, output); err != nil {
-			return err
+		if perr := e.prove(ctx, name, t, st.Replaced, output); perr != nil {
+			return perr
 		}
 		return e.clearRecordedFailure(name, &st)
 	}
