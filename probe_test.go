@@ -15,6 +15,10 @@ import (
 func writeStub(t *testing.T, e *Engine, name, body string) {
 	t.Helper()
 	p := filepath.Join(e.binDir(), name)
+	// A program that another test starts meanwhile would hold the file open for
+	// writing, and then it cannot run (https://go.dev/issue/22315).
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +160,34 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
 			want: true, wantMode: probeModeExec,
+		},
+		{
+			// skaffold ends a wrong invocation with 127. Only a program that ran
+			// repeats the option it was given.
+			name: "a program refuses the option with 127",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "unknown flag: --version" >&2; exit 127`)
+				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: true, wantMode: probeModeExec,
+		},
+		{
+			name: "a launcher names a missing command with the option in its name",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "exec: tool-v1.2.3: not found" >&2; exit 127`)
+				return Tool{Source: SourceManual, VersionArgs: []string{"-v"}}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			wantReason: "tool-v1.2.3: not found",
+		},
+		{
+			name: "a crash after the option was refused",
+			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
+				writeStub(t, e, "tool", `echo "unknown flag: --version" >&2; exit 139`)
+				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
+			},
+			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			wantReason: "unknown flag",
 		},
 		{
 			name: "present but not executable falls back to presence",
@@ -507,7 +539,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeNpmPackage(t, e, "tool", `{"version":`)
 				return Tool{Source: "npm:tool"}, ToolStatus{InstalledVersion: "1.2.3"}
 			},
-			want: false, wantExactReason: "the package.json of tool does not decode: malformed JSON at byte 11; bin tool is missing",
+			want: false, wantExactReason: "the package.json of tool is malformed at byte 11; bin tool is missing",
 		},
 		{
 			name: "nothing installed at all",

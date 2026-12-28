@@ -170,11 +170,11 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 // newestReleases gives visit the releases of the repository at path, newest
 // first, a small page at a time until visit has enough: a page of 100 can pass
 // forgeapi's limit for one answer where a release has hundreds of files. It
-// ends after newestReleasePages; drafts the reader may see are included.
-func (f *forge) newestReleases(ctx context.Context, path string, visit func([]forgeapi.Release) (enough bool)) error {
+// ends after pages; drafts the reader may see are included.
+func (f *forge) newestReleases(ctx context.Context, path string, pages int, visit func([]forgeapi.Release) (enough bool)) error {
 	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
 		var after forgeapi.Cursor
-		for range newestReleasePages {
+		for range pages {
 			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
 			switch {
 			case err != nil:
@@ -194,11 +194,13 @@ func (f *forge) newestReleases(ctx context.Context, path string, visit func([]fo
 	return err
 }
 
-// newestReleases reads at most 30 releases: each page costs one of the 60
-// requests an hour that GitHub gives an anonymous client.
+// Each page costs one of the 60 requests an hour that GitHub gives an anonymous
+// client, so a search for a prerelease ends after 30 releases. One for a version
+// that is old enough goes on to 100, since a repository can publish several a day.
 const (
-	newestReleasePages    = 3
 	newestReleasePageSize = 10
+	prereleasePages       = 3
+	olderReleasePages     = 10
 )
 
 // tags is every tag of the repository at path, in no documented order.

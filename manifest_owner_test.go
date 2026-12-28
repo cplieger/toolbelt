@@ -240,7 +240,7 @@ func TestSyncManifest_ConvergesOnAnEditFoldedIntoAnEngineWrite(t *testing.T) {
 
 func TestParseManifest_ErrorsMatchErrManifestInvalid(t *testing.T) {
 	for name, tc := range map[string]struct{ doc, text string }{
-		"bad json":    {`{"version":2,"tools":{`, "parse: malformed JSON at byte 22"},
+		"bad json":    {`{"version":2,"tools":{`, "parse: malformed at byte 22 in tools"},
 		"bad version": {`{"version":1,"tools":{}}`, "unsupported manifest schema version, want 2"},
 		"bad name":    {`{"version":2,"tools":{"..":{}}}`, "invalid tool name: a key must be one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)"},
 		"scoped name": {`{"version":2,"tools":{"@scope/name":{"source":"npm:@scope/name"}}}`, "invalid tool name: a key must be one path segment of 1 to 80 ASCII letters, digits or '.', '-', '_', '+', '@', and not '.' or '..' (keep an npm scope in the source, as in npm:@scope/name)"},
@@ -257,8 +257,13 @@ func TestParseManifest_ErrorsMatchErrManifestInvalid(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "tools.json"), []byte(tc.doc), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")}); !errors.Is(err, ErrManifestInvalid) {
-				t.Errorf("New over %s = %v, want ErrManifestInvalid", tc.doc, err)
+			e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools")})
+			if err != nil {
+				t.Fatalf("New over %s = %v, want an engine that waits", tc.doc, err)
+			}
+			defer shutdownForTest(t, e)
+			if err := e.ManifestProblem(); !errors.Is(err, ErrManifestInvalid) {
+				t.Errorf("ManifestProblem over %s = %v, want ErrManifestInvalid", tc.doc, err)
 			}
 		})
 	}

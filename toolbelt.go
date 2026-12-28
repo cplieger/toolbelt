@@ -268,8 +268,12 @@ func (cfg *Config) validate() error {
 }
 
 // New constructs and starts an Engine: initializes the manifest files
-// (seeding when absent; another schema version is an error), refuses a
-// ConfigDir that fails a probe write, and launches the job worker.
+// (seeding when absent), refuses a ConfigDir that fails a probe write, and
+// launches the job worker.
+//
+// Over a tools.json it refuses, one with another schema version included, it
+// starts all the same, logs an error and changes nothing until the file is
+// repaired: ManifestProblem says what is wrong.
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
 // construction with ErrRootIntegrity. New logs one warning for ConfigDir and
@@ -289,8 +293,9 @@ func New(cfg *Config) (*Engine, error) {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
-	if err := st.initFiles(); err != nil {
-		return nil, fmt.Errorf("toolbelt: init manifest: %w", err)
+	listErr := st.initFiles()
+	if listErr != nil && !st.awaitsRepair(listErr) {
+		return nil, fmt.Errorf("toolbelt: init manifest: %w", listErr)
 	}
 	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
 	if err != nil {
@@ -348,6 +353,7 @@ func New(cfg *Config) (*Engine, error) {
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
 	e.startCatalogSchedule()
+	e.watchBrokenList(listErr)
 	return e, nil
 }
 

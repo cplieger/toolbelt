@@ -16,7 +16,7 @@ The engine uses three data files. The manifest and the state live under `ConfigD
 
 An absent `tools-state.json` means nothing is installed. One the engine cannot read, a FIFO, a directory or a document of the wrong shape fails every call that needs it with an error matching `ErrStateUnreadable`, and the engine writes nothing over it. Repair the file, or delete it, which makes the engine forget every install.
 
-It accepts only manifest schema version 2. Any other version fails `New`, and the engine never rewrites or backs up a manifest it does not recognise.
+It accepts only manifest schema version 2. A file of any other version is refused like one with a syntax error, and the engine never rewrites or backs up a manifest it does not recognise.
 
 ## Editing tools.json
 
@@ -34,7 +34,15 @@ The applied manifest moves only when the engine writes the file or when you call
 
 To write the file for a person, use `ReplaceManifest(content, expected)` while the engine runs. It writes the bytes as given under the store lock, so no install can write over them or be written over, and queues a reconcile. `expected` is the SHA-256 of the file the person edited. If the file on disk has another one, the call writes nothing and returns a `*StaleManifestError`, which holds the current bytes in `Current` and matches `ErrManifestStale`. With `nil`, no digest is compared. It refuses a document `ParseManifest` refuses, one with a member `Manifest` does not define, such as a misspelled key, and one that drops a tool the catalog marks essential (`ErrEssential`). With no engine running, `WriteManifest` validates and writes the file the same way, without the catalog check.
 
-A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`.
+### A broken tools.json at the start
+
+When `tools.json` has a mistake at the start, `New` still returns an engine. It logs one error with the place of the mistake, and nothing is installed, changed or removed until the file is repaired. The installed tools stay in `bin/` and keep working. Every call and job that needs the list fails with an error that matches `ErrManifestInvalid`.
+
+The engine reads the file again every 10 seconds. Once it can use it, it queues a `ReconcileMissing` pass by itself, without a restart. A file that is moved away or deleted meanwhile is waited for in the same way. To begin with the configured seed instead, delete the file and restart.
+
+`ManifestProblem()` says at any time why the file cannot be used, or nil. Use it for a health check or a note on your page, because it never fails for another reason.
+
+A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`. At the start it fails `New`, and so does a file the engine is not allowed to read.
 
 ## The life of a tool
 
@@ -75,6 +83,16 @@ An entry with `prereleases` takes a newer prerelease when there is one, and that
 - Many aqua definitions leave out release candidates with a filter. With `prereleases`, a version also passes when its release would: `go1.28rc1` passes when `go1.28` does.
 
 Without `prereleases`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
+
+With `min_release_age_days` in `tools.json`, a new version waits that many days. An attack on a package is often found within hours, and a broken release is often replaced within a day. The wait also holds back security fixes, so an update that names a tool takes its newest version at once.
+
+- An update takes the newest version that has been out long enough and that its maker has not withdrawn. If that is older than the installed one, the tool stays where it is. The inventory row names what waits in `waiting_version`, and until when in `waiting_until`.
+- The day a version came out is read from the clock of its source: GitHub, GitLab, npm, PyPI, crates.io, or Node's index. A tag, a Go module and the index of go.dev give no date that their maker cannot write, so there the wait begins when the engine first sees the version. When its time is up, it is taken only if the source still offers it. A first installation from such a source takes the newest version, and the log says so.
+- On GitHub, when the file that is installed was replaced later, the wait begins again. The engine lists 100 releases at most. In a repository that publishes more than that within the wait, it remembers the release that is due first.
+- A first installation takes the newest version that is old enough, and fails when there is none. An `Add` with a version takes that version.
+- npm and uv get the same moment as a limit, so a package that a tool brings along waits too. Its maker may publish the parts it needs a little later, so the limit is never earlier than six hours after the tool's own version came out, where the registry says when that was. While these six hours last, there is none. cargo and the go command have no such limit.
+- `apt:` and `manual` tools, tools an overlay holds at a version, and the published catalog do not wait.
+- When a source cannot be asked since when its versions are out, the version check fails and the tool stays where it is.
 
 A tag that is only a date, such as `2025-01-06` or `v2025-01-06`, counts as a release. A dated tag with a word before it, such as `nightly-2025-01-06`, counts as a prerelease. The node and go release indexes, GitHub tag lists, GitLab releases and the Go module proxy are read this way.
 

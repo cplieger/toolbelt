@@ -92,8 +92,8 @@ func TestNpmPackageVersionIsValidatedBeforeDisplay(t *testing.T) {
 // the verdict to the bin probe.
 func TestPackageJSONDecodeErrorIsFixed(t *testing.T) {
 	for doc, want := range map[string]string{
-		`["lib"]`: "the package.json of lib does not decode: value does not fit its Go type at byte 1: want object, got array",
-		`{"name":"lib","version":"1.0.0",secretish}`: "the package.json of lib does not decode: malformed JSON at byte 33",
+		`["lib"]`: "the package.json of lib is no JSON object",
+		`{"name":"lib","version":"1.0.0",secretish}`: "the package.json of lib is malformed at byte 33",
 	} {
 		e := newTestEngine(t, nil)
 		writeNpmPackage(t, e, "lib", doc)

@@ -12,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"syscall"
@@ -108,6 +107,10 @@ type Manifest struct {
 	// document.
 	Comment []string `json:"_comment,omitempty"`
 	Version int      `json:"version"`
+	// MinReleaseAgeDays is how many days a version must have been out before an
+	// update of all tools, or a first install, takes it. 0 waits for nothing.
+	// Engine.SetSettings writes it.
+	MinReleaseAgeDays int `json:"min_release_age_days,omitempty"`
 }
 
 // ToolStatus is the engine-owned per-tool machine state.
@@ -117,8 +120,20 @@ type ToolStatus struct {
 	// InstalledAt is when InstalledVersion was installed; zero on a row
 	// recorded before the field existed, until its next install.
 	InstalledAt time.Time `json:"installed_at,omitzero"`
+	// Seen is a version that waits (Manifest.MinReleaseAgeDays), remembered from
+	// one update to the next.
+	Seen SeenVersion `json:"seen,omitzero"`
+	// Refused is the last version that failed its install check while an older one
+	// stayed in use.
+	Refused RefusedVersion `json:"refused,omitzero"`
+	// Replaced is the working version that a package manager's install writes over,
+	// from before it starts until the new one has passed its check.
+	Replaced ReplacedVersion `json:"replaced,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
+	// Source is where InstalledVersion came from, "" on a row recorded before the
+	// field existed.
+	Source string `json:"source,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`
@@ -144,6 +159,35 @@ type ToolStatus struct {
 	// AllowScripts is the Tool.AllowScripts the last install ran with; a
 	// manifest entry that differs makes the next install run again.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
+}
+
+// SeenVersion is ToolStatus.Seen.
+type SeenVersion struct {
+	// Since is when it came out, or when an update first saw it where its source
+	// does not say.
+	Since   time.Time `json:"since"`
+	Version string    `json:"version"`
+	// Source is the row's source then. Another source starts anew.
+	Source string `json:"source"`
+}
+
+// RefusedVersion is ToolStatus.Refused.
+type RefusedVersion struct {
+	At time.Time `json:"at"`
+	// Choice is the version with the row's choices (refusalOf): another choice is
+	// tried at once.
+	Choice string `json:"choice"`
+}
+
+// ReplacedVersion is ToolStatus.Replaced.
+type ReplacedVersion struct {
+	Version string `json:"version"`
+	Python  string `json:"python,omitempty"`
+	// AllowScripts is ToolStatus.AllowScripts of that version.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Answered is set when it ended its check without an error status, which a
+	// crash of the new one is held against.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // owned reports whether the engine has recorded install state for the
@@ -220,8 +264,9 @@ func (s *store) lock() (unlock func()) {
 
 // initFiles adopts the first read of the manifest: a valid file as it is,
 // an absent one as the seed, written. An unreadable or wrong-version
-// manifest is an error (the engine refuses to guess at or rewrite user
-// intent), surfaced from New. Called once at engine start.
+// manifest is an error, since the engine neither guesses at nor rewrites what a
+// person wrote, and is adopted as such, so that an absence after it never reads
+// as the seed. Called once at engine start.
 func (s *store) initFiles() error {
 	defer s.lock()()
 	r := s.readManifestLocked()
@@ -229,6 +274,7 @@ func (s *store) initFiles() error {
 	case SeenAbsent:
 		return s.writeSeedLocked()
 	case SeenUnreadable:
+		s.applied = r
 		return r.err
 	default:
 		s.applied = r
@@ -247,13 +293,12 @@ func (s *store) seedManifest() *Manifest {
 	if s.seed == nil {
 		return &Manifest{Version: ManifestVersion, Tools: map[string]Tool{}}
 	}
-	cp := &Manifest{
-		Version: ManifestVersion,
-		Comment: append([]string{}, s.seed.Comment...),
-		Tools:   make(map[string]Tool, len(s.seed.Tools)),
-	}
+	cp := *s.seed
+	cp.Version = ManifestVersion
+	cp.Comment = slices.Clone(s.seed.Comment)
+	cp.Tools = make(map[string]Tool, len(s.seed.Tools))
 	maps.Copy(cp.Tools, s.seed.Tools)
-	return cp
+	return &cp
 }
 
 // readManifestLocked requires the caller to hold mu. It follows a final
@@ -319,7 +364,8 @@ func (s *store) warnUnknownWord(data []byte) {
 // ManifestVersion, or a name, source, version, requires or python value
 // outside its grammar, names the field as tools.<name>.<field>. Neither
 // quotes a value, and every error matches ErrManifestInvalid. Call it before
-// writing tools.json for a user: New fails on a document it refuses.
+// writing tools.json for a user: the engine does nothing over a document it
+// refuses.
 func ParseManifest(data []byte) (*Manifest, error) {
 	return parseManifest(data, false)
 }
@@ -331,7 +377,7 @@ func parseManifest(data []byte, strict bool) (*Manifest, error) {
 	data = stripBOM(data)
 	var m Manifest
 	if err := jsonx.Unmarshal(data, &m, jsonx.Limits{RefuseUnknownFields: strict}); err != nil {
-		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(reflect.TypeFor[Manifest](), err)))
+		return nil, invalidManifest(fmt.Errorf("parse: %w", jsonDecodeError(err)))
 	}
 	if m.Version != ManifestVersion {
 		return nil, invalidManifest(fmt.Errorf("unsupported manifest schema version, want %d", ManifestVersion))
@@ -361,6 +407,9 @@ func stripBOM(data []byte) []byte {
 // cannot use instead of rewriting it. An error names the key only once the
 // key has passed, and the refused field by its grammar, never its value.
 func validateManifest(m *Manifest) error {
+	if err := validateReleaseAge(m.MinReleaseAgeDays); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
 		if !validToolName(name) {
 			return errors.New("invalid tool name: a key must be " + toolNameRule)
@@ -615,7 +664,7 @@ func decodeState(data []byte) (State, error) {
 		Tools map[string]*ToolStatus `json:"tools"`
 	}
 	if err := jsonx.Unmarshal(data, &doc, jsonx.Limits{RefuseUnknownFields: true}); err != nil {
-		return State{}, jsonDecodeError(reflect.TypeOf(doc), err)
+		return State{}, jsonDecodeError(err)
 	}
 	if doc.Tools == nil {
 		return State{}, errors.New("no tools object")

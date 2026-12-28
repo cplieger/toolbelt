@@ -328,7 +328,7 @@ func TestNewestReleases_ReadsNoFurtherThanNeeded(t *testing.T) {
 				return tc.pages[read-1], nil
 			}}
 			var got []string
-			err := newForge(forgeapi.FamilyGitHub, gh, nil, slog.Default()).newestReleases(t.Context(), "o/r", func(rels []forgeapi.Release) bool {
+			err := newForge(forgeapi.FamilyGitHub, gh, nil, slog.Default()).newestReleases(t.Context(), "o/r", 3, func(rels []forgeapi.Release) bool {
 				got = append(got, rels[0].TagName)
 				return rels[0].TagName == tc.until
 			})
@@ -349,7 +349,7 @@ func TestNewestReleases_ReadsNoFurtherThanNeeded(t *testing.T) {
 		}
 		return page("v1", ""), nil
 	}}
-	if err := newForge(forgeapi.FamilyGitHub, gh, nil, slog.Default()).newestReleases(t.Context(), "o/old", func([]forgeapi.Release) bool { return true }); err != nil || !slices.Equal(asked, []string{"o/old", "o/new"}) {
+	if err := newForge(forgeapi.FamilyGitHub, gh, nil, slog.Default()).newestReleases(t.Context(), "o/old", 3, func([]forgeapi.Release) bool { return true }); err != nil || !slices.Equal(asked, []string{"o/old", "o/new"}) {
 		t.Errorf("a moved repository: asked %q, %v; want its new home", asked, err)
 	}
 }

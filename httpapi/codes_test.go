@@ -17,8 +17,8 @@ import (
 	"github.com/cplieger/toolbelt/v3"
 )
 
-// httpserverWritten are the httpserver codes this package answers.
-var httpserverWritten = []errcode.Code{"bad_request", "cross_origin_refused", "internal_error", "method_not_allowed", "not_found"}
+// httpserverWritten are the httpserver codes this package answers itself.
+var httpserverWritten = []errcode.Code{"bad_request", "cross_origin_refused", "internal_error", "not_found"}
 
 // The source writes exactly the codes CodeSpecs and httpserver's own CodeSpecs
 // list, and CodeSpecs claims none of httpserver's, so a catalog's AddOwned
