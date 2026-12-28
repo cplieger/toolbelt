@@ -293,6 +293,8 @@ func New(cfg *Config) (*Engine, error) {
 	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
+	// Before the first write: on a full disk, this can be what makes room for it.
+	sweepDownloads(cfg.ToolsDir, log)
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
 	listErr := st.initFiles()
 	if listErr != nil && !st.awaitsRepair(listErr) {
@@ -341,7 +343,6 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
-	e.inst.sweepDownloads()
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
