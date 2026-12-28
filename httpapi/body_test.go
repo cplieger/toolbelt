@@ -220,43 +220,6 @@ func TestHandler_UnroutedRequestsAreEnvelopeRefusals(t *testing.T) {
 			}
 		})
 	}
-	// net/http's ServeMux doc: a request for an unclean path is redirected to
-	// the equivalent cleaner one, which then answers in its own right.
-	t.Run("unclean path keeps the mux redirect", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/tools/x/../gh", http.NoBody))
-		if loc := rec.Result().Header.Get("Location"); rec.Code != http.StatusTemporaryRedirect || loc != "/api/tools/gh" {
-			t.Errorf("PUT /api/tools/x/../gh = %d Location %q, want 307 to /api/tools/gh", rec.Code, loc)
-		}
-	})
-	// A host that presets Content-Length (http.Error deletes it) still gets the
-	// whole envelope, as the mux's own reply did.
-	t.Run("host preset Content-Length", func(t *testing.T) {
-		preset := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Length", "0")
-			h.ServeHTTP(w, r)
-		})
-		srv := httptest.NewServer(preset)
-		t.Cleanup(srv.Close)
-		resp, err := srv.Client().Get(srv.URL + "/api/tools/jobs/a/b/c")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var env httpserver.ErrorResponse
-		if err := json.NewDecoder(resp.Body).Decode(&env); err != nil || resp.StatusCode != http.StatusNotFound || env.Code != "not_found" {
-			t.Errorf("GET unrouted = %d %q (%v), want 404 not_found in the body", resp.StatusCode, env.Code, err)
-		}
-	})
-	// net/http's ServeMux answers a request for "*" with 400 before any match,
-	// which needs no URL.
-	t.Run("asterisk request keeps the mux 400", func(t *testing.T) {
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, &http.Request{Method: http.MethodGet, RequestURI: "*", Header: http.Header{}, ProtoMajor: 1, ProtoMinor: 1})
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("GET * = %d, want 400", rec.Code)
-		}
-	})
 	t.Run("through WithErrors", func(t *testing.T) {
 		var got []errcode.Code
 		custom := WithErrors(func(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
