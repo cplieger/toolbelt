@@ -20,11 +20,15 @@ import (
 // sources: a release source's latest release and the assets of the release it
 // installs, an aqua package's latest release or tag, the release of a file whose
 // definition states no checksum, and the newest releases of a tool with
-// Tool.Prereleases. *forgeapi.Client satisfies it. The engine never asserts it to another type, and every lookup
+// Tool.Prereleases. *forgeapi.Client satisfies it. Every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
 // current. An error a read returns is read once, when it fails, and stays
 // under the engine's error. Must be safe for concurrent use.
+//
+// GitHub's word on who built a file needs a *forgeapi.Client. An adapter gives
+// the current one through a method ForgeClient() *forgeapi.Client. Without it, or
+// with nil, the engine asks with an anonymous client of its own.
 type ForgeReader interface {
 	LatestRelease(ctx context.Context, repo forgeapi.RepoRef) (forgeapi.Release, error)
 	ListReleases(ctx context.Context, repo forgeapi.RepoRef, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error)
@@ -88,6 +92,11 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	if f.passed != nil {
 		return f.passed, nil
 	}
+	return f.anonymous(ctx)
+}
+
+// anonymous is the engine's own client.
+func (f *forge) anonymous(ctx context.Context) (*forgeapi.Client, error) {
 	f.mu.Lock()
 	kept := f.anon
 	f.mu.Unlock()

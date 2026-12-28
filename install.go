@@ -61,6 +61,8 @@ type installer struct {
 	// check is the running install's check of a staged version, given a
 	// directory of links named as bin/ names them. Nil skips it.
 	check func(ctx context.Context, dir string, bins []string) error
+	// signed is the running install's Engine.signedBy, nil for none.
+	signed func(ctx context.Context, address string, art downloaded) error
 	// cutoff is the running install's Engine.dependencyCutoff, nil for none.
 	cutoff   func(ctx context.Context) (time.Time, error)
 	toolsDir string
@@ -125,6 +127,11 @@ type installOutcome struct {
 	pmBins  []string
 	// skippedScripts names the npm packages whose install script did not run.
 	skippedScripts []string
+	// signed is the GitHub number of the repository whose build signed the file, 0
+	// for none.
+	signed int64
+	// kept marks a version that was on disk already.
+	kept bool
 	// apt marks an install whose artifacts this engine does not own: an
 	// apt package lands in /usr, on the container layer, so it produces
 	// no bins to link and nothing to remove on uninstall. Recorded so the
@@ -363,6 +370,11 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 	checksum, err = in.verifyArtifact(ctx, name, version, art, spec)
 	if err != nil {
 		return "", nil, "", err
+	}
+	if in.signed != nil {
+		if serr := in.signed(ctx, spec.URL, art); serr != nil {
+			return "", nil, "", serr
+		}
 	}
 	versDir, declared, err = in.extractAndSwap(ctx, name, version, spec, art.data)
 	return versDir, declared, checksum, err

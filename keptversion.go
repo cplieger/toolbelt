@@ -61,7 +61,7 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 		bins, err := e.useKept(ctx, name, &old)
 		if err == nil {
 			// Of an older version nobody noted how it was verified.
-			res := installOutcome{bins: bins, checksum: checksumUnverified}
+			res := installOutcome{bins: bins, checksum: checksumUnverified, kept: true}
 			if version == st.InstalledVersion {
 				res.checksum = st.Checksum
 			}

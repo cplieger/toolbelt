@@ -146,6 +146,12 @@ type ToolStatus struct {
 	// cargo, go, manual). This is the durable answer to "was this tool
 	// installed unverified?".
 	Checksum string `json:"checksum,omitempty"`
+	// Signed is the last version in use that its publisher's own build signed, as
+	// GitHub's attestation showed. A person who takes one without ends it.
+	Signed string `json:"signed,omitempty"`
+	// SignedBy is the GitHub number of the repository whose build signed it. A name
+	// can go to somebody else, the number cannot.
+	SignedBy int64 `json:"signed_by,omitempty"`
 	// Bins are the names this tool owns in the bin dir (symlinks),
 	// removed on uninstall.
 	Bins []string `json:"bins,omitempty"`
