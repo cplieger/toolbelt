@@ -120,7 +120,7 @@ func TestPatch_DisableDependentsRefusedThenForced(t *testing.T) {
 		t.Fatalf("dependents = %v", depErr.Dependents)
 	}
 
-	jv, err := e.Patch("base", PatchRequest{Disabled: &on, Force: true})
+	jv, err := e.Patch("base", PatchRequest{Disabled: &on, Force: needing(t, e, "base")})
 	if err != nil || jv == nil {
 		t.Fatalf("forced disable: job=%v err=%v", jv, err)
 	}
@@ -364,7 +364,7 @@ func TestReconcileFull_EnqueuesUpdatePass(t *testing.T) {
 	// worker on a loaded runner.
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		_, recent := e.Jobs()
+		_, _, recent := e.Jobs()
 		kinds := map[string]bool{}
 		for _, r := range recent {
 			kinds[r.Kind] = true
@@ -1093,11 +1093,11 @@ func TestForcedCascade_ReconcileAddsNothingBack(t *testing.T) {
 		name    string
 	}{
 		{name: "remove", cascade: func(e *Engine) (*Job, error) {
-			jv, _, err := e.RemoveWithDependents("base")
+			jv, _, err := e.Remove("base", needing(t, e, "base")...)
 			return jv, err
 		}},
 		{name: "disable", cascade: func(e *Engine) (*Job, error) {
-			return e.Patch("base", PatchRequest{Disabled: &on, Force: true})
+			return e.Patch("base", PatchRequest{Disabled: &on, Force: needing(t, e, "base")})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1163,11 +1163,11 @@ func TestForcedCascade_CrossesADisabledOrCatalogOnlyRow(t *testing.T) {
 			name    string
 		}{
 			{name: "remove", cascade: func(e *Engine) (*Job, error) {
-				jv, _, err := e.RemoveWithDependents("base")
+				jv, _, err := e.Remove("base", needing(t, e, "base")...)
 				return jv, err
 			}},
 			{name: "disable", cascade: func(e *Engine) (*Job, error) {
-				return e.Patch("base", PatchRequest{Disabled: &on, Force: true})
+				return e.Patch("base", PatchRequest{Disabled: &on, Force: needing(t, e, "base")})
 			}},
 		} {
 			t.Run(mid.name+" "+tc.name, func(t *testing.T) {
@@ -1388,7 +1388,7 @@ func TestEnsureInstalled_CancelledCallerQueuesNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newTestEngineClient(t, depCatalog(), offlineClient(), nil)
 			addManual(t, e, "tool", nil)
-			active, recent := e.Jobs()
+			active, _, recent := e.Jobs()
 			if active != nil {
 				t.Fatalf("Setup: job %s still active", active.ID)
 			}
@@ -1400,7 +1400,7 @@ func TestEnsureInstalled_CancelledCallerQueuesNothing(t *testing.T) {
 			if err := e.EnsureInstalled(ctx, "tool"); !errors.Is(err, context.Canceled) {
 				t.Errorf("EnsureInstalled(cancelled) = %v, want context.Canceled", err)
 			}
-			if a, r := e.Jobs(); a != nil || len(r) != len(recent) {
+			if a, _, r := e.Jobs(); a != nil || len(r) != len(recent) {
 				t.Errorf("jobs after a cancelled EnsureInstalled: active %v, %d recent; want none active and %d recent", a, len(r), len(recent))
 			}
 		})

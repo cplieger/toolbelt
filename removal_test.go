@@ -93,17 +93,17 @@ func assertBackendLast(t *testing.T, e *Engine, id, argv string) {
 	}
 }
 
-// TestRemoveWithDependents_UninstallsTheBackendLast: node's removal takes
+// TestRemove_UninstallsTheBackendLast: node's removal takes
 // bin/npm, so the npm tool removed with it, whose name sorts after node, must
 // run its uninstall first.
-func TestRemoveWithDependents_UninstallsTheBackendLast(t *testing.T) {
+func TestRemove_UninstallsTheBackendLast(t *testing.T) {
 	e := newTestEngine(t, &Catalog{Entries: map[string]CatalogEntry{}})
 	argv := nodeWithNpm(t, e, logArgv)
 	editManifest(t, e, func(m *Manifest) {
 		m.Tools["node"] = Tool{Source: SourceManual, Install: "true"}
 		m.Tools["prettier"] = Tool{Source: "npm:prettier", Version: "1.0.0"}
 	})
-	jv, _, err := e.RemoveWithDependents("node")
+	jv, _, err := e.Remove("node", "prettier")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestPatchForceDisable_UninstallsTheBackendLast(t *testing.T) {
 		m.Tools["prettier"] = Tool{Source: "npm:prettier", Version: "1.0.0"}
 	})
 	disabled := true
-	jv, err := e.Patch("node", PatchRequest{Disabled: &disabled, Force: true})
+	jv, err := e.Patch("node", PatchRequest{Disabled: &disabled, Force: []string{"prettier"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,4 +230,19 @@ func TestPublishStaged_RecoversAnOrphanedBackup(t *testing.T) {
 	if _, err := os.Lstat(backup); !os.IsNotExist(err) {
 		t.Errorf("backup after the restore: %v, want it moved back", err)
 	}
+}
+
+// needing is what a person who asks for name is shown: the enabled tools that need it.
+func needing(t *testing.T, e *Engine, name string) []string {
+	t.Helper()
+	inv, err := e.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range inv.Tools {
+		if inv.Tools[i].Name == name {
+			return inv.Tools[i].Dependents
+		}
+	}
+	return nil
 }

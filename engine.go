@@ -506,8 +506,9 @@ func (e *Engine) aptHitsWithCandidate(hits []AptHit) []AptHit {
 // runaway guard rather than a working budget.
 const aptCandidateBudget = 10 * time.Second
 
-// Jobs returns the active job (with output tail) and recent history.
-func (e *Engine) Jobs() (active *Job, recent []*Job) { return e.queue.Snapshot() }
+// Jobs returns the active job, the jobs that wait behind it in the order they will
+// run, and the ended ones, newest first. Those that have run have their output tail.
+func (e *Engine) Jobs() (active *Job, waiting, recent []*Job) { return e.queue.Snapshot() }
 
 // CancelJob aborts a queued or running job. The cancellation is
 // attributed to the caller: the job's CancelCause reports CancelCaller,
@@ -770,10 +771,10 @@ type PatchRequest struct {
 	// Prereleases sets Tool.Prereleases, taking effect at the next update with
 	// no job.
 	Prereleases *bool `json:"prereleases,omitempty"`
-	// Force permits disabling a tool that enabled entries require,
-	// cascading the disable to every enabled entry that needs it, directly
-	// or through another (the set RemoveWithDependents takes).
-	Force bool `json:"force,omitempty"`
+	// Force names the enabled entries that may be disabled with a tool they
+	// need. When one that needs it is not named, nothing changes and the
+	// answer is a *DependentsError with all of them, as for Remove.
+	Force []string `json:"force,omitempty"`
 }
 
 type patchOutcome struct {
@@ -807,9 +808,8 @@ func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
 		return nil, aerr
 	}
 	defer done()
-	c := e.cat()
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if err := patchManifest(m, name, &req, &out, c); err != nil {
+		if err := patchManifest(m, name, &req, &out, e.cat()); err != nil {
 			return err
 		}
 		kind, names := out.job(name)
@@ -850,7 +850,7 @@ func (e *Engine) holdToPin(ctx context.Context, name string) error {
 }
 
 // patchManifest applies one PatchRequest to the manifest: the dependent
-// refusal (or, with Force, the disable cascade over enabledDependents) plus
+// refusal (or, for those Force names, the disable cascade over enabledDependents) plus
 // the field overlay, reading the one catalog snapshot c. Records what changed
 // in out.
 func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcome, c *Catalog) error {
@@ -878,25 +878,23 @@ func patchManifest(m *Manifest, name string, req *PatchRequest, out *patchOutcom
 	out.unmetDeps = out.requiresChanged && !t.Disabled && !depsSatisfied(m, name, &t, c.Backends)
 	// A dependent left enabled would declare intent against a disabled
 	// prerequisite, and Reconcile would enable the prerequisite again.
-	if out.disabledChanged && out.nowDisabled && req.Force {
-		for _, d := range deps {
-			dt := m.Tools[d]
-			dt.Disabled = true
-			m.Tools[d] = dt
-			out.cascaded = append(out.cascaded, d)
-		}
+	for _, d := range deps {
+		dt := m.Tools[d]
+		dt.Disabled = true
+		m.Tools[d] = dt
+		out.cascaded = append(out.cascaded, d)
 	}
 	return nil
 }
 
 // disablesUnder is the enabled dependents of name's row t when req disables
-// it, which is refused with them unless forced.
+// it, which is refused unless req.Force names all of them.
 func disablesUnder(m *Manifest, c *Catalog, name string, t *Tool, req *PatchRequest) ([]string, error) {
 	if req.Disabled == nil || !*req.Disabled || t.Disabled {
 		return nil, nil
 	}
 	deps := enabledDependents(m, dependentsIndex(m, c), name)
-	if len(deps) > 0 && !req.Force {
+	if !agreed(deps, req.Force) {
 		return nil, &DependentsError{Dependents: deps}
 	}
 	return deps, nil
@@ -1068,57 +1066,38 @@ func (e *Engine) Update(names ...string) (*Job, error) {
 	return e.queue.Enqueue(JobKindUpdate, names)
 }
 
-// Remove uninstalls a tool and deletes its template. A tool that enabled
-// entries require is refused with *DependentsError, and the dependents
-// are returned so a caller can name them; RemoveWithDependents removes
-// them too. The removed manifest entries travel on the uninstall job, so
-// source-specific cleanup still knows the sources once the rows are gone.
-// Two methods rather than a force flag, as os.Remove and os.RemoveAll:
-// the wider operation deletes tools the caller never named.
-func (e *Engine) Remove(name string) (*Job, []string, error) {
-	return e.remove(name, false)
-}
-
-// RemoveWithDependents uninstalls a tool together with every enabled entry
-// that needs it, directly or through another entry (disabled or not) or a
-// catalog tool their install would add, and deletes their entries; a disabled
-// entry between them stays. The returned job carries every removed name and
-// dependents reports which rode along. With A requiring B and B requiring
-// name, it removes all three. Prefer Remove unless the caller has already
-// established that removing the dependents is intended; nothing here
-// re-checks that.
-func (e *Engine) RemoveWithDependents(name string) (*Job, []string, error) {
-	return e.remove(name, true)
-}
-
-// remove is the shared body. cascade is the one behavioural difference
-// between the two exported methods, and it is unexported precisely so no
-// caller has to read a bare boolean at a call site.
-func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
-	var (
-		dependents []string
-		res        reservation
-	)
+// Remove uninstalls a tool and deletes its entry. When enabled entries need it,
+// directly or through another entry (disabled or not) or a catalog tool their
+// install would add, they are removed too if with names every one of them. If it
+// leaves one out, nothing changes and the answer is a *DependentsError with all of
+// them. So a person who said yes to some names never loses another tool, and names
+// that no longer need it do no harm. A disabled entry between them stays.
+//
+// The job carries every removed name, and their entries, so that source-specific
+// cleanup still knows the sources once the rows are gone. dependents are those that
+// went along, or those that stand in the way.
+func (e *Engine) Remove(name string, with ...string) (job *Job, dependents []string, err error) {
+	var res reservation
 	removed := map[string]Tool{}
 	done, aerr := e.admit()
 	if aerr != nil {
 		return nil, nil, aerr
 	}
 	defer done()
-	// One catalog snapshot per removal: a swap partway through a cascade
-	// would otherwise change the rules mid-decision.
-	c := e.cat()
-	err := e.store.MutateManifest(func(m *Manifest) error {
-		if err := removeFromManifest(m, name, cascade, &dependents, removed, c); err != nil {
-			return err
+	err = e.store.MutateManifest(func(m *Manifest) error {
+		// One catalog snapshot per removal, taken under the manifest's lock: a swap
+		// partway through a cascade would change the rules mid-decision.
+		c := e.cat()
+		if merr := removeFromManifest(m, name, with, &dependents, removed, c); merr != nil {
+			return merr
 		}
 		names := backendsLast(slices.Sorted(maps.Keys(removed)), func(n string) string { return removed[n].Source }, c.Backends)
 		var rerr error
 		res, rerr = e.queue.reserve(JobKindUninstall, names, removed)
 		return rerr
 	})
-	jv, err := e.commitJob(res, err)
-	return jv, dependents, err
+	job, err = e.commitJob(res, err)
+	return job, dependents, err
 }
 
 // essential reports whether c declares name essential. It reads the live
@@ -1130,42 +1109,41 @@ func essential(c *Catalog, name string) bool {
 	return ok && ce.Essential
 }
 
-// removeFromManifest deletes name (and, with cascade, every entry
-// enabledDependents names) from m, recording the removed entries. It refuses with
-// *DependentsError when enabled entries require name and cascade is
-// false.
-func removeFromManifest(m *Manifest, name string, cascade bool, dependents *[]string, removed map[string]Tool, c *Catalog) error {
+// agreed reports whether named holds each of deps.
+func agreed(deps, named []string) bool {
+	return !slices.ContainsFunc(deps, func(d string) bool { return !slices.Contains(named, d) })
+}
+
+// removeFromManifest deletes name and every entry enabledDependents names from m,
+// recording the removed entries. It refuses with *DependentsError when with leaves
+// one of those out.
+func removeFromManifest(m *Manifest, name string, with []string, dependents *[]string, removed map[string]Tool, c *Catalog) error {
 	t, ok := m.Tools[name]
 	if !ok {
 		return ErrNotFound
 	}
 	// Before the dependents check, so the answer does not depend on
-	// whether anything happens to require it, and so RemoveWithDependents
-	// cannot delete it as somebody else's collateral.
+	// whether anything happens to require it.
 	if essential(c, name) {
 		return &EssentialError{Tool: name}
 	}
 	*dependents = enabledDependents(m, dependentsIndex(m, c), name)
-	if len(*dependents) > 0 && !cascade {
+	if !agreed(*dependents, with) {
 		return &DependentsError{Dependents: *dependents}
 	}
 	// A cascade must not take an essential row down with it. Refusing the
 	// whole call is the honest answer: the caller asked for a set, and
 	// removing part of it would leave the user believing the rest went too.
-	if cascade {
-		for _, d := range *dependents {
-			if essential(c, d) {
-				return &EssentialError{Tool: name, Dependent: d}
-			}
+	for _, d := range *dependents {
+		if essential(c, d) {
+			return &EssentialError{Tool: name, Dependent: d}
 		}
 	}
 	removed[name] = t
 	delete(m.Tools, name)
-	if cascade {
-		for _, d := range *dependents {
-			removed[d] = m.Tools[d]
-			delete(m.Tools, d)
-		}
+	for _, d := range *dependents {
+		removed[d] = m.Tools[d]
+		delete(m.Tools, d)
 	}
 	return nil
 }

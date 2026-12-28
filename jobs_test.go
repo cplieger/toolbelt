@@ -289,7 +289,7 @@ func TestJobQueue_TerminalViewsSurviveTheRecentWindow(t *testing.T) {
 		t.Errorf("first job state = %s, want %s", first.State, JobDone)
 	}
 
-	_, recent := q.Snapshot()
+	_, _, recent := q.Snapshot()
 	if len(recent) != jobHistory {
 		t.Errorf("Snapshot recent = %d jobs, want the %d-job history window", len(recent), jobHistory)
 	}
@@ -346,6 +346,9 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	if a := q.Active(); a == nil || a.ID != later.ID || a.State != JobQueued {
 		t.Errorf("Active = %+v, want %s still queued behind the reservation", a, later.ID)
 	}
+	if a, waiting, _ := q.Snapshot(); a == nil || a.ID != later.ID || len(waiting) != 0 {
+		t.Errorf("Snapshot = %+v and %d waiting, want %s once, as the active one", a, len(waiting), later.ID)
+	}
 
 	published := q.publish(res)
 	if published.ID != string(res) || published.State != JobQueued {
@@ -388,6 +391,44 @@ func TestJobQueue_ReservationHoldsItsPlaceUnseen(t *testing.T) {
 	})
 }
 
+// A page that lost its connection finds each job in one of the three lists.
+func TestJobQueue_SnapshotHasTheJobsThatWait(t *testing.T) {
+	started, end := make(chan struct{}), make(chan struct{})
+	q := newLineQueue(t, func(*job, func(string)) error {
+		started <- struct{}{}
+		<-end
+		return nil
+	})
+	names := func(jobs ...*Job) (out []string) {
+		for _, j := range jobs {
+			if j != nil {
+				out = append(out, j.Names...)
+			}
+		}
+		return out
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		if _, err := q.Enqueue(JobKindInstall, []string{name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range [][3]string{{"a", "b c", "d"}, {"b", "c", "a d"}, {"c", "", "b a d"}} {
+		<-started
+		if i == 0 {
+			// One that is cancelled while it waits has ended.
+			d, err := q.Enqueue(JobKindInstall, []string{"d"})
+			if err != nil || !q.Cancel(d.ID) {
+				t.Fatalf("Enqueue and Cancel of a fourth job: %v", err)
+			}
+		}
+		active, waiting, recent := q.Snapshot()
+		if got := [3]string{strings.Join(names(active), " "), strings.Join(names(waiting...), " "), strings.Join(names(recent...), " ")}; got != want {
+			t.Errorf("while job %d runs: active, waiting, recent = %q, want %q", i+1, got, want)
+		}
+		end <- struct{}{}
+	}
+}
+
 func TestJobQueue_PublishAfterStopIsCancelled(t *testing.T) {
 	q := newLineQueue(t, func(*job, func(string)) error { return nil })
 	res, err := q.reserve(JobKindInstall, []string{"tool"}, nil)
@@ -395,7 +436,7 @@ func TestJobQueue_PublishAfterStopIsCancelled(t *testing.T) {
 		t.Fatalf("reserve: %v", err)
 	}
 	closeQueue(q)
-	if _, recent := q.Snapshot(); len(recent) != 0 {
+	if _, _, recent := q.Snapshot(); len(recent) != 0 {
 		t.Errorf("history after stop = %+v, want the reservation unseen until publish", recent)
 	}
 

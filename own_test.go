@@ -139,7 +139,7 @@ func TestOwn_IsInstalledAndListedApart(t *testing.T) {
 }
 
 func allJobs(e *Engine) []*Job {
-	_, recent := e.Jobs()
+	_, _, recent := e.Jobs()
 	return recent
 }
 
@@ -591,7 +591,7 @@ func TestInstalled_WhileAJobRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the job runs", func() bool { active, _ := e.Jobs(); return active != nil && active.State == JobRunning })
+	waitFor(t, "the job runs", func() bool { active, _, _ := e.Jobs(); return active != nil && active.State == JobRunning })
 	wantOwn(t, e, "1.0.0")
 	e.CancelJob(job.ID)
 	waitJob(t, e, job.ID)

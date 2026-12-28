@@ -1062,7 +1062,7 @@ func TestRemove_DependentsConflict(t *testing.T) {
 		t.Errorf("dependents = %v", deps)
 	}
 
-	jv, _, err := e.RemoveWithDependents("base")
+	jv, _, err := e.Remove("base", needing(t, e, "base")...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1079,7 +1079,43 @@ func TestRemove_DependentsConflict(t *testing.T) {
 	}
 }
 
-func TestRemoveWithDependents_CascadesThroughTheChain(t *testing.T) {
+// A person says yes to the tools they are shown. One that came to need the tool
+// since then is not among them, so nothing goes and they are asked again.
+func TestRemoveAndDisable_OnlyWhatWasNamed(t *testing.T) {
+	yes := true
+	for name, ask := range map[string]func(e *Engine, named ...string) error{
+		"remove": func(e *Engine, named ...string) error { _, _, err := e.Remove("base", named...); return err },
+		"disable": func(e *Engine, named ...string) error {
+			_, err := e.Patch("base", PatchRequest{Disabled: &yes, Force: named})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngine(t, nil)
+			addManual(t, e, "base", nil)
+			addManual(t, e, "mid", []string{"base"})
+			addManual(t, e, "top", []string{"mid"})
+			before, err := e.store.LoadManifest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, named := range [][]string{nil, {"mid"}, {"top", "base"}} {
+				var needs *DependentsError
+				if err := ask(e, named...); !errors.As(err, &needs) || !slices.Equal(needs.Dependents, []string{"mid", "top"}) {
+					t.Errorf("with %q named, err = %v; want a refusal that names mid and top", named, err)
+				}
+			}
+			if after, err := e.store.LoadManifest(); err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("a refusal changed the list: %+v, %v", after, err)
+			}
+			if err := ask(e, "top", "gone", "mid"); err != nil {
+				t.Errorf("with both named, and one that is gone, err = %v; want it done", err)
+			}
+		})
+	}
+}
+
+func TestRemove_CascadesThroughTheChain(t *testing.T) {
 	// base <- mid <- top. top requires base only through mid, and the
 	// two-node case in TestRemove_DependentsConflict cannot tell a one-level
 	// cascade from a transitive one; this can.
@@ -1088,7 +1124,7 @@ func TestRemoveWithDependents_CascadesThroughTheChain(t *testing.T) {
 	addManual(t, e, "mid", []string{"base"})
 	addManual(t, e, "top", []string{"mid"})
 
-	jv, deps, err := e.RemoveWithDependents("base")
+	jv, deps, err := e.Remove("base", needing(t, e, "base")...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1148,11 +1184,11 @@ func TestCascade_EveryEnabledDependentIsNamed(t *testing.T) {
 	}
 }
 
-// TestRemoveWithDependents_EssentialDeepInTheChainRefusesTheCall: an
+// TestRemove_EssentialDeepInTheChainRefusesTheCall: an
 // essential row two levels up would go with the cascade, so nothing goes,
 // whether the row between is enabled or disabled (the install plan enables a
 // disabled one for top).
-func TestRemoveWithDependents_EssentialDeepInTheChainRefusesTheCall(t *testing.T) {
+func TestRemove_EssentialDeepInTheChainRefusesTheCall(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		midDisabled bool
@@ -1170,10 +1206,10 @@ func TestRemoveWithDependents_EssentialDeepInTheChainRefusesTheCall(t *testing.T
 			e.catalog.Store(&Catalog{Entries: map[string]CatalogEntry{
 				"top": {Name: "top", Source: SourceManual, Essential: true},
 			}})
-			_, _, err := e.RemoveWithDependents("base")
+			_, _, err := e.Remove("base", needing(t, e, "base")...)
 			ess, ok := errors.AsType[*EssentialError](err)
 			if !errors.Is(err, ErrEssential) || !ok || ess.Tool != "base" || ess.Dependent != "top" || !strings.Contains(err.Error(), "top") {
-				t.Errorf("RemoveWithDependents(base) = %v, want an *EssentialError for base naming its dependent top", err)
+				t.Errorf("Remove(base) = %v, want an *EssentialError for base naming its dependent top", err)
 			}
 			m, err := e.store.LoadManifest()
 			if err != nil {
@@ -2042,11 +2078,11 @@ func TestQueueRefusal_WritesNoManifest(t *testing.T) {
 			return err
 		}},
 		{name: "forced disable cascading to a dependent", call: func(e *Engine) error {
-			_, err := e.Patch("x", PatchRequest{Disabled: &yes, Force: true})
+			_, err := e.Patch("x", PatchRequest{Disabled: &yes, Force: needing(t, e, "x")})
 			return err
 		}},
 		{name: "remove with its dependents", call: func(e *Engine) error {
-			_, _, err := e.RemoveWithDependents("x")
+			_, _, err := e.Remove("x", needing(t, e, "x")...)
 			return err
 		}},
 	}
@@ -2296,7 +2332,7 @@ func TestPatch_ForceDisableCascades(t *testing.T) {
 	if _, err := e.Patch("base", PatchRequest{Disabled: &on}); !errors.Is(err, ErrHasDependents) {
 		t.Errorf("unforced disable with dependents: err = %v, want ErrHasDependents", err)
 	}
-	jv, err := e.Patch("base", PatchRequest{Disabled: &on, Force: true})
+	jv, err := e.Patch("base", PatchRequest{Disabled: &on, Force: needing(t, e, "base")})
 	if err != nil || jv == nil {
 		t.Fatalf("forced disable: %v %v", jv, err)
 	}
@@ -3444,7 +3480,7 @@ func inventoryRow(t *testing.T, e *Engine, name string) ToolInfo {
 // TestRemove_RefusesAnEssentialTool pins the protection a consumer's
 // selection declares. A UI that merely hides its delete button is not a
 // guard — the API is reachable — so the refusal has to live here, and it
-// has to survive the cascade: RemoveWithDependents deletes rows the caller
+// has to survive the cascade: a removal with dependents deletes rows the caller
 // never named, which is exactly how an essential tool would otherwise
 // leave as somebody else's collateral.
 //
@@ -3497,9 +3533,9 @@ func TestRemove_RefusesAnEssentialTool(t *testing.T) {
 		e.catalog.Store(&Catalog{Entries: map[string]CatalogEntry{
 			"gh": {Name: "gh", Source: SourceManual, Essential: true},
 		}})
-		_, _, err := e.RemoveWithDependents("base")
+		_, _, err := e.Remove("base", needing(t, e, "base")...)
 		if !errors.Is(err, ErrEssential) {
-			t.Errorf("RemoveWithDependents(base) = %v, want ErrEssential", err)
+			t.Errorf("Remove(base) = %v, want ErrEssential", err)
 		}
 		m, _ := e.store.LoadManifest()
 		if _, ok := m.Tools["base"]; !ok {
@@ -3509,7 +3545,7 @@ func TestRemove_RefusesAnEssentialTool(t *testing.T) {
 
 	t.Run("disable is still allowed", func(t *testing.T) {
 		yes := true
-		if _, err := e.Patch("gh", PatchRequest{Disabled: &yes, Force: true}); err != nil {
+		if _, err := e.Patch("gh", PatchRequest{Disabled: &yes, Force: needing(t, e, "gh")}); err != nil {
 			t.Errorf("Patch(gh, disabled) = %v, want nil: disable is the escape hatch", err)
 		}
 	})
@@ -4067,7 +4103,7 @@ func TestPatch_QueueFullLeavesEveryField(t *testing.T) {
 			t.Fatalf("Setup: %v", err)
 		}
 
-		if _, err := e.Patch("x", PatchRequest{Disabled: &yes, Force: true, Version: str("2.0.0")}); !errors.Is(err, ErrQueueFull) {
+		if _, err := e.Patch("x", PatchRequest{Disabled: &yes, Force: needing(t, e, "x"), Version: str("2.0.0")}); !errors.Is(err, ErrQueueFull) {
 			t.Errorf("Patch on a full queue = %v, want ErrQueueFull", err)
 		}
 		m, err := e.store.LoadManifest()

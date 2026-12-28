@@ -265,17 +265,23 @@ func (q *jobQueue) Active() *Job {
 	return q.view(*active, false)
 }
 
-// Snapshot lists the active job (with output tail) and recent history,
-// newest first.
-func (q *jobQueue) Snapshot() (active *Job, recent []*Job) {
-	a, _, finished := q.adm.Snapshot()
+func (q *jobQueue) Snapshot() (active *Job, waiting, recent []*Job) {
+	a, queued, finished := q.adm.Snapshot()
+	finished = finished[:min(len(finished), jobHistory)]
+	waiting, recent = make([]*Job, 0, len(queued)), make([]*Job, 0, len(finished))
 	if a != nil {
 		active = q.view(*a, true)
 	}
-	for _, v := range finished[:min(len(finished), jobHistory)] {
+	for _, v := range queued {
+		// With no job running, the active one is the oldest that waits.
+		if v.ID != a.ID {
+			waiting = append(waiting, q.view(v, true))
+		}
+	}
+	for _, v := range finished {
 		recent = append(recent, q.view(v, true))
 	}
-	return active, recent
+	return active, waiting, recent
 }
 
 // InstallingSet returns the tool names covered by the active + queued

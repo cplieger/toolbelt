@@ -72,7 +72,7 @@ Installed tools are linked into `bin/` under `ToolsDir`, so put that directory o
 
 - `New` and `Shutdown` start and stop an engine.
 - `Inventory`, `SearchWithCounts`, `CatalogInfo`, `Settings` and `ManifestProblem` read, and `Installed` answers for a tool of your own.
-- `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents`, `Reconcile`, `ReconcileAndUpdate` and `EnsureInstalled` change tools, each through a job.
+- `Add`, `Patch`, `Install`, `Update`, `Remove`, `Reconcile`, `ReconcileAndUpdate` and `EnsureInstalled` change tools, each through a job.
 - `Jobs`, `Wait` and `CancelJob`, or the callbacks in `Config`, follow a job.
 - `ParseManifest`, `ReplaceManifest`, `SyncManifest`, `WriteManifest` and `SetSettings` check or change `tools.json` as a whole. See [Editing tools.json](docs/how-it-works.md#editing-toolsjson).
 - Exported `Err` values match with `errors.Is`. `ForgeRateLimitOf` reads a GitHub or GitLab rate limit from one.

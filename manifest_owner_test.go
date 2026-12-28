@@ -57,9 +57,9 @@ func removeManifestFile(t *testing.T, e *Engine) {
 
 // jobsOf counts the jobs of kind the queue holds, running, queued or finished.
 func jobsOf(e *Engine, kind string) int {
-	active, recent := e.Jobs()
+	active, waiting, recent := e.Jobs()
 	seen := map[string]bool{}
-	for _, j := range append(recent, active) {
+	for _, j := range slices.Concat(waiting, recent, []*Job{active}) {
 		if j != nil && j.Kind == kind {
 			seen[j.ID] = true
 		}
@@ -73,7 +73,7 @@ func settleJobs(t *testing.T, e *Engine) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if active, _ := e.Jobs(); active == nil {
+		if active, _, _ := e.Jobs(); active == nil {
 			return
 		}
 		if time.Now().After(deadline) {

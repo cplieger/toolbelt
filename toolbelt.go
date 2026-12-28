@@ -69,8 +69,8 @@ type Config struct {
 	// the job as it stood then (never nil, no output tail), outside the job
 	// queue's lock; calls are ordered, each happening before the next. It
 	// may call Inventory, Jobs, SearchWithCounts, CatalogInfo and CancelJob,
-	// never Add, Patch, Install, Update, Remove, RemoveWithDependents,
-	// Reconcile, ReconcileAndUpdate, RefreshCatalog, ReplaceManifest,
+	// never Add, Patch, Install, Update, Remove, Reconcile,
+	// ReconcileAndUpdate, RefreshCatalog, ReplaceManifest,
 	// SyncManifest, Wait, EnsureInstalled or Shutdown. docs/how-it-works.md
 	// says which goroutine calls it and what a call's return implies.
 	OnJobChanged func(*Job)
