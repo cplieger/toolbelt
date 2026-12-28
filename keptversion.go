@@ -52,7 +52,7 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 		return ""
 	}
 	// A busy machine is no reason to go back.
-	if v := e.probeTool(ctx, name, t, st); v.OK || v.timedOut {
+	if v := e.probeTool(ctx, name, t, st); v.OK || v.unsure {
 		return ""
 	}
 	for _, version := range e.inst.keptVersions(name) {

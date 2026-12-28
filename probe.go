@@ -115,8 +115,9 @@ type probeVerdict struct {
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
 	OK bool
-	// timedOut marks a verdict probeBins does not cache.
-	timedOut bool
+	// unsure marks a failure that can be the machine's: no answer in time, no room
+	// to start the program, or a kill from outside. It is not cached.
+	unsure bool
 }
 
 // probeCache memoizes exec probes so Inventory, which a settings UI polls,
@@ -244,7 +245,7 @@ func (e *Engine) probeFile(ctx context.Context, key, target, want string, versio
 	if ctx.Err() != nil || e.shuttingDown() {
 		return v
 	}
-	if !v.timedOut {
+	if !v.unsure {
 		e.probes.store(key, fingerprint, v)
 	}
 	e.logVerdict(key, v)
@@ -590,7 +591,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 	}
 	out, exit, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
-		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), timedOut: errors.Is(runErr, errProbeTimeout)}
+		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), unsure: errors.Is(runErr, errProbeTimeout) || !saysSomething(runErr)}
 		if failure, ok := errors.AsType[*outputError](runErr); ok {
 			v.failure, v.LogReason = failure, "the probe did not run"
 		}
@@ -860,10 +861,12 @@ func versionContinues(side string, before bool) bool {
 // install trees, whose folders are named after the version: a crash report that
 // names the file it happened in is no answer to the version check.
 func (e *Engine) withoutTreePaths(out string) string {
-	opt := e.inst.optDir()
-	roots := []string{opt}
-	if resolved, err := filepath.EvalSymlinks(opt); err == nil && resolved != opt {
-		roots = append(roots, resolved)
+	var roots []string
+	for _, tree := range []string{e.inst.optDir(), ownDir(e.toolsDir)} {
+		roots = append(roots, tree)
+		if resolved, err := filepath.EvalSymlinks(tree); err == nil && resolved != tree {
+			roots = append(roots, resolved)
+		}
 	}
 	for _, root := range roots {
 		out = regexp.MustCompile(regexp.QuoteMeta(root)+`/[^\s"'()<>:,;]*`).ReplaceAllString(out, "")
