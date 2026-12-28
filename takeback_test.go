@@ -100,7 +100,7 @@ func TestUpdate_APackageManagersBrokenVersionIsTakenBack(t *testing.T) {
 
 func reconcile(t *testing.T, e *Engine) *Job {
 	t.Helper()
-	job, _, err := e.Reconcile(ReconcileFull)
+	job, _, err := e.Reconcile(ReconcileMissing)
 	if err != nil {
 		t.Fatal(err)
 	}
