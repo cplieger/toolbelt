@@ -122,12 +122,14 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			e.queueServerCheck()
 			return
 		}
-		first = false
 		if err != nil {
 			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
 			e.servers.forget(name)
 			continue
 		}
+		// Only a verdict ends the first turn: a job that is queued for the rest then
+		// finds fewer to ask, so the last one comes.
+		first = false
 		v.why = why
 		e.servers.set(name, v)
 		e.tellServer(name, why, answered, output)

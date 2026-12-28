@@ -48,7 +48,7 @@ var (
 	// *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("toolbelt: managed root failed the integrity check")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
-	// reconcile already wait. Transient: the request may be retried, and a
+	// reconcile or check-servers job already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
 	ErrQueueFull = errors.New("toolbelt: too many queued tool jobs")
 	// ErrShuttingDown marks a job refused, or a probe cut short, because
