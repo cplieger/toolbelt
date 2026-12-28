@@ -13,13 +13,18 @@ import (
 // so a test need not wait for it.
 var brokenListPoll = 10 * time.Second
 
-// ManifestProblem says why tools.json on disk cannot be used, nil when it can
-// or is absent. It reads the file and changes nothing.
+// ManifestProblem says why tools.json cannot be used, nil when it can. A file
+// that is gone is one too while the engine waits for the repair of the one that
+// was there. It reads the file and changes nothing.
 func (e *Engine) ManifestProblem() error { return e.store.problem() }
 
 func (s *store) problem() error {
 	defer s.lock()()
-	if r := s.readManifestLocked(); r.kind == SeenUnreadable {
+	r := s.readManifestLocked()
+	if r.kind == SeenAbsent {
+		r = s.applied
+	}
+	if r.kind == SeenUnreadable {
 		return baseError(r.err)
 	}
 	return nil
@@ -36,50 +41,40 @@ func (e *Engine) watchBrokenList(cause error) {
 	e.active.Go(func() {
 		tick := time.NewTicker(brokenListPoll)
 		defer tick.Stop()
-		gone := false
 		for {
 			select {
 			case <-e.life.Done():
 				return
 			case <-tick.C:
 			}
-			usable, absent, err := e.store.recheck(gone)
-			if err != nil {
-				e.log.Error("toolbelt: the seed tools.json was not written", "error", err)
-			}
-			if usable {
+			if e.store.recheck() {
 				e.log.Info("toolbelt: tools.json can be used again", "path", manifestFile)
 				e.queueReconcile()
 				return
 			}
-			gone = absent
 		}
 	})
 }
 
-// recheck adopts a tools.json that can be used again. An absent one becomes the
-// seed when the read before found none either (gone), since an editor can save
-// by moving the old file away first.
-func (s *store) recheck(gone bool) (usable, absent bool, err error) {
+// recheck adopts a tools.json that can be used again. An absent one is waited
+// for like a broken one, since a person can have moved it away to repair it, and
+// the seed in its place would remove every tool it lacks.
+func (s *store) recheck() (usable bool) {
 	defer s.lock()()
-	r := s.readManifestLocked()
-	switch {
-	case s.applied.kind == SeenValid:
+	if s.applied.kind == SeenValid {
 		// A write of the engine or SyncManifest was first.
-		return true, false, nil
-	case r.kind == SeenValid:
-		s.applied, s.foreign = r, false
-		return true, false, nil
-	case r.kind == SeenAbsent && gone:
-		if err := s.writeSeedLocked(); err != nil {
-			return false, true, err
-		}
-		s.foreign = false
-		return true, false, nil
-	case r.kind == SeenUnreadable:
-		s.applied = r
+		return true
 	}
-	return false, r.kind == SeenAbsent, nil
+	r := s.readManifestLocked()
+	if r.kind == SeenAbsent {
+		return false
+	}
+	s.applied = r
+	if r.kind == SeenValid {
+		s.foreign = false
+		return true
+	}
+	return false
 }
 
 // awaitsRepair reports whether err, of initFiles, is a tools.json that a person

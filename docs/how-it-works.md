@@ -38,9 +38,9 @@ To write the file for a person, use `ReplaceManifest(content, expected)` while t
 
 When `tools.json` has a mistake at the start, `New` still returns an engine. It logs one error with the place of the mistake, and nothing is installed, changed or removed until the file is repaired. The installed tools stay in `bin/` and keep working. Every call and job that needs the list fails with an error that matches `ErrManifestInvalid`.
 
-The engine reads the file again every 10 seconds. Once it can use it, it queues a `ReconcileMissing` pass by itself, without a restart. A file that is deleted instead becomes the configured seed after two reads that find none.
+The engine reads the file again every 10 seconds. Once it can use it, it queues a `ReconcileMissing` pass by itself, without a restart. A file that is moved away or deleted meanwhile is waited for in the same way. To begin with the configured seed instead, delete the file and restart.
 
-`ManifestProblem()` says at any time why the file on disk cannot be used, or nil. Use it for a health check or a note on your page, because it never fails for another reason.
+`ManifestProblem()` says at any time why the file cannot be used, or nil. Use it for a health check or a note on your page, because it never fails for another reason.
 
 A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`. At the start it fails `New`, and so does a file the engine is not allowed to read.
 
