@@ -85,7 +85,7 @@ func TestRoutes_DescribeTheTable(t *testing.T) {
 			t.Errorf("%s: Params keys %v, wildcards %v", id, tags, wild)
 		}
 		want := http.StatusAccepted
-		if rt.Method == http.MethodGet || strings.HasSuffix(rt.Suffix, "/cancel") {
+		if rt.Method == http.MethodGet || rt.Method == http.MethodPut || strings.HasSuffix(rt.Suffix, "/cancel") {
 			want = http.StatusOK
 		}
 		if rt.Status != want {

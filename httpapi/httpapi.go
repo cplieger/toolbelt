@@ -173,6 +173,12 @@ type UpdateRequest struct {
 	Names []string `json:"names,omitempty"`
 }
 
+// SettingsRequest is the PUT {prefix}/settings body: the whole of
+// toolbelt.Settings, each field required.
+type SettingsRequest struct {
+	MinReleaseAgeDays *int `json:"min_release_age_days"`
+}
+
 // ReconcileRequest is the reconcile route's body: mode "missing" or "full",
 // as [toolbelt.ReconcileMissing] and [toolbelt.ReconcileFull].
 type ReconcileRequest struct {
@@ -348,6 +354,15 @@ var routes = []route{
 		response: reflect.TypeFor[toolbelt.CatalogInfo](), status: http.StatusOK,
 	},
 	{
+		method: http.MethodGet, suffix: "/settings", name: "settings.get", h: getSettings,
+		response: reflect.TypeFor[toolbelt.Settings](), codes: engineCodes, status: http.StatusOK,
+	},
+	{
+		// PUT, since PATCH would take the row of a tool named settings.
+		method: http.MethodPut, suffix: "/settings", name: "settings.put", resend: resendConverging, h: putSettings,
+		request: reflect.TypeFor[SettingsRequest](), response: reflect.TypeFor[toolbelt.Settings](), codes: bodyCodes, status: http.StatusOK,
+	},
+	{
 		method: http.MethodPost, suffix: "/catalog/refresh", name: "catalog.refresh", resend: resendDuplicating, h: postCatalogRefresh,
 		response: reflect.TypeFor[JobResponse](), codes: engineCodes, status: http.StatusAccepted,
 	},
@@ -413,51 +428,8 @@ func Handler(e *toolbelt.Engine, prefix string, opts ...Option) http.Handler {
 	for i := range routes {
 		mux.Handle(routes[i].method+" "+prefix+routes[i].suffix, s.serve(&routes[i]))
 	}
-	return withNoStore(withEnvelopeRefusals(s, mux))
+	return withNoStore(httpserver.MuxRefusals(mux, s.refuse))
 }
-
-// withEnvelopeRefusals answers the mux's own 404 and 405 through s's error
-// writer, keeping the mux's Allow and dropping a host's preset Content-Length
-// as http.Error does. The mux's path-cleaning redirect, which can also have an
-// empty pattern, and its 400 for a "*" request pass through.
-// The probe pass runs no route: for an empty pattern the mux returns only its
-// own synthesised handlers, none of which reads the body.
-func withEnvelopeRefusals(s *server, mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.RequestURI == "*" {
-			mux.ServeHTTP(w, r)
-			return
-		}
-		if _, pattern := mux.Handler(r); pattern != "" {
-			mux.ServeHTTP(w, r)
-			return
-		}
-		probe := &refusalProbe{header: http.Header{}}
-		mux.ServeHTTP(probe, r)
-		switch probe.status {
-		case http.StatusMethodNotAllowed:
-			w.Header().Del("Content-Length")
-			w.Header().Set("Allow", probe.header.Get("Allow"))
-			s.refuse(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed")
-		case http.StatusNotFound:
-			w.Header().Del("Content-Length")
-			s.refuse(w, r, http.StatusNotFound, "not_found", "not found")
-		default:
-			mux.ServeHTTP(w, r)
-		}
-	})
-}
-
-// refusalProbe records the status and headers of the mux's own refusal and
-// drops its plain-text body.
-type refusalProbe struct {
-	header http.Header
-	status int
-}
-
-func (p *refusalProbe) Header() http.Header       { return p.header }
-func (*refusalProbe) Write(b []byte) (int, error) { return len(b), nil }
-func (p *refusalProbe) WriteHeader(status int)    { p.status = status }
 
 // withNoStore states the package's cache policy before h runs: upstream
 // of every route, every error writer, and the mux's own 404/405/redirect
@@ -701,6 +673,33 @@ func postUpdate(s *server, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpserver.WriteJSONStatus(w, http.StatusAccepted, JobResponse{Job: job})
+}
+
+func getSettings(s *server, w http.ResponseWriter, r *http.Request) {
+	settings, err := s.e.Settings()
+	if err != nil {
+		s.writeEngineError(w, r, err)
+		return
+	}
+	httpserver.WriteJSON(w, settings)
+}
+
+func putSettings(s *server, w http.ResponseWriter, r *http.Request) {
+	var req SettingsRequest
+	if !s.decodeBody(w, r, &req) {
+		return
+	}
+	if req.MinReleaseAgeDays == nil {
+		// A body without it must not turn the wait off.
+		s.writeEngineError(w, r, errors.New("min_release_age_days is missing"))
+		return
+	}
+	settings := toolbelt.Settings{MinReleaseAgeDays: *req.MinReleaseAgeDays}
+	if err := s.e.SetSettings(settings); err != nil {
+		s.writeEngineError(w, r, err)
+		return
+	}
+	httpserver.WriteJSON(w, settings)
 }
 
 func patchTool(s *server, w http.ResponseWriter, r *http.Request) {

@@ -101,9 +101,9 @@ func inspectRoots(configDir, toolsDir string) []RootIntegrityFinding {
 // inspectDir says why path is no directory the engine can use, "" for one that
 // is or that does not exist. A symlink that reaches nothing is a finding.
 func inspectDir(path string) string {
-	fi, err := os.Stat(path)
+	fi, err := os.Stat(path) // #nosec G703 -- a folder below the operator's own ToolsDir
 	if errors.Is(err, fs.ErrNotExist) {
-		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) { // #nosec G703 -- as above
 			return ""
 		}
 	}

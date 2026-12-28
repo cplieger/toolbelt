@@ -10,6 +10,67 @@ Steps:
 
 1. Change nothing. If your app shows the age of the catalog, you can show `skipped` beside it.
 
+## A broken update of an npm, pip, cargo or go tool is taken back
+
+These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.
+
+- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, with its `python`, and `last_error` says why.
+- An update of all tools passes over such a version for a week. [Install checks](security-model.md#install-checks) has the rules.
+
+Steps:
+
+1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use, or says that it could not be installed again.
+2. To go back to an older version of your app, first remove every `source`, `refused` and `replaced` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
+## A broken tools.json no longer stops the engine at its start
+
+`New` failed when `tools.json` had a syntax error or a value the engine refuses. Now it returns an engine that changes nothing and waits for the repair, as [A broken tools.json at the start](how-it-works.md#a-broken-toolsjson-at-the-start) describes. The new `Engine.ManifestProblem` says what is wrong with the file.
+
+Steps:
+
+1. If your app looks for `ErrManifestInvalid` in the error of `New`, look at `ManifestProblem` after `New` instead. Code that waits for the repair and then calls `New` again is no longer needed.
+2. If your app has a health check or a page for the tools, show `ManifestProblem` there.
+
+## New versions can wait a number of days
+
+`min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.
+
+- A version check at crates.io works again. The site refuses the name Go's client gives itself, so every check of a `cargo:` tool failed.
+- `Latest` on an inventory row is now the version an update of all tools would take. A version that waits is in `WaitingVersion` and `WaitingUntil`.
+
+Steps:
+
+1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that an update of a tool by its name takes its newest version at once.
+2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
+3. To go back to an older version of your app after using it, first remove every `seen` from `tools-state.json`. An older engine refuses a state file with fields it does not know. It also drops `min_release_age_days` from `tools.json`, so set the number again when you return.
+
+## tools.json is read by the rules of encoding/json/v2
+
+The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.
+
+- **A name counts as it is written.** `"Pin": true` was read as `pin` before. Now it is a word the engine does not know: the log names its place, and `ReplaceManifest` and `WriteManifest` refuse it. The HTTP handler answers a body with such a name with `400 bad_request`.
+- The texts of a refusal changed, such as `wrong type at byte 48 in tools[*].disabled: want boolean, got string`. The place is now the first byte of what was refused, counted without a byte order mark.
+
+Steps:
+
+1. This version brings forgeapi `v3.0.0-dev.119`, httpserver `v3.0.0-dev.81` and jsonx `v2.0.0-dev.3` with it. If your app uses httpwire, take `v1.0.0-dev.107` or later in the same step, and any other library that calls jsonx in a version made for it. Then follow httpserver's own page of changes.
+2. If your overlay files, the tool lists your app writes or the bodies it sends to the handler have a name with another letter case than in [Configuration](configuration.md), correct it.
+3. If your code or tests compare these texts, change them. For `tools.json`, compare the error with `ErrManifestInvalid` instead. `jsonx.ErrDuplicateKey`, which a repeated name in an overlay matched, is gone: read the kind from the error's `*jsonx.Error`.
+
+## A tool follows prereleases only when it says so
+
+Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.
+
+- Without it, the next update moves an installed prerelease to the newest release, even a lower one.
+- A tool whose maker has published only prereleases stays where it is, and an update no longer fails for it. On npm, PyPI and crates.io, such a tool was updated before.
+- A counter in a prerelease counts as a number: `2.0.0rc10` is above `2.0.0rc9`.
+- The refusal of a lookup that finds only prereleases now ends with `set prereleases on the tool to take them`.
+
+Steps:
+
+1. If your users follow prereleases of a tool, tell them to set `"prereleases": true` on it in `tools.json`, before the first update by the new version. A pinned tool needs nothing.
+2. If your app shows tools to a person, offer a switch for it, which `PATCH {prefix}/{name}` takes.
+
 ## An update that crashes on its start no longer replaces the installed version
 
 A downloaded version is started once before it replaces the installed one. Most crashes passed that check. A tool without `version_args` only had to answer, and a crash is an answer too. With `version_args`, a crash report that printed the version somewhere, such as in a path, was enough. Now the installed version is asked the same: if it answers without an error and the new one ends with one, the update is refused and the installed version stays. A tool that says it does not know the argument is still accepted.

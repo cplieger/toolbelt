@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"maps"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -135,7 +134,7 @@ const maxCatalogElements = maxCatalogBytes / 16
 func parseCatalog(data []byte) (*Catalog, error) {
 	var c Catalog
 	if err := jsonx.Unmarshal(data, &c, jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements}); err != nil {
-		return nil, jsonDecodeError(reflect.TypeFor[Catalog](), err)
+		return nil, jsonDecodeError(err)
 	}
 	leaveOutUnknown(&c)
 	if err := validateCatalog(&c); err != nil {
@@ -716,10 +715,10 @@ func decodeOverlay(data []byte) (overlayDoc, error) {
 	}
 	lim := jsonx.Limits{MaxBytes: maxCatalogBytes, MaxElements: maxCatalogElements, RefuseUnknownFields: true}
 	if err := jsonx.Unmarshal(stripBOM(data), &doc, lim); err != nil {
-		if at, ok := errors.AsType[*jsonx.OffsetError](err); ok && errors.Is(err, jsonx.ErrUnknownField) {
+		if at, ok := errors.AsType[*jsonx.Error](err); ok && at.Kind == jsonx.UnknownField {
 			return overlayDoc{}, fmt.Errorf("a word the overlay format does not know, at byte %d", at.Offset)
 		}
-		return overlayDoc{}, jsonDecodeError(reflect.TypeOf(doc), err)
+		return overlayDoc{}, jsonDecodeError(err)
 	}
 	if doc.Entries == nil {
 		return overlayDoc{}, errors.New("no entries object")

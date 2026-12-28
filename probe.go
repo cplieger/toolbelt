@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -296,6 +295,15 @@ func (e *Engine) probeApt(ctx context.Context, pkg, want string, s *ToolStatus) 
 // npmPackageCap bounds a package.json read; a real one is a few KiB.
 const npmPackageCap = 1 << 20
 
+// packageJSONFault says what is wrong with a package.json that did not decode
+// into an object, without a byte of it.
+func packageJSONFault(err error) string {
+	if broken, ok := errors.AsType[*json.SyntaxError](err); ok {
+		return "is malformed at byte " + strconv.FormatInt(broken.Offset, 10)
+	}
+	return "is no JSON object"
+}
+
 // probeNpmPackage checks an npm package that ships no bin against the
 // version in its installed package.json. ok is false when the bin probe
 // must decide instead: the package declares a bin, or its package.json is
@@ -329,7 +337,7 @@ func (e *Engine) probeNpmPackage(ref, want string) (probeVerdict, bool) {
 	// top-level object can fail the decode.
 	var pkg map[string]json.RawMessage
 	if err := json.Unmarshal(stripBOM(data), &pkg); err != nil {
-		return unread("does not decode: " + jsonDecodeError(reflect.TypeOf(pkg), err).Error())
+		return unread(packageJSONFault(err))
 	}
 	raw, present := pkg["version"]
 	version, isString := jsonString(raw)
@@ -584,7 +592,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 		return v
 	}
 	if !declared || want == "" {
-		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: namesArgument(out, args)}
+		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 	}
 	if !versionAnswered(e.withoutTreePaths(out), want) {
 		reason := fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want)
@@ -594,7 +602,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 			failure:   &outputError{op: probeOp, text: reason, class: "reported another version"},
 		}
 	}
-	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: namesArgument(out, args)}
+	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 }
 
 // execProbe runs the probe command through runOwned with the engine's PATH
@@ -644,7 +652,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (a
 	if !isExit {
 		return answer, 0, nil
 	}
-	if couldNotExecute(exit.ExitCode()) {
+	if couldNotExecute(exit.ExitCode()) && !refusedOption(exit.ExitCode(), answer, args) {
 		return answer, 0, &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(answer), cause: exit}
 	}
 	return answer, exit.ExitCode(), nil
@@ -700,6 +708,17 @@ func couldNotExecute(status int) bool {
 	return status == exitCannotRun || status == exitCouldNotExecute || slices.Contains(faultSignals, syscall.Signal(status-128))
 }
 
+// refusedOption reports a program that ran and refused an option of args with a
+// status a shell gives for one it could not run, as skaffold does: it repeats the
+// option as it was given, as a word of its own. In tool-v1.2.3, the name of a
+// missing file, -v is none. A launcher that prints what it starts can do that
+// too, so the answer is no more than any other error status (runProbe).
+func refusedOption(status int, out string, args []string) bool {
+	return (status == exitCannotRun || status == exitCouldNotExecute) && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "-") && regexp.MustCompile(`(^|[^\w-])`+regexp.QuoteMeta(arg)+`($|[^\w-])`).MatchString(out)
+	})
+}
+
 // namesArgument reports whether out repeats an option of args, whatever its
 // dashes: "flag provided but not defined: -version" for --version.
 func namesArgument(out string, args []string) bool {
@@ -723,18 +742,27 @@ func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []
 	if !installed.OK || installed.Mode != probeModeExec || installed.exit != 0 {
 		return *staged
 	}
+	return crashVerdict(probeName(bin), args, staged.exit)
+}
+
+// crashVerdict refuses a version that ended bin with an error status where the
+// one before it did not.
+func crashVerdict(bin string, args []string, status int) probeVerdict {
+	if len(args) == 0 {
+		args = defaultVersionArgs
+	}
 	return probeVerdict{
 		Mode:   probeModeExec,
-		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
+		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", bin, strings.Join(args, " "), status),
 	}
 }
 
 // installCheckError is a failed install check's error, classed by its probe.
 func installCheckError(text string, v *probeVerdict) error {
 	if v.failure == nil {
-		return errors.New(text)
+		return checkError{errors.New(text)}
 	}
-	return &outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}
+	return checkError{&outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}}
 }
 
 // recordedBins is the presence set: the tool's recorded bins, or the
