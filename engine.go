@@ -256,7 +256,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		// The app's own words say why it is held; a row keeps those it was added with.
 		v.Description = cmp.Or(cat.Description, v.Description)
 	}
-	if latest != t.Version {
+	if latest != t.Version && s.refusedUntil(t, latest, time.Now()).IsZero() {
 		v.Latest = latest
 	}
 	return v
@@ -1925,6 +1925,11 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		// WithoutCancel: installApt lifts the hold, so a cancelled job still owes it.
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
+	return e.installRow(ctx, name, t, output)
+}
+
+// installRow brings t onto disk when it is not there already.
+func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output func(string)) error {
 	st, present, err := e.alreadyInstalled(ctx, name, t)
 	if err != nil {
 		return err
@@ -1933,24 +1938,31 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
 		return e.clearRecordedFailure(name, &st)
 	}
+	if st.unproven() && st.recorded(t) && st.sameSource(t) && !st.Replaced.is(t) {
+		if perr := e.prove(ctx, name, t, st.Replaced, output); perr != nil {
+			return perr
+		}
+		return e.clearRecordedFailure(name, &st)
+	}
 	output(fmt.Sprintf("installing %s %s from %s", name, t.Version, t.Source))
 	e.inst.check = func(ctx context.Context, dir string, bins []string) error {
 		return e.checkStaged(ctx, name, t, dir, bins)
 	}
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
+	before, err := e.noteReplaced(ctx, name, t, &st)
+	if err != nil {
+		return err
+	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
-		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: install error not recorded", "tool", name, "error", serr)
-		}
-		return err
+		return e.installFailed(name, t, &st, err)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
 		return serr
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	if verr := e.verifyInstalled(ctx, name, t, output); verr != nil {
+	if verr := e.prove(ctx, name, t, before, output); verr != nil {
 		return verr
 	}
 	if res.version != "" && res.version != t.Version {
@@ -1972,7 +1984,7 @@ func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (To
 		return ToolStatus{}, false, err
 	}
 	st := state.Tools[name]
-	present := st.InstalledVersion == t.Version && st.Python == t.Python && st.AllowScripts == t.AllowScripts && e.probeInstalled(ctx, name, t, &st)
+	present := st.recorded(t) && !st.unproven() && e.probeInstalled(ctx, name, t, &st)
 	return st, present, ctx.Err()
 }
 
@@ -2113,6 +2125,13 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
 		s.LastError = ""
+		if !s.sameSource(t) {
+			s.Replaced = ReplacedVersion{}
+		}
+		s.Source = t.Source
+		if s.Refused.Choice == refusalOf(t) {
+			s.Refused = RefusedVersion{}
+		}
 	}); err != nil {
 		return fmt.Errorf("record install state for %s: %w", name, err)
 	}
@@ -2132,15 +2151,20 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 // verifyInstalled fails the install unless the inventory's probe reads what
 // it published as installed, so a done job never leaves a row Reconcile
 // would install again. It runs after the status write and before pruning,
-// so a failed check keeps the predecessor on disk. A check ctx cut short
-// returns ctx's error and records nothing against the row.
-func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, output func(string)) error {
+// so a failed check keeps the predecessor on disk. before is the version this
+// one was installed over, zero for none. A check ctx cut short returns ctx's
+// error and records nothing against the row.
+func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, before ReplacedVersion, output func(string)) error {
 	state, err := e.store.State()
 	if err != nil {
 		return err
 	}
 	st := state.Tools[name]
-	if v := e.probeTool(ctx, name, t, &st); !v.OK {
+	v := e.probeTool(ctx, name, t, &st)
+	if before.crashed(&v) {
+		v = crashVerdict(probeName(probeBin(name, t, recordedBins(name, t, &st))), t.VersionArgs, v.exit)
+	}
+	if !v.OK {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -2151,7 +2175,10 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 		}
 		return err
 	}
-	return nil
+	if st.Replaced.Version == "" {
+		return nil
+	}
+	return e.store.setToolStatus(name, func(s *ToolStatus) { s.Replaced = ReplacedVersion{} })
 }
 
 // recordFailure stores an install failure on the tool's status row.
@@ -2349,14 +2376,8 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	if latest == t.Version {
 		return false, nil, nil
 	}
-	reason, err := e.candidateUninstallable(ctx, n, &t, latest)
-	if err != nil {
-		output(fmt.Sprintf("%s: version check failed: %v", n, err))
-		return false, err, nil
-	}
-	if reason != "" {
-		output(reason)
-		return false, nil, nil
+	if leave, failed, serr := e.leavesAlone(ctx, n, &t, latest, explicit, output); leave || serr != nil {
+		return false, failed, serr
 	}
 	err = e.commitBump(n, &t, latest)
 	if errors.Is(err, errUpdateRaced) {
@@ -2513,7 +2534,7 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 // or a hand-run apt left wrong. An unreadable dpkg record is not converged, so
 // the install that follows records why.
 func (e *Engine) converged(ctx context.Context, m *Manifest, name string, t *Tool, s *ToolStatus, backends map[string]string) bool {
-	if s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
+	if s.unproven() || s.Python != t.Python || s.AllowScripts != t.AllowScripts || versionDrifted(t, s) || !depsSatisfied(m, name, t, backends) {
 		return false
 	}
 	pkg, ok := strings.CutPrefix(t.Source, SourceApt+":")

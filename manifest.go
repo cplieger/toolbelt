@@ -123,8 +123,17 @@ type ToolStatus struct {
 	// Seen is a version that waits (Manifest.MinReleaseAgeDays), remembered from
 	// one update to the next.
 	Seen SeenVersion `json:"seen,omitzero"`
+	// Refused is the last version that failed its install check while an older one
+	// stayed in use.
+	Refused RefusedVersion `json:"refused,omitzero"`
+	// Replaced is the working version that a package manager's install writes over,
+	// from before it starts until the new one has passed its check.
+	Replaced ReplacedVersion `json:"replaced,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
+	// Source is where InstalledVersion came from, "" on a row recorded before the
+	// field existed.
+	Source string `json:"source,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`
@@ -160,6 +169,25 @@ type SeenVersion struct {
 	Version string    `json:"version"`
 	// Source is the row's source then. Another source starts anew.
 	Source string `json:"source"`
+}
+
+// RefusedVersion is ToolStatus.Refused.
+type RefusedVersion struct {
+	At time.Time `json:"at"`
+	// Choice is the version with the row's choices (refusalOf): another choice is
+	// tried at once.
+	Choice string `json:"choice"`
+}
+
+// ReplacedVersion is ToolStatus.Replaced.
+type ReplacedVersion struct {
+	Version string `json:"version"`
+	Python  string `json:"python,omitempty"`
+	// AllowScripts is ToolStatus.AllowScripts of that version.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Answered is set when it ended its check without an error status, which a
+	// crash of the new one is held against.
+	Answered bool `json:"answered,omitempty"`
 }
 
 // owned reports whether the engine has recorded install state for the
