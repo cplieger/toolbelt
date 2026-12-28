@@ -1969,6 +1969,12 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {
+		if back := e.fallBack(ctx, name, t, &st, output); back != "" {
+			st.InstalledVersion = back
+			if !checkFailed(err) {
+				err = staysInUse(err, back)
+			}
+		}
 		return e.installFailed(name, t, &st, err)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
@@ -1983,7 +1989,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 			return merr
 		}
 	}
-	e.pruneSuperseded(name, t)
+	e.pruneSuperseded(name, t, &st)
 	return nil
 }
 
@@ -2209,11 +2215,16 @@ func storedError(err error) string {
 // install trees, after its new version is durably recorded. Only aqua and
 // release sources publish versioned trees; the other backends own a single
 // unversioned dir that must never be swept.
-func (e *Engine) pruneSuperseded(name string, t *Tool) {
+// Versions of another source, which before names, all go: none can stand in for t's.
+func (e *Engine) pruneSuperseded(name string, t *Tool, before *ToolStatus) {
 	if kind, _, _ := strings.Cut(t.Source, ":"); kind != SourceAqua && kind != SourceRelease {
 		return
 	}
-	e.inst.pruneOldVersions(name, t.Version, e.keepVersions)
+	keep := e.keepVersions
+	if !before.sameSource(t) {
+		keep = -1
+	}
+	e.inst.pruneOldVersions(name, t.Version, keep)
 }
 
 // runUninstall removes the named tools' installs. The job carries the

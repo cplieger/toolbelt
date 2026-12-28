@@ -54,6 +54,8 @@ A tool is in one of three states, and the engine enforces each one in both direc
 
 Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/`, `python/` or `own/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
 
+When the version in use no longer runs and cannot be installed again, for example without a network, the engine takes the newest version it kept from before that passes its check. The row then names both: `installed_version` is the one that runs, and `version` the one that is wanted and tried again at the next start. This works for `aqua:` and `release:` tools, which have a folder for each version.
+
 ## Sources
 
 A source names where a tool comes from.

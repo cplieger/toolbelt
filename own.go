@@ -5,17 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/cplieger/toolbelt/v3/internal/errtext"
-	"github.com/cplieger/toolbelt/v3/internal/retain"
 )
 
 // OwnTool is a program an app cannot do without, at the version the app was
@@ -111,13 +108,6 @@ func (o *ownTools) prune() {
 	}
 }
 
-// used marks v's folder as the one used last. A failure costs only which older
-// version the next New keeps.
-func (v *ownVersion) used() {
-	now := time.Now()
-	_ = os.Chtimes(v.tree, now, now)
-}
-
 // note records err as why name's last install failed, nil for one that did not.
 func (o *ownTools) note(name string, err error) {
 	o.mu.Lock()
@@ -127,27 +117,6 @@ func (o *ownTools) note(name string, err error) {
 		return
 	}
 	o.failed[name] = errtext.Plain(err)
-}
-
-// kept are the versions of name on disk, the one used last first.
-func (o *ownTools) kept(name string) []string {
-	dirents, err := os.ReadDir(filepath.Join(o.inst.optDir(), name))
-	if err != nil {
-		return nil
-	}
-	var entries []retain.Entry
-	for _, d := range dirents {
-		if fi, err := d.Info(); err == nil && d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
-			entries = append(entries, retain.Entry{Name: d.Name(), Activated: fi.ModTime()})
-		}
-	}
-	versions := make([]string, 0, len(entries))
-	for _, entry := range retain.Order(entries) {
-		if v, err := url.PathUnescape(entry.Name); err == nil && versionDirName(v) == entry.Name {
-			versions = append(versions, v)
-		}
-	}
-	return versions
 }
 
 // Installed is the version of an own tool (Config.Own) that works now, and false
@@ -172,7 +141,7 @@ func (e *Engine) Installed(ctx context.Context, name string) (Installed, bool, e
 // last, and the zero value for none. A wanted version that did not answer in time
 // is an error: the machine can be busy, and that is no reason to go back.
 func (e *Engine) ownInUse(ctx context.Context, name string, t *OwnTool) (ownVersion, error) {
-	for _, version := range append([]string{t.Version}, e.own.kept(name)...) {
+	for _, version := range append([]string{t.Version}, e.own.inst.keptVersions(name)...) {
 		v, verdict := e.checkOwn(ctx, name, t, version)
 		switch {
 		case ctx.Err() != nil:
@@ -216,7 +185,7 @@ func (e *Engine) ensureOwn(ctx context.Context, name string, t *OwnTool) error {
 		return err
 	}
 	if v.Version == t.Version && len(e.own.inst.unlinked(name, &v)) == 0 {
-		v.used()
+		markUsed(v.tree)
 		e.own.note(name, nil)
 		return nil
 	}
@@ -253,7 +222,7 @@ func (e *Engine) runOwn(ctx context.Context, name string, output func(string)) e
 		return cerr
 	}
 	if v.Version != "" {
-		v.used()
+		markUsed(v.tree)
 		in.linkOwn(name, &v)
 		if err != nil {
 			err = fmt.Errorf("%w; %s stays in use", err, v.Version)

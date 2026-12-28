@@ -1419,7 +1419,7 @@ func TestPruneSuperseded_prunesReleaseTrees(t *testing.T) {
 		}
 	}
 
-	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"})
+	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"}, &ToolStatus{})
 
 	if _, err := os.Stat(filepath.Join(root, "v2.0.0")); err != nil {
 		t.Errorf("the retained predecessor was pruned: %v", err)
