@@ -122,7 +122,7 @@ func TestSigned_WhatAnUpdateTakes(t *testing.T) {
 	}
 }
 
-// A file from elsewhere is not asked about.
+// A file from elsewhere is not asked about, and has no signature.
 func TestSignedBy_OnlyGitHubsFiles(t *testing.T) {
 	s := newSignedTool(t, map[string]string{"v1.0.0": "x"})
 	path := filepath.Join(t.TempDir(), "artifact")
@@ -130,9 +130,18 @@ func TestSignedBy_OnlyGitHubsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	art := downloaded{data: openArtifact(t, path), asset: "x"}
-	got, err := s.signedBy(t.Context(), "tool", &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}, &ToolStatus{Signed: "v0", InstalledVersion: "v0"}, "https://dl.example.com/v1.0.0/x", art)
-	if got != 0 || err != nil {
-		t.Errorf("signedBy = %v, %v; want nothing asked and nothing held", got, err)
+	const address, held = "https://dl.example.com/v1.0.0/x", "v1.0.0 has no signature of the publisher's own build"
+	tool := &Tool{Source: "aqua:o/tool", Version: "v1.0.0"}
+	if got, err := s.signedBy(t.Context(), "tool", tool, &ToolStatus{}, address, art); got != 0 || err != nil {
+		t.Errorf("without a signed version, signedBy = %v, %v; want the file taken", got, err)
+	}
+	signed := &ToolStatus{Signed: "v0", InstalledVersion: "v0", Source: tool.Source}
+	if _, err := s.signedBy(t.Context(), "tool", tool, signed, address, art); err == nil || !strings.Contains(err.Error(), held) {
+		t.Errorf("after a signed version, signedBy = %v; want %q", err, held)
+	}
+	s.named = []string{"tool"}
+	if got, err := s.signedBy(t.Context(), "tool", tool, signed, address, art); got != 0 || err != nil {
+		t.Errorf("for an update by name, signedBy = %v, %v; want the file taken", got, err)
 	}
 }
 
