@@ -165,8 +165,12 @@ func TestUpdate_AStopDuringTheWayBack(t *testing.T) {
 		t.Fatal("the job is not there to be stopped")
 	}
 	waitJob(t, e, job.ID)
-	if row := rowOf(t, e); row.Version != "1.0.0" {
-		t.Errorf("row = %s after the stop, want 1.0.0", row.Version)
+	st, err := e.store.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row, s := rowOf(t, e), st.Tools["x"]; row.Version != "1.0.0" || s.InstalledVersion != "1.0.0" || !s.unproven() {
+		t.Errorf("row = %s, state %+v after the stop, want 1.0.0 with nothing proven", row.Version, s)
 	}
 	if err := os.Remove(block); err != nil {
 		t.Fatal(err)
@@ -221,13 +225,98 @@ func TestUpdate_ARepairKeepsTheRefusal(t *testing.T) {
 func TestRefuse_LeavesAChangedRowAlone(t *testing.T) {
 	e := newTestEngineClient(t, nil, nil, nil)
 	seedManifest(t, e, map[string]Tool{"x": {Source: "npm:x", Version: "3.0.0"}})
-	e.refuse("x", &Tool{Source: "npm:x", Version: "2.0.0"}, "1.0.0")
-	if got := rowOf(t, e).Version; got != "3.0.0" {
+	one := ReplacedVersion{Version: "1.0.0"}
+	if e.refuse("x", &Tool{Source: "npm:x", Version: "2.0.0"}, one) || rowOf(t, e).Version != "3.0.0" {
+		got := rowOf(t, e).Version
 		t.Errorf("version = %s, want what the person wrote", got)
 	}
-	e.refuse("x", &Tool{Source: "npm:x", Version: "3.0.0", VersionArgs: []string{"version"}}, "1.0.0")
-	if got := rowOf(t, e).Version; got != "3.0.0" {
+	if e.refuse("x", &Tool{Source: "npm:x", Version: "3.0.0", VersionArgs: []string{"version"}}, one) || rowOf(t, e).Version != "3.0.0" {
+		got := rowOf(t, e).Version
 		t.Errorf("version = %s, want it left to the choice the person made since", got)
+	}
+}
+
+// The row goes back as a whole, in one that is pinned too.
+func TestRefuse_WritesVersionAndPython(t *testing.T) {
+	e := newTestEngineClient(t, nil, nil, nil)
+	asked := Tool{Source: "pip:x", Version: "2.0.0", Python: "3.15", Pin: true}
+	seedManifest(t, e, map[string]Tool{"x": asked})
+	asked.Pin = false
+	if !e.refuse("x", &asked, ReplacedVersion{Version: "1.0.0", Python: "3.14"}) {
+		t.Error("the row was left alone")
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Tools["x"]; got.Version != "1.0.0" || got.Python != "3.14" || !got.Pin {
+		t.Errorf("row = %+v, want 1.0.0 on 3.14, pinned", got)
+	}
+}
+
+// TestNoteReplaced pins which change has something to go back to: another version
+// or another Python, but not the same install again.
+func TestNoteReplaced(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ask  Tool
+		want string
+	}{
+		"another version":  {Tool{Version: "2.0.0", Python: "3.14"}, "1.0.0"},
+		"another Python":   {Tool{Version: "1.0.0", Python: "3.15"}, "1.0.0"},
+		"the same again":   {Tool{Version: "1.0.0", Python: "3.14"}, ""},
+		"only its scripts": {Tool{Version: "1.0.0", Python: "3.14", AllowScripts: true}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngineClient(t, nil, nil, nil)
+			writeStub(t, e, "x", "echo x 1")
+			st := ToolStatus{InstalledVersion: "1.0.0", Python: "3.14", Source: "pip:x", Bins: []string{"x"}}
+			tc.ask.Source = "pip:x"
+			got, err := e.noteReplaced(t.Context(), "x", &tc.ask, &st)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state, err := e.store.State()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Version != tc.want || state.Tools["x"].Replaced != got {
+				t.Errorf("noteReplaced = %+v, on record %+v; want version %q in both", got, state.Tools["x"].Replaced, tc.want)
+			}
+		})
+	}
+}
+
+// What a person asks for while the new version is checked stands: the way back
+// ends there and leaves the tool to the job of that change.
+func TestUpdate_AChangeDuringTheCheck(t *testing.T) {
+	newest, dir := "2.0.0", t.TempDir()
+	e, argv := versionedNpm(t, map[string]string{
+		"1.0.0": "echo x 1", "3.0.0": "echo x 3",
+		"2.0.0": "touch '" + dir + "/asked'; while [ ! -e '" + dir + "/on' ]; do sleep 0.05; done; exit 1",
+	}, &newest)
+	job, err := e.Update()
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, "2.0.0 is checked", func() bool { _, err := os.Stat(filepath.Join(dir, "asked")); return err == nil })
+	three := "3.0.0"
+	change, err := e.Patch("x", PatchRequest{Version: &three})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "on"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
+	if final := waitJob(t, e, change.ID); final.State != JobDone || runTool(e, "x") != "x 3" {
+		t.Errorf("the change = %s %q, x answers %q; want 3.0.0", final.State, final.Error, runTool(e, "x"))
+	}
+	var asked []string
+	for _, call := range readArgv(t, argv) {
+		asked = append(asked, call[strings.LastIndex(call, "@")+1:])
+	}
+	if got := strings.Join(asked, " "); got != "1.0.0 2.0.0 3.0.0" {
+		t.Errorf("npm installed %s, want no way back in between", got)
 	}
 }
 
@@ -241,7 +330,7 @@ func TestReconcile_AnInstallThatWasStoppedBeforeItsCheck(t *testing.T) {
 		wantErr              string
 		calls                int
 	}{
-		"the new version is broken":       {breaks, "2.0.0", "2.0.0", "x 1", "1.0.0", "1.0.0 stays in use", 2},
+		"the new version is broken":       {breaks, "2.0.0", "2.0.0", "x 1", "1.0.0", "1.0.0 stays in use", 1},
 		"the new version works":           {works, "2.0.0", "2.0.0", "x 2", "2.0.0", "", 0},
 		"put back before it was recorded": {works, "1.0.0", "1.0.0", "x 1", "1.0.0", "", 1},
 		"stopped before it was recorded":  {works, "2.0.0", "1.0.0", "x 2", "2.0.0", "", 1},
@@ -267,7 +356,7 @@ func TestReconcile_AnInstallThatWasStoppedBeforeItsCheck(t *testing.T) {
 			}
 			before := len(readArgv(t, argv))
 			final := reconcile(t, e)
-			if (final.State == JobFailed) != (tc.wantErr != "") || !strings.Contains(final.Error, tc.wantErr) {
+			if (final.State == JobDone && final.Error == "") != (tc.wantErr == "") || !strings.Contains(final.Error, tc.wantErr) {
 				t.Errorf("the next pass = %s %q, want an error with %q", final.State, final.Error, tc.wantErr)
 			}
 			if got := len(readArgv(t, argv)) - before; got != tc.calls {

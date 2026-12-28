@@ -65,7 +65,7 @@ func (e *Engine) predecessor(ctx context.Context, name string, t *Tool, st *Tool
 // before that install starts. The way back to it, or a repair of it, has none.
 func (e *Engine) noteReplaced(ctx context.Context, name string, t *Tool, st *ToolStatus) (ReplacedVersion, error) {
 	before := e.predecessor(ctx, name, t, st)
-	if before.Version == "" || before.Version == t.Version {
+	if before.Version == "" || before.is(t) {
 		return ReplacedVersion{}, nil
 	}
 	if before == st.Replaced {
@@ -78,10 +78,29 @@ func (e *Engine) noteReplaced(ctx context.Context, name string, t *Tool, st *Too
 // recorded before the field existed does not say.
 func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Source == t.Source }
 
+// recorded reports whether the last install recorded is the one t asks for.
+func (s *ToolStatus) recorded(t *Tool) bool {
+	return s.InstalledVersion == t.Version && s.Python == t.Python && s.AllowScripts == t.AllowScripts
+}
+
 // unproven reports an install that wrote over a working version and was stopped
-// before its check. Where InstalledVersion is still the replaced one, either of
-// the two can be on disk.
+// before its check. Where the replaced one is still on record, either of the two
+// can be on disk.
 func (s *ToolStatus) unproven() bool { return s.Replaced.Version != "" }
+
+// is reports whether t asks for p. Its scripts do not count: the way back runs
+// none that the person forbids.
+func (p ReplacedVersion) is(t *Tool) bool { return p.Version == t.Version && p.Python == t.Python }
+
+// prove checks the version t just got, and brings before, the one it replaced,
+// back when it does not work.
+func (e *Engine) prove(ctx context.Context, name string, t *Tool, before ReplacedVersion, output func(string)) error {
+	err := e.verifyInstalled(ctx, name, t, before, output)
+	if before.Version != "" && checkFailed(err) {
+		return e.takeBack(ctx, name, t, before, err, output)
+	}
+	return err
+}
 
 // crashed grades v, the answer of the version that replaced p: an error status
 // that names no unknown argument is a crash where p answered without one.
@@ -91,27 +110,38 @@ func (p ReplacedVersion) crashed(v *probeVerdict) bool {
 
 // takeBack installs p again after t failed with cause, and returns the job's
 // error, which says both. The row goes back first, so that whatever stops the way
-// back, the next reconcile goes on with it. Install scripts run only where the
-// person allows them now.
+// back, the next reconcile goes on with it. A row that asks for something else by
+// now is left to the job of that change. Install scripts run only where the person
+// allows them now.
 func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p ReplacedVersion, cause error, output func(string)) error {
 	back := *t
 	back.Version, back.Python, back.AllowScripts = p.Version, p.Python, p.AllowScripts && t.AllowScripts
 	old := &back
-	output(fmt.Sprintf("installing %s %s again, since %s does not work", name, old.Version, t.Version))
-	e.refuse(name, t, old.Version)
+	if !e.refuse(name, t, p) {
+		return cause
+	}
+	output(fmt.Sprintf("installing %s %s again, since %s does not work", name, versionText(old), versionText(t)))
 	err := e.reinstall(ctx, name, old, output)
 	if end := ctx.Err(); end != nil {
 		return end
 	}
 	if err != nil {
 		return e.noteFailure(name, fmt.Errorf("%w. %s could not be installed again either: %w. The next start tries it again, and so does an install of this tool",
-			cause, old.Version, err))
+			cause, versionText(old), err))
 	}
-	return e.noteFailure(name, staysInUse(cause, old.Version))
+	return e.noteFailure(name, staysInUse(cause, versionText(old)))
 }
 
 func staysInUse(cause error, version string) error {
 	return fmt.Errorf("%w; %s stays in use", cause, version)
+}
+
+// versionText names t's version, with the Python it asks for.
+func versionText(t *Tool) string {
+	if t.Python == "" {
+		return t.Version
+	}
+	return t.Version + " on Python " + t.Python
 }
 
 func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output func(string)) error {
@@ -132,22 +162,32 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 	return e.verifyInstalled(ctx, name, old, ReplacedVersion{}, output)
 }
 
-// refuse writes installed, the version that stays in use, back onto the row that
-// asked for t, a pinned one too, and notes t's version as refused.
-func (e *Engine) refuse(name string, t *Tool, installed string) {
+// refuse writes p, the version that stays in use, back onto the row that asked for
+// t, a pinned one too, and notes t's version as refused. It returns false when the
+// row is another one by now or could not be written. The record names p from here
+// on, and with the note about it says that either version can be on disk.
+func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
+	written := false
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) && refusalOf(&cur) == refusalOf(t) {
-			cur.Version = installed
+		if cur, ok := m.Tools[name]; ok && !cur.Disabled && refusalOf(&cur) == refusalOf(t) {
+			cur.Version, cur.Python, written = p.Version, p.Python, true
 			m.Tools[name] = cur
 		}
 		return nil
 	})
 	if err != nil {
-		e.log.Error("toolbelt: the version that stays in use was not written to tools.json", "tool", name, "version", installed, "error", err)
+		e.log.Error("toolbelt: the version that stays in use was not written to tools.json", "tool", name, "version", p.Version, "error", err)
+		return false
 	}
-	if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused = RefusedVersion{At: time.Now().UTC(), Choice: refusalOf(t)} }); err != nil {
+	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
+		s.Refused = RefusedVersion{At: time.Now().UTC(), Choice: refusalOf(t)}
+		if written {
+			s.InstalledVersion, s.Python = p.Version, p.Python
+		}
+	}); err != nil {
 		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", err)
 	}
+	return written
 }
 
 // installFailed records err, a failed install of t over st, and returns the
@@ -155,7 +195,7 @@ func (e *Engine) refuse(name string, t *Tool, installed string) {
 // at that one.
 func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
 	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version && st.sameSource(t) {
-		e.refuse(name, t, st.InstalledVersion)
+		e.refuse(name, t, ReplacedVersion{Version: st.InstalledVersion, Python: st.Python})
 		err = staysInUse(err, st.InstalledVersion)
 	}
 	return e.noteFailure(name, err)

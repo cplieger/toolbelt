@@ -6,7 +6,7 @@ This page lists each change that needs something from your code or your operator
 
 These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.
 
-- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, and `last_error` says why.
+- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, with its `python`, and `last_error` says why.
 - An update of all tools passes over such a version for a week. [Install checks](security-model.md#install-checks) has the rules.
 
 Steps:

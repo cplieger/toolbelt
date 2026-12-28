@@ -1930,12 +1930,18 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 
 // installRow brings t onto disk when it is not there already.
 func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output func(string)) error {
-	st, present, err := e.alreadyInstalled(ctx, name, t, output)
+	st, present, err := e.alreadyInstalled(ctx, name, t)
 	if err != nil {
 		return err
 	}
 	if present {
 		output(fmt.Sprintf("%s %s already installed", name, t.Version))
+		return e.clearRecordedFailure(name, &st)
+	}
+	if st.unproven() && st.recorded(t) && st.sameSource(t) && !st.Replaced.is(t) {
+		if err := e.prove(ctx, name, t, st.Replaced, output); err != nil {
+			return err
+		}
 		return e.clearRecordedFailure(name, &st)
 	}
 	output(fmt.Sprintf("installing %s %s from %s", name, t.Version, t.Source))
@@ -1956,10 +1962,7 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 		return serr
 	}
 	e.inst.retireLinks(name, st.Bins, res.bins)
-	if verr := e.verifyInstalled(ctx, name, t, before, output); verr != nil {
-		if before.Version != "" && ctx.Err() == nil {
-			return e.takeBack(ctx, name, t, before, verr, output)
-		}
+	if verr := e.prove(ctx, name, t, before, output); verr != nil {
 		return verr
 	}
 	if res.version != "" && res.version != t.Version {
@@ -1975,20 +1978,13 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 // t's version, Python request and scripts on disk. A probe cut by ctx reads as
 // missing, so ctx's error is returned and the job neither reinstalls nor
 // records anything.
-func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool, output func(string)) (ToolStatus, bool, error) {
+func (e *Engine) alreadyInstalled(ctx context.Context, name string, t *Tool) (ToolStatus, bool, error) {
 	state, err := e.store.State()
 	if err != nil {
 		return ToolStatus{}, false, err
 	}
 	st := state.Tools[name]
-	var present bool
-	switch {
-	case st.InstalledVersion != t.Version || st.Python != t.Python || st.AllowScripts != t.AllowScripts:
-	case !st.unproven():
-		present = e.probeInstalled(ctx, name, t, &st)
-	case st.Replaced.Version != st.InstalledVersion && st.sameSource(t):
-		present = e.verifyInstalled(ctx, name, t, st.Replaced, output) == nil
-	}
+	present := st.recorded(t) && !st.unproven() && e.probeInstalled(ctx, name, t, &st)
 	return st, present, ctx.Err()
 }
 
