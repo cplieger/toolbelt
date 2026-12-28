@@ -171,7 +171,7 @@ func TestOwn_InstallsBesideBrokenFiles(t *testing.T) {
 func TestOwn_ANewVersionThatCannotBeHad(t *testing.T) {
 	for name, tc := range map[string]struct{ file, digest, want string }{
 		"it is not there":         {want: "HTTP 404"},
-		"it is another file":      {file: kiro("2.0.0"), digest: sha256Of("another"), want: "the app fixed SHA-256 " + sha256Of("another")[7:]},
+		"it is another file":      {file: kiro("2.0.0"), digest: sha256Of("another"), want: "the app states SHA-256 " + sha256Of("another")[7:]},
 		"it does not start":       {file: "#!/bin/sh\nexit 127\n", want: "failed its install check"},
 		"it says another version": {file: kiro("3.0.0"), want: "failed its install check"},
 	} {

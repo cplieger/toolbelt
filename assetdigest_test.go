@@ -1,0 +1,83 @@
+package toolbelt
+
+import (
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cplieger/forgeapi/v3"
+)
+
+func TestGithubFileAt(t *testing.T) {
+	for address, want := range map[string]githubFile{
+		"https://github.com/cli/cli/releases/download/v2.1.0/gh_2.1.0_linux_amd64.tar.gz": {"cli/cli", "v2.1.0", "gh_2.1.0_linux_amd64.tar.gz"},
+		"https://github.com/k/kustomize/releases/download/kustomize%2Fv5.8.3/k.tar.gz":    {"k/kustomize", "kustomize/v5.8.3", "k.tar.gz"},
+		"https://github.com/k/kustomize/releases/download/kustomize/v5.8.3/k.tar.gz":      {"k/kustomize", "kustomize/v5.8.3", "k.tar.gz"},
+		"https://github.com/o/r/releases/download/v1%2B2/a%20b.zip":                       {"o/r", "v1+2", "a b.zip"},
+		"https://github.com/o/r/archive/refs/tags/v1.0.0.tar.gz":                          {},
+		"https://github.com/o/r/releases/download/v1.0.0":                                 {},
+		"https://github.com/o/r/releases/latest/download/x.zip/y":                         {},
+		"https://gitlab.com/o/r/releases/download/v1.0.0/x.zip":                           {},
+		"https://github.com.example.com/o/r/releases/download/v1.0.0/x.zip":               {},
+		"http://github.com/o/r/releases/download/v1.0.0/x.zip":                            {},
+	} {
+		got, ok := githubFileAt(address)
+		if ok != (want != githubFile{}) || ok && got != want {
+			t.Errorf("githubFileAt(%s) = %+v, %v; want %+v", address, got, ok, want)
+		}
+	}
+}
+
+// TestVerifyArtifact_ByGitHubsDigest pins what stands in for a checksum that the
+// definition does not name, and that nothing else changes without one.
+func TestVerifyArtifact_ByGitHubsDigest(t *testing.T) {
+	const file = "https://github.com/o/r/releases/download/v1.0.0/x"
+	for name, tc := range map[string]struct {
+		address, digest string
+		fails           bool
+		want, wantErr   string
+		logged          string
+		asked           int
+	}{
+		"it is the file":            {address: file, digest: sha256Of("bytes"), want: checksumVerified, asked: 1},
+		"it is another file":        {address: file, digest: sha256Of("other"), wantErr: "GitHub states SHA-256 " + sha256Of("other")[7:], asked: 1},
+		"GitHub has none":           {address: file, want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
+		"one of another kind":       {address: file, digest: "sha512:abcd", want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
+		"GitHub does not answer":    {address: file, fails: true, want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
+		"a file of somebody else's": {address: "https://dl.example.com/x", digest: sha256Of("bytes"), want: checksumUnverified, logged: "UNVERIFIED"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked := 0
+			reader := &fakeForge{t: t, byTag: func(repo forgeapi.RepoRef, tag string) (forgeapi.Release, error) {
+				asked++
+				if repo.Selector != "o/r" || tag != "v1.0.0" {
+					t.Errorf("asked for %s %s, want o/r v1.0.0", repo.Selector, tag)
+				}
+				if tc.fails {
+					return forgeapi.Release{}, errors.New("no answer")
+				}
+				return forgeapi.Release{TagName: tag, Assets: []forgeapi.Asset{{Name: "y", Digest: sha256Of("y")}, {Name: "x", Digest: tc.digest}}}, nil
+			}}
+			dir, logs := t.TempDir(), &logCapture{}
+			log := slog.New(logs)
+			in := &installer{toolsDir: dir, output: func(string) {}, log: log, forges: forges{github: newForge(forgeapi.FamilyGitHub, reader, nil, log)}}
+			artifact := filepath.Join(dir, "artifact")
+			if err := os.WriteFile(artifact, []byte("bytes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := in.verifyArtifact(t.Context(), "tool", "v1.0.0", downloaded{data: openArtifact(t, artifact), asset: "x"}, &InstallSpec{URL: tc.address})
+			if got != tc.want || (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("verifyArtifact = %q, %v; want %q, %q", got, err, tc.want, tc.wantErr)
+			}
+			if asked != tc.asked {
+				t.Errorf("GitHub was asked %d times, want %d", asked, tc.asked)
+			}
+			if logs.has("WARN", "UNVERIFIED", "tool=tool") != (tc.logged != "") {
+				t.Errorf("the warning is there: %v, want %v", tc.logged == "", tc.logged != "")
+			}
+		})
+	}
+}
