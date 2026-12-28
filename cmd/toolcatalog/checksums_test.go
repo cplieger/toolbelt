@@ -23,6 +23,21 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
       - version_constraint: semver("< 23.0.0")
         files: [{name: docker, src: docker/docker}, {name: dockerd, src: docker/dockerd}]
 `
+	const dockerLater = `packages:
+  - type: http
+    repo_owner: docker
+    repo_name: cli
+    url: https://download.docker.com/{{.OS}}/static/stable/{{.Arch}}/docker-{{trimV .Version}}.tgz
+    format: tgz
+    version_constraint: semver(">= 31.0.0")
+    files: [{name: docker, src: docker/docker}, {name: new, src: docker/new}]
+    version_overrides:
+      - version_constraint: semver(">= 30.0.0")
+        url: https://elsewhere.example.com/docker-{{trimV .Version}}.tgz
+        files: [{name: docker, src: docker/docker}]
+      - version_constraint: "true"
+        files: [{name: docker, src: docker/docker}]
+`
 	const node = `packages:
   - type: http
     repo_owner: nodejs
@@ -113,10 +128,17 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
       - version_constraint: "true"
         url: https://get.example.com/{{.Version}}.tar.gz
 `
-	for name, tc := range map[string]struct{ ref, def, version, want, format string }{
+	for name, tc := range map[string]struct {
+		ref, def, version, want, format string
+		files                           int // 0 is not looked at
+	}{
 		"beside the artifact":               {ref: "docker/cli", def: docker, version: "v29.10.0", want: "https://download.docker.com/linux/static/stable/amd64/docker-29.10.0.tgz.sha256"},
 		"a version before the first one":    {ref: "docker/cli", def: docker, version: "v29.9.1"},
 		"an old range of the definition":    {ref: "docker/cli", def: docker, version: "v20.10.24"},
+		"a later range of the definition":   {ref: "docker/cli", def: dockerLater, version: "v31.0.0", files: 2, want: "https://download.docker.com/linux/static/stable/amd64/docker-31.0.0.tgz.sha256"},
+		"a range at another address":        {ref: "docker/cli", def: dockerLater, version: "v30.1.0", files: 1},
+		"its range before, from the first":  {ref: "docker/cli", def: dockerLater, version: "v29.10.0", files: 1, want: "https://download.docker.com/linux/static/stable/amd64/docker-29.10.0.tgz.sha256"},
+		"its range before, too early":       {ref: "docker/cli", def: dockerLater, version: "v29.9.1", files: 1},
 		"a list in the artifact's folder":   {ref: "nodejs/node", def: node, version: "v26.0.0", want: "https://nodejs.org/dist/v26.0.0/SHASUMS256.txt"},
 		"the range that has them":           {ref: "crossplane/cli", def: crossplane, version: "v2.3.0", want: "https://cli.crossplane.io/v2.3.0/crossplane.sha256", format: "raw"},
 		"a range without one":               {ref: "crossplane/cli", def: crossplane, version: "v1.20.0"},
@@ -144,6 +166,9 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
 			}
 			if spec.ChecksumURL != tc.want || spec.ChecksumFileFormat != tc.format || spec.ChecksumDeclared != (tc.want != "") {
 				t.Errorf("checksum %q as %q, want %q as %q", spec.ChecksumURL, spec.ChecksumFileFormat, tc.want, tc.format)
+			}
+			if tc.files != 0 && len(spec.Files) != tc.files {
+				t.Errorf("files = %+v, want %d", spec.Files, tc.files)
 			}
 		})
 	}

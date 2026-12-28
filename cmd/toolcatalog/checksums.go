@@ -88,16 +88,7 @@ func addChecksum(ref string, p *toolbelt.AquaPackage) (fits bool) {
 		return true
 	}
 	if rule.since != "" {
-		if !rule.covers(p.URL) {
-			return false
-		}
-		// The root becomes a range of its own behind the one with checksums.
-		p.VersionOverrides = append([]toolbelt.AquaVersionOverride{
-			{VersionConstr: fmt.Sprintf("semver(%q)", ">= "+rule.since), Checksum: rule.checksum(p.URL)},
-			{VersionConstr: p.VersionConstr},
-		}, p.VersionOverrides...)
-		p.VersionConstr = "false"
-		return true
+		return rule.splitRanges(p)
 	}
 	p.Checksum = rule.checksum(p.URL)
 	fits = rule.covers(p.URL)
@@ -109,6 +100,32 @@ func addChecksum(ref string, p *toolbelt.AquaPackage) (fits bool) {
 			fits = fits || rule.covers(*vo.URL)
 		}
 		fits = rule.addToOverrides(vo.Overrides) || fits
+	}
+	return fits
+}
+
+// splitRanges puts in front of each version range of p whose address the rule
+// covers a copy of it for the versions from r.since on, which has the checksum.
+// The root becomes the first range.
+func (r *checksumRule) splitRanges(p *toolbelt.AquaPackage) (fits bool) {
+	ranges := append([]toolbelt.AquaVersionOverride{{VersionConstr: p.VersionConstr}}, p.VersionOverrides...)
+	p.VersionConstr, p.VersionOverrides = "false", nil
+	for _, vo := range ranges {
+		url := p.URL
+		if vo.URL != nil {
+			url = *vo.URL
+		}
+		if r.covers(url) {
+			fits = true
+			from := vo
+			from.Checksum = r.checksum(url)
+			from.VersionConstr = fmt.Sprintf("semver(%q)", ">= "+r.since)
+			if vo.VersionConstr != "" {
+				from.VersionConstr = "(" + vo.VersionConstr + ") and " + from.VersionConstr
+			}
+			p.VersionOverrides = append(p.VersionOverrides, from)
+		}
+		p.VersionOverrides = append(p.VersionOverrides, vo)
 	}
 	return fits
 }
