@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -61,7 +62,8 @@ const (
 // version (or one that fails to parse) is an error at engine start.
 const ManifestVersion = 2
 
-// Config wires an Engine. ConfigDir and ToolsDir are required, with no ".." component.
+// Config wires an Engine. ConfigDir and ToolsDir are required, each an absolute path
+// with no ".." component.
 type Config struct {
 	// OnJobChanged, when non-nil, receives every job state transition with
 	// the job as it stood then (never nil, no output tail), outside the job
@@ -256,16 +258,27 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 	return weburl.New(r.URL)
 }
 
+// validRoot refuses a relative dir, since filesafe writes by full paths only. It
+// refuses "..", since the root check resolves it after a symlink while every managed
+// path is Join-cleaned, so the two would judge and write different directories.
+func validRoot(name, dir string) error {
+	switch {
+	case !filepath.IsAbs(dir):
+		return fmt.Errorf("%w: %s must be an absolute path", ErrConfig, name)
+	case slices.Contains(strings.Split(dir, "/"), ".."):
+		return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, name, dir)
+	}
+	return nil
+}
+
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
 		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
-	// The root check resolves ".." after a symlink while every managed path is
-	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
-		if slices.Contains(strings.Split(f.dir, "/"), "..") {
-			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
+		if err := validRoot(f.name, f.dir); err != nil {
+			return err
 		}
 	}
 	for i, b := range cfg.System {

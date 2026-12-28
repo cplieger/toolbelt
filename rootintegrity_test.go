@@ -220,23 +220,28 @@ func TestNew_WarnsOfOtherWritersOnce(t *testing.T) {
 	}
 }
 
-func TestNew_RefusesADotDotRoot(t *testing.T) {
+func TestNew_RefusesARootThatIsNoPlainPath(t *testing.T) {
+	const dots, relative = `must not contain a ".." component`, "must be an absolute path"
 	root := t.TempDir()
+	t.Chdir(root)
 	tests := map[string]struct {
 		cfg   *Config
 		field string
+		why   string
 	}{
-		"config dir, inside": {&Config{ConfigDir: root + "/link/../config", ToolsDir: root + "/tools"}, "ConfigDir"},
-		"config dir, ending": {&Config{ConfigDir: root + "/config/x/..", ToolsDir: root + "/tools"}, "ConfigDir"},
-		"tools dir, inside":  {&Config{ConfigDir: root + "/config", ToolsDir: root + "/link/../tools"}, "ToolsDir"},
-		"tools dir, ending":  {&Config{ConfigDir: root + "/config", ToolsDir: root + "/tools/x/.."}, "ToolsDir"},
-		"both dirs":          {&Config{ConfigDir: root + "/x/../config", ToolsDir: root + "/x/../tools"}, "ConfigDir"},
+		"config dir, relative": {&Config{ConfigDir: "config", ToolsDir: root + "/tools"}, "ConfigDir", relative},
+		"tools dir, relative":  {&Config{ConfigDir: root + "/config", ToolsDir: "./tools"}, "ToolsDir", relative},
+		"config dir, inside":   {&Config{ConfigDir: root + "/link/../config", ToolsDir: root + "/tools"}, "ConfigDir", dots},
+		"config dir, ending":   {&Config{ConfigDir: root + "/config/x/..", ToolsDir: root + "/tools"}, "ConfigDir", dots},
+		"tools dir, inside":    {&Config{ConfigDir: root + "/config", ToolsDir: root + "/link/../tools"}, "ToolsDir", dots},
+		"tools dir, ending":    {&Config{ConfigDir: root + "/config", ToolsDir: root + "/tools/x/.."}, "ToolsDir", dots},
+		"both dirs":            {&Config{ConfigDir: root + "/x/../config", ToolsDir: root + "/x/../tools"}, "ConfigDir", dots},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			_, err := New(tc.cfg)
-			if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), ": "+tc.field+" ") || !strings.Contains(err.Error(), `must not contain a ".." component`) {
-				t.Errorf("New = %v, want the dot-dot %s refused", err, tc.field)
+			if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), ": "+tc.field+" ") || !strings.Contains(err.Error(), tc.why) {
+				t.Errorf("New = %v, want %s refused: %s", err, tc.field, tc.why)
 			}
 		})
 	}
