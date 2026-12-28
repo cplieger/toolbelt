@@ -309,10 +309,18 @@ func (s *store) seedManifest() *Manifest {
 	return &cp
 }
 
-// readManifestLocked requires the caller to hold mu. It follows a final
+// readManifestLocked is every read of tools.json, so each can be the one that finds a
+// mistake or its repair. It requires the caller to hold mu.
+func (s *store) readManifestLocked() manifestRead {
+	r := s.readFileLocked()
+	s.tellChangeLocked(&r)
+	return r
+}
+
+// readFileLocked requires the caller to hold mu. It follows a final
 // symlink and opens without blocking, so a FIFO at the path is refused as
 // not a regular file instead of holding mu until a writer appears.
-func (s *store) readManifestLocked() manifestRead {
+func (s *store) readFileLocked() manifestRead {
 	open := s.open
 	if open == nil {
 		open = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) }
@@ -581,7 +589,6 @@ func verifyConfigWritable(log *slog.Logger, configDir string) (reach *filesafe.R
 func (s *store) LoadManifest() (*Manifest, error) {
 	defer s.lock()()
 	r := s.readManifestLocked()
-	s.tellChangeLocked(&r)
 	m, err := s.base(&r, false)
 	if err != nil {
 		return nil, baseError(err)

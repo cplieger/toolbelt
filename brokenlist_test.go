@@ -172,6 +172,7 @@ func TestManifest_AMistakeWhileTheAppRunsIsTold(t *testing.T) {
 	reads := []func(){
 		func() { _ = e.ManifestProblem() },
 		func() { _, _ = e.Inventory() },
+		func() { _, _ = e.Patch("nobody", PatchRequest{}) },
 	}
 	for i, read := range reads {
 		read()

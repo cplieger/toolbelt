@@ -21,7 +21,6 @@ func (e *Engine) ManifestProblem() error { return e.store.problem() }
 func (s *store) problem() error {
 	defer s.lock()()
 	r := s.readManifestLocked()
-	s.tellChangeLocked(&r)
 	if r.kind == SeenAbsent {
 		r = s.applied
 	}
