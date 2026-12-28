@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## More downloads are checked against a checksum
 
-`toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A tool installed from such a definition reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
+`toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A version that has such a checksum reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
 
 Steps:
 

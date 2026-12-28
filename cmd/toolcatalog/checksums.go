@@ -46,7 +46,7 @@ var checksumRules = map[string]checksumRule{
 	"golang/go": {at: []string{"https://golang.org/dl/"}, format: digestAlone, of: func(artifact string) string {
 		return strings.Replace(artifact, "https://golang.org/dl/", "https://dl.google.com/go/", 1) + ".sha256"
 	}},
-	"docker/cli":            {at: []string{"https://download.docker.com/"}, of: besideArtifact, since: "29.10.0"},
+	"docker/cli":            {at: []string{"https://download.docker.com/{{.OS}}/static/stable/"}, of: besideArtifact, since: "29.10.0"},
 	"blender/blender":       {at: []string{"https://download.blender.org/release/"}, of: inFolder("blender-{{trimV .Version}}.sha256")},
 	"getdbt.com/dbt-fusion": {at: []string{"https://public.cdn.getdbt.com/fs/cli/"}, of: besideArtifact},
 	"crossplane/cli":        {at: []string{"https://cli.crossplane.io/"}, of: besideArtifact, format: digestAlone},
@@ -119,6 +119,12 @@ func (r *checksumRule) splitRanges(p *toolbelt.AquaPackage) (fits bool) {
 			fits = true
 			from := vo
 			from.Checksum = r.checksum(url)
+			// A range without overrides of its own has the root's.
+			if from.Overrides == nil {
+				from.Overrides = p.Overrides
+			}
+			from.Overrides = slices.Clone(from.Overrides)
+			r.addToOverrides(from.Overrides)
 			from.VersionConstr = fmt.Sprintf("semver(%q)", ">= "+r.since)
 			if vo.VersionConstr != "" {
 				from.VersionConstr = "(" + vo.VersionConstr + ") and " + from.VersionConstr

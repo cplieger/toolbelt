@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 
@@ -130,7 +131,8 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
 `
 	for name, tc := range map[string]struct {
 		ref, def, version, want, format string
-		files                           int // 0 is not looked at
+		alg                             string // sha256 for none
+		files                           int    // 0 is not looked at
 	}{
 		"beside the artifact":               {ref: "docker/cli", def: docker, version: "v29.10.0", want: "https://download.docker.com/linux/static/stable/amd64/docker-29.10.0.tgz.sha256"},
 		"a version before the first one":    {ref: "docker/cli", def: docker, version: "v29.9.1"},
@@ -152,7 +154,7 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
 		"an old SonarQube CLI":              {ref: "SonarSource/sonarqube-cli", def: sonar, version: "0.13.0.2000"},
 		"another host than the artifact's":  {ref: "golang/go", def: golang, version: "go1.27.5", want: "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz.sha256", format: "raw"},
 		"a tool without a rule":             {ref: "o/r", def: golang, version: "go1.27.5"},
-		"a definition that names one wins":  {ref: "golang/go", def: golang + "    checksum: {type: http, url: 'https://example.com/{{.Asset}}.sum', algorithm: sha512}\n", version: "go1.27.5", want: "https://example.com/go1.27.5.linux-amd64.tar.gz.sum"},
+		"a definition that names one wins":  {ref: "golang/go", def: golang + "    checksum: {type: http, url: 'https://example.com/{{.Asset}}.sum', algorithm: sha512}\n", version: "go1.27.5", alg: "sha512", want: "https://example.com/go1.27.5.linux-amd64.tar.gz.sum"},
 		"a definition that names it deeper": {ref: "docker/cli", def: docker + "        checksum: {type: http, url: 'https://example.com/sum', algorithm: sha512}\n", version: "v29.10.0"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +168,9 @@ func TestReadAquaDef_AddsAPublishersChecksum(t *testing.T) {
 			}
 			if spec.ChecksumURL != tc.want || spec.ChecksumFileFormat != tc.format || spec.ChecksumDeclared != (tc.want != "") {
 				t.Errorf("checksum %q as %q, want %q as %q", spec.ChecksumURL, spec.ChecksumFileFormat, tc.want, tc.format)
+			}
+			if tc.want != "" && spec.ChecksumAlg != cmp.Or(tc.alg, "sha256") {
+				t.Errorf("algorithm %s, want %s", spec.ChecksumAlg, cmp.Or(tc.alg, "sha256"))
 			}
 			if tc.files != 0 && len(spec.Files) != tc.files {
 				t.Errorf("files = %+v, want %d", spec.Files, tc.files)
@@ -202,6 +207,30 @@ func TestAddChecksum_FollowsAPlatformsOwnAddress(t *testing.T) {
 		if got := overrides[1].Checksum; got == nil || got.Enabled == nil || *got.Enabled {
 			t.Errorf("%s: checksum of an address without a rule = %+v, want it off", where, got)
 		}
+	}
+}
+
+// A platform's own address inside a range that is split gets no checksum of the
+// range's, and the older versions keep theirs as it was.
+func TestAddChecksum_ASplitRangeLeavesAnotherPlatformsAddress(t *testing.T) {
+	p, err := loadAquaDef(writeAquaDef(t, "docker/cli", `packages:
+  - type: http
+    repo_owner: docker
+    repo_name: cli
+    url: https://download.docker.com/{{.OS}}/static/stable/{{.Arch}}/docker.tgz
+    files: [{name: docker}]
+    overrides:
+      - goarch: riscv64
+        url: https://elsewhere.example.com/docker.tgz
+`), "docker/cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.VersionOverrides[0].Overrides[0].Checksum; got == nil || got.Enabled == nil || *got.Enabled {
+		t.Errorf("checksum of the other address = %+v, want it off", got)
+	}
+	if got := p.Overrides[0].Checksum; got != nil {
+		t.Errorf("checksum of the older versions = %+v, want none", got)
 	}
 }
 
