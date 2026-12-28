@@ -313,3 +313,11 @@ func TestNew_SaysWhenOthersCanReadItsFiles(t *testing.T) {
 		t.Errorf("New = %v, logging %q; want one line on who can read", err, log)
 	}
 }
+
+// A starter list the app got wrong is the app's mistake, not a fault of a file.
+func TestNew_ASeedThatIsWrong(t *testing.T) {
+	_, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: t.TempDir(), Seed: &Manifest{Version: ManifestVersion, Tools: map[string]Tool{"x": {Source: "nowhere:x"}}}})
+	if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), "Seed") {
+		t.Errorf("New = %v, want ErrConfig naming Seed", err)
+	}
+}
