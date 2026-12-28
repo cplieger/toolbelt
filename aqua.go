@@ -60,6 +60,9 @@ type AquaPackage struct {
 	Overrides        []AquaOverride        `json:"overrides,omitempty" yaml:"overrides"`
 	Files            []AquaFile            `json:"files,omitempty" yaml:"files"`
 	NoAsset          bool                  `json:"no_asset,omitempty" yaml:"no_asset"`
+	// digest is the SHA-256 the app fixed for its own tool (Config.Own), in place
+	// of any checksum the definition names.
+	digest string
 }
 
 // AquaFile names one binary inside the extracted artifact.
@@ -178,6 +181,8 @@ type InstallSpec struct {
 	// from "verification was declared and we failed to obtain it" — the
 	// second must refuse the install, never install unverified.
 	ChecksumDeclared bool
+	// digest is AquaPackage.digest.
+	digest string
 }
 
 // templateVars is the variable set aqua templates reference. OS and Arch
@@ -274,7 +279,11 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 	if err := d.fenced(version, goarch); err != nil {
 		return nil, err
 	}
-	return d.spec(p, version, goarch, hostLibc())
+	spec, err := d.spec(p, version, goarch, hostLibc())
+	if err == nil && p.digest != "" {
+		spec.digest, spec.ChecksumURL, spec.ChecksumDeclared = p.digest, "", true
+	}
+	return spec, err
 }
 
 // flatDef is the package definition after version-override resolution:

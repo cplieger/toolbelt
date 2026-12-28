@@ -109,13 +109,16 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 // refuse writes installed, the version that stays in use, back onto the row that
 // asked for t, a pinned one too, and notes t's version as refused.
 func (e *Engine) refuse(name string, t *Tool, installed string) {
-	err := e.store.MutateManifest(func(m *Manifest) error {
-		if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) {
-			cur.Version = installed
-			m.Tools[name] = cur
-		}
-		return nil
-	})
+	var err error
+	if _, own := e.own[name]; !own {
+		err = e.store.MutateManifest(func(m *Manifest) error {
+			if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) {
+				cur.Version = installed
+				m.Tools[name] = cur
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		e.log.Error("toolbelt: the version that stays in use was not written to tools.json", "tool", name, "version", installed, "error", err)
 	}

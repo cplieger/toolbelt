@@ -75,6 +75,9 @@ type CatalogEntry struct {
 	// still be updated or DISABLED, only deletion is refused. Companion
 	// to Featured: Essential is NECESSARY, Featured is RECOMMENDED.
 	Essential bool `json:"essential,omitempty"`
+	// Digests is read in Config.Own alone: the SHA-256 of Version's download for
+	// each GOARCH, as sha256: and its hex digits.
+	Digests map[string]string `json:"-"`
 }
 
 // Catalog is the compiled tool-catalog.json document.

@@ -355,6 +355,15 @@ type downloaded struct {
 // inferred.
 func (in *installer) verifyArtifact(ctx context.Context, name, version string, art downloaded, spec *InstallSpec) (string, error) {
 	switch {
+	case spec.digest != "":
+		h := sha256.New()
+		if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
+			return "", oserr.Failure("read the download", err)
+		}
+		if got := hex.EncodeToString(h.Sum(nil)); got != spec.digest {
+			return "", in.refuseUnverified(name, version, errors.New("the download has another SHA-256 than the app fixed for it"))
+		}
+		return checksumVerified, nil
 	case spec.ChecksumURL != "":
 		if verr := in.verifyChecksum(ctx, art, spec); verr != nil {
 			return "", in.refuseUnverified(name, version, verr)
@@ -443,10 +452,7 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := ensureManagedDirs(in.toolsDir, in.optDir(), filepath.Join(in.optDir(), name), staging); err != nil {
 		return nil, err
 	}
-	binName := name
-	if len(spec.Files) > 0 {
-		binName = spec.Files[0].Name
-	}
+	binName := artifactName(name, spec)
 	if err := extractArtifact(ctx, artifact, spec.Format, staging, binName); err != nil {
 		return nil, err
 	}
@@ -461,6 +467,14 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// artifactName is the name an artifact that is one file is written under.
+func artifactName(name string, spec *InstallSpec) string {
+	if len(spec.Files) > 0 {
+		return spec.Files[0].Name
+	}
+	return name
 }
 
 // publishingAll is spec with every declared name on file, the one file of an

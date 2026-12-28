@@ -185,15 +185,18 @@ func (e *Engine) Inventory() (*Inventory, error) {
 	// other for the same thing.
 	res.AptPackages = e.discoveredApt(ctx, m)
 	dependents := dependentsIndex(m, e.cat())
-	names := make([]string, 0, len(m.Tools))
-	for n := range m.Tools {
-		names = append(names, n)
-	}
+	names := slices.AppendSeq(slices.Collect(maps.Keys(m.Tools)), maps.Keys(e.own))
 	slices.Sort(names)
 	for _, n := range names {
-		t := m.Tools[n]
+		t, own := e.ownRow(n)
+		if !own {
+			row := m.Tools[n]
+			t = &row
+		}
 		s := st.Tools[n]
-		res.Tools = append(res.Tools, e.toolInfo(ctx, n, &t, &s, m.releaseAge(), installing[n], enabledDependents(m, dependents, n)))
+		info := e.toolInfo(ctx, n, t, &s, m.releaseAge(), installing[n], enabledDependents(m, dependents, n))
+		info.Own = own
+		res.Tools = append(res.Tools, info)
 	}
 	if e.shuttingDown() {
 		return nil, fmt.Errorf("inventory: %w", ErrShuttingDown)
@@ -557,6 +560,9 @@ func (e *Engine) Add(ctx context.Context, req *AddRequest) (*Job, error) {
 	if !validToolName(name) {
 		return nil, errors.New("invalid tool name: a name must be " + toolNameRule)
 	}
+	if _, own := e.own[name]; own {
+		return nil, fmt.Errorf("%w: %s", ErrExists, name)
+	}
 	// Checked before resolution, so a known name never costs a lookup or
 	// answers with its failure; the locked check below covers a racing Add.
 	// Released before the lookup, which ends with ctx rather than Shutdown.
@@ -794,6 +800,9 @@ type patchOutcome struct {
 // row; a footprint uninstall on disable. Returns nil without a job. To change
 // a tool's source, remove it and add it again.
 func (e *Engine) Patch(name string, req PatchRequest) (*Job, error) {
+	if err := e.refuseOwn(name); err != nil {
+		return nil, err
+	}
 	var (
 		out patchOutcome
 		res reservation
@@ -1038,6 +1047,9 @@ func (e *Engine) Install(name string) (*Job, error) {
 		return nil, err
 	}
 	defer done()
+	if _, own := e.own[name]; own {
+		return e.queue.Enqueue(JobKindInstall, []string{name})
+	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return nil, err
@@ -1091,6 +1103,9 @@ func (e *Engine) RemoveWithDependents(name string) (*Job, []string, error) {
 // between the two exported methods, and it is unexported precisely so no
 // caller has to read a bare boolean at a call site.
 func (e *Engine) remove(name string, cascade bool) (*Job, []string, error) {
+	if err := e.refuseOwn(name); err != nil {
+		return nil, nil, err
+	}
 	var (
 		dependents []string
 		res        reservation
@@ -1234,6 +1249,9 @@ func (e *Engine) reconcile() (*Job, error) {
 // node); unlike Install it DOES enable a disabled template, because the
 // user explicitly invoked the feature that needs the tool.
 func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
+	if t, own := e.ownRow(name); own {
+		return e.ensureOwn(ctx, name, t)
+	}
 	row, ready, err := e.ensureVerdict(ctx, name)
 	if err != nil {
 		return err
@@ -1250,6 +1268,11 @@ func (e *Engine) EnsureInstalled(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	return e.waitInstalled(ctx, name, jv)
+}
+
+// waitInstalled is the end of an install job as EnsureInstalled reports it.
+func (e *Engine) waitInstalled(ctx context.Context, name string, jv *Job) error {
 	final, err := e.queue.Wait(ctx, jv.ID)
 	if err != nil {
 		return err
@@ -1460,6 +1483,11 @@ func hydrated(c *Catalog, name string, t *Tool) (h Tool, ok bool) {
 // every tool the job will touch as installing rather than discovering
 // dependency rows one at a time, each looking idle.
 func (e *Engine) runInstall(ctx context.Context, j *job, names []string, output func(string)) error {
+	if len(names) == 1 {
+		if t, own := e.ownRow(names[0]); own {
+			return e.installOwn(ctx, j, names[0], t, output)
+		}
+	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return err
@@ -1925,6 +1953,11 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 		// WithoutCancel: installApt lifts the hold, so a cancelled job still owes it.
 		defer func() { err = e.settleAptHold(context.WithoutCancel(ctx), name, err, output) }()
 	}
+	return e.installRow(ctx, name, t, output)
+}
+
+// installRow brings t onto disk when it is not there already.
+func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output func(string)) error {
 	st, present, err := e.alreadyInstalled(ctx, name, t)
 	if err != nil {
 		return err
@@ -1940,8 +1973,11 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
 	before := e.predecessorOf(ctx, name, t, &st)
-	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
+	res, err := e.inst.install(ctx, name, t, e.definition(name, t), &st)
 	if err != nil {
+		if back := e.fallBack(ctx, name, t, &st, output); back != "" {
+			st.InstalledVersion = back
+		}
 		return e.installFailed(name, t, &st, err)
 	}
 	if serr := e.commitInstall(name, t, &res); serr != nil {
@@ -2183,7 +2219,12 @@ func (e *Engine) pruneSuperseded(name string, t *Tool) {
 	if kind, _, _ := strings.Cut(t.Source, ":"); kind != SourceAqua && kind != SourceRelease {
 		return
 	}
-	e.inst.pruneOldVersions(name, t.Version, e.keepVersions)
+	keep := e.keepVersions
+	if _, own := e.own[name]; own {
+		// The app may still run the version before.
+		keep = max(keep, 0)
+	}
+	e.inst.pruneOldVersions(name, t.Version, keep)
 }
 
 // runUninstall removes the named tools' installs. The job carries the
@@ -2499,7 +2540,8 @@ func (e *Engine) reconcilePlan(ctx context.Context, m *Manifest, st *State) (mis
 			continue
 		}
 		status := st.Tools[n]
-		if _, inManifest := m.Tools[n]; !inManifest && status.owned() && !needed[n] {
+		_, inManifest := m.Tools[n]
+		if _, own := e.own[n]; !inManifest && !own && status.owned() && !needed[n] {
 			orphans = append(orphans, n)
 		}
 	}
