@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"slices"
@@ -9,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/toolbelt/v3"
 )
 
@@ -42,63 +42,39 @@ func TestPartOf(t *testing.T) {
 	}
 }
 
-// tryEngineFake installs the tools errs does not name.
-type tryEngineFake struct {
-	errs    map[string]error
-	jobErrs map[string]string
-	rows    map[string]toolbelt.ToolInfo
-	removed []string
-}
-
-func (f *tryEngineFake) Add(_ context.Context, req *toolbelt.AddRequest) (*toolbelt.Job, error) {
-	if err := f.errs[req.Name]; err != nil {
-		return nil, err
-	}
-	f.rows[req.Name] = toolbelt.ToolInfo{Name: req.Name, Version: "1.0.0", Checksum: "verified"}
-	return &toolbelt.Job{ID: req.Name}, nil
-}
-
-func (f *tryEngineFake) Wait(_ context.Context, id string) (*toolbelt.Job, error) {
-	if msg := f.jobErrs[id]; msg != "" {
-		return &toolbelt.Job{ID: id, State: toolbelt.JobFailed, Error: msg}, nil
-	}
-	return &toolbelt.Job{ID: id, State: toolbelt.JobDone}, nil
-}
-
-func (f *tryEngineFake) Remove(name string) (*toolbelt.Job, []string, error) {
-	f.removed = append(f.removed, name)
-	delete(f.rows, name)
-	return &toolbelt.Job{ID: "remove"}, nil, nil
-}
-
-func (f *tryEngineFake) Inventory() (*toolbelt.Inventory, error) {
-	inv := &toolbelt.Inventory{}
-	for _, row := range f.rows {
-		inv.Tools = append(inv.Tools, row)
-	}
-	return inv, nil
-}
-
+// A tool that fails stops nobody, and one whose turn did not come is a failure, so
+// that the next run tries it.
 func TestTryAll(t *testing.T) {
 	prev := stdout
 	t.Cleanup(func() { stdout = prev })
 	stdout = io.Discard
-	c := &toolbelt.Catalog{Generated: "today", Entries: map[string]toolbelt.CatalogEntry{"a": {Source: "npm:a"}, "b": {Source: "aqua:o/b"}, "c": {Source: "aqua:o/c"}}}
-	f := &tryEngineFake{
-		errs:    map[string]error{"b": errors.New("toolbelt: no version was found")},
-		jobErrs: map[string]string{"c": "declared file files[0] missing after extract"},
-		rows:    map[string]toolbelt.ToolInfo{},
+	c := &toolbelt.Catalog{Generated: "today", Entries: map[string]toolbelt.CatalogEntry{
+		"a": {Source: "npm:a"}, "b": {Source: "aqua:o/b"}, "c": {Source: "aqua:o/c"}, "d": {Source: "aqua:o/d"}, "e": {Source: "aqua:o/e"},
+	}}
+	ok := toolbelt.ToolInfo{Version: "1.0.0", Checksum: "verified", Provenance: "attested"}
+	answers := map[string]error{
+		"b": errors.New("toolbelt: no version was found"),
+		"d": &forgeapi.Error{Kind: forgeapi.KindRateLimited},
 	}
-	got := tryAll(t.Context(), f, c, []string{"a", "b", "c"})
+	var asked []string
+	got := tryAll(c, []string{"a", "b", "c", "d", "e"}, func(name string) (toolbelt.ToolInfo, error) {
+		asked = append(asked, name)
+		if err := answers[name]; err != nil {
+			return toolbelt.ToolInfo{}, err
+		}
+		return ok, nil
+	})
 	want := []tried{
-		{Name: "a", Source: "npm:a", Version: "1.0.0", Checksum: "verified"},
+		{Name: "a", Source: "npm:a", Version: "1.0.0", Checksum: "verified", Provenance: "attested"},
 		{Name: "b", Source: "aqua:o/b", Error: "no version was found"},
-		{Name: "c", Source: "aqua:o/c", Version: "1.0.0", Checksum: "verified", Error: "declared file files[0] missing after extract"},
+		{Name: "c", Source: "aqua:o/c", Version: "1.0.0", Checksum: "verified", Provenance: "attested"},
+		{Name: "d", Source: "aqua:o/d", Error: notTried},
+		{Name: "e", Source: "aqua:o/e", Error: notTried},
 	}
-	if got.Catalog != "today" || !slices.Equal(got.Tools, want) || len(got.Untried) != 0 {
+	if got.Catalog != "today" || !slices.Equal(got.Tools, want) {
 		t.Errorf("tryAll = %+v, want %+v", got, want)
 	}
-	if strings.Join(f.removed, " ") != "a b c" {
-		t.Errorf("removed %q, want each tool gone before the next", f.removed)
+	if strings.Join(asked, " ") != "a b c d" {
+		t.Errorf("asked for %q, want nothing after GitHub's limit", asked)
 	}
 }
