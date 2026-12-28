@@ -118,20 +118,35 @@ func TestNew_ARepairedListIsTakenUp(t *testing.T) {
 	}
 }
 
-// A person who gives up on the file and deletes it gets the seed, but not in the
-// moment an editor needs to put a new one there.
-func TestNew_ADeletedBrokenListBecomesTheSeed(t *testing.T) {
+// A person can move the file away to repair it. Nothing is removed meanwhile, and
+// the repaired one is taken up when it comes back.
+func TestNew_ABrokenListThatIsGoneIsWaitedFor(t *testing.T) {
 	e, file, _ := brokenEngine(t)
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	if usable, absent, err := e.store.recheck(false); usable || !absent || err != nil {
-		t.Errorf("the first look at an absent file: usable %v, absent %v, %v; want it only noted", usable, absent, err)
+	for range 3 {
+		if e.store.recheck() {
+			t.Fatal("an absent file is taken for a repaired one")
+		}
 	}
-	until(t, "the seed is written", func() bool {
-		data, err := os.ReadFile(file)
-		return err == nil && strings.Contains(string(data), "seeded")
-	})
+	if err := e.ManifestProblem(); !errors.Is(err, ErrManifestInvalid) {
+		t.Errorf("ManifestProblem = %v, want what was wrong with the file that is gone", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.binDir(), "a")); err != nil {
+		t.Errorf("the installed tool: %v, want it left alone", err)
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("tools.json: %v, want no seed written", err)
+	}
+	if err := os.WriteFile(file, []byte(`{"version":2,"tools":{"a":{"source":"manual","version":"1","install":"true"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the file that came back is used", func() bool { return e.ManifestProblem() == nil })
+	inv, err := e.Inventory()
+	if err != nil || len(inv.Tools) != 1 || !inv.Tools[0].Installed {
+		t.Errorf("Inventory = %+v, %v; want the tool a as it was", inv, err)
+	}
 }
 
 func TestShutdown_EndsTheWatchOfABrokenList(t *testing.T) {
