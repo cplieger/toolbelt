@@ -1340,7 +1340,7 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 	ctx = withKill(ctx, e.kill)
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
-	e.byName = j.kind == JobKindInstall || len(j.names) > 0
+	e.named, e.noAnswer = j.names, false
 	switch j.kind {
 	case JobKindInstall, JobKindUpdate, JobKindReconcile:
 		if err := e.hydrateStatic(); err != nil {
@@ -1966,9 +1966,9 @@ func (e *Engine) installRow(ctx context.Context, name string, t *Tool, output fu
 		return e.checkStaged(ctx, name, t, dir, bins)
 	}
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
-	var signed bool
+	var signed int64
 	e.inst.signed = func(ctx context.Context, address string, art downloaded) (err error) {
-		signed, err = e.signedBy(ctx, t, &st, address, art)
+		signed, err = e.signedBy(ctx, name, t, &st, address, art)
 		return err
 	}
 	defer func() { e.inst.check, e.inst.cutoff, e.inst.signed = nil, nil, nil }()
@@ -2149,10 +2149,10 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
 		switch {
-		case res.signed:
-			s.Signed = s.InstalledVersion
+		case res.signed != 0:
+			s.Signed, s.SignedBy = s.InstalledVersion, res.signed
 		case !res.kept:
-			s.Signed = ""
+			s.Signed, s.SignedBy = "", 0
 		}
 		s.LastError = ""
 		if !s.sameSource(t) {

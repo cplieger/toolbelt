@@ -54,13 +54,19 @@ func (f *restForge) repoURL(repo forgeapi.RepoRef) string {
 // noClient answers every question with an error of its own, so that no test asks the
 // real GitHub who built a file.
 var noClient = sync.OnceValue(func() *forgeapi.Client {
-	c, err := forgeapi.Open(context.Background(), forgeapi.Connection{WebBaseURL: "https://github.com", APIBaseURL: "https://api.github.com", Anonymous: true}, forgeapi.WithLogger(slog.New(slog.DiscardHandler)))
+	c, err := forgeapi.Open(context.Background(), forgeapi.Connection{WebBaseURL: "https://github.com", APIBaseURL: "https://api.github.com", Anonymous: true},
+		forgeapi.WithLogger(slog.New(slog.DiscardHandler)), forgeapi.WithRetries(0), forgeapi.WithWireTransport(noWire{}))
 	if err != nil {
 		panic(err)
 	}
-	c.Close()
 	return c
 })
+
+type noWire struct{}
+
+func (noWire) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no test reaches the network")
+}
 
 func (f *restForge) ForgeClient() *forgeapi.Client { return noClient() }
 
