@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
@@ -304,19 +305,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
-	// write to ToolsDir to all in it, so the first line of a tree says it all.
-	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
-	if !others && reach != nil {
-		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
-	}
-	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
-		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
-			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
-				break
-			}
-		}
-	}
+	warnOfOthers(log, cfg, reach)
 	client := newEngineClient(cfg.Proxy, log)
 	reads := forges{
 		github: newForge(forgeapi.FamilyGitHub, cfg.GitHub, cfg.Proxy, log),
@@ -355,6 +344,24 @@ func New(cfg *Config) (*Engine, error) {
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
+}
+
+// warnOfOthers logs, once for each tree, who else can write to cfg's folders, or
+// read the list by reach.
+func warnOfOthers(log *slog.Logger, cfg *Config, reach *filesafe.Reach) {
+	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
+	// write to ToolsDir to all in it, so the first line of a tree says it all.
+	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
+	if !others && reach != nil {
+		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+	}
+	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
+		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
+			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
+				break
+			}
+		}
+	}
 }
 
 // Shutdown stops admitting jobs, Inventory and SearchWithCounts calls and
