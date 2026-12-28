@@ -145,7 +145,7 @@ func TestSigned_ANameSomebodyElseHasNow(t *testing.T) {
 	s.serve(t, 43)
 	s.files["v2.0.0"] = "#!/bin/sh\necho tool 2"
 	s.sign("v2.0.0", fits)
-	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "another repository that has the name now") || rowOf(t, s.Engine).InstalledVersion != "v1.0.0" {
+	if final := update(t, s.Engine); final.State != JobFailed || !strings.Contains(final.Error, "another repository that has the name now, number 43 at GitHub where it was 42") || rowOf(t, s.Engine).InstalledVersion != "v1.0.0" {
 		t.Errorf("an update of all = %s %q, installed %s; want v1.0.0 kept", final.State, final.Error, rowOf(t, s.Engine).InstalledVersion)
 	}
 	if update(t, s.Engine, "tool"); rowOf(t, s.Engine).InstalledVersion != "v2.0.0" || rowOf(t, s.Engine).Provenance != provenanceAttested {

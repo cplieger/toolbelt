@@ -74,7 +74,7 @@ func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolSta
 func (e *Engine) unsigned(name string, t *Tool, st *ToolStatus, held bool, by int64, misfit error) error {
 	switch {
 	case by != 0:
-		return e.heldBack(name, t, st, "is signed by a build of another repository that has the name now")
+		return e.heldBack(name, t, st, fmt.Sprintf("is signed by a build of another repository that has the name now, number %d at GitHub where it was %d", by, st.SignedBy))
 	case misfit != nil:
 		return checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
 	case held:
