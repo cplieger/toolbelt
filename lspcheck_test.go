@@ -293,7 +293,7 @@ func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
 	orig := lspAnswerWait
 	t.Cleanup(func() { lspAnswerWait = orig })
 	e := serverEngine(t)
-	placeServer(t, e, `sleep 2; say '{"id":1,"error":{"message":"late"}}'; exec sleep 60`)
+	asked := placeServer(t, e, `sleep 4; say '{"id":1,"error":{"message":"late"}}'; exec sleep 60`)
 	seedManifest(t, e, map[string]Tool{
 		"srv":  {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
 		"srv2": {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
@@ -303,15 +303,18 @@ func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lspAnswerWait = 3500 * time.Millisecond
-	e.checkServers(t.Context(), func(string) {})
+	lspAnswerWait = 7 * time.Second
+	job, err := e.queue.Enqueue(JobKindCheckServers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
 	if e.servers.get("srv").why != "late" || e.servers.get("srv2").of != "" {
 		t.Fatalf("verdicts %+v and %+v, want the first server's alone", e.servers.get("srv"), e.servers.get("srv2"))
 	}
-	lspAnswerWait = time.Minute
-	e.checkServers(t.Context(), func(string) {})
-	if got := e.servers.get("srv2").why; got != "late" {
-		t.Errorf("the second server's verdict = %q, want its own words from the next job", got)
+	waitAsked(t, e, job.ID)
+	if got := e.servers.get("srv2").why; got != "late" || asked() != 3 {
+		t.Errorf("the second server's verdict = %q after %d questions, want its own words from the next job", got, asked())
 	}
 }
 
