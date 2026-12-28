@@ -75,21 +75,17 @@ func (in *installer) linkKept(ctx context.Context, name, version string, spec *I
 	if err != nil {
 		return nil, err
 	}
-	for _, b := range declared {
-		if err := in.claimBin(b.name); err != nil {
-			return nil, b.file.fail("could not be linked", err)
-		}
+	err = in.claimAll(declared)
+	if err == nil {
+		err = in.checkStaged(ctx, tree, filepath.Join(filepath.Dir(tree), checkPrefix+rand.Text()), declared)
 	}
-	if err := in.checkStaged(ctx, tree, filepath.Join(filepath.Dir(tree), checkPrefix+rand.Text()), declared); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	bins, err := in.linkDeclaredBins(tree, declared)
-	if err == nil {
-		// Pruning goes by when a version was last taken into use.
-		now := time.Now()
-		_ = os.Chtimes(tree, now, now)
-	}
-	return bins, err
+	// Pruning goes by when a version was last taken into use.
+	now := time.Now()
+	_ = os.Chtimes(tree, now, now)
+	return in.linkDeclaredBins(tree, declared)
 }
 
 // keptVersions are the versions of name with a folder of their own, the last one

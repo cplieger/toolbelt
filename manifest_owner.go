@@ -166,6 +166,16 @@ func (r *manifestRead) pastBound() bool { return r.oversize || len(r.data) > max
 // the seed when absent and r's error when unreadable. A merge over an
 // unreadable r is always refused, so no write replaces the person's bytes.
 func (s *store) base(r *manifestRead, merge bool) (*Manifest, error) {
+	m, err := s.chooseBase(r, merge)
+	if err == nil {
+		for name := range s.own {
+			delete(m.Tools, name)
+		}
+	}
+	return m, err
+}
+
+func (s *store) chooseBase(r *manifestRead, merge bool) (*Manifest, error) {
 	if r.kind == SeenValid {
 		return r.m, nil
 	}

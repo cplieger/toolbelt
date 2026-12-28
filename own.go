@@ -26,6 +26,14 @@ type Installed struct {
 	Path string
 }
 
+// checked validates cfg and returns the tools the app fixes.
+func (cfg *Config) checked() (map[string]CatalogEntry, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return ownTools(cfg.Own)
+}
+
 // ownTools is a copy of own that the engine keeps, with what every such entry
 // must state checked.
 func ownTools(own map[string]CatalogEntry) (map[string]CatalogEntry, error) {
@@ -71,6 +79,22 @@ func (e *Engine) ownRow(name string) (*Tool, bool) {
 		return nil, false
 	}
 	return &Tool{Source: ce.Source, Version: ce.Version, Description: ce.Description, Probe: ce.Probe, VersionArgs: ce.VersionArgs}, true
+}
+
+// anyRow is name's row, the app's own or the list's.
+func (e *Engine) anyRow(name string) (*Tool, error) {
+	if t, own := e.ownRow(name); own {
+		return t, nil
+	}
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return nil, err
+	}
+	t, ok := m.Tools[name]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &t, nil
 }
 
 // refuseOwn is the refusal of a change to a tool the app fixes.
@@ -126,17 +150,9 @@ func (e *Engine) Installed(ctx context.Context, name string) (Installed, bool, e
 		return Installed{}, false, err
 	}
 	defer done()
-	t, own := e.ownRow(name)
-	if !own {
-		m, err := e.store.LoadManifest()
-		if err != nil {
-			return Installed{}, false, err
-		}
-		row, ok := m.Tools[name]
-		if !ok {
-			return Installed{}, false, ErrNotFound
-		}
-		t = &row
+	t, err := e.anyRow(name)
+	if err != nil {
+		return Installed{}, false, err
 	}
 	state, err := e.store.State()
 	if err != nil {

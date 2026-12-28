@@ -126,6 +126,9 @@ type ToolStatus struct {
 	// Refused is the last version that failed its install check while an older one
 	// stayed in use.
 	Refused RefusedVersion `json:"refused,omitzero"`
+	// Replaced is the working version that a package manager's install writes over,
+	// from before it starts until the new one has passed its check.
+	Replaced ReplacedVersion `json:"replaced,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
 	// Source is where InstalledVersion came from, "" on a row recorded before the
@@ -176,6 +179,17 @@ type RefusedVersion struct {
 	Choice string `json:"choice"`
 }
 
+// ReplacedVersion is ToolStatus.Replaced.
+type ReplacedVersion struct {
+	Version string `json:"version"`
+	Python  string `json:"python,omitempty"`
+	// AllowScripts is ToolStatus.AllowScripts of that version.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
+	// Answered is set when it ended its check without an error status, which a
+	// crash of the new one is held against.
+	Answered bool `json:"answered,omitempty"`
+}
+
 // owned reports whether the engine has recorded install state for the
 // tool — the gate for uninstalling anything. Unmanaged files (same
 // name, never installed by this engine) are never touched.
@@ -207,7 +221,9 @@ const (
 // unreadable one is answered from applied until SyncManifest adopts it.
 type store struct {
 	seed *Manifest
-	log  *slog.Logger
+	// own names the app's own tools, whose rows a tools.json cannot hold.
+	own map[string]CatalogEntry
+	log *slog.Logger
 	// gate holds what log takes while mu is held (lock).
 	gate *heldlog.Gate
 	// open, when set under mu, replaces the manifest's open, so a test can

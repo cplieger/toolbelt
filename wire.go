@@ -201,6 +201,9 @@ type ToolInfo struct {
 	// from the tools a user chose and offers no delete control. Disable
 	// remains available, which is the honest escape hatch.
 	Essential bool `json:"essential,omitempty"`
+	// Own is a tool the app fixes itself (Config.Own): no call changes, disables or
+	// removes it.
+	Own bool `json:"own,omitempty"`
 	// Lsp marks a language-server entry (catalog knowledge); consumers
 	// use it for the no-LSP-enabled warning and UI badges.
 	Lsp        bool `json:"lsp,omitempty"`

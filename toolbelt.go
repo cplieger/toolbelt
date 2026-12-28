@@ -105,6 +105,13 @@ type Config struct {
 	// volume, and by SyncManifest when it adopts a removed tools.json.
 	// Nil seeds an empty manifest. See DefaultSeed.
 	Seed *Manifest
+	// Own are the tools the app itself cannot do without, each at a Version and
+	// with the Digests the app fixes, from an aqua: source whose definition it
+	// gives. They stand above every list and in no file: nobody else changes,
+	// disables or removes them, and a tools.json that cannot be read does not
+	// concern them. EnsureInstalled brings one onto disk, and Installed says which
+	// version works.
+	Own map[string]CatalogEntry
 	// ConfigDir holds tools.json + tools-state.json (the persistent
 	// config volume root).
 	ConfigDir string
@@ -173,9 +180,11 @@ type Engine struct {
 	versions        *versionResolver
 	log             *slog.Logger
 	catalogOverlays []string
-	system          []string
-	configDir       string
-	toolsDir        string
+	// own is Config.Own, checked (ownTools). It never changes.
+	own       map[string]CatalogEntry
+	system    []string
+	configDir string
+	toolsDir  string
 	// life ends, cause ErrShuttingDown, when Shutdown begins; it carries kill.
 	life    context.Context
 	endLife context.CancelCauseFunc
@@ -279,17 +288,19 @@ func (cfg *Config) validate() error {
 // construction with ErrRootIntegrity. New logs one warning for ConfigDir and
 // one for the tools tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
-	if err := cfg.validate(); err != nil {
+	own, err := cfg.checked()
+	if err != nil {
 		return nil, err
 	}
 	log := cmp.Or(cfg.Logger, slog.Default())
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
-	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
+	if err = verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
+	st.own = own
 	listErr := st.initFiles()
 	if listErr != nil && !st.awaitsRepair(listErr) {
 		return nil, fmt.Errorf("toolbelt: init manifest: %w", listErr)
@@ -324,6 +335,7 @@ func New(cfg *Config) (*Engine, error) {
 		refresh:         clampRefresh(cfg.Refresh),
 		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
+		own:             own,
 		client:          client,
 		log:             log,
 		configDir:       cfg.ConfigDir,

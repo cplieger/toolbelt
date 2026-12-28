@@ -410,13 +410,8 @@ func (in *installer) extractAndSwap(ctx context.Context, name, version string, s
 	versDir := filepath.Join(in.optDir(), name, dir)
 	staging := residue(versDir, stagingSuffix)
 	declared, err := in.stageArtifact(ctx, name, version, spec, artifact, staging)
-	for _, b := range declared {
-		if err != nil {
-			break
-		}
-		if cerr := in.claimBin(b.name); cerr != nil {
-			err = b.file.fail("could not be linked", cerr)
-		}
+	if err == nil {
+		err = in.claimAll(declared)
 	}
 	if err == nil {
 		err = in.checkStaged(ctx, staging, filepath.Join(filepath.Dir(versDir), checkPrefix+rand.Text()), declared)
@@ -467,6 +462,16 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// claimAll is claimBin for every declared program.
+func (in *installer) claimAll(declared []declaredBin) error {
+	for _, b := range declared {
+		if err := in.claimBin(b.name); err != nil {
+			return b.file.fail("could not be linked", err)
+		}
+	}
+	return nil
 }
 
 // artifactName is the name an artifact that is one file is written under.

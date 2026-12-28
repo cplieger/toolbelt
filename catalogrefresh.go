@@ -248,6 +248,10 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (cp *Catalog, whol
 			e.log.Error("toolbelt: a catalog overlay was left out", "overlay", filepath.Base(path), "error", err)
 		}
 	}
+	for name := range e.own {
+		cp.Entries[name] = e.own[name]
+		delete(cp.Unavailable, name)
+	}
 	cp.aliases = buildAliasIndex(cp.Entries)
 	return cp, whole
 }

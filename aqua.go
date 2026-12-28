@@ -276,8 +276,8 @@ func (p *AquaPackage) resolveSpecFor(version, goarch string) (*InstallSpec, erro
 	if err != nil {
 		return nil, err
 	}
-	if err := d.fenced(version, goarch); err != nil {
-		return nil, err
+	if fence := d.fenced(version, goarch); fence != nil {
+		return nil, fence
 	}
 	spec, err := d.spec(p, version, goarch, hostLibc())
 	if err == nil && p.digest != "" {
