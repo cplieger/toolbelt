@@ -1939,15 +1939,9 @@ func (e *Engine) installTool(ctx context.Context, name string, output func(strin
 	}
 	e.inst.cutoff = func(ctx context.Context) (time.Time, error) { return e.dependencyCutoff(ctx, t) }
 	defer func() { e.inst.check, e.inst.cutoff = nil, nil }()
-	before := e.predecessor(ctx, name, t, &st)
-	if before.Version == t.Version {
-		// The way back to it, or a repair of it.
-		before = ReplacedVersion{}
-	}
-	if before.Version != "" && before != st.Replaced {
-		if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Replaced = before }); serr != nil {
-			return serr
-		}
+	before, err := e.noteReplaced(ctx, name, t, &st)
+	if err != nil {
+		return err
 	}
 	res, err := e.inst.install(ctx, name, t, e.aquaDef(t.Source), &st)
 	if err != nil {

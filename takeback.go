@@ -61,6 +61,19 @@ func (e *Engine) predecessor(ctx context.Context, name string, t *Tool, st *Tool
 	return ReplacedVersion{Version: old.Version, Python: old.Python, AllowScripts: old.AllowScripts, Answered: answer.exit == 0 && answer.Mode != probeModePresence}
 }
 
+// noteReplaced is the predecessor of an install of t, written to the state file
+// before that install starts. The way back to it, or a repair of it, has none.
+func (e *Engine) noteReplaced(ctx context.Context, name string, t *Tool, st *ToolStatus) (ReplacedVersion, error) {
+	before := e.predecessor(ctx, name, t, st)
+	if before.Version == "" || before.Version == t.Version {
+		return ReplacedVersion{}, nil
+	}
+	if before == st.Replaced {
+		return before, nil
+	}
+	return before, e.store.setToolStatus(name, func(s *ToolStatus) { s.Replaced = before })
+}
+
 // sameSource reports whether what is installed came from t's source. A row
 // recorded before the field existed does not say.
 func (s *ToolStatus) sameSource(t *Tool) bool { return s.Source == "" || s.Source == t.Source }
