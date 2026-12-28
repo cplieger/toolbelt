@@ -73,24 +73,19 @@ func TestURLValueRendersOnlySchemeAndHost(t *testing.T) {
 
 func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 	for name, raw := range map[string]string{
-		"empty":         "",
 		"relative":      "/MARKER?token=MARKER",
 		"no scheme":     "dl.example/MARKER",
 		"control":       "https://dl.example\x1b[31m/MARKER",
 		"unparseable":   "https://dl.example/%zzMARKER",
-		"bidi host":     "https://dl.\u202eexample/MARKER",
 		"opaque scheme": "mailto:MARKER@dl.example",
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := New(raw)
-			if got := u.String(); got != invalid {
-				t.Errorf("String() = %q, want %q", got, invalid)
+			if got := u.String(); got != "[url withheld]" {
+				t.Errorf("String() = %q, want %q", got, "[url withheld]")
 			}
-			if _, ok := u.Origin(); ok {
-				t.Error("Origin() ok = true, want false")
-			}
-			if _, ok := u.Hostname(); ok {
-				t.Error("Hostname() ok = true, want false")
+			if o, h := u.Origin(), u.Hostname(); o != "" || h != "" {
+				t.Errorf("Origin() = %q, Hostname() = %q; want nothing", o, h)
 			}
 		})
 	}
@@ -99,16 +94,22 @@ func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 		if got := u.Raw(); got != "" {
 			t.Errorf("Raw() = %q, want empty", got)
 		}
-		if got := fmt.Sprint(u); got != invalid {
-			t.Errorf("Sprint() = %q, want %q", got, invalid)
+		if got := fmt.Sprint(u); got != noURL || New("").String() != noURL {
+			t.Errorf("Sprint() = %q, want %q", got, noURL)
 		}
 	})
 }
 
-func TestHostnameDropsThePort(t *testing.T) {
-	got, ok := New(secretURL).Hostname()
-	if !ok || got != "dl.example" {
-		t.Errorf("Hostname() = %q, %v, want %q, true", got, ok, "dl.example")
+func TestHostname(t *testing.T) {
+	for raw, want := range map[string]string{
+		secretURL:                       "dl.example",
+		"https://[2001:db8::1]:8443/p":  "2001:db8::1",
+		"https://dl.\u202eexample/x":    "dl.%E2%80%AEexample",
+		"https://dl.%C2%9B31mexample/x": "dl.%C2%9B31mexample",
+	} {
+		if got := New(raw).Hostname(); got != want {
+			t.Errorf("New(%q).Hostname() = %q, want %q", raw, got, want)
+		}
 	}
 }
 
@@ -138,37 +139,17 @@ func TestFixedKeepsTheCauseBehindItsText(t *testing.T) {
 
 // An unencoded '#', '?' or '/' in a credential ends the authority early, so
 // the parsed host is a slice of the credential; such a URL renders as the
-// fixed text. An '@' that opens a path segment of a dotted host keeps the
-// origin; one inside a segment withholds it, a URL with no credential too.
+// fixed text. urlform owns the rule for the '@' that only looks like one.
 func TestURLWithACutUserinfoRendersFixedText(t *testing.T) {
 	for raw, want := range map[string]string{
-		"http://user:12#x@host/p":                            invalid,
-		"https://ghp_TOKEN?x@host/a.tgz":                     invalid,
-		"https://user:12/rest@host/a.tgz":                    invalid,
-		"https://tok/en@host/a.tgz":                          invalid,
-		"https://host?email=a@b":                             invalid,
-		"https://user:p@ss/word@example.com/path":            invalid,
-		"https://user:p@ss/x@host/a":                         invalid,
-		"https://user:p@s.s/@host/a":                         invalid,
-		"https://user:12@x#rest@host/p":                      invalid,
-		"https://user:12/ab/cd@host/p":                       invalid,
-		"https://tok/en/more@host/a.tgz":                     invalid,
-		"https://ghp_TOKEN/a/b@host/repo":                    invalid,
-		"https://abc/def/ghi@catalog.example/c.json":         invalid,
-		"https://user:12/@host/p":                            invalid,
-		"https://ghp_TOKEN/@host/p":                          invalid,
-		"https://user:name:12/@host":                         invalid,
-		"https://ghp_TOKEN:abc:443/@evil.example/p":          invalid,
-		"https://user:name:12?@host":                         invalid,
-		"https://dl.example.com/tool@1.2.3.tgz":              invalid,
-		"https://github.com/o/r/releases/download/a@1/x.tgz": invalid,
+		"http://user:12#x@host/p":                            "[url withheld]",
+		"https://user:12/rest@host/a.tgz":                    "[url withheld]",
+		"https://ghp_TOKEN/a/b@host/repo":                    "[url withheld]",
 		"https://user:pa55@host.example/a.tgz":               "https://host.example",
 		"https://user:pass@[2001:db8::1]:8443/p":             "https://[2001:db8::1]:8443",
-		"https://registry.npmjs.org/@biomejs%2Fbiome/latest": "https://registry.npmjs.org",
+		"https://github.com/o/r/releases/download/a@1/x.tgz": "https://github.com",
 		"https://registry.npmjs.org/@scope/name":             "https://registry.npmjs.org",
 		"https://proxy.golang.org/github.com/o/r/@v/list":    "https://proxy.golang.org",
-		"https://[2001:db8::1]/@v/list":                      "https://[2001:db8::1]",
-		"https://example.com/catalog.json?user=a@b.com":      "https://example.com",
 	} {
 		if got := New(raw).String(); got != want {
 			t.Errorf("New(%q).String() = %q, want %q", raw, got, want)

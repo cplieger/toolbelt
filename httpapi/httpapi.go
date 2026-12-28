@@ -610,7 +610,7 @@ func getJobs(e *toolbelt.Engine, w http.ResponseWriter) {
 
 func getCatalog(e *toolbelt.Engine, w http.ResponseWriter) {
 	info := e.CatalogInfo()
-	info.URL, _ = weburl.New(info.URL).Origin()
+	info.URL = weburl.New(info.URL).Origin()
 	info.Refs, info.Commits = displayRefs(info.Refs, info.Commits)
 	httpserver.WriteJSON(w, info)
 }

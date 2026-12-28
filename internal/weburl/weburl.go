@@ -8,13 +8,16 @@
 package weburl
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/cplieger/go/urlform"
 )
 
-// invalid is what a URL with no parseable scheme and host renders as.
-const invalid = "[invalid URL]"
+// noURL is what the empty URL renders as.
+const noURL = "[no url]"
 
 // URL is a URL value whose every rendering is its scheme and host. The zero
 // value is the empty URL.
@@ -38,75 +41,24 @@ func (u URL) Raw() string {
 	return *u.raw
 }
 
-// Origin returns "scheme://host", or false when the URL has no scheme and host
-// that parse and are printable ASCII.
-func (u URL) Origin() (string, bool) {
-	p, ok := u.parse()
-	if !ok {
-		return "", false
-	}
-	return p.Scheme + "://" + p.Host, true
-}
-
-// Hostname returns the host without its port, or false as Origin does.
-func (u URL) Hostname() (string, bool) {
-	p, ok := u.parse()
-	if !ok {
-		return "", false
-	}
-	return p.Hostname(), true
-}
-
-func (u URL) parse() (*url.URL, bool) {
-	raw := u.Raw()
-	p, err := url.Parse(raw)
-	if err != nil || p.Scheme == "" || p.Host == "" || !printableASCII(p.Scheme) || !printableASCII(p.Host) || cutUserinfo(raw, p) {
-		return nil, false
-	}
-	return p, true
-}
-
-// cutUserinfo reports an '@' after the authority's end that may close a
-// credential: an unencoded '/', '?' or '#' in userinfo ends the authority
-// early, so the parsed host is a slice of the credential (RFC 3986 section
-// 3.2). It withholds when such an '@' exists and the parse already took
-// userinfo, the host has no dot and is not a bracketed IPv6 literal, or the
-// '@' sits inside a segment. An '@' that opens a segment of a dotted host, as
-// in npm's /@scope/name or the module proxy's /@v/, is a path.
-func cutUserinfo(raw string, p *url.URL) bool {
-	_, rest, _ := strings.Cut(raw, "//")
-	end := strings.IndexAny(rest, "/?#")
-	if end < 0 || !strings.Contains(rest[end:], "@") {
-		return false
-	}
-	if p.User != nil || !strings.Contains(p.Hostname(), ".") && !strings.HasPrefix(p.Host, "[") {
-		return true
-	}
-	for seg := range strings.SplitSeq(rest[end+1:], "/") {
-		seg, _, _ = strings.Cut(seg, "?")
-		seg, _, _ = strings.Cut(seg, "#")
-		if strings.Index(seg, "@") > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func printableASCII(s string) bool {
-	for i := range len(s) {
-		if s[i] <= ' ' || s[i] > '~' {
-			return false
-		}
-	}
-	return true
-}
-
-// String returns the origin, or "[invalid URL]".
-func (u URL) String() string {
-	if o, ok := u.Origin(); ok {
+// Origin returns "scheme://host", or "" when the URL has none that can be shown
+// (urlform.LogOrigin).
+func (u URL) Origin() string {
+	if o := urlform.LogOrigin(u.Raw()); strings.Contains(o, "://") {
 		return o
 	}
-	return invalid
+	return ""
+}
+
+// Hostname returns the host of Origin without its port, escaped as it is there.
+func (u URL) Hostname() string {
+	_, host, _ := strings.Cut(u.Origin(), "://")
+	return (&url.URL{Host: host}).Hostname()
+}
+
+// String returns the origin, or a fixed text in brackets.
+func (u URL) String() string {
+	return cmp.Or(urlform.LogOrigin(u.Raw()), noURL)
 }
 
 // GoString returns the origin as a Go-syntax string.
