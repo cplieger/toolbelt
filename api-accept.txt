@@ -48,3 +48,9 @@ github.com/cplieger/toolbelt/v3/pin: ParseIdentities: removed
 # The engine uses folders another account can write to, and warns.
 github.com/cplieger/toolbelt/v3: Config.TrustedUIDs: removed
 github.com/cplieger/toolbelt/v3: Config.VerifyRootIntegrity: removed
+# A yes to removing other tools names them, and Jobs lists those that wait (cplieger/toolbelt#1210).
+github.com/cplieger/toolbelt/v3: (*Engine).Jobs: changed from func() (*Job, []*Job) to func() (*Job, []*Job, []*Job)
+github.com/cplieger/toolbelt/v3: (*Engine).Remove: changed from func(string) (*Job, []string, error) to func(string, ...string) (*Job, []string, error)
+github.com/cplieger/toolbelt/v3: (*Engine).RemoveWithDependents: removed
+github.com/cplieger/toolbelt/v3: PatchRequest.Force: changed from bool to []string
+github.com/cplieger/toolbelt/v3: PatchRequest: old is comparable, new is not
