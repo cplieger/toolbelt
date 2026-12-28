@@ -17,6 +17,45 @@ Steps, if your app uses `pin`:
 4. Run what you had in `Assertions` yourself, before your app says that it is ready.
 5. Tell people that they can delete `<name>-versions` under the tools folder. The engine takes over the link in `bin/`.
 
+## More downloads are checked against a checksum
+
+`toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A version that has such a checksum reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
+
+Steps:
+
+1. Change nothing for the published catalog: the additions arrive with it. If you compile a catalog into your image, build it with the `toolcatalog` of this version.
+
+## Errors name the library, and a wrong setting is `ErrConfig`
+
+- `New` answers a value your app got wrong in `Config`, such as a missing folder or a name that is none, with an error that matches the new `ErrConfig`.
+- The text of each exported error now begins with `toolbelt: `. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
+- With no logger, a line goes to `slog.Default()` as it is when the line is logged, where it was the one from when `New` ran. A panic in `OnJobChanged` or `OnJobOutput` is logged and ends that one call, where it ended your app.
+
+Steps:
+
+1. If your code or tests compare the text of such an error, use `errors.Is`.
+2. If your app shows an error of a Go call to a person, cut the leading `toolbelt: ` off.
+
+## A new kind of catalog entry no longer costs an older app the whole catalog
+
+When the published catalog held an entry with a kind of source the engine did not know, the engine refused the whole file. Now it leaves out that entry, lists it under the tools it cannot install with the reason `its source <kind> needs a newer version of this app`, and uses the rest. `CatalogInfo.Skipped` and `skipped` count these entries. This helps versions from this one on.
+
+Steps:
+
+1. Change nothing. If your app shows the age of the catalog, you can show `skipped` beside it.
+
+## A broken update of an npm, pip, cargo or go tool is taken back
+
+These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.
+
+- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, with its `python`, and `last_error` says why.
+- An update of all tools passes over such a version for a week. [Install checks](security-model.md#install-checks) has the rules.
+
+Steps:
+
+1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use, or says that it could not be installed again.
+2. To go back to an older version of your app, first remove every `source`, `refused` and `replaced` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
 ## A broken tools.json no longer stops the engine at its start
 
 `New` failed when `tools.json` had a syntax error or a value the engine refuses. Now it returns an engine that changes nothing and waits for the repair, as [A broken tools.json at the start](how-it-works.md#a-broken-toolsjson-at-the-start) describes. The new `Engine.ManifestProblem` says what is wrong with the file.

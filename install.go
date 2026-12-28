@@ -216,6 +216,26 @@ func (in *installer) logf(format string, args ...any) {
 // ~200 MB; anything past this is a broken or hostile URL.
 const maxArtifactSize = 1 << 30
 
+// downloadPrefix begins the name of a download's directory in ToolsDir.
+const downloadPrefix = ".dl-"
+
+// sweepDownloads removes the downloads that the end of an earlier process cut
+// short. Each can hold up to maxArtifactSize, and nothing else would look for them.
+func (in *installer) sweepDownloads() {
+	dirents, err := os.ReadDir(in.toolsDir)
+	if err != nil {
+		return
+	}
+	for _, d := range dirents {
+		if !strings.HasPrefix(d.Name(), downloadPrefix) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(in.toolsDir, d.Name())); err != nil {
+			in.logger().Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
+		}
+	}
+}
+
 // Transient names inside a tool's opt dir: the extraction target
 // (staged before an atomic swap) and the previous tree held during that
 // swap, each "."+version+suffix, and the links an install check runs through,
@@ -240,9 +260,12 @@ func residue(versDir, suffix string) string {
 // to instead of only a re-download.
 const DefaultKeepVersions = 1
 
-// downloadAttemptBudget bounds a single download attempt (the retry
-// loop sits outside it).
-const downloadAttemptBudget = 10 * time.Minute
+// downloadStall ends a download attempt to which nothing comes for this long (the
+// retry loop sits outside it). A limit on the whole attempt would be a floor under
+// the speed of the line. A package var so a test need not wait for it.
+var downloadStall = time.Minute
+
+var errDownloadStalled = errors.New("the download stalled")
 
 // install dispatches one tool install and returns what it produced: the
 // bins it now owns in the bin dir (symlinks/wrappers), the pm-owned
@@ -306,7 +329,7 @@ func (in *installer) installFromSpec(ctx context.Context, name, version string, 
 func (in *installer) fetch(ctx context.Context, name, version string, spec *InstallSpec) (versDir string, declared []declaredBin, checksum string, err error) {
 	in.logf("downloading %s %s", name, version)
 
-	tmp, err := os.MkdirTemp(in.toolsDir, ".dl-"+name+"-*")
+	tmp, err := os.MkdirTemp(in.toolsDir, downloadPrefix+name+"-*")
 	if err != nil {
 		return "", nil, "", oserr.Failure("create the download directory", err)
 	}
@@ -832,15 +855,25 @@ func (in *installer) download(ctx context.Context, u weburl.URL, dest string) er
 }
 
 func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string) error {
-	ctx, cancel := context.WithTimeout(ctx, downloadAttemptBudget)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	stall := time.AfterFunc(downloadStall, func() { cancel(errDownloadStalled) })
+	defer stall.Stop()
+	failed := func(op string, err error) error {
+		if errors.Is(context.Cause(ctx), errDownloadStalled) {
+			return httpclient.AttemptTimeout(fmt.Errorf("%w: nothing came for %s", errDownloadStalled, downloadStall))
+		}
+		return requestError(op, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
 		return requestError("download", err)
 	}
-	res, err := in.client.Do(req)
+	client := *in.client
+	client.Timeout = 0
+	res, err := client.Do(req)
 	if err != nil {
-		return requestError("download", err)
+		return failed("download", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -855,13 +888,13 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 	if err != nil {
 		return oserr.Failure("create the download file", err)
 	}
-	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1)}
+	body := &readTracker{r: io.LimitReader(res.Body, maxArtifactSize+1), came: func() { stall.Reset(downloadStall) }}
 	n, err := io.Copy(f, body)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if body.err != nil {
-		return requestError("read artifact", body.err)
+		return failed("read artifact", body.err)
 	}
 	if err != nil {
 		return oserr.Failure("write artifact", err)
@@ -874,14 +907,19 @@ func (in *installer) downloadOnce(ctx context.Context, u weburl.URL, dest string
 }
 
 // readTracker keeps the first error its reader returned, so a transfer
-// failure, which can quote server bytes, is told apart from a local write.
+// failure, which can quote server bytes, is told apart from a local write. It
+// calls came for each read that brought something.
 type readTracker struct {
-	r   io.Reader
-	err error
+	r    io.Reader
+	came func()
+	err  error
 }
 
 func (t *readTracker) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
+	if n > 0 {
+		t.came()
+	}
 	if err != nil && err != io.EOF && t.err == nil {
 		t.err = err
 	}

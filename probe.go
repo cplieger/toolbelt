@@ -747,18 +747,27 @@ func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []
 	if !installed.OK || installed.Mode != probeModeExec || installed.exit != 0 {
 		return *staged
 	}
+	return crashVerdict(probeName(bin), args, staged.exit)
+}
+
+// crashVerdict refuses a version that ended bin with an error status where the
+// one before it did not.
+func crashVerdict(bin string, args []string, status int) probeVerdict {
+	if len(args) == 0 {
+		args = defaultVersionArgs
+	}
 	return probeVerdict{
 		Mode:   probeModeExec,
-		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
+		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", bin, strings.Join(args, " "), status),
 	}
 }
 
 // installCheckError is a failed install check's error, classed by its probe.
 func installCheckError(text string, v *probeVerdict) error {
 	if v.failure == nil {
-		return errors.New(text)
+		return checkError{errors.New(text)}
 	}
-	return &outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}
+	return checkError{&outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}}
 }
 
 // recordedBins is the presence set: the tool's recorded bins, or the

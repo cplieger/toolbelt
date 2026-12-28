@@ -23,6 +23,7 @@ import (
 	"github.com/cplieger/go/httpserver/v3"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -449,7 +450,7 @@ func getInventory(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	inv, err := e.Inventory()
 	if errors.Is(err, toolbelt.ErrShuttingDown) {
-		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, errtext.Plain(err))
 		return
 	}
 	if err != nil {
@@ -475,7 +476,7 @@ func getSearch(s *server, w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	sc, err := s.e.SearchWithCounts(q)
 	if err != nil {
-		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, err.Error())
+		s.refuse(w, r, http.StatusServiceUnavailable, shuttingDownCode, errtext.Plain(err))
 		return
 	}
 	httpserver.WriteJSON(w, searchReply(&sc, q, searchWantsUnavailable(r)))
@@ -834,7 +835,7 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 		s.refuse(w, r, http.StatusInternalServerError, "internal_error", "internal error")
 	case dependents:
 		httpserver.WriteErrorBody(w, http.StatusConflict, DependentsResponse{
-			ErrorResponse: newErrorResponse(r, "tool_has_dependents", dep.Error()),
+			ErrorResponse: newErrorResponse(r, "tool_has_dependents", errtext.Plain(dep)),
 			Dependents:    dep.Dependents,
 		})
 	case limited:
@@ -842,12 +843,12 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 			setRetryAfter(w, time.Until(time.UnixMilli(int64(rl.ResetAt))))
 		}
 		httpserver.WriteErrorBody(w, http.StatusServiceUnavailable, RateLimitResponse{
-			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeForgeRateLimited, err.Error()),
+			ErrorResponse: newErrorResponse(r, toolbelt.ErrorCodeForgeRateLimited, errtext.Plain(err)),
 			RateLimit:     rl,
 		})
 	case essential:
 		httpserver.WriteErrorBody(w, http.StatusConflict, EssentialResponse{
-			ErrorResponse: newErrorResponse(r, "tool_essential", ess.Error()),
+			ErrorResponse: newErrorResponse(r, "tool_essential", errtext.Plain(ess)),
 			Tool:          ess.Tool,
 			Dependent:     ess.Dependent,
 		})
@@ -859,7 +860,7 @@ func (s *server) writeEngineError(w http.ResponseWriter, r *http.Request, err er
 				break
 			}
 		}
-		s.refuse(w, r, codeOf(code).Status, errcode.Code(code), err.Error())
+		s.refuse(w, r, codeOf(code).Status, errcode.Code(code), errtext.Plain(err))
 	}
 }
 

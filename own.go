@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
 )
 
@@ -125,7 +126,7 @@ func (o *ownTools) note(name string, err error) {
 		delete(o.failed, name)
 		return
 	}
-	o.failed[name] = err.Error()
+	o.failed[name] = errtext.Plain(err)
 }
 
 // kept are the versions of name on disk, the one used last first.
@@ -260,7 +261,7 @@ func (e *Engine) runOwn(ctx context.Context, name string, output func(string)) e
 	}
 	e.own.note(name, err)
 	if err != nil {
-		output(fmt.Sprintf("ERROR %s: %v", name, err))
+		output(fmt.Sprintf("ERROR %s: %s", name, errtext.Plain(err)))
 	}
 	return err
 }
@@ -329,7 +330,7 @@ func (e *Engine) ownInventory(ctx context.Context) []OwnToolInfo {
 		info := OwnToolInfo{Name: name, Description: t.Description, Version: t.Version}
 		v, err := e.ownInUse(ctx, name, &t)
 		if err != nil {
-			info.LastError = err.Error()
+			info.LastError = errtext.Plain(err)
 		}
 		info.InstalledVersion = v.Version
 		e.own.mu.Lock()

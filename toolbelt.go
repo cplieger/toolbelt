@@ -22,7 +22,6 @@
 package toolbelt
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,8 +35,10 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -252,28 +253,28 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
-		return errors.New("toolbelt: ConfigDir and ToolsDir are required")
+		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
 	// The root check resolves ".." after a symlink while every managed path is
 	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
-			return fmt.Errorf("toolbelt: %s %q must not contain a \"..\" component", f.name, f.dir)
+			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
 		}
 	}
 	for i, b := range cfg.System {
 		if !validToolName(b) {
-			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is %s", i, toolNameGrammar)
+			return fmt.Errorf("%w: System[%d] is not a binary name, which is %s", ErrConfig, i, toolNameGrammar)
 		}
 	}
 	for i, name := range cfg.InstallerEnv {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
-			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
+			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
 		}
 	}
 	for name, t := range cfg.Own {
 		if err := t.check(name); err != nil {
-			return fmt.Errorf("toolbelt: Own[%q]: %w", name, err)
+			return fmt.Errorf("%w: Own[%q]: %w", ErrConfig, name, err)
 		}
 	}
 	return nil
@@ -294,7 +295,10 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cmp.Or(cfg.Logger, slog.Default())
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
@@ -313,19 +317,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
-	// write to ToolsDir to all in it, so the first line of a tree says it all.
-	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
-	if !others && reach != nil {
-		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
-	}
-	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
-		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
-			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
-				break
-			}
-		}
-	}
+	warnOfOthers(log, cfg, reach)
 	client := newEngineClient(cfg.Proxy, log)
 	reads := forges{
 		github: newForge(forgeapi.FamilyGitHub, cfg.GitHub, cfg.Proxy, log),
@@ -361,10 +353,29 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
+	e.inst.sweepDownloads()
 	e.own.take(cfg.Own, *e.inst)
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
+}
+
+// warnOfOthers logs, once for each tree, who else can write to cfg's folders, or
+// read the list by reach.
+func warnOfOthers(log *slog.Logger, cfg *Config, reach *filesafe.Reach) {
+	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
+	// write to ToolsDir to all in it, so the first line of a tree says it all.
+	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
+	if !others && reach != nil {
+		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+	}
+	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
+		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
+			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
+				break
+			}
+		}
+	}
 }
 
 // Shutdown stops admitting jobs, Inventory and SearchWithCounts calls and

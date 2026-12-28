@@ -259,7 +259,7 @@ func New(cfg *Config) (*Manager, error) {
 	if c.MaxAttempts <= 0 {
 		c.MaxAttempts = defaultMaxAttempts
 	}
-	log, gate := heldlog.New(cmp.Or(c.Logger, slog.Default()))
+	log, gate := heldlog.New(c.Logger)
 	return &Manager{
 		opSem: make(chan struct{}, 1),
 		gate:  gate,
