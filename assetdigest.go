@@ -32,17 +32,21 @@ func githubFileAt(address string) (githubFile, bool) {
 	return githubFile{repo: parts[0] + "/" + parts[1], tag: tag, name: name}, terr == nil && nerr == nil
 }
 
-// githubDigest is the SHA-256, in hex, that GitHub computed for the release file
-// at address when it was uploaded. It is "" for another address and for a file
-// GitHub holds without one, as those from before June 2025.
-func (in *installer) githubDigest(ctx context.Context, address string) (string, error) {
-	file, ok := githubFileAt(address)
+// githubDigest is the SHA-256, in hex, that GitHub computed for spec's release file
+// when it was uploaded. It is "" for a file from elsewhere and for one GitHub holds
+// without one, as those from before June 2025.
+func (in *installer) githubDigest(ctx context.Context, spec *InstallSpec) (string, error) {
+	file, ok := githubFileAt(spec.URL)
 	if !ok || in.forges.github == nil {
 		return "", nil
 	}
-	rel, _, err := in.forges.github.releaseByTag(ctx, file.repo, file.tag)
-	if err != nil {
-		return "", err
+	rel := spec.release
+	if rel == nil {
+		read, _, err := in.forges.github.releaseByTag(ctx, file.repo, file.tag)
+		if err != nil {
+			return "", err
+		}
+		rel = &read
 	}
 	for i := range rel.Assets {
 		if digest, ok := strings.CutPrefix(rel.Assets[i].Digest, algSHA256+":"); ok && rel.Assets[i].Name == file.name && isHexDigest(digest, 64) {

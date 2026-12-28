@@ -18,8 +18,9 @@ import (
 
 // ForgeReader is the forge reads the engine makes for its GitHub and GitLab
 // sources: a release source's latest release and the assets of the release it
-// installs, an aqua package's latest release or tag, and the newest releases of
-// a tool with Tool.Prereleases. *forgeapi.Client satisfies it. Every lookup
+// installs, an aqua package's latest release or tag, the release of a file whose
+// definition states no checksum, and the newest releases of a tool with
+// Tool.Prereleases. *forgeapi.Client satisfies it. Every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
 // current. An error a read returns is read once, when it fails, and stays
