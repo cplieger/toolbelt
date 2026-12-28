@@ -450,6 +450,9 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 	if err := extractArtifact(ctx, artifact, spec.Format, staging, binName); err != nil {
 		return nil, err
 	}
+	if singleFile(spec.Format) {
+		spec = publishingAll(spec, binName)
+	}
 	declared, err := in.resolveDeclaredFiles(staging, spec)
 	if err != nil {
 		return nil, err
@@ -458,6 +461,18 @@ func (in *installer) stageArtifact(ctx context.Context, name, version string, sp
 		return nil, fmt.Errorf("flush staged install of %s %s: %w", name, version, err)
 	}
 	return declared, nil
+}
+
+// publishingAll is spec with every declared name on file, the one file of an
+// artifact that is no archive. A definition names it by where aqua puts it,
+// after the asset, or gives it several names.
+func publishingAll(spec *InstallSpec, file string) *InstallSpec {
+	one := *spec
+	one.Files = slices.Clone(spec.Files)
+	for i := range one.Files {
+		one.Files[i].Src = file
+	}
+	return &one
 }
 
 // checkStaged runs in.check on a staged tree through links in dir: a program
