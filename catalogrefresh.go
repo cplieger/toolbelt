@@ -317,7 +317,7 @@ func (e *Engine) RefreshCatalog() (*Job, error) {
 
 // ErrRefreshNotConfigured marks RefreshCatalog on an engine constructed
 // without Config.Refresh.
-var ErrRefreshNotConfigured = errors.New("catalog refresh not configured")
+var ErrRefreshNotConfigured = errors.New("toolbelt: catalog refresh not configured")
 
 // CatalogInfo reports the live catalog's provenance and freshness: what
 // is loaded (refs, generation timestamp, entry count), where it came

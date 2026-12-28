@@ -1466,14 +1466,15 @@ func TestAddRoute_ForgeReaderErrorIsNotEchoed(t *testing.T) {
 	}
 }
 
-// An apt refusal answers its own code with the reason as its message.
+// An apt refusal answers its own code with the reason as its message, which does
+// not name the library.
 func TestWriteEngineError_AptUnavailable(t *testing.T) {
 	rec := httptest.NewRecorder()
 	err := fmt.Errorf("jq: resolve latest version: %w", toolbelt.ErrAptUnavailable)
 	newRouteServer(nil, nil).writeEngineError(rec, httptest.NewRequest(http.MethodPost, "/api/tools", http.NoBody), err)
 	var body httpserver.ErrorResponse
 	if jerr := json.Unmarshal(rec.Body.Bytes(), &body); jerr != nil || rec.Code != http.StatusConflict ||
-		body.Code != toolbelt.ErrorCodeAptUnavailable || body.Message != err.Error() || body.Remediation == "" {
+		body.Code != toolbelt.ErrorCodeAptUnavailable || body.Message != "jq: resolve latest version: apt is unavailable" || body.Remediation == "" {
 		t.Errorf("apt unavailable = %d %s, want 409 %s with the reason and a remediation", rec.Code, rec.Body.String(), toolbelt.ErrorCodeAptUnavailable)
 	}
 }

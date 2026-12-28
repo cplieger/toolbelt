@@ -165,7 +165,7 @@ func TestReconcile_AnUnreadableStateStopsBeforeInstalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if final := waitJob(t, e, jv.ID); final.State != JobFailed || !strings.Contains(final.Error, ErrStateUnreadable.Error()) {
+	if final := waitJob(t, e, jv.ID); final.State != JobFailed || !strings.Contains(final.Error, "install state unreadable") {
 		t.Fatalf("reconcile = %s %q, want failed with ErrStateUnreadable", final.State, final.Error)
 	}
 	st := mustState(t, e.store)

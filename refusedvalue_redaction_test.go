@@ -71,7 +71,7 @@ func TestRefusedUpstreamValuesAreNamedByField(t *testing.T) {
 			"aqua: version is not a release tag, which allows only letters, digits, '.', '-', '_', '+', '@' and '/' between segments",
 		},
 		"verified goarch":      {httpRoot.Verify(goarchAMD64, m), "aqua: goarches[1] is not amd64 or arm64"},
-		"unknown job":          {waited(), "unknown job"},
+		"unknown job":          {waited(), "toolbelt: unknown job"},
 		"claimed bin name":     {claimLongName(t), "declared file files[0] could not be linked: look up the bin/ entry: file name too long"},
 		"format":               {resolve(httpPkg(m, nil)), "aqua: format is not supported"},
 		"checksum type":        {resolve(httpPkg("", sums(m, "sha256", ""))), "aqua: checksum.type is not supported"},

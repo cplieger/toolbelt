@@ -235,7 +235,7 @@ func TestNew_RefusesADotDotRoot(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			_, err := New(tc.cfg)
-			if err == nil || !strings.Contains(err.Error(), "toolbelt: "+tc.field+" ") || !strings.Contains(err.Error(), `must not contain a ".." component`) {
+			if !errors.Is(err, ErrConfig) || !strings.Contains(err.Error(), ": "+tc.field+" ") || !strings.Contains(err.Error(), `must not contain a ".." component`) {
 				t.Errorf("New = %v, want the dot-dot %s refused", err, tc.field)
 			}
 		})

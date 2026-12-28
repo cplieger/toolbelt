@@ -2,6 +2,17 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Errors name the library, and a wrong setting is `ErrConfig`
+
+- `New` answers a value your app got wrong in `Config`, such as a missing folder or a name that is none, with an error that matches the new `ErrConfig`.
+- The text of each exported error now begins with `toolbelt: `. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
+- With no logger, a line goes to `slog.Default()` as it is when the line is logged, where it was the one from when `New` ran. A panic in `OnJobChanged` or `OnJobOutput` is logged and ends that one call, where it ended your app.
+
+Steps:
+
+1. If your code or tests compare the text of such an error, use `errors.Is`.
+2. If your app shows an error of a Go call to a person, cut the leading `toolbelt: ` off.
+
 ## A tool follows prereleases only when it says so
 
 Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.

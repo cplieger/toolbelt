@@ -13,6 +13,7 @@ import (
 
 	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 
@@ -20,42 +21,44 @@ import (
 // carries the dependent names, *EssentialError the essential tool and
 // *RootIntegrityError the offending roots (errors.As).
 var (
+	// ErrConfig marks a New refused for a value the app itself got wrong.
+	ErrConfig = errors.New("toolbelt: invalid config")
 	// ErrNotFound marks an operation on a tool the manifest doesn't have.
-	ErrNotFound = errors.New("tool not found")
+	ErrNotFound = errors.New("toolbelt: tool not found")
 	// ErrExists marks an Add of a name the manifest already holds.
-	ErrExists = errors.New("tool already exists")
+	ErrExists = errors.New("toolbelt: tool already exists")
 	// ErrHasDependents marks a refused remove/disable: enabled entries
 	// still require the tool (directly or as an implied backend).
-	ErrHasDependents = errors.New("tool has dependents")
+	ErrHasDependents = errors.New("toolbelt: tool has dependents")
 	// ErrEssential marks a refused remove: the consumer's bundled-tools
 	// file declares this tool necessary (CatalogEntry.Essential).
 	// Disabling it is still allowed — see that field for why only deletion
 	// is refused.
-	ErrEssential = errors.New("tool is essential to this application")
+	ErrEssential = errors.New("toolbelt: tool is essential to this application")
 	// ErrDisabled marks an install attempt on a disabled template.
 	// Enabling is an explicit state change (Patch Disabled=false), never
 	// a side effect of a retry.
-	ErrDisabled = errors.New("tool is disabled")
+	ErrDisabled = errors.New("toolbelt: tool is disabled")
 	// ErrUnknownJob marks a Wait on a job id the queue does not know:
 	// never enqueued, or the job ended before the Wait began and its
 	// result has since been dropped from the retained history.
-	ErrUnknownJob = errors.New("unknown job")
+	ErrUnknownJob = errors.New("toolbelt: unknown job")
 	// ErrRootIntegrity marks a New refused because a managed root is not a
 	// directory, cannot be inspected or, beneath ToolsDir, leads outside it.
 	// *RootIntegrityError names each one.
-	ErrRootIntegrity = errors.New("managed root failed the integrity check")
+	ErrRootIntegrity = errors.New("toolbelt: managed root failed the integrity check")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
 	// reconcile already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
-	ErrQueueFull = errors.New("too many queued tool jobs")
+	ErrQueueFull = errors.New("toolbelt: too many queued tool jobs")
 	// ErrShuttingDown marks a job refused, or a probe cut short, because
 	// Shutdown has begun.
-	ErrShuttingDown = errors.New("engine shutting down")
+	ErrShuttingDown = errors.New("toolbelt: engine shutting down")
 	// ErrDpkgInterrupted marks an apt job apt-get refused because an earlier
 	// dpkg run was interrupted. The engine never repairs dpkg: an operator
 	// runs dpkg --configure -a where the engine runs, then retries the job.
 	// Job.ErrorCode is ErrorCodeDpkgInterrupted.
-	ErrDpkgInterrupted = errors.New("dpkg was interrupted: an operator must run dpkg --configure -a")
+	ErrDpkgInterrupted = errors.New("toolbelt: dpkg was interrupted: an operator must run dpkg --configure -a")
 	// ErrStateUnreadable marks an operation refused because tools-state.json,
 	// the record of what the engine installed, exists but cannot be read or
 	// decoded. The file is left as it is, so the refusal lasts until an
@@ -1479,7 +1482,7 @@ func (e *Engine) runInstall(ctx context.Context, j *job, names []string, output 
 		if err := e.installTool(ctx, n, output); err != nil {
 			fails.add(n, err)
 			blockers[n] = blocker{err: err}
-			output(fmt.Sprintf("ERROR %s: %v", n, err))
+			output(fmt.Sprintf("ERROR %s: %s", n, errtext.Plain(err)))
 		}
 	}
 	return fails.err()
@@ -1518,7 +1521,7 @@ func (e *Engine) recordUnplanned(m *Manifest, unplanned []planFailure, output fu
 	fails := &installError{}
 	for _, u := range unplanned {
 		fails.add(u.name, u.err)
-		output(fmt.Sprintf("ERROR %s: %v", u.name, u.err))
+		output(fmt.Sprintf("ERROR %s: %s", u.name, errtext.Plain(u.err)))
 		rows := u.stranded
 		if !slices.Contains(rows, u.name) {
 			rows = append(rows, u.name)
@@ -2009,7 +2012,7 @@ func (e *Engine) settleAptHold(ctx context.Context, name string, installErr erro
 	if herr == nil {
 		return installErr
 	}
-	output(fmt.Sprintf("ERROR %s: %v", name, herr))
+	output(fmt.Sprintf("ERROR %s: %s", name, errtext.Plain(herr)))
 	err := errors.Join(installErr, herr)
 	if serr := e.recordFailure(name, err); serr != nil {
 		e.log.Error("toolbelt: apt hold failure not recorded", "tool", name, "error", serr)
@@ -2131,7 +2134,7 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, outp
 			return cerr
 		}
 		err := installCheckError(fmt.Sprintf("installed %s but its install check failed: %s%s", st.InstalledVersion, v.Reason, scriptsHint(st.SkippedScripts)), &v)
-		output(fmt.Sprintf("ERROR %s: %v", name, err))
+		output(fmt.Sprintf("ERROR %s: %s", name, errtext.Plain(err)))
 		if serr := e.recordFailure(name, err); serr != nil {
 			e.log.Error("toolbelt: verification failure not recorded", "tool", name, "error", serr)
 		}
@@ -2148,7 +2151,7 @@ func (e *Engine) recordFailure(name string, cause error) error {
 // storedError is the one rendering of an error kept for later display: a
 // tool's last_error and the catalog's last refresh error.
 func storedError(err error) string {
-	return textsafe.SanitizeSingleLine(err.Error())
+	return textsafe.SanitizeSingleLine(errtext.Plain(err))
 }
 
 // pruneSuperseded applies the retention policy to a tool's versioned
@@ -2332,11 +2335,11 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	}
 	latest, err := e.updateTarget(ctx, n, &t)
 	if t.Version != "" && verdict.Is(err, errNoRelease) {
-		output(fmt.Sprintf("%s stays at %s: %v", n, t.Version, err))
+		output(fmt.Sprintf("%s stays at %s: %s", n, t.Version, errtext.Plain(err)))
 		return false, nil, nil
 	}
 	if err != nil {
-		output(fmt.Sprintf("%s: version check failed: %v", n, err))
+		output(fmt.Sprintf("%s: version check failed: %s", n, errtext.Plain(err)))
 		return false, err, nil
 	}
 	if latest == t.Version {
@@ -2344,7 +2347,7 @@ func (e *Engine) updateOne(ctx context.Context, m *Manifest, n string, explicit 
 	}
 	reason, err := e.candidateUninstallable(ctx, n, &t, latest)
 	if err != nil {
-		output(fmt.Sprintf("%s: version check failed: %v", n, err))
+		output(fmt.Sprintf("%s: version check failed: %s", n, errtext.Plain(err)))
 		return false, err, nil
 	}
 	if reason != "" {
