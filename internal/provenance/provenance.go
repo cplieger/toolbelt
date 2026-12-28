@@ -38,6 +38,7 @@ var (
 const (
 	issuer        = "https://token.actions.githubusercontent.com"
 	payloadType   = "application/vnd.in-toto+json"
+	statementType = "https://in-toto.io/Statement/v1"
 	predicateType = "https://slsa.dev/provenance/v1"
 )
 
@@ -60,6 +61,7 @@ type bundle struct {
 
 // statement is the signed text (https://in-toto.io/Statement/v1).
 type statement struct {
+	Type          string `json:"_type"`
 	PredicateType string `json:"predicateType"`
 	Subject       []struct {
 		Digest map[string]string `json:"digest"`
@@ -93,7 +95,7 @@ func check(raw []byte, repositoryID int64, digest string, roots, intermediates *
 	if json.Unmarshal(b.DSSEEnvelope.Payload, &st) != nil {
 		return false, nil
 	}
-	if st.PredicateType != predicateType {
+	if st.Type != statementType || st.PredicateType != predicateType {
 		return false, nil
 	}
 	key, err := signer(b.VerificationMaterial.Certificate.RawBytes, repositoryID, roots, intermediates)
