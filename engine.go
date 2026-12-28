@@ -256,7 +256,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		// The app's own words say why it is held; a row keeps those it was added with.
 		v.Description = cmp.Or(cat.Description, v.Description)
 	}
-	if latest != t.Version {
+	if latest != t.Version && s.refusedUntil(t, latest, time.Now()).IsZero() {
 		v.Latest = latest
 	}
 	return v
@@ -2114,7 +2114,10 @@ func (e *Engine) commitInstall(name string, t *Tool, res *installOutcome) error 
 		s.PMBins = res.pmBins
 		s.Checksum = res.checksum
 		s.LastError = ""
-		s.Refused = RefusedVersion{}
+		s.Source = t.Source
+		if s.Refused.Choice == refusalOf(t) {
+			s.Refused = RefusedVersion{}
+		}
 	}); err != nil {
 		return fmt.Errorf("record install state for %s: %w", name, err)
 	}

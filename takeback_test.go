@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -24,6 +25,7 @@ func versionedNpm(t *testing.T, programs map[string]string, newest *string) (e *
 		}
 	}
 	script := "#!/bin/sh\necho \"$*\" >> '" + argv + "'\nfor last; do :; done\nmkdir -p \"$NPM_CONFIG_PREFIX/lib/node_modules/x\"\necho '{}' > \"$NPM_CONFIG_PREFIX/lib/node_modules/x/package.json\"\n" +
+		"[ -e '" + dir + "'/block ] && [ \"$last\" = x@1.0.0 ] && sleep 60\n" +
 		"cp '" + dir + "'/\"${last#x@}\" \"$NPM_CONFIG_PREFIX/bin/x.new\" && mv \"$NPM_CONFIG_PREFIX/bin/x.new\" \"$NPM_CONFIG_PREFIX/bin/x\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "npm"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -72,6 +74,10 @@ func TestUpdate_APackageManagersBrokenVersionIsTakenBack(t *testing.T) {
 				t.Errorf("bin/x answers %q, row %s installed %s, last_error %q; want 1.0.0 back with the reason", got, row.Version, row.InstalledVersion, row.LastError)
 			}
 
+			if row.Latest != "" {
+				t.Errorf("latest = %s, want nothing an update of all would pass over", row.Latest)
+			}
+
 			calls := len(readArgv(t, argv))
 			final = update(t, e)
 			if out := strings.Join(final.OutputTail, "\n"); final.State != JobDone || len(readArgv(t, argv)) != calls || !strings.Contains(out, "2.0.0 did not work here on") {
@@ -92,23 +98,189 @@ func TestUpdate_APackageManagersBrokenVersionIsTakenBack(t *testing.T) {
 	}
 }
 
-// When the old version cannot be had any more, the job says how to go on.
-func TestUpdate_AnOldVersionThatIsGone(t *testing.T) {
+func reconcile(t *testing.T, e *Engine) *Job {
+	t.Helper()
+	job, _, err := e.Reconcile(ReconcileFull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return waitJob(t, e, job.ID)
+}
+
+// When the old version cannot be had at that moment, or does not work any more,
+// the job says so and the next pass goes on with it.
+func TestUpdate_TheWayBackFails(t *testing.T) {
+	for name, tc := range map[string]struct{ now, want string }{
+		"it is not there": {"", "npm failed"},
+		"it is broken":    {"#!/bin/sh\nexit 127\n", "installed 1.0.0 but its install check failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			newest := "2.0.0"
+			e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+			old := filepath.Join(filepath.Dir(argv), "1.0.0")
+			working, err := os.ReadFile(old)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(old); err != nil {
+				t.Fatal(err)
+			}
+			if tc.now != "" {
+				if err := os.WriteFile(old, []byte(tc.now), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			final := update(t, e)
+			if final.State != JobFailed || !strings.Contains(final.Error, "1.0.0 could not be installed again either") || !strings.Contains(final.Error, tc.want) {
+				t.Errorf("update = %s %q, want both failures", final.State, final.Error)
+			}
+			if row := rowOf(t, e); row.Version != "1.0.0" || row.LastError == "" {
+				t.Errorf("row = %s, last_error %q; want 1.0.0 asked for again", row.Version, row.LastError)
+			}
+			if err := os.WriteFile(old, working, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if final := reconcile(t, e); final.State != JobDone || runTool(e, "x") != "x 1" {
+				t.Errorf("the next pass = %s %q, x answers %q; want 1.0.0 back", final.State, final.Error, runTool(e, "x"))
+			}
+		})
+	}
+}
+
+// A stop in the middle of the way back leaves a row that the next pass brings
+// back.
+func TestUpdate_AStopDuringTheWayBack(t *testing.T) {
 	newest := "2.0.0"
-	e, _ := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
-	npm, err := os.ReadFile(filepath.Join(strings.SplitN(os.Getenv("PATH"), string(os.PathListSeparator), 2)[0], "npm"))
-	if err != nil || len(npm) == 0 {
+	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+	block := filepath.Join(filepath.Dir(argv), "block")
+	if err := os.WriteFile(block, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(strings.SplitN(os.Getenv("PATH"), string(os.PathListSeparator), 2)[0], "1.0.0")); err != nil {
+	job, err := e.Update()
+	if err != nil {
 		t.Fatal(err)
 	}
-	final := update(t, e)
-	if final.State != JobFailed || !strings.Contains(final.Error, "1.0.0 could not be installed again either") || !strings.Contains(final.Error, `set "version": "1.0.0" and "pin": true`) {
-		t.Errorf("update = %s %q, want both failures and the way by hand", final.State, final.Error)
+	until(t, "npm installs 1.0.0 again", func() bool { return len(readArgv(t, argv)) == 3 })
+	if !e.CancelJob(job.ID) {
+		t.Fatal("the job is not there to be stopped")
 	}
-	if got := rowOf(t, e); got.InstalledVersion != "2.0.0" || got.LastError == "" {
-		t.Errorf("row = %s, last_error %q; want what is really there", got.InstalledVersion, got.LastError)
+	waitJob(t, e, job.ID)
+	if row := rowOf(t, e); row.Version != "1.0.0" {
+		t.Errorf("row = %s after the stop, want 1.0.0", row.Version)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobDone || runTool(e, "x") != "x 1" {
+		t.Errorf("the next pass = %s %q, x answers %q; want 1.0.0 back", final.State, final.Error, runTool(e, "x"))
+	}
+}
+
+// A pinned tool that a person updates by its name goes back to its pin, and no
+// later pass tries again.
+func TestUpdate_APinnedToolGoesBackToItsPin(t *testing.T) {
+	newest := "2.0.0"
+	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+	pin := true
+	if _, err := e.Patch("x", PatchRequest{Pin: &pin}); err != nil {
+		t.Fatal(err)
+	}
+	if final := update(t, e, "x"); final.State != JobFailed {
+		t.Errorf("update = %s, want it failed", final.State)
+	}
+	calls := len(readArgv(t, argv))
+	reconcile(t, e)
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := m.Tools["x"]; row.Version != "1.0.0" || !row.Pin || len(readArgv(t, argv)) != calls || runTool(e, "x") != "x 1" {
+		t.Errorf("row %+v after %d more calls of npm, want the pin at 1.0.0 and no call", row, len(readArgv(t, argv))-calls)
+	}
+}
+
+// Installing the old version again, as after a deleted file, does not make the
+// refused one wanted.
+func TestUpdate_ARepairKeepsTheRefusal(t *testing.T) {
+	newest := "2.0.0"
+	e, argv := versionedNpm(t, map[string]string{"1.0.0": "echo x 1", "2.0.0": "exit 1"}, &newest)
+	update(t, e)
+	if err := os.Remove(filepath.Join(npmBinDir(e.toolsDir), "x")); err != nil {
+		t.Fatal(err)
+	}
+	if final := reconcile(t, e); final.State != JobDone {
+		t.Fatalf("the repair = %s %s", final.State, final.Error)
+	}
+	calls := len(readArgv(t, argv))
+	if update(t, e); len(readArgv(t, argv)) != calls {
+		t.Error("the update tried 2.0.0 again, want it passed over")
+	}
+}
+
+// What a person wrote on the row while the version was tried stays.
+func TestRefuse_LeavesAChangedRowAlone(t *testing.T) {
+	e := newTestEngineClient(t, nil, nil, nil)
+	seedManifest(t, e, map[string]Tool{"x": {Source: "npm:x", Version: "3.0.0"}})
+	e.refuse("x", &Tool{Source: "npm:x", Version: "2.0.0"}, "1.0.0")
+	if got := rowOf(t, e).Version; got != "3.0.0" {
+		t.Errorf("version = %s, want what the person wrote", got)
+	}
+}
+
+// TestPredecessorOf pins what counts as a version to go back to: a working one
+// of the same source that a package manager is about to overwrite, with the
+// choices it was installed with.
+func TestPredecessorOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		source, program string
+		st              ToolStatus
+		want            bool
+	}{
+		"npm":              {source: "npm:x", want: true},
+		"pip":              {source: "pip:x", want: true},
+		"cargo":            {source: "cargo:x", want: true},
+		"go":               {source: "go:example.com/x", want: true},
+		"a download":       {source: "release:github/o/x"},
+		"a script":         {source: SourceManual},
+		"another source":   {source: "npm:x", st: ToolStatus{Source: "npm:other"}},
+		"the same source":  {source: "npm:x", st: ToolStatus{Source: "npm:x"}, want: true},
+		"it does not work": {source: "npm:x", program: "exit 127"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEngineClient(t, nil, nil, nil)
+			writeStub(t, e, "x", cmp.Or(tc.program, "echo x 1"))
+			st := tc.st
+			st.InstalledVersion, st.Python, st.AllowScripts, st.Bins = "1.0.0", "3.14", true, []string{"x"}
+			got := e.predecessorOf(t.Context(), "x", &Tool{Source: tc.source, Version: "2.0.0", Python: "3.15"}, &st)
+			if (got != nil) != tc.want {
+				t.Fatalf("predecessor = %+v, want one: %v", got, tc.want)
+			}
+			if got != nil && (got.tool.Version != "1.0.0" || got.tool.Python != "3.14" || !got.tool.AllowScripts) {
+				t.Errorf("predecessor = %+v, want 1.0.0 with its own choices", got.tool)
+			}
+		})
+	}
+}
+
+// Only an error status that the old version did not give is a crash, and none
+// that refuses the argument.
+func TestPredecessor_Crashed(t *testing.T) {
+	fine := &predecessor{answer: probeVerdict{OK: true, Mode: probeModeExec}}
+	for name, tc := range map[string]struct {
+		before *predecessor
+		now    probeVerdict
+		want   bool
+	}{
+		"a crash":                {fine, probeVerdict{OK: true, exit: 1}, true},
+		"an answer":              {fine, probeVerdict{OK: true}, false},
+		"an unknown argument":    {fine, probeVerdict{OK: true, exit: 1, refused: true}, false},
+		"no version before":      {nil, probeVerdict{OK: true, exit: 1}, false},
+		"the old one did it too": {&predecessor{answer: probeVerdict{OK: true, Mode: probeModeExec, exit: 1}}, probeVerdict{OK: true, exit: 1}, false},
+		"the old one never ran":  {&predecessor{answer: probeVerdict{OK: true, Mode: probeModePresence}}, probeVerdict{OK: true, exit: 1}, false},
+	} {
+		if got := tc.before.crashed(&tc.now); got != tc.want {
+			t.Errorf("%s: crashed = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
@@ -145,6 +317,7 @@ func TestToolStatus_RefusedUntil(t *testing.T) {
 		now     time.Time
 	}{
 		"another version":     {row, "2.0.1", now},
+		"another source":      {Tool{Source: "npm:other", Version: "1.0.0"}, "2.0.0", now},
 		"a week later":        {row, "2.0.0", now.Add(day)},
 		"scripts are allowed": {Tool{Source: "npm:x", Version: "1.0.0", AllowScripts: true}, "2.0.0", now},
 		"another command":     {Tool{Source: "npm:x", Version: "1.0.0", VersionArgs: []string{"version"}}, "2.0.0", now},

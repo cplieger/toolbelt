@@ -128,6 +128,9 @@ type ToolStatus struct {
 	Refused RefusedVersion `json:"refused,omitzero"`
 	// InstalledVersion is the version last installed successfully.
 	InstalledVersion string `json:"installed_version,omitempty"`
+	// Source is where InstalledVersion came from, "" on a row recorded before the
+	// field existed.
+	Source string `json:"source,omitempty"`
 	// Python is the Tool.Python request the installed venv was built
 	// with; a manifest request that differs makes the next install rebuild it.
 	Python string `json:"python,omitempty"`

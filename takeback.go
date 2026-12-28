@@ -48,7 +48,7 @@ func (e *Engine) predecessorOf(ctx context.Context, name string, t *Tool, st *To
 	default:
 		return nil
 	}
-	if st.InstalledVersion == "" || st.InstalledVersion == t.Version {
+	if st.InstalledVersion == "" || st.InstalledVersion == t.Version || st.Source != "" && st.Source != t.Source {
 		return nil
 	}
 	old := *t
@@ -67,19 +67,25 @@ func (p *predecessor) crashed(v *probeVerdict) bool {
 }
 
 // takeBack installs p again after t failed with cause, and returns the job's
-// error, which says both.
+// error, which says both. The row goes back first, so that whatever stops the way
+// back, the next reconcile goes on with it.
 func (e *Engine) takeBack(ctx context.Context, name string, t *Tool, p *predecessor, cause error, output func(string)) error {
 	old := &p.tool
 	output(fmt.Sprintf("installing %s %s again, since %s does not work", name, old.Version, t.Version))
+	e.refuse(name, t, old.Version)
 	err := e.reinstall(ctx, name, old, output)
 	if end := ctx.Err(); end != nil {
 		return end
 	}
 	if err != nil {
-		return e.noteFailure(name, fmt.Errorf("%w. %s could not be installed again either: %w. To go back by hand, set \"version\": %q and \"pin\": true on the tool, and install it",
-			cause, old.Version, err, old.Version))
+		return e.noteFailure(name, fmt.Errorf("%w. %s could not be installed again either: %w. The next start tries it again, and so does an install of this tool",
+			cause, old.Version, err))
 	}
-	return e.keepInstalled(name, t, old.Version, cause)
+	return e.noteFailure(name, staysInUse(cause, old.Version))
+}
+
+func staysInUse(cause error, version string) error {
+	return fmt.Errorf("%w; %s stays in use", cause, version)
 }
 
 func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output func(string)) error {
@@ -100,25 +106,22 @@ func (e *Engine) reinstall(ctx context.Context, name string, old *Tool, output f
 	return e.verifyInstalled(ctx, name, old, nil, output)
 }
 
-// keepInstalled writes installed, the version that stays in use, back onto the
-// row that asked for t, and notes t's version as refused. The row's error is
-// cause with what became of it.
-func (e *Engine) keepInstalled(name string, t *Tool, installed string, cause error) error {
-	cause = fmt.Errorf("%w; %s stays in use", cause, installed)
+// refuse writes installed, the version that stays in use, back onto the row that
+// asked for t, a pinned one too, and notes t's version as refused.
+func (e *Engine) refuse(name string, t *Tool, installed string) {
 	err := e.store.MutateManifest(func(m *Manifest) error {
-		if cur, ok := m.Tools[name]; ok && !cur.Pin && sameRow(&cur, t) {
+		if cur, ok := m.Tools[name]; ok && sameRow(&cur, t) {
 			cur.Version = installed
 			m.Tools[name] = cur
 		}
 		return nil
 	})
 	if err != nil {
-		cause = errors.Join(cause, fmt.Errorf("record %s's version %s: %w", name, installed, err))
+		e.log.Error("toolbelt: the version that stays in use was not written to tools.json", "tool", name, "version", installed, "error", err)
 	}
-	if serr := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused = RefusedVersion{At: time.Now().UTC(), Choice: refusalOf(t)} }); serr != nil {
-		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", serr)
+	if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.Refused = RefusedVersion{At: time.Now().UTC(), Choice: refusalOf(t)} }); err != nil {
+		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", err)
 	}
-	return e.noteFailure(name, cause)
 }
 
 // installFailed records err, a failed install of t over st, and returns the
@@ -126,7 +129,8 @@ func (e *Engine) keepInstalled(name string, t *Tool, installed string, cause err
 // at that one.
 func (e *Engine) installFailed(name string, t *Tool, st *ToolStatus, err error) error {
 	if checkFailed(err) && st.InstalledVersion != "" && st.InstalledVersion != t.Version {
-		return e.keepInstalled(name, t, st.InstalledVersion, err)
+		e.refuse(name, t, st.InstalledVersion)
+		err = staysInUse(err, st.InstalledVersion)
 	}
 	return e.noteFailure(name, err)
 }
@@ -141,7 +145,7 @@ func (e *Engine) noteFailure(name string, cause error) error {
 // refusalOf names what was refused: t's version with every choice of the
 // person that can make it work after all.
 func refusalOf(t *Tool) string {
-	return keyenc.Join(append([]string{t.Version, t.Python, strconv.FormatBool(t.AllowScripts)}, t.VersionArgs...)...)
+	return keyenc.Join(append([]string{t.Source, t.Version, t.Python, strconv.FormatBool(t.AllowScripts)}, t.VersionArgs...)...)
 }
 
 // refusedUntil is until when an update of all tools passes over version for
