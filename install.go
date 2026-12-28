@@ -222,8 +222,8 @@ const downloadPrefix = ".dl-"
 
 // sweepDownloads removes the downloads that the end of an earlier process cut
 // short. Each can hold up to maxArtifactSize, and nothing else would look for them.
-func (in *installer) sweepDownloads() {
-	dirents, err := os.ReadDir(in.toolsDir)
+func sweepDownloads(toolsDir string, log *slog.Logger) {
+	dirents, err := os.ReadDir(toolsDir)
 	if err != nil {
 		return
 	}
@@ -231,8 +231,8 @@ func (in *installer) sweepDownloads() {
 		if !strings.HasPrefix(d.Name(), downloadPrefix) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(in.toolsDir, d.Name())); err != nil {
-			in.logger().Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
+		if err := os.RemoveAll(filepath.Join(toolsDir, d.Name())); err != nil {
+			log.Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
 		}
 	}
 }
