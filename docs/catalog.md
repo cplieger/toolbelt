@@ -80,7 +80,7 @@ It fails when one of these resolutions names a package type, archive format, tem
 
 `try` installs tools of the catalog for real. Each one gets an empty folder of its own, which `try` deletes afterwards. The file that `-out` names, `tries.json` by default, then says for each tool which version came, how it was checked and why it failed. `-parts` cuts the catalog into that many parts and `-part` chooses one of them, so a daily run can go through the catalog in a month. `-also` takes more names, separated by commas.
 
-`try` runs the programs that it installs, so give it a machine that you throw away, such as a CI job without rights. For more than a few tools it needs a GitHub token in `GITHUB_TOKEN`, and one that can only read is enough. Once GitHub's request limit is reached, `try` reports the tools that are left as not tried.
+`try` runs the programs that it installs, so give it a machine that you throw away, such as a CI job without rights. For more than a few tools it needs a GitHub token in `GITHUB_TOKEN`, and one that can only read is enough. `-for`, such as `-for 200m`, says how long it may begin new tools. When that time is up, or a request limit is reached, `try` reports the tools that are left as not tried.
 
 Overlays merge with `ApplyOverlay`, as at run time. Three checks differ. `verify` fails on an overlay file with a mistake, where the engine leaves the file out. It fails on a display patch for a tool the catalog lacks, where the engine skips it with a warning. It also skips the 400-entry floor that the compiler and the engine apply. Pin the command to the toolbelt version your server uses with `@vX.Y.Z`.
 

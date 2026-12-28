@@ -47,7 +47,11 @@ import (
 
 func main() {
 	log.SetOutput(stderr)
-	switch command := slices.Concat(os.Args[1:], []string{""})[0]; command {
+	command := ""
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
+	switch command {
 	case "verify":
 		runVerify(os.Args[2:])
 	case "try":
