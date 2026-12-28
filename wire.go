@@ -160,7 +160,7 @@ type ToolInfo struct {
 	ServerError string `json:"server_error,omitempty"`
 	// Checksum reports how the INSTALLED artifact's integrity was
 	// established (copied from ToolStatus.Checksum): "verified" or
-	// "unverified" per the definition's declared checksum source, empty
+	// "unverified" per the checksum the publisher or GitHub states, empty
 	// when the question does not apply (not installed, or a source with
 	// no artifact to checksum). A "no checksum" badge reads THIS, not
 	// the source kind — 252 of the catalog's aqua entries declare no

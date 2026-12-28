@@ -402,7 +402,7 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 		return "", in.refuseUnverified(name, version,
 			errors.New("the definition declares a checksum source but it resolved to no URL"))
 	default:
-		digest, err := in.githubDigest(ctx, spec.URL)
+		digest, err := in.githubDigest(ctx, spec)
 		if cerr := ctx.Err(); cerr != nil {
 			return "", cerr
 		}
