@@ -47,13 +47,13 @@ Steps:
 ## Errors name the library, and a wrong setting is `ErrConfig`
 
 - `New` answers a value your app got wrong in `Config`, such as a missing folder or a name that is none, with an error that matches the new `ErrConfig`.
-- The text of each exported error now begins with `toolbelt: `. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
+- The text of each exported error now begins with `toolbelt:` and a space. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
 - With no logger, a line goes to `slog.Default()` as it is when the line is logged, where it was the one from when `New` ran. A panic in `OnJobChanged` or `OnJobOutput` is logged and ends that one call, where it ended your app.
 
 Steps:
 
 1. If your code or tests compare the text of such an error, use `errors.Is`.
-2. If your app shows an error of a Go call to a person, cut the leading `toolbelt: ` off.
+2. If your app shows an error of a Go call to a person, cut the leading `toolbelt:` and its space off.
 
 ## A new kind of catalog entry no longer costs an older app the whole catalog
 
