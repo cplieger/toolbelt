@@ -522,13 +522,13 @@ func TestResolveDeclaredFiles_BehindALink(t *testing.T) {
 	}
 }
 
-// TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode pins the same
+// TestMakeAllExecutable_EnforcesTheStoredExecutableMode pins the same
 // property on the publish path, where a declared file's stored mode is
 // whatever the filesystem kept: an inheritable group ACE can widen what the
 // extraction asked for, and the bin/<name> symlink that follows puts the
 // result on PATH. The wider starting mode is real, set on disk and asserted by
 // the witness, so enforcement is what brings it back.
-func TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode(t *testing.T) {
+func TestMakeAllExecutable_EnforcesTheStoredExecutableMode(t *testing.T) {
 	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -562,6 +562,9 @@ func TestResolveDeclaredFiles_EnforcesTheStoredExecutableMode(t *testing.T) {
 	}
 	if want := []declaredBin{{name: "rg", rel: "bin/rg", file: 0}}; !slices.Equal(resolved, want) {
 		t.Fatalf("resolveDeclaredFiles = %v, want %v", resolved, want)
+	}
+	if err := makeAllExecutable(versDir, resolved); err != nil {
+		t.Fatalf("makeAllExecutable: %v", err)
 	}
 	bins, err := in.linkDeclaredBins(versDir, resolved)
 	if err != nil {

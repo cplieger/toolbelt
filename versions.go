@@ -55,7 +55,8 @@ const maxGoPackagePathLen = 4096
 const versionResponseCap = 4 << 20
 
 // releaseListCap bounds the one read that streams every release of a package.
-const releaseListCap = 64 << 20
+// npm's document for renovate was 75 MiB in December 2026.
+const releaseListCap = 256 << 20
 
 // errNoRelease is a source that has no release to give: an update leaves the
 // tool where it is.
@@ -83,7 +84,7 @@ type versionResolver struct {
 	client *http.Client
 	forges forges
 	log    *slog.Logger
-	cache  map[latestKey]string
+	cache  map[latestKey]decision
 	// aptIdx ensures a package index exists before apt-cache runs: with
 	// /var/lib/apt/lists empty, apt-cache answers "no Candidate line" and a
 	// first apt add reads as a broken package name.
@@ -93,7 +94,7 @@ type versionResolver struct {
 }
 
 func newVersionResolver(client *http.Client, f forges, aptIdx *aptIndex, log *slog.Logger) *versionResolver {
-	return &versionResolver{client: client, forges: f, log: log, cache: map[latestKey]string{}, aptIdx: aptIdx}
+	return &versionResolver{client: client, forges: f, log: log, cache: map[latestKey]decision{}, aptIdx: aptIdx}
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
@@ -122,21 +123,19 @@ func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
 	return key
 }
 
-// Cached returns the cached latest version for the tool, if any.
-func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) string {
+// Cached is the last answer for the tool, empty when it was not asked for.
+func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) decision {
 	key := toolLatestKey(t, aq)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	return v.cache[key]
 }
 
-// Latest resolves the newest upstream version for the tool and caches
-// it. aq carries the catalog's aqua definition when the source is
+// Latest resolves the newest upstream version for the tool. aq carries the catalog's aqua definition when the source is
 // aqua: (for version_source/filter/prefix semantics). Without Tool.Prereleases
 // it is what the maker calls the newest, or the highest release of a source
 // that names none; with it, the highest version there is.
 func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) (string, error) {
-	key := toolLatestKey(t, aq)
 	// apt's index refresh runs under aptUpdateBudget, which is longer than
 	// this budget.
 	if !strings.HasPrefix(t.Source, SourceApt+":") {
@@ -144,16 +143,13 @@ func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		ctx, cancel = context.WithTimeout(ctx, latestResolutionBudget)
 		defer cancel()
 	}
-	latest, err := v.resolve(ctx, t.Source, key.allowPre, aq)
+	latest, err := v.resolve(ctx, t.Source, t.Prereleases, aq)
 	if err != nil {
 		return "", err
 	}
 	if !validVersion(t.Source, latest) {
 		return "", fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
-	v.mu.Lock()
-	v.cache[key] = latest
-	v.mu.Unlock()
 	return latest, nil
 }
 
@@ -221,7 +217,7 @@ func (v *versionResolver) latestGitHubRelease(ctx context.Context, repo string) 
 // one that is not there, since GitHub answers 404 for the latest release of both.
 func (v *versionResolver) hasPrerelease(ctx context.Context, repo string) bool {
 	found := false
-	err := v.forges.github.newestReleases(ctx, repo, func(rels []forgeapi.Release) bool {
+	err := v.forges.github.newestReleases(ctx, repo, prereleasePages, func(rels []forgeapi.Release) bool {
 		found = slices.ContainsFunc(rels, func(r forgeapi.Release) bool { return r.Prerelease && !r.Draft })
 		return found
 	})
@@ -248,7 +244,7 @@ func (v *versionResolver) prereleaseAbove(ctx context.Context, repo, release str
 		prefix = aq.VersionPrefix
 	}
 	best, bestV, bestAt := release, parseTagVersion(release, prefix), time.Time{}
-	err := v.forges.github.newestReleases(ctx, repo, func(rels []forgeapi.Release) bool {
+	err := v.forges.github.newestReleases(ctx, repo, prereleasePages, func(rels []forgeapi.Release) bool {
 		for i := range rels {
 			r := &rels[i]
 			ver := parseTagVersion(r.TagName, prefix)
@@ -319,21 +315,31 @@ func releaseTag(tag string) string {
 }
 
 // carriesAsset reports whether r has the file aq's definition builds for it.
-// A definition that downloads no release file is not judged, and without a
-// definition any file will do: the install picks among them.
+// Without a definition any file will do: the install picks among them.
 func carriesAsset(r *forgeapi.Release, aq *AquaPackage) bool {
-	switch {
-	case aq == nil:
+	if aq == nil {
 		return len(r.Assets) > 0
-	case aq.Type != aquaTypeGitHubRelease:
-		return true
+	}
+	_, ok := assetOf(r, aq)
+	return ok
+}
+
+// assetOf is the file aq's definition builds for r, "" for a definition that
+// downloads no release file, which is not judged.
+func assetOf(r *forgeapi.Release, aq *AquaPackage) (name string, ok bool) {
+	if aq.Type != aquaTypeGitHubRelease {
+		return "", true
 	}
 	spec, err := aq.ResolveSpec(r.TagName)
 	if err != nil {
-		return false
+		return "", false
 	}
 	u, err := url.Parse(spec.URL)
-	return err == nil && slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == path.Base(u.Path) })
+	if err != nil {
+		return "", false
+	}
+	name = path.Base(u.Path)
+	return name, slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == name })
 }
 
 // latestGitLabRelease picks by version across every release, because GitLab
@@ -382,9 +388,8 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 // tag and no release; else the GitHub releases/latest endpoint.
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
-		if allowPre && ref == "golang/go" {
-			// Without it the index holds the supported releases alone.
-			feed += "&include=all"
+		if allowPre && ref == golangGo {
+			feed += allGoVersions
 		}
 		return v.latestFromFeed(ctx, weburl.New(feed), aq, allowPre)
 	}
@@ -441,42 +446,68 @@ func refRepo(ref string) (owner, repo string) {
 // the quota the feed exists to avoid.
 var runtimeVersionFeeds = map[string]string{
 	"nodejs/node": "https://nodejs.org/dist/index.json",
-	"golang/go":   "https://go.dev/dl/?mode=json",
+	golangGo:      "https://go.dev/dl/?mode=json",
 }
 
+const golangGo = "golang/go"
+
+// allGoVersions asks go.dev for more than the supported releases.
+const allGoVersions = "&include=all"
+
 func (v *versionResolver) latestFromFeed(ctx context.Context, feedURL weburl.URL, aq *AquaPackage, allowPre bool) (string, error) {
-	prefix, filter := "", ""
-	if aq != nil {
-		prefix, filter = aq.VersionPrefix, aq.VersionFilter
+	candidates, err := v.feedVersions(ctx, feedURL, aq, allowPre)
+	if err != nil {
+		return "", err
 	}
+	if pick := latestTag(candidates, versionPrefix(aq), allowPre); pick != "" {
+		return pick, nil
+	}
+	return "", fmt.Errorf("%s: %w", feedURL, errOnlyPrereleases)
+}
+
+// feedVersions is every version of a runtime's index that passes the package's
+// version_filter and version_prefix.
+func (v *versionResolver) feedVersions(ctx context.Context, feedURL weburl.URL, aq *AquaPackage, allowPre bool) ([]string, error) {
 	var releases []struct {
 		Version string `json:"version"`
 	}
 	if err := v.getJSON(ctx, labelVersionFeed, feedURL, &releases); err != nil {
-		return "", err
+		return nil, err
 	}
-	var candidates []string
-	named := false
+	names := make([]string, 0, len(releases))
+	for _, r := range releases {
+		if r.Version != "" {
+			names = append(names, r.Version)
+		}
+	}
+	if len(names) == 0 {
+		return nil, weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
+	}
+	candidates := passing(names, aq, allowPre)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("no version in %s passes the version filter", feedURL)
+	}
+	return candidates, nil
+}
+
+// passing is the names that aq's version_filter and version_prefix let through.
+func passing(names []string, aq *AquaPackage, allowPre bool) []string {
+	filter := ""
+	if aq != nil {
+		filter = aq.VersionFilter
+	}
 	passes := tagPasses
 	if allowPre {
 		passes = prereleasePasses
 	}
-	for _, r := range releases {
-		named = named || r.Version != ""
-		if r.Version != "" && passes(r.Version, prefix, filter) {
-			candidates = append(candidates, r.Version)
-		}
+	return slices.DeleteFunc(names, func(name string) bool { return !passes(name, versionPrefix(aq), filter) })
+}
+
+func versionPrefix(aq *AquaPackage) string {
+	if aq == nil {
+		return ""
 	}
-	switch {
-	case !named:
-		return "", weburl.Fixed(fmt.Sprintf("the release list of %s names no version", feedURL), ErrUpstream)
-	case len(candidates) == 0:
-		return "", fmt.Errorf("no version in %s passes the version filter", feedURL)
-	}
-	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
-		return pick, nil
-	}
-	return "", fmt.Errorf("%s: %w", feedURL, errOnlyPrereleases)
+	return aq.VersionPrefix
 }
 
 // listPageCap bounds a paginated version-list walk. golang/go's tag list
@@ -495,33 +526,32 @@ const listPageSize = 100
 // collects every filter-passing candidate, and picks the maximum with
 // latestTag, never trusting response order.
 func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) (string, error) {
-	prefix := ""
-	filter := ""
-	if aq != nil {
-		prefix = aq.VersionPrefix
-		filter = aq.VersionFilter
-	}
-	tags, err := v.forges.github.tags(ctx, owner+"/"+repo)
+	candidates, err := v.taggedVersions(ctx, owner, repo, aq, allowPre)
 	if err != nil {
-		return "", fmt.Errorf("tags of the package's repository: %w", err)
+		return "", err
 	}
-	var candidates []string
-	passes := tagPasses
-	if allowPre {
-		passes = prereleasePasses
-	}
-	for _, t := range tags {
-		if passes(t.Name, prefix, filter) {
-			candidates = append(candidates, t.Name)
-		}
-	}
-	if len(candidates) == 0 {
-		return "", errors.New("no tag of the package's repository passes the version filter")
-	}
-	if pick := latestTag(candidates, prefix, allowPre); pick != "" {
+	if pick := latestTag(candidates, versionPrefix(aq), allowPre); pick != "" {
 		return pick, nil
 	}
 	return "", fmt.Errorf("tags of the package's repository: %w", errOnlyPrereleases)
+}
+
+// taggedVersions is every tag that passes the package's version_filter and
+// version_prefix.
+func (v *versionResolver) taggedVersions(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) ([]string, error) {
+	tags, err := v.forges.github.tags(ctx, owner+"/"+repo)
+	if err != nil {
+		return nil, fmt.Errorf("tags of the package's repository: %w", err)
+	}
+	names := make([]string, 0, len(tags))
+	for _, t := range tags {
+		names = append(names, t.Name)
+	}
+	candidates := passing(names, aq, allowPre)
+	if len(candidates) == 0 {
+		return nil, errors.New("no tag of the package's repository passes the version filter")
+	}
+	return candidates, nil
 }
 
 // tagPasses reports whether a tag satisfies the package's version prefix
@@ -682,58 +712,74 @@ func (v *versionResolver) npmTags(ctx context.Context, pkg string) ([]string, er
 // versionResponseCap. With allowPre the releases are read too, under
 // releaseListCap, for the highest one with a file its maker did not withdraw.
 func (v *versionResolver) latestPyPI(ctx context.Context, pkg string, allowPre bool) (string, error) {
-	u := weburl.New("https://pypi.org/pypi/" + url.PathEscape(pkg) + "/json")
-	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
-	defer cancel()
-	version, err := httpclient.Do(ctx, func(ctx context.Context) (string, error) {
-		return v.pypiVersionOnce(ctx, u, allowPre)
-	}, httpclient.WithMaxAttempts(3), httpclient.WithLabel(labelRegistry), httpclient.WithLogger(v.log),
-		httpclient.WithRateLimitRetry(httpclient.RetryAfterCap))
+	limit := int64(versionResponseCap)
+	if allowPre {
+		limit = releaseListCap
+	}
+	doc, err := streamJSON(ctx, v, pypiURL(pkg), limit, func(r io.Reader) (pypiDocument, error) { return readPyPI(r, allowPre) })
 	if err != nil {
-		return "", requestError(hostRequest(u), err)
+		return "", err
 	}
-	if version == "" {
+	version := doc.latest()
+	switch {
+	case version == "":
 		return "", noVersion("pypi package", pkg)
-	}
-	if !allowPre && isPrereleaseTag(pythonTag(version), "") {
+	case !allowPre && isPrereleaseTag(pythonTag(version), ""):
 		return "", fmt.Errorf("pypi package %q: %w", pkg, errOnlyPrereleases)
 	}
 	return version, nil
 }
 
-// pypiVersionOnce is one attempt, whose error latestPyPI renders. A status
-// keeps its Retry-After for httpclient.Do, and a failure a retry cannot
-// change is Permanent, as GetBytes leaves a body read unretried.
-func (v *versionResolver) pypiVersionOnce(ctx context.Context, u weburl.URL, allowPre bool) (string, error) {
-	limit := int64(versionResponseCap)
-	if allowPre {
-		limit = releaseListCap
+func pypiURL(pkg string) weburl.URL {
+	return weburl.New("https://pypi.org/pypi/" + url.PathEscape(pkg) + "/json")
+}
+
+// streamJSON GETs u and reads at most limit bytes of its answer with read,
+// which keeps what it needs, so a document of many MiB costs little memory. It
+// retries as fetchJSON does.
+func streamJSON[T any](ctx context.Context, v *versionResolver, u weburl.URL, limit int64, read func(io.Reader) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, versionLookupBudget)
+	defer cancel()
+	out, err := httpclient.Do(ctx, func(ctx context.Context) (T, error) {
+		return streamOnce(ctx, v, u, limit, read)
+	}, httpclient.WithMaxAttempts(3), httpclient.WithLabel(labelRegistry), httpclient.WithLogger(v.log),
+		httpclient.WithRateLimitRetry(httpclient.RetryAfterCap))
+	if err != nil {
+		return out, requestError(hostRequest(u), err)
 	}
+	return out, nil
+}
+
+// streamOnce is one attempt, whose error streamJSON renders. A status keeps its
+// Retry-After for httpclient.Do, and a failure a retry cannot change is
+// Permanent, as GetBytes leaves a body read unretried.
+func streamOnce[T any](ctx context.Context, v *versionResolver, u weburl.URL, limit int64, read func(io.Reader) (T, error)) (out T, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.Raw(), http.NoBody)
 	if err != nil {
-		return "", httpclient.Permanent(err)
+		return out, httpclient.Permanent(err)
 	}
+	nameClient(req)
 	res, err := v.client.Do(req)
 	if err != nil {
-		return "", err
+		return out, err
 	}
 	defer res.Body.Close()
 	if statusErr := httpclient.CheckStatus(res); statusErr != nil {
-		return "", retryAfterError{err: statusErr, wait: httpclient.ParseRetryAfter(res.Header.Get("Retry-After"))}
+		return out, retryAfterError{err: statusErr, wait: httpclient.ParseRetryAfter(res.Header.Get("Retry-After"))}
 	}
 	body := &countingReader{r: io.LimitReader(res.Body, limit)}
-	version, err := pypiVersion(body, allowPre)
+	out, err = read(body)
 	switch {
 	case body.err != nil:
-		return "", httpclient.Permanent(body.err)
+		return out, httpclient.Permanent(body.err)
 	case err != nil && body.n >= limit:
 		// What it looks for was not in the first bytes, which a retry does not
 		// change.
-		return "", weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", limit), httpclient.NewResponseTooLargeError(limit))
+		return out, weburl.Fixed(fmt.Sprintf("no info in the first %d bytes", limit), httpclient.NewResponseTooLargeError(limit))
 	case err != nil:
-		return "", httpclient.Permanent(weburl.Fixed("response is not the expected JSON", ErrUpstream))
+		return out, httpclient.Permanent(weburl.Fixed("response is not the expected JSON", ErrUpstream))
 	}
-	return version, nil
+	return out, nil
 }
 
 // retryAfterError carries a status answer's Retry-After to httpclient.Do, as
@@ -764,20 +810,42 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// errInfoRead stops pypiVersion's walk once the info member is decoded.
+// pypiDocument is what the engine reads of PyPI's document for a package:
+// the newest release and, when asked for, every release.
+type pypiDocument struct {
+	version  string
+	releases []offer
+}
+
+// latest is the version the document names or a higher one of its releases.
+func (d *pypiDocument) latest() string {
+	if parseTagVersion(pythonTag(d.version), "") == nil {
+		// One go-version cannot rank, such as 1!1.0.
+		return d.version
+	}
+	names := []string{d.version}
+	for _, o := range d.releases {
+		if !o.withdrawn {
+			names = append(names, o.version)
+		}
+	}
+	return highestPythonRelease(names)
+}
+
+// errInfoRead stops readPyPI's walk once the info member is decoded.
 var errInfoRead = errors.New("info read")
 
-// pypiVersion walks PyPI's document to its "info" member and returns that
-// member's "version", reading no further, or with allowPre the highest of it
-// and the prereleases among the "releases".
-func pypiVersion(r io.Reader, allowPre bool) (string, error) {
+// readPyPI walks PyPI's document to its "info" member and reads no further, or
+// with all to its "releases" too.
+func readPyPI(r io.Reader, all bool) (pypiDocument, error) {
 	dec := jsontext.NewDecoder(r)
-	var version string
-	releases := make([]string, 0, 64)
+	var doc pypiDocument
 	err := eachMember(dec, func(key string) error {
 		switch {
-		case key == "releases" && allowPre:
-			return pypiReleases(dec, &releases)
+		case key == "releases" && all:
+			var err error
+			doc.releases, err = pypiReleases(dec)
+			return err
 		case key != "info":
 			return dec.SkipValue()
 		}
@@ -787,38 +855,42 @@ func pypiVersion(r io.Reader, allowPre bool) (string, error) {
 		if err := jsonv2.UnmarshalDecode(dec, &info); err != nil {
 			return err
 		}
-		version = info.Version
-		if allowPre {
+		doc.version = info.Version
+		if all {
 			return nil
 		}
 		return errInfoRead
 	})
 	if err != nil && !errors.Is(err, errInfoRead) {
-		return "", err
+		return pypiDocument{}, err
 	}
-	if parseTagVersion(pythonTag(version), "") == nil {
-		// One go-version cannot rank, such as 1!1.0.
-		return version, nil
-	}
-	return highestPythonRelease(append(releases, version)), nil
+	return doc, nil
 }
 
-// pypiReleases adds each release that holds a file its maker did not withdraw
-// ("yanked", https://peps.python.org/pep-0592/).
-func pypiReleases(dec *jsontext.Decoder, releases *[]string) error {
-	type file struct {
-		Yanked bool `json:"yanked"`
-	}
-	return eachMember(dec, func(release string) error {
-		var files []file
+// pypiReleases reads each release with the time of its last file. One without
+// a file, or whose every file its maker withdrew ("yanked",
+// https://peps.python.org/pep-0592/), is withdrawn.
+func pypiReleases(dec *jsontext.Decoder) ([]offer, error) {
+	var out []offer
+	err := eachMember(dec, func(release string) error {
+		var files []struct {
+			Uploaded time.Time `json:"upload_time_iso_8601"`
+			Yanked   bool      `json:"yanked"`
+		}
 		if err := jsonv2.UnmarshalDecode(dec, &files); err != nil {
 			return err
 		}
-		if slices.ContainsFunc(files, func(f file) bool { return !f.Yanked }) {
-			*releases = append(*releases, release)
+		o := offer{version: release, withdrawn: true}
+		for _, f := range files {
+			o.withdrawn = o.withdrawn && f.Yanked
+			if f.Uploaded.After(o.out) {
+				o.out = f.Uploaded
+			}
 		}
+		out = append(out, o)
 		return nil
 	})
+	return out, err
 }
 
 // highestPythonRelease is the highest of releases, "" for none.
@@ -877,6 +949,12 @@ func noVersion(kind, name string) error {
 // proxy's metadata only, so unlike the go command it does not check that the
 // module provides the package.
 func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, allowPre bool) (string, error) {
+	return v.goModuleVersion(ctx, pkgPath, func(versions []string) string { return highestModuleVersion(versions, allowPre) })
+}
+
+// goModuleVersion is latestGoModule for the version that pick takes, "" for
+// none.
+func (v *versionResolver) goModuleVersion(ctx context.Context, pkgPath string, pick func(versions []string) string) (string, error) {
 	if len(pkgPath) >= maxGoPackagePathLen {
 		return "", fmt.Errorf("go package path of %d bytes reaches the %d-byte limit", len(pkgPath), maxGoPackagePathLen)
 	}
@@ -888,7 +966,7 @@ func (v *versionResolver) latestGoModule(ctx context.Context, pkgPath string, al
 		return "", errors.New("invalid go package path")
 	}
 	for _, mod := range goModulePrefixes(pkgPath) {
-		ver, found, err := v.latestModuleVersion(ctx, mod, allowPre)
+		ver, found, err := v.moduleVersion(ctx, mod, pick)
 		if err != nil {
 			return "", err
 		}
@@ -909,16 +987,16 @@ func goModulePrefixes(pkgPath string) []string {
 	return out
 }
 
-// latestModuleVersion reads one module's latest version from the proxy;
+// moduleVersion reads from the proxy the version of one module that pick takes;
 // found is false when the proxy has no such module.
-func (v *versionResolver) latestModuleVersion(ctx context.Context, modPath string, allowPre bool) (version string, found bool, err error) {
+func (v *versionResolver) moduleVersion(ctx context.Context, modPath string, pick func([]string) string) (version string, found bool, err error) {
 	// EscapePath refuses a prefix that is not a module path, which names none.
 	esc, err := module.EscapePath(modPath)
 	if err != nil {
 		return "", false, nil
 	}
 	l := &moduleLookup{v: v, path: modPath, base: "https://proxy.golang.org/" + esc + "/@", mods: map[string][]byte{}}
-	return l.latest(ctx, allowPre)
+	return l.version(ctx, pick)
 }
 
 // moduleLookup is one module's lookup on the proxy
@@ -931,14 +1009,14 @@ type moduleLookup struct {
 	base string            // https://proxy.golang.org/<escaped path>/@
 }
 
-func (l *moduleLookup) latest(ctx context.Context, allowPre bool) (version string, found bool, err error) {
+func (l *moduleLookup) version(ctx context.Context, pick func([]string) string) (version string, found bool, err error) {
 	candidates, found, err := l.candidates(ctx)
 	if err != nil || !found {
 		return "", false, err
 	}
 	// Retractions only remove versions, so no go.mod can give the row a
 	// version the candidates lack.
-	if highestModuleVersion(candidates, allowPre) == "" {
+	if pick(candidates) == "" {
 		return "", false, l.refusal(errOnlyPrereleases)
 	}
 	source, err := l.retractionSource(ctx, candidates)
@@ -963,14 +1041,14 @@ func (l *moduleLookup) latest(ctx context.Context, allowPre bool) (version strin
 	if err != nil {
 		return "", false, err
 	}
-	pick := highestModuleVersion(eligible, allowPre)
-	if pick == "" {
+	picked := pick(eligible)
+	if picked == "" {
 		return "", false, l.refusal(errOnlyPrereleases)
 	}
-	if err := l.checkPick(ctx, pick); err != nil {
+	if err := l.checkPick(ctx, picked); err != nil {
 		return "", false, err
 	}
-	return pick, true, nil
+	return picked, true, nil
 }
 
 // candidates lists the module's tags from its version list, or the version
@@ -1267,6 +1345,12 @@ func isNotFound(err error) bool {
 	return ok && (se.Code == http.StatusNotFound || se.Code == http.StatusGone)
 }
 
+// clientName is the engine's User-Agent at a registry. crates.io refuses Go's
+// own (https://crates.io/data-access).
+const clientName = "tool-installer/1.0"
+
+func nameClient(r *http.Request) { r.Header.Set("User-Agent", clientName) }
+
 // Labels name a lookup in httpclient's log lines (its operation attribute).
 const (
 	labelRegistry    = "registry lookup"
@@ -1289,6 +1373,7 @@ func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label
 		httpclient.WithMaxBodyBytes(maxBytes),
 		httpclient.WithLabel(label),
 		httpclient.WithLogger(log),
+		httpclient.WithHeaders(nameClient),
 	)
 	if err != nil {
 		return requestError(op, err)

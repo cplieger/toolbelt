@@ -26,8 +26,8 @@ import (
 // typescript-language-server is beside TypeScript 7. So each one an app names a
 // command for is started once and asked to initialize, as an editor does first.
 
-// lspAnswerWait is how long the servers of one job may take together, since an
-// app can wait for its first job before it opens. Silence after it is no
+// lspAnswerWait is how long the servers of one job may take together, since a
+// person's install can wait behind it. Silence after it is no
 // verdict: a busy host can be slow, and a false alarm sends a person after
 // nothing. A package var so a test need not wait for it.
 var lspAnswerWait = 30 * time.Second
@@ -75,14 +75,47 @@ func (c *serverChecks) set(name string, v serverCheck) {
 	c.byName[name] = v
 }
 
+// queueServerCheck queues a job of its own for checkServers, when there is a
+// server to ask: what waits for an install does not wait for that.
+func (e *Engine) queueServerCheck() {
+	ask, err := e.anyServerToAsk()
+	if ask {
+		_, err = e.queue.Enqueue(JobKindCheckServers, nil)
+	}
+	if err != nil && !errors.Is(err, ErrShuttingDown) {
+		e.log.Warn("toolbelt: the language servers are not asked", "error", err)
+	}
+}
+
+func (e *Engine) anyServerToAsk() (bool, error) {
+	m, st, err := e.serverRows()
+	if err != nil {
+		return false, err
+	}
+	for name := range m.Tools {
+		if command, _ := e.serverToAsk(name, m, &st); len(command) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *Engine) serverRows() (*Manifest, State, error) {
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return nil, State{}, err
+	}
+	st, err := e.store.State()
+	return m, st, err
+}
+
 // checkServers asks each installed language server that was itself installed, or
 // has a tool it needs that was, since it was last asked. It runs on the job
 // worker, one server after the other, and changes no tool.
-func (e *Engine) checkServers(ctx context.Context, output func(string)) {
-	m, merr := e.store.LoadManifest()
-	st, serr := e.store.State()
-	if merr != nil || serr != nil {
-		return
+func (e *Engine) checkServers(ctx context.Context, output func(string)) error {
+	m, st, err := e.serverRows()
+	if err != nil {
+		return err
 	}
 	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
 	defer cancel()
@@ -93,21 +126,28 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			continue
 		}
 		why, answered, err := e.askServer(wait, command)
-		if ctx.Err() != nil || err == nil && !answered && !first {
-			// A server that had only what the ones before it left of the wait is
-			// asked by the next job, which has their verdicts.
-			return
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
-		first = false
+		if err == nil && !answered && !first {
+			// A server that had only what the ones before it left of the wait is
+			// asked by a job after this one, which has their verdicts.
+			e.queueServerCheck()
+			return nil
+		}
 		if err != nil {
 			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
 			e.servers.forget(name)
 			continue
 		}
+		// Only a verdict ends the first turn: a job that is queued for the rest then
+		// finds fewer to ask, so the last one comes.
+		first = false
 		v.why = why
 		e.servers.set(name, v)
 		e.tellServer(name, why, answered, output)
 	}
+	return nil
 }
 
 // tellServer reports a server that cannot serve or did not say. The log gets
@@ -220,8 +260,8 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 // to it.
 var faultSignals = []syscall.Signal{syscall.SIGABRT, syscall.SIGBUS, syscall.SIGFPE, syscall.SIGILL, syscall.SIGSEGV, syscall.SIGSYS, syscall.SIGTRAP}
 
-// saysSomething reports whether err, how a server's run ended, is about the
-// server: its own end, or a file that is missing or no program. A host out of
+// saysSomething reports whether err, how a program's run ended, is about the
+// program: its own end, or a file that is missing or no program. A host out of
 // memory or file handles is not.
 func saysSomething(err error) bool {
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {

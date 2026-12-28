@@ -115,8 +115,9 @@ type probeVerdict struct {
 	// OK is the install-detection answer: true = installed, false =
 	// reinstall.
 	OK bool
-	// timedOut marks a verdict probeBins does not cache.
-	timedOut bool
+	// unsure marks a failure that can be the machine's: no answer in time, no room
+	// to start the program, or a kill from outside. It is not cached.
+	unsure bool
 }
 
 // probeCache memoizes exec probes so Inventory, which a settings UI polls,
@@ -207,8 +208,12 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 	kind, ref, _ := strings.Cut(t.Source, ":")
 	bins := recordedBins(name, t, s)
 	for _, b := range bins {
-		if _, err := os.Stat(filepath.Join(e.binDir(), b)); err != nil {
+		link := filepath.Join(e.binDir(), b)
+		if _, err := os.Stat(link); err != nil {
 			return probeVerdict{OK: false, Mode: probeModePresence, Reason: "bin " + b + " is missing"}
+		}
+		if linkInto(link, ownDir(e.toolsDir)) {
+			return probeVerdict{OK: false, Mode: probeModePresence, Reason: "bin " + b + " is the app's own"}
 		}
 	}
 	var interpreter string
@@ -219,30 +224,35 @@ func (e *Engine) probeBins(ctx context.Context, name string, t *Tool, s *ToolSta
 			return failed
 		}
 	}
-	target := filepath.Join(e.binDir(), probeBin(name, t, bins))
-	args := t.VersionArgs
+	return e.probeFile(ctx, name, filepath.Join(e.binDir(), probeBin(name, t, bins)), s.InstalledVersion, t.VersionArgs, interpreter)
+}
+
+// probeFile runs target, which must answer versionArgs with want where they are
+// declared. The verdict is cached under key while target, and with it also, stays
+// the same.
+func (e *Engine) probeFile(ctx context.Context, key, target, want string, versionArgs []string, also string) probeVerdict {
+	args := versionArgs
 	if len(args) == 0 {
 		args = defaultVersionArgs
 	}
-	want := s.InstalledVersion
-	fingerprint, err := probeFingerprint(target, want, t.VersionArgs)
+	fingerprint, err := probeFingerprint(target, want, versionArgs)
 	if err != nil {
 		return probeVerdict{OK: false, Mode: probeModePresence, Reason: oserr.Failure("probe target "+managedName(pathinside.Root(e.toolsDir), target)+" unusable", err).Error()}
 	}
-	if interpreter != "" {
-		fingerprint = keyenc.Join(fingerprint, interpreter)
+	if also != "" {
+		fingerprint = keyenc.Join(fingerprint, also)
 	}
-	if v, ok := e.probes.lookup(name, fingerprint); ok {
+	if v, ok := e.probes.lookup(key, fingerprint); ok {
 		return v
 	}
-	v := e.runProbe(ctx, target, args, want, len(t.VersionArgs) > 0)
+	v := e.runProbe(ctx, target, args, want, len(versionArgs) > 0)
 	if ctx.Err() != nil || e.shuttingDown() {
 		return v
 	}
-	if !v.timedOut {
-		e.probes.store(name, fingerprint, v)
+	if !v.unsure {
+		e.probes.store(key, fingerprint, v)
 	}
-	e.logVerdict(name, v)
+	e.logVerdict(key, v)
 	return v
 }
 
@@ -585,14 +595,14 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 	}
 	out, exit, runErr := e.execProbe(ctx, target, args)
 	if runErr != nil {
-		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), timedOut: errors.Is(runErr, errProbeTimeout)}
+		v := probeVerdict{OK: false, Mode: probeModeExec, Reason: runErr.Error(), unsure: errors.Is(runErr, errProbeTimeout) || !saysSomething(runErr)}
 		if failure, ok := errors.AsType[*outputError](runErr); ok {
 			v.failure, v.LogReason = failure, "the probe did not run"
 		}
 		return v
 	}
 	if !declared || want == "" {
-		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: namesArgument(out, args)}
+		return probeVerdict{OK: true, Mode: probeModeExec, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 	}
 	if !versionAnswered(e.withoutTreePaths(out), want) {
 		reason := fmt.Sprintf("reported %q, recorded version is %q", firstLine(out), want)
@@ -602,7 +612,7 @@ func (e *Engine) runProbe(ctx context.Context, target string, args []string, wan
 			failure:   &outputError{op: probeOp, text: reason, class: "reported another version"},
 		}
 	}
-	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: namesArgument(out, args)}
+	return probeVerdict{OK: true, Mode: probeModeVersion, exit: exit, refused: exit < exitCannotRun && namesArgument(out, args)}
 }
 
 // execProbe runs the probe command through runOwned with the engine's PATH
@@ -652,7 +662,7 @@ func (e *Engine) execProbe(ctx context.Context, target string, args []string) (a
 	if !isExit {
 		return answer, 0, nil
 	}
-	if couldNotExecute(exit.ExitCode()) {
+	if couldNotExecute(exit.ExitCode()) && !refusedOption(exit.ExitCode(), answer, args) {
 		return answer, 0, &outputError{op: probeOp, text: "cannot execute: " + probeFailureDetail(answer), cause: exit}
 	}
 	return answer, exit.ExitCode(), nil
@@ -708,6 +718,17 @@ func couldNotExecute(status int) bool {
 	return status == exitCannotRun || status == exitCouldNotExecute || slices.Contains(faultSignals, syscall.Signal(status-128))
 }
 
+// refusedOption reports a program that ran and refused an option of args with a
+// status a shell gives for one it could not run, as skaffold does: it repeats the
+// option as it was given, as a word of its own. In tool-v1.2.3, the name of a
+// missing file, -v is none. A launcher that prints what it starts can do that
+// too, so the answer is no more than any other error status (runProbe).
+func refusedOption(status int, out string, args []string) bool {
+	return (status == exitCannotRun || status == exitCouldNotExecute) && slices.ContainsFunc(args, func(arg string) bool {
+		return strings.HasPrefix(arg, "-") && regexp.MustCompile(`(^|[^\w-])`+regexp.QuoteMeta(arg)+`($|[^\w-])`).MatchString(out)
+	})
+}
+
 // namesArgument reports whether out repeats an option of args, whatever its
 // dashes: "flag provided but not defined: -version" for --version.
 func namesArgument(out string, args []string) bool {
@@ -731,18 +752,27 @@ func (e *Engine) againstInstalled(ctx context.Context, name, bin string, args []
 	if !installed.OK || installed.Mode != probeModeExec || installed.exit != 0 {
 		return *staged
 	}
+	return crashVerdict(probeName(bin), args, staged.exit)
+}
+
+// crashVerdict refuses a version that ended bin with an error status where the
+// one before it did not.
+func crashVerdict(bin string, args []string, status int) probeVerdict {
+	if len(args) == 0 {
+		args = defaultVersionArgs
+	}
 	return probeVerdict{
 		Mode:   probeModeExec,
-		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", probeName(bin), strings.Join(args, " "), staged.exit),
+		Reason: fmt.Sprintf("%s %s ended with exit status %d, and the installed version ends it without an error. If the new one works and answers another command with its version, set version_args on the tool", bin, strings.Join(args, " "), status),
 	}
 }
 
 // installCheckError is a failed install check's error, classed by its probe.
 func installCheckError(text string, v *probeVerdict) error {
 	if v.failure == nil {
-		return errors.New(text)
+		return checkError{errors.New(text)}
 	}
-	return &outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}
+	return checkError{&outputError{op: "install check", text: text, cause: v.failure, class: v.failure.class}}
 }
 
 // recordedBins is the presence set: the tool's recorded bins, or the
@@ -835,10 +865,12 @@ func versionContinues(side string, before bool) bool {
 // install trees, whose folders are named after the version: a crash report that
 // names the file it happened in is no answer to the version check.
 func (e *Engine) withoutTreePaths(out string) string {
-	opt := e.inst.optDir()
-	roots := []string{opt}
-	if resolved, err := filepath.EvalSymlinks(opt); err == nil && resolved != opt {
-		roots = append(roots, resolved)
+	var roots []string
+	for _, tree := range []string{e.inst.optDir(), ownDir(e.toolsDir)} {
+		roots = append(roots, tree)
+		if resolved, err := filepath.EvalSymlinks(tree); err == nil && resolved != tree {
+			roots = append(roots, resolved)
+		}
 	}
 	for _, root := range roots {
 		out = regexp.MustCompile(regexp.QuoteMeta(root)+`/[^\s"'()<>:,;]*`).ReplaceAllString(out, "")

@@ -16,7 +16,7 @@ The engine uses three data files. The manifest and the state live under `ConfigD
 
 An absent `tools-state.json` means nothing is installed. One the engine cannot read, a FIFO, a directory or a document of the wrong shape fails every call that needs it with an error matching `ErrStateUnreadable`, and the engine writes nothing over it. Repair the file, or delete it, which makes the engine forget every install.
 
-It accepts only manifest schema version 2. Any other version fails `New`, and the engine never rewrites or backs up a manifest it does not recognise.
+It accepts only manifest schema version 2. A file of any other version is refused like one with a syntax error, and the engine never rewrites or backs up a manifest it does not recognise.
 
 ## Editing tools.json
 
@@ -34,7 +34,15 @@ The applied manifest moves only when the engine writes the file or when you call
 
 To write the file for a person, use `ReplaceManifest(content, expected)` while the engine runs. It writes the bytes as given under the store lock, so no install can write over them or be written over, and queues a reconcile. `expected` is the SHA-256 of the file the person edited. If the file on disk has another one, the call writes nothing and returns a `*StaleManifestError`, which holds the current bytes in `Current` and matches `ErrManifestStale`. With `nil`, no digest is compared. It refuses a document `ParseManifest` refuses, one with a member `Manifest` does not define, such as a misspelled key, and one that drops a tool the catalog marks essential (`ErrEssential`). With no engine running, `WriteManifest` validates and writes the file the same way, without the catalog check.
 
-A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`.
+### A broken tools.json at the start
+
+When `tools.json` has a mistake at the start, `New` still returns an engine. It logs one error with the place of the mistake, and nothing is installed, changed or removed until the file is repaired. The installed tools stay in `bin/` and keep working. Every call and job that needs the list fails with an error that matches `ErrManifestInvalid`.
+
+The engine reads the file again every 10 seconds. Once it can use it, it queues a `ReconcileMissing` pass by itself, without a restart. A file that is moved away or deleted meanwhile is waited for in the same way. To begin with the configured seed instead, delete the file and restart.
+
+`ManifestProblem()` says at any time why the file cannot be used, or nil. Use it for a health check or a note on your page, because it never fails for another reason.
+
+A FIFO or another non-regular file at `tools.json` is refused at once, with an error matching `filesafe.ErrNotRegular`. At the start it fails `New`, and so does a file the engine is not allowed to read.
 
 ## The life of a tool
 
@@ -44,7 +52,9 @@ A tool is in one of three states, and the engine enforces each one in both direc
 - A disabled tool, marked `"disabled": true`, is a template. It records the intent and has nothing on disk. If the engine installed it earlier, the engine uninstalls the files it owns.
 - An enabled tool is present with no flag. It is installed, and updated when it is not pinned.
 
-Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/` or `python/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
+Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/`, `python/` or `own/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
+
+When the version in use no longer runs and cannot be installed again, for example without a network, the engine takes the newest version it kept from before that passes its check. The row then names both: `installed_version` is the one that runs, and `version` the one that is wanted and tried again at the next start. This works for `aqua:` and `release:` tools, which have a folder for each version.
 
 ## Sources
 
@@ -52,7 +62,7 @@ A source names where a tool comes from.
 
 - `aqua:owner/repo` downloads an artifact from an aqua registry definition, whether a release asset, a file or the repository's tag archive, and checks the upstream checksum the definition declares. The version is the release tag as published, which in a repository releasing several packages can carry `/` and `@`, such as `kustomize/v5.8.3` or `@biomejs/biome@2.6.10`. Its directory under `opt/<name>/` percent-encodes every character other than letters, digits, `.`, `_`, `+` and `-`, so `kustomize/v5.8.3` installs in `kustomize%2Fv5.8.3`. A version override's own `version_prefix` decides which tags it covers, as in aqua. A version the definition refuses with an `error_message` fails to install, and the error carries upstream's message. A platform override applies as aqua applies it, by OS, architecture, `envs` and the `libc` variant, which the engine detects from the host's dynamic loader paths as aqua does.
 - `release:github/owner/repo` or `release:gitlab/group/project` downloads a forge release asset, chosen from the release's file names. A GitLab path can name subgroups, as in `release:gitlab/group/subgroup/project`.
-- `apt:package` installs a Debian package. It needs a Debian-based image, root, and a writable root filesystem: dpkg writes `/usr` and `/var/lib/dpkg`. The engine checks root and apt-get at every apt check; on a read-only root filesystem apt-get fails at once and the job error carries its message. Where apt cannot work (not root, or no apt-get), every `apt:` entry fails at once with the reason (`AptUnavailableReason`), no `apt-get update` runs, and a search lists the packages it finds on disk as unavailable.
+- `apt:package` installs a Debian package. It needs a Debian-based image, root, and a writable root filesystem: dpkg writes `/usr` and `/var/lib/dpkg`. The engine checks root and apt-get at every apt check. On a read-only root filesystem, apt-get fails at once and the job error carries its message. Where apt cannot work (not root, or no apt-get), every `apt:` entry fails at once with the reason (`AptUnavailableReason`), no `apt-get update` runs, and a search lists the packages it finds on disk as unavailable.
 - `npm:pkg`, `pip:pkg`, `cargo:crate` and `go:<package path>` install through each language's package tool. `pip:` uses uv.
 - `manual` runs a bash install script you write.
 
@@ -75,6 +85,16 @@ An entry with `prereleases` takes a newer prerelease when there is one, and that
 - Many aqua definitions leave out release candidates with a filter. With `prereleases`, a version also passes when its release would: `go1.28rc1` passes when `go1.28` does.
 
 Without `prereleases`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
+
+With `min_release_age_days` in `tools.json`, a new version waits that many days. An attack on a package is often found within hours, and a broken release is often replaced within a day. The wait also holds back security fixes, so an update that names a tool takes its newest version at once.
+
+- An update takes the newest version that has been out long enough and that its maker has not withdrawn. If that is older than the installed one, the tool stays where it is. The inventory row names what waits in `waiting_version`, and until when in `waiting_until`.
+- The day a version came out is read from the clock of its source: GitHub, GitLab, npm, PyPI, crates.io, or Node's index. A tag, a Go module and the index of go.dev give no date that their maker cannot write, so there the wait begins when the engine first sees the version. When its time is up, it is taken only if the source still offers it. A first installation from such a source takes the newest version, and the log says so.
+- On GitHub, when the file that is installed was replaced later, the wait begins again. The engine lists 100 releases at most. In a repository that publishes more than that within the wait, it remembers the release that is due first.
+- A first installation takes the newest version that is old enough, and fails when there is none. An `Add` with a version takes that version.
+- npm and uv get the same moment as a limit, so a package that a tool brings along waits too. Its maker may publish the parts it needs a little later, so the limit is never earlier than six hours after the tool's own version came out, where the registry says when that was. While these six hours last, there is none. cargo and the go command have no such limit.
+- `apt:` and `manual` tools, tools an overlay holds at a version, and the published catalog do not wait.
+- When a source cannot be asked since when its versions are out, the version check fails and the tool stays where it is.
 
 A tag that is only a date, such as `2025-01-06` or `v2025-01-06`, counts as a release. A dated tag with a word before it, such as `nightly-2025-01-06`, counts as a prerelease. The node and go release indexes, GitHub tag lists, GitLab releases and the Go module proxy are read this way.
 
@@ -100,6 +120,37 @@ A catalog overlay can mark a tool `essential`. That is your product saying a fea
 
 Disabling an essential tool still works. It uninstalls the files and keeps the entry. `Inventory` reports the flag on each row, so a client can hide a delete button the engine would refuse.
 
+## The app's own tools
+
+`Config.Own` holds the programs your app itself cannot do without, such as the engine it drives. Your code gives everything about one: the version, the SHA-256 of its download for each processor, and where the download is. `New` refuses a tool that lacks one of them.
+
+```go
+Own: map[string]toolbelt.OwnTool{"kiro-cli": {
+    Version:     "3.14.0",
+    VersionArgs: []string{"--version"},
+    Digests:     map[string]string{"amd64": "sha256:<64 hex digits>", "arm64": "sha256:<64 hex digits>"},
+    Package: toolbelt.AquaPackage{
+        Type:         "http",
+        URL:          "https://prod.download.cli.kiro.dev/stable/{{.Version}}/kirocli-{{.Arch}}-linux.zip",
+        Format:       "zip",
+        Replacements: map[string]string{"amd64": "x86_64", "arm64": "aarch64"},
+        Files:        []toolbelt.AquaFile{{Name: "kiro-cli", Src: "kirocli/bin/kiro-cli"}},
+    },
+}},
+InstallerEnv: []string{"KIRO_NO_AUTO_UPDATE"},
+```
+
+`EnsureInstalled(ctx, "kiro-cli")` brings that version onto disk. `Installed(ctx, "kiro-cli")` says which version works now and where its program is, also while a job runs. The engine runs the program to find out, with the variables that `InstallerEnv` names. When `New` returns an error, for example on a full disk, `toolbelt.InstalledOwn(ctx, cfg, "kiro-cli")` still answers.
+
+These tools live in `own/<name>/<version>/`, apart from the tools of a person. No file lists them and no call changes them, so they install while `tools.json` or `tools-state.json` cannot be read. The inventory has them in a list of their own, `own`.
+
+- The engine runs one job at a time. Ask for your own tools before you start the others.
+- A new version has to match its digest, print its version when it is run, and end without an error, before it is used. Until then the one before stays in use, and `Installed` names that one. Compare its version with yours, and tell the person when they differ.
+- A version already on disk that works is used without a download. When yours stops working and cannot be downloaded again, the one before it is used.
+- After a failure, wait before you call `EnsureInstalled` again. Each call can download the whole file.
+- No version's folder is deleted while your app runs. Only one whose program does not work any more is replaced. Once your version is there, the next `New` keeps it and the one used last, and deletes the others.
+- `bin/` leads to the version in use, for a person's shell. If a person installs another tool with the same command, theirs gets the name. Your app starts the program from the path that `Installed` gives, so this changes nothing for it.
+
 ## Engine calls
 
 - `New(cfg *Config) (*Engine, error)` starts an engine. It writes the seed manifest when none exists and starts the job worker. It also writes and removes a test file in `ConfigDir` before the worker starts. When that write, or setting the file's mode, fails, `New` returns an error naming the directory. A directory whose new files others can reach, for example through an inherited ACL, does not stop it: filesafe logs one warning that says who else can reach the file. When only the cleanup of that file fails, it logs a warning and starts.
@@ -109,7 +160,7 @@ Disabling an essential tool still works. It uninstalls the files and keeps the e
 - `Add(ctx, *AddRequest) (*Job, error)` records a new tool and starts its install. With `Disabled: true` it adds a template instead, starts no job and returns a nil job.
 - `Patch(name, PatchRequest) (*Job, error)` merges any of `Version`, `Pin`, `Disabled`, `Description`, `Origin`, `Requires`, `Install`, `Uninstall`, `Probe`, `Python`, `VersionArgs`, `AllowScripts` and `Prereleases` into an entry. To change a tool's source, remove it and add it again. Setting `Disabled` to true uninstalls the tool and keeps the template, and setting it to false installs it. A version, `Python` or `AllowScripts` change on an enabled entry starts a reinstall, and so does a `Pin` change on an enabled `apt:` entry, to set its hold. A `Requires` change on an enabled entry that names a tool with no enabled entry starts an install, which adds or enables that tool. A `Prereleases` change starts no job and applies at the next update. A `Probe` or `VersionArgs` change starts none either and applies at the next install check, and an empty `Origin` or `Probe` clears it. `Force` allows disabling a tool that enabled entries need, and disables every entry its `dependents` names, so Reconcile does not enable it again.
 - `Install(name) (*Job, error)` retries an existing, enabled entry. It refuses a template with `ErrDisabled`.
-- `Update(names ...string) (*Job, error)` updates every unpinned, enabled entry, or only the named ones. A version is written only if the entry's source, version, pin, disabled flag and `prereleases` still match what the check read, so a change made during the check wins; an edit to another field, such as `description`, does not stop it. The install that follows skips an entry removed or disabled since. A version check that fails, the asset listing of a `release:` entry's new version included, does not stop the others: the job checks and updates the rest, then fails naming each entry whose check failed, keeping the rate-limit details of a GitHub or GitLab limit.
+- `Update(names ...string) (*Job, error)` updates every unpinned, enabled entry, or only the named ones. A version is written only if the entry's source, version, pin, disabled flag and `prereleases` still match what the check read, so a change made during the check wins. An edit to another field, such as `description`, does not stop it. The install that follows skips an entry removed or disabled since. A version check that fails, the asset listing of a `release:` entry's new version included, does not stop the others: the job checks and updates the rest, then fails naming each entry whose check failed, keeping the rate-limit details of a GitHub or GitLab limit.
 - `Remove(name) (*Job, []string, error)` uninstalls a tool and deletes its entry. When npm's, uv's or a `manual` script's uninstall fails, the job fails with that error, the tool's recorded links and `opt/<name>` are still removed, its install record is dropped and nothing retries it: remove the leftover files by hand, or add the tool again and remove it. A backend such as node is uninstalled after the npm tools removed with it. A tool that enabled entries need is refused, and the call returns their names. `RemoveWithDependents(name)` removes those entries too, so no enabled entry is left needing a removed tool for Reconcile to add back. The refusal, and each inventory row's `Dependents`, name that whole set.
 - `Reconcile(mode) (*Job, bool, error)` brings the disk in line with the manifest. `ReconcileMissing` installs missing enabled entries, reinstalls an entry the engine installed at another version than the manifest now names or a pinned `apt:` entry dpkg reports at another version, rebuilds a `pip:` entry whose venv was built for another `python` request, reinstalls an `npm:` entry whose `allow_scripts` has changed, installs the dependencies of an enabled entry that have no enabled entry, and theirs, enabling a template rather than uninstalling it, sets each `apt:` entry's dpkg hold to its pin and uninstalls disabled entries the engine owns that none of those installs needs, with no network traffic when nothing has changed. Every uninstall runs in one pass, a backend such as node after the npm tools it serves. A failed uninstall fails the job and the rest of the pass still runs. The installs still run too, unless the pass could not read `tools-state.json`. `ReconcileFull` also starts an update pass, and only logs a refusal of it. `ReconcileAndUpdate() (reconcile, update *Job, err error)` is the full reconcile reporting both jobs and the update pass's refusal (`ErrQueueFull`, `ErrShuttingDown`). The bool reports whether a job was started. It is false, with a nil job and a nil error, when the manifest is empty and no tool is installed.
 - `Wait(ctx, jobID) (*Job, error)` blocks until a job finishes and returns its final state. Each waiter gets its own copy of the job and keeps it however many jobs finish meanwhile, and a job that has already finished is returned even when `ctx` is done. Only a Wait that starts after its job finished and after 40 more jobs finished returns `ErrUnknownJob`, as does an id that was never enqueued. `Jobs` lists only the newest 10 finished jobs.
@@ -117,7 +168,7 @@ Disabling an essential tool still works. It uninstalls the files and keeps the e
 - `Jobs() (active *Job, recent []*Job)` and `CancelJob(id) bool` show the queue and cancel a job.
 - `RefreshCatalog() (*Job, error)` queues a catalog refresh job, and returns `ErrRefreshNotConfigured` when `Config.Refresh` is unset. `CatalogInfo() CatalogInfo` describes the live catalog. [The catalog](catalog.md) has both.
 
-A call that starts a job returns `ErrQueueFull` when 8 jobs other than a queued reconcile already wait, and, made once `Shutdown` has begun, `ErrShuttingDown` without reading `tools.json` or `tools-state.json`. `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` also return `ErrShuttingDown` then, and write nothing. A reconcile is never refused for a full queue, because one queued reconcile covers every later request. An `Add`, `Patch` or `Remove` whose job is refused does not write the manifest, so every field and every cascaded dependent stay as they were, and an edit another call makes meanwhile is never undone.
+A call that starts a job returns `ErrQueueFull` when 8 jobs already wait, a queued reconcile and `check-servers` job not counted, and, made once `Shutdown` has begun, `ErrShuttingDown` without reading `tools.json` or `tools-state.json`. `ReplaceManifest`, `SyncManifest` and `EnsureInstalled` also return `ErrShuttingDown` then, and write nothing. A reconcile is never refused for a full queue, because one queued reconcile covers every later request. An `Add`, `Patch` or `Remove` whose job is refused does not write the manifest, so every field and every cascaded dependent stay as they were, and an edit another call makes meanwhile is never undone.
 
 `*DependentsError` carries the names behind `ErrHasDependents` for `errors.As`, `*RootIntegrityError` carries every path behind `ErrRootIntegrity`, and `ForgeRateLimitOf` reads the forge rate limit behind an error. The result types `Inventory`, `ToolInfo`, `SystemTool` and `Job` are also what the REST handler sends.
 
@@ -125,9 +176,9 @@ The other types are `Tool` and `Manifest` for the manifest, `ToolStatus` and `St
 
 ## Jobs
 
-Every change runs as a job on one queue, one job at a time. The queue holds up to 8 waiting jobs, besides one queued reconcile, and refuses more, so a bulk install sends one job, waits for it, then sends the next. A job may run for 30 minutes. [Job output](security-model.md#job-output) says what the engine keeps of its output and how many finished jobs it remembers.
+Every change runs as a job on one queue, one job at a time. The queue holds up to 8 waiting jobs, besides one queued reconcile and one `check-servers` job, and refuses more, so a bulk install sends one job, waits for it, then sends the next. A job may run for 30 minutes. [Job output](security-model.md#job-output) says what the engine keeps of its output and how many finished jobs it remembers.
 
-`Config.OnJobChanged` receives every state change, one call at a time and in the order the changes happened: each call returns before the next starts. Each call carries the job as it stood at that change, so a read from the callback can already show a later state. It runs outside the job queue's lock, on the goroutine of the engine call, the worker step or the shutdown that delivers the change, so a slow callback delays that call and every later change, and the job's output waits until its `running` change has been delivered. A call that only reads, such as `Wait` or `Jobs`, can be the one that delivers. A resolved install plan sends the `running` change again. The callback may log, keep state, and call `Inventory`, `Jobs`, `SearchWithCounts`, `CatalogInfo` and `CancelJob`. A logged job view can hold installer text, as [Job output](security-model.md#job-output) says. It must not start or wait for a job: `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents`, `Reconcile`, `ReconcileAndUpdate`, `RefreshCatalog`, `ReplaceManifest`, `SyncManifest`, `Wait`, `EnsureInstalled` and `Shutdown` would wait on a delivery that waits on them. The return of a call that starts a job, or of `Wait` or `EnsureInstalled`, does not mean the callback has seen that job's change. A callback can run inside your own call to the engine, so it must not take a lock your code holds around that call.
+`Config.OnJobChanged` receives every state change, one call at a time and in the order the changes happened: each call returns before the next starts. A panic in it, or in `Config.OnJobOutput`, costs that one call: the engine logs it and the job goes on. Each call carries the job as it stood at that change, so a read from the callback can already show a later state. It runs outside the job queue's lock, on the goroutine of the engine call, the worker step or the shutdown that delivers the change, so a slow callback delays that call and every later change, and the job's output waits until its `running` change has been delivered. A call that only reads, such as `Wait` or `Jobs`, can be the one that delivers. A resolved install plan sends the `running` change again. The callback may log, keep state, and call `Inventory`, `Jobs`, `SearchWithCounts`, `CatalogInfo` and `CancelJob`. A logged job view can hold installer text, as [Job output](security-model.md#job-output) says. It must not start or wait for a job: `Add`, `Patch`, `Install`, `Update`, `Remove`, `RemoveWithDependents`, `Reconcile`, `ReconcileAndUpdate`, `RefreshCatalog`, `ReplaceManifest`, `SyncManifest`, `Wait`, `EnsureInstalled` and `Shutdown` would wait on a delivery that waits on them. The return of a call that starts a job, or of `Wait` or `EnsureInstalled`, does not mean the callback has seen that job's change. A callback can run inside your own call to the engine, so it must not take a lock your code holds around that call.
 
 A cancel, `Shutdown` or the 30-minute timeout that reaches a running job first decides how it ends: cancelled, or failed with `timed out after 30m0s`, even when its install then finishes.
 

@@ -29,6 +29,24 @@ func placeServer(t *testing.T, e *Engine, script string) (asked func() int) {
 	}
 }
 
+// waitAsked waits for the job id and for the question to the servers that follows
+// it, and returns the job that asked, or the first one when nothing was asked.
+func waitAsked(t *testing.T, e *Engine, id string) *Job {
+	t.Helper()
+	done := waitJob(t, e, id)
+	for {
+		active, recent := e.Jobs()
+		switch {
+		case active != nil:
+			waitJob(t, e, active.ID)
+		case recent[0].Kind == JobKindCheckServers:
+			return recent[0]
+		default:
+			return done
+		}
+	}
+}
+
 func TestAskServer(t *testing.T) {
 	const stay = "; exec sleep 60"
 	for name, tc := range map[string]struct {
@@ -59,14 +77,11 @@ func TestAskServer(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 			e := newTestEngine(t, nil)
 			placeServer(t, e, `: > "$(mktemp)"; `+tc.script)
-			start := time.Now()
+			// A wait that goes on after the answer ends with ctx, which is no answer.
 			why, answered, err := e.askServer(ctx, []string{"srv", "--stdio"})
 			why = strings.TrimSuffix(why, " (core dumped)") // the host's choice
 			if err != nil || why != tc.why || answered != tc.answered {
 				t.Errorf("askServer = %q, %v, %v; want %q, %v", why, answered, err, tc.why, tc.answered)
-			}
-			if took := time.Since(start); took > 20*time.Second {
-				t.Errorf("askServer took %s, want it to end with the answer", took)
 			}
 			if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) != 0 {
 				t.Errorf("%v, %v left in the temporary folder, want nothing", left, err)
@@ -98,7 +113,7 @@ func TestCheckServers_AsksAgainWhenWhatItNeedsMoved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return waitJob(t, e, job.ID)
+		return waitAsked(t, e, job.ID)
 	}
 	row := func() ToolInfo {
 		t.Helper()
@@ -123,7 +138,7 @@ func TestCheckServers_AsksAgainWhenWhatItNeedsMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitJob(t, e, job.ID)
+	waitAsked(t, e, job.ID)
 	if asked() != 1 {
 		t.Errorf("asked %d times although nothing moved, want once", asked())
 	}
@@ -132,7 +147,7 @@ func TestCheckServers_AsksAgainWhenWhatItNeedsMoved(t *testing.T) {
 	if job, err = e.Patch("lib", PatchRequest{Version: &two, Install: &script}); err != nil {
 		t.Fatal(err)
 	}
-	final := waitJob(t, e, job.ID)
+	final := waitAsked(t, e, job.ID)
 	if got := row(); final.State != JobDone || !got.Installed || got.ServerError != "needs lib 1" || asked() != 2 {
 		t.Errorf("job %s, installed %v, server_error %q after %d questions; want it done, installed and named after two", final.State, got.Installed, got.ServerError, asked())
 	}
@@ -198,13 +213,13 @@ func TestCheckServers_AfterEachKindOfJob(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitJob(t, e, job.ID)
+			waitAsked(t, e, job.ID)
 			e.servers.forget("srv") // as after a start
 			before := asked()
 			if job, err = start(e); err != nil {
 				t.Fatal(err)
 			}
-			waitJob(t, e, job.ID)
+			waitAsked(t, e, job.ID)
 			if got := rowOf(t, e).ServerError; got != "SECRET" || asked() != before+1 {
 				t.Errorf("server_error %q after %d more questions, want the server's words after one", got, asked()-before)
 			}
@@ -215,8 +230,34 @@ func TestCheckServers_AfterEachKindOfJob(t *testing.T) {
 	}
 }
 
+// An install ends when it is done: a server that says nothing keeps nobody
+// waiting for it.
+func TestCheckServers_NoJobWaitsForThem(t *testing.T) {
+	e := serverEngine(t)
+	asked := placeServer(t, e, `exec sleep 60`)
+	job, err := e.Add(t.Context(), &AddRequest{Name: "srv", Source: SourceManual, Version: "1", Install: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitJob(t, e, job.ID); final.State != JobDone {
+		t.Fatalf("install = %s %s", final.State, final.Error)
+	}
+	waitFor(t, "the server is asked", func() bool { return asked() == 1 })
+	active, _ := e.Jobs()
+	if active == nil || active.Kind != JobKindCheckServers || active.State != JobRunning {
+		t.Fatalf("the job after it = %+v, want the question", active)
+	}
+	inv, err := e.Inventory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := inv.Tools[0]; !row.Installed || row.Installing {
+		t.Errorf("the row while the server is asked = %+v, want it installed", row)
+	}
+}
+
 // TestCheckServers_SilenceEndsTheJobInTime pins that the servers of one job
-// share one wait, that the next job asks the rest, and that each is asked once.
+// share one wait, that another job asks the rest, and that each is asked once.
 func TestCheckServers_SilenceEndsTheJobInTime(t *testing.T) {
 	orig := lspAnswerWait
 	t.Cleanup(func() { lspAnswerWait = orig })
@@ -228,19 +269,19 @@ func TestCheckServers_SilenceEndsTheJobInTime(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitJob(t, e, job.ID)
+		waitAsked(t, e, job.ID)
 	}
 	if asked() != 2 {
 		t.Fatalf("asked %d times, want each server once", asked())
 	}
 	e.servers.forget("srv") // both as after a start
 	e.servers.forget("srv2")
-	for i, want := range []int{3, 4, 4} {
+	for i, want := range []int{4, 4} {
 		job, _, err := e.Reconcile(ReconcileMissing)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if final := waitJob(t, e, job.ID); final.State != JobDone || rowOf(t, e).ServerError != "" || asked() != want {
+		if final := waitAsked(t, e, job.ID); final.State != JobDone || rowOf(t, e).ServerError != "" || asked() != want {
 			t.Errorf("job %d = %s, server_error %q after %d questions, want it done, none and %d", i, final.State, rowOf(t, e).ServerError, asked(), want)
 		}
 	}
@@ -252,7 +293,7 @@ func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
 	orig := lspAnswerWait
 	t.Cleanup(func() { lspAnswerWait = orig })
 	e := serverEngine(t)
-	placeServer(t, e, `sleep 2; say '{"id":1,"error":{"message":"late"}}'; exec sleep 60`)
+	asked := placeServer(t, e, `sleep 4; say '{"id":1,"error":{"message":"late"}}'; exec sleep 60`)
 	seedManifest(t, e, map[string]Tool{
 		"srv":  {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
 		"srv2": {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
@@ -262,15 +303,46 @@ func TestCheckServers_ARestOfTheWaitIsNoTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lspAnswerWait = 3500 * time.Millisecond
-	e.checkServers(t.Context(), func(string) {})
+	lspAnswerWait = 7 * time.Second
+	job, err := e.queue.Enqueue(JobKindCheckServers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
 	if e.servers.get("srv").why != "late" || e.servers.get("srv2").of != "" {
 		t.Fatalf("verdicts %+v and %+v, want the first server's alone", e.servers.get("srv"), e.servers.get("srv2"))
 	}
-	lspAnswerWait = time.Minute
-	e.checkServers(t.Context(), func(string) {})
-	if got := e.servers.get("srv2").why; got != "late" {
-		t.Errorf("the second server's verdict = %q, want its own words from the next job", got)
+	waitAsked(t, e, job.ID)
+	if got := e.servers.get("srv2").why; got != "late" || asked() != 3 {
+		t.Errorf("the second server's verdict = %q after %d questions, want its own words from the next job", got, asked())
+	}
+}
+
+// A server that can never be asked, before one that says nothing, keeps no job
+// coming back.
+func TestCheckServers_ComeToAnEnd(t *testing.T) {
+	orig := lspAnswerWait
+	t.Cleanup(func() { lspAnswerWait = orig })
+	lspAnswerWait = 500 * time.Millisecond
+	e := serverEngine(t)
+	turn := filepath.Join(t.TempDir(), "turn")
+	asked := placeServer(t, e, `echo >> '`+turn+`'; [ $(($(wc -l < '`+turn+`') % 2)) = 1 ] && kill -KILL $$; exec sleep 60`)
+	seedManifest(t, e, map[string]Tool{
+		"srv":  {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+		"srv2": {Source: SourceManual, Version: "1", Install: "true", Probe: "srv"},
+	})
+	for _, name := range []string{"srv", "srv2"} {
+		if err := e.store.setToolStatus(name, func(s *ToolStatus) { s.InstalledVersion = "1" }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, err := e.queue.Enqueue(JobKindCheckServers, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitJob(t, e, job.ID)
+	if active, _ := e.Jobs(); active != nil || asked() != 2 {
+		t.Errorf("after one round: %d questions and the job %+v, want two and none", asked(), active)
 	}
 }
 
@@ -314,13 +386,13 @@ func TestCheckServers_ForgetsAToolThatWasRemoved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		waitJob(t, e, job.ID)
+		waitAsked(t, e, job.ID)
 		if got, want := rowOf(t, e).ServerError, []string{"broken", ""}[i]; got != want {
 			t.Errorf("server_error of build %d = %q, want %q", i, got, want)
 		}
 		if job, _, err = e.Remove("srv"); err != nil {
 			t.Fatal(err)
 		}
-		waitJob(t, e, job.ID)
+		waitAsked(t, e, job.ID)
 	}
 }

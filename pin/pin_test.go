@@ -977,8 +977,8 @@ func TestNewSnapshotsTheCallerConfig(t *testing.T) {
 }
 
 // TestNewUsesTheConfiguredLogger pins Config.Logger: set, it receives the
-// manager's lines and slog.Default none; nil, the manager keeps the default
-// that was installed when New ran.
+// manager's lines and slog.Default none; nil, they go to the default of
+// the moment.
 func TestNewUsesTheConfiguredLogger(t *testing.T) {
 	t.Run("set", func(t *testing.T) {
 		def := captureLogs(t)
@@ -1001,11 +1001,11 @@ func TestNewUsesTheConfiguredLogger(t *testing.T) {
 		if err := m.Ensure(t.Context()); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
-		if got := atNew.messages(slog.LevelInfo); !slices.Contains(got, "version active") {
-			t.Errorf("the default installed at New saw %v, want the install's lines", got)
+		if got := later.messages(slog.LevelInfo); !slices.Contains(got, "version active") {
+			t.Errorf("the default installed after New saw %v, want the install's lines", got)
 		}
-		if got := later.messages(slog.LevelInfo); len(got) != 0 {
-			t.Errorf("a default installed after New saw %v, want nothing", got)
+		if got := atNew.messages(slog.LevelInfo); len(got) != 0 {
+			t.Errorf("the default from before saw %v, want nothing", got)
 		}
 	})
 }

@@ -39,7 +39,7 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 
 | Route | Engine call | Notes |
 | --- | --- | --- |
-| `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install. `server_error` says why an installed language server cannot serve, when your overlay names its [`lsp_command`](configuration.md#config-fields). It is absent when the server answered, was not asked yet or took too long to say |
+| `GET {prefix}` | `Inventory` | An installed row carries `installed_at`, when its current version was installed, and `updated_at`, when its install state last changed, failures included, both in Unix milliseconds. A row installed by an engine that did not record the install time has no `installed_at` until its next install. `latest` is the version an update of all tools would take. `waiting_version` is one that `min_release_age_days` holds back, and `waiting_until` the end of its wait in Unix milliseconds. `server_error` says why an installed language server cannot serve, when your overlay names its [`lsp_command`](configuration.md#config-fields). It is absent when the server answered, was not asked yet or took too long to say. `own` lists [the app's own tools](how-it-works.md#the-apps-own-tools), each with the `version` the app wants, the `installed_version` that works now and a `last_error`. No route changes them |
 | `GET {prefix}/search?q=` | `SearchWithCounts` | Add `&unavailable=1` to include tools the catalog cannot install and, from the package list already on disk, Debian packages apt cannot install here, each with the reason. See below. A search that reaches the engine once it is shutting down is 503 `tool_shutting_down` |
 | `POST {prefix}` | `Add` | 202 `{job}`, with a null job for a template. 409 `tool_exists` for a name already in the manifest, before any version lookup |
 | `PATCH {prefix}/{name}` | `Patch` | Merges fields into an entry. A field the entry refuses, such as `python` on an entry that is not `pip:`, is 400 `bad_request`. A version, python or `allow_scripts` change on an enabled entry starts a reinstall, enabling installs and disabling uninstalls, and a `requires` change that names a tool with no enabled entry installs that tool. 409 `tool_has_dependents` with the names |
@@ -48,11 +48,13 @@ The handler speaks JSON in both directions. A route that takes a body decodes ex
 | `DELETE {prefix}/{name}?force=1` | `Remove` or `RemoveWithDependents` | 202 `{job, dependents}`. 409 without `force`. 409 `tool_essential` whatever `force` says |
 | `GET {prefix}/jobs` | `Jobs` | The active job and the recent jobs carry `output_tail`, as [Job output](security-model.md#job-output) describes. A cancelled job carries `cancel_cause` when the engine knows who cancelled it. A failed job carries `error_code` when the engine names its reason: `forge_rate_limited`, with `rate_limit`, `tool_apt_unavailable` or `tool_dpkg_interrupted` |
 | `POST {prefix}/jobs/{id}/cancel` | `CancelJob` | The job reports `cancel_cause: caller` |
-| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named; `url` carries only the refresh URL's scheme and host |
+| `GET {prefix}/catalog` | `CatalogInfo` | Where the live catalog came from and how fresh it is. `refs` maps each registry to its tag and `commits` to the commit that tag named. `url` carries only the refresh URL's scheme and host. `skipped` counts the entries that need a newer version of your app |
 | `POST {prefix}/catalog/refresh` | `RefreshCatalog` | 202 `{job}`. 409 `tool_not_configured` without `Config.Refresh` |
+| `GET {prefix}/settings` | `Settings` | `{"min_release_age_days": 0}`, the choices that hold for every tool |
+| `PUT {prefix}/settings` | `SetSettings` | The same object, which it also answers. Every field is required. It applies at the next update and starts no job |
 | `POST {prefix}/reconcile` | `Reconcile` | `{"mode": "missing"}` or `{"mode": "full"}`. 202 `{job}`, with a null job when the manifest and the state are empty |
 
-Edit `tools.json` through the Go API (`ParseManifest`, `ReplaceManifest`) or on disk; the REST handler does not serve the file.
+Edit `tools.json` through the Go API (`ParseManifest`, `ReplaceManifest`) or on disk. The REST handler does not serve the file.
 
 `POST {prefix}` takes `name` and the optional `source` (required when the catalog does not know the name), `version`, `description`, `origin`, `install`, `uninstall`, `probe`, `python`, `requires`, `version_args`, `allow_scripts`, `prereleases`, `pin` and `disabled`. An empty `version_args` takes the catalog's.
 
@@ -68,18 +70,45 @@ Where apt can install, a search starts a background load of the package list whe
 
 `GET {prefix}` checks each enabled tool through its package record, its files or a command with a time limit, and caches the answer in memory. That command runs with the engine's permissions. No `GET` writes the manifest or the install state. A list load writes a log line, as does a failed load or update.
 
+## What each route refuses with
+
+A client branches on these statuses and codes. A `4xx` or `503` refusal changes nothing. Beyond each row:
+
+- `POST {prefix}`, `PATCH`, `POST /update` and `POST /reconcile` decode one JSON value: an empty or `null` body, an unknown member, a member named twice, text that is not Unicode, and malformed or trailing JSON are `400 bad_request`, and a body over 64 KiB is `413 tool_body_too_large`.
+- `POST {prefix}`, `PATCH` and `DELETE` answer `400 tool_manifest_invalid` while `tools.json` on disk is a document the engine refuses, such as a hand edit with a typo. `POST /{name}/install` and `POST /reconcile` answer the same once `SyncManifest` has adopted an invalid `tools.json`. The message names the parse error. Fix the file, or replace it through `ReplaceManifest`.
+- Every route that queues a job answers `503 tool_shutting_down` once the engine is shutting down, except `POST /reconcile` over an empty manifest and state, which answers `202` with a null job.
+- Every route but the `GET` ones answers `403 cross_origin_refused` to a page of another site, unless you pass `WithOwnOriginCheck()`.
+- A path no route matches is `404 not_found`, and a method its path does not serve is `405 method_not_allowed` with an `Allow` header naming the methods it does serve. Both are the standard envelope, written through `WithErrors`' writer. A host that binds `Routes` itself answers these.
+
+| Route | Refusals |
+| --- | --- |
+| `GET {prefix}` | `500 tool_inventory_failed`, `503 tool_shutting_down` |
+| `GET {prefix}/search` | none |
+| `GET {prefix}/jobs` | none |
+| `GET {prefix}/catalog` | none |
+| `POST {prefix}/catalog/refresh` | `409 tool_not_configured` without `Config.Refresh`, `503 tool_queue_full` |
+| `POST {prefix}` | `400 bad_request` for an invalid field, an unknown tool with no source or a version lookup that fails another way, such as a registry 4xx, `409 tool_exists`, `409 tool_apt_unavailable`, `500 internal_error`, `502 tool_upstream_failed` for a version lookup a retry can clear, `502 tool_upstream_refused` for one the registry refuses with a 5xx no retry clears, `503 forge_rate_limited`, `503 tool_queue_full` |
+| `PATCH {prefix}/{name}` | `400 bad_request` for an invalid field, `404 not_found`, `409 tool_has_dependents`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/{name}/install` | `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `404 not_found`, `409 tool_disabled`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/update` | `400 bad_request` for a missing or `null` body or an invalid name, `503 tool_queue_full` |
+| `DELETE {prefix}/{name}` | `404 not_found`, `409 tool_has_dependents` without `force`, `409 tool_essential`, `500 internal_error`, `503 tool_queue_full` |
+| `POST {prefix}/jobs/{id}/cancel` | `404 not_found` |
+| `POST {prefix}/reconcile` | `400 bad_request` for a mode other than `missing` or `full`, `400 tool_manifest_invalid` once `SyncManifest` has adopted an invalid `tools.json`, `500 internal_error` |
+
+`500` means the engine's own files could not be read or written. Its text is fixed, and the operating-system reason goes to your access log.
+
 ## Replies and refusals
 
-A change returns `202 {"job": ...}`, with a null job when nothing needed doing. The README's [REST refusals](../README.md#rest-refusals) table lists every status and code each route can refuse with. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`, and so does `Handler`'s `404 not_found` for a path no route matches and `405 method_not_allowed`, with `Allow`, for a method its path does not serve. `request_id` is the ID httpserver v3's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v3's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
+A change returns `202 {"job": ...}`, with a null job when nothing needed doing. [What each route refuses with](#what-each-route-refuses-with) lists the statuses and codes. Every refusal body a route writes has `code`, `message`, `remediation` and `request_id`, and so does `Handler`'s `404 not_found` for a path no route matches and `405 method_not_allowed`, with `Allow`, for a method its path does not serve. `request_id` is the ID httpserver v3's `WithRequestID` stored in the request's context, or a fresh one, and the handler sets the `X-Request-ID` header to it when the response has none yet. Serve the handler behind httpserver v3's `Logging`, or store your own ID with `httpserver.WithRequestID`, so the body and the header carry one ID. A failed job's reason is the job's own `error` field. A refusal is `409` with a coded error:
 
 - `tool_exists` marks an add of a name the manifest already holds.
 - `tool_has_dependents` names the enabled tools that need this one, directly or through other tools, enabled, disabled or not yet added, in a `dependents` array.
 - `tool_essential` marks a tool your product declares it needs.
 - `tool_disabled` marks an install sent to a template.
 - `tool_not_configured` marks a catalog refresh on an engine without `Config.Refresh`.
-- `tool_apt_unavailable` marks an `apt:` add with no version where apt cannot work (not root, or no apt-get), since apt picks the version; the message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
+- `tool_apt_unavailable` marks an `apt:` add with no version where apt cannot work (not root, or no apt-get), since apt picks the version. The message is the reason. An `apt:` job that fails for it carries `error_code: tool_apt_unavailable`.
 
-`tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `forge_rate_limited` carries it up to `rate_limit.reset_at` when it names one. While `tools.json` on disk is a document the engine refuses, a change (`POST {prefix}`, `PATCH`, `DELETE`) is `400 tool_manifest_invalid`, naming the parse error but not the file's path, and so are `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` once `SyncManifest` has adopted that file; fixing the file, or replacing it through `ReplaceManifest`, clears it. Any other failure of the engine's own files (`tools.json` or the state file, an unreadable `tools-state.json` included) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its operating-system reason, such as `permission denied`, goes onto the host's `Logging` access line as `reason` beside the request ID, empty when the failure has none. Neither the reason nor the error's text reaches the client, and the text stays off the log too.
+`tool_essential` also carries `tool`, the tool the request would remove, and `dependent` when the essential tool is one that requires it. `tool_queue_full` and `tool_shutting_down` carry `Retry-After` (10 and 30 seconds), and `forge_rate_limited` carries it up to `rate_limit.reset_at` when it names one. While `tools.json` on disk is a document the engine refuses, a change (`POST {prefix}`, `PATCH`, `DELETE`) is `400 tool_manifest_invalid`, naming the parse error but not the file's path, and so are `POST {prefix}/{name}/install` and `POST {prefix}/reconcile` once `SyncManifest` has adopted that file. Fixing the file, or replacing it through `ReplaceManifest`, clears it. Any other failure of the engine's own files (`tools.json` or the state file, an unreadable `tools-state.json` included) is `500` with fixed text: `tool_inventory_failed` on `GET {prefix}`, `internal_error` on a change. Its operating-system reason, such as `permission denied`, goes onto the host's `Logging` access line as `reason` beside the request ID, empty when the failure has none. Neither the reason nor the error's text reaches the client, and the text stays off the log too.
 
 A `POST {prefix}` with no version takes the one your overlay [holds the tool at](configuration.md#config-fields), or else looks up the latest version first. It answers `502 tool_upstream_failed` when a retry can help, which a client may retry later. That is when the registry does not answer, answers 408, 429 or a 5xx other than the ones below, or sends an answer that does not decode or, for npm, PyPI, crates.io and the release lists of Node.js and Go, names no version. From the Go module proxy, it is also an answer the proxy protocol or the module version rules rule out. That is a 2xx other than 200, a version list with a line that does not start with a version, an `@latest` whose `Version` or `Time` does not decode as the go command decodes them, or whose `Version` is not a version of the module, or a go.mod the lookup reads that the proxy does not serve. It is also a go.mod read for retractions that does not parse or has a `retract` directive the lookup cannot read, where the go command's lax read would skip that directive, or apply the interval it can read and drop the tokens after it, or a picked version's go.mod that does not parse strictly, names no module or declares a path that is not a module path. A registry 5xx that no retry clears, a 501, 505, 506, 508, 510, 511 or 600 and above, answers `502 tool_upstream_refused` instead, which a client should not retry.
 
@@ -87,7 +116,7 @@ The outbound proxy's failures answer `502 tool_upstream_failed` when it cannot b
 
 Every other failure stays `400 bad_request`. That covers a registry 4xx, such as a 404 for a mistyped package or a repository with no release, and a lookup that finds only prereleases for a tool without `prereleases`, which for a Go module counts the versions left after its retractions. From the Go module proxy it covers a module whose every listed version is retracted, and one whose picked version's go.mod declares another module path or has a `replace` or `exclude` directive, which `go install` refuses. It also covers a 200 answer over the size cap, and a TLS handshake that is refused, a certificate that fails verification included. A 2xx other than 200 from the Go module proxy stays `502` even past the size cap, since its status decides first. Any other answer from the proxy stays `400` too: a rejected login, an HTTP 403, those six HTTP 5xx statuses and any other SOCKS5 reply. So does a failure of your `Config.Proxy` function. A GitHub or GitLab read is classed by the rules below.
 
-A job the queue cannot take gets a `503` reply: `tool_queue_full` when 8 jobs other than a queued reconcile already wait, which a client may retry once one finishes, and `tool_shutting_down` once the engine is shutting down, which `GET {prefix}` and `GET {prefix}/search` also answer then. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
+A job the queue cannot take gets a `503` reply: `tool_queue_full` when 8 jobs already wait, a queued reconcile and `check-servers` job not counted, which a client may retry once one finishes, and `tool_shutting_down` once the engine is shutting down, which `GET {prefix}` and `GET {prefix}/search` also answer then. A refused `POST {prefix}`, `PATCH` or `DELETE` changes nothing.
 
 A version lookup or asset listing on GitHub or GitLab goes through forgeapi, and forgeapi's own word on its failure decides its class:
 
@@ -114,7 +143,7 @@ Where the budget is spent, it is the budget's reset, or the `Retry-After` delay 
 
 `authenticated` is false when the client that read sends no credential. `secondary` is true when GitHub refused under its limit on bursts of requests rather than its hourly limit, or held the read under a hold such a limit set.
 
-An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: tool_dpkg_interrupted` and no `rate_limit`; an operator runs `dpkg --configure -a` as root, then installs again.
+An apt job that apt refused because an earlier dpkg run was interrupted carries `error_code: tool_dpkg_interrupted` and no `rate_limit`. An operator runs `dpkg --configure -a` as root, then installs again.
 
 To follow job progress, use the `Config` callbacks or poll `GET {prefix}/jobs`.
 

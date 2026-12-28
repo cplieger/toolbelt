@@ -13,6 +13,12 @@
 //	go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
 //	    verify -catalog tool-catalog.json -require required-tools.txt \
 //	        [-overlay bundled-tools.json]
+//
+//	GITHUB_TOKEN=... go run github.com/cplieger/toolbelt/v3/cmd/toolcatalog@<tag> \
+//	    try -catalog tool-catalog.json -part 3 -parts 28 -out tries.json
+//
+// The last one installs a part of the catalog's tools for real, each into an empty
+// place, and writes what came of it. It runs every program it installs.
 package main
 
 import (
@@ -41,11 +47,14 @@ import (
 
 func main() {
 	log.SetOutput(stderr)
-	if len(os.Args) > 1 && os.Args[1] == "verify" {
+	switch command := slices.Concat(os.Args[1:], []string{""})[0]; command {
+	case "verify":
 		runVerify(os.Args[2:])
-		return
+	case "try":
+		runTry(os.Args[2:])
+	default:
+		runCompile(os.Args[1:])
 	}
-	runCompile(os.Args[1:])
 }
 
 // stderr and stdout are the program's only writers. Operator paths, registry
@@ -510,7 +519,7 @@ func backendSkip(backend string, err error) (skip bool, reason string) {
 // backendKinds are the mise backend kinds a displayed backend may name.
 var backendKinds = []string{
 	"aqua", "asdf", "cargo", "conda", "core", "dotnet", "gem", "github",
-	"gitlab", "go", "http", "npm", "pipx", "spm", "ubi", "vfox",
+	"gitlab", "go", aquaTypeHTTP, "npm", "pipx", "spm", "ubi", "vfox",
 }
 
 // backendLabel is a mise backend as a reason or diagnostic shows it: an
@@ -709,6 +718,7 @@ func resolveBackend(aquaDir, backend string) (string, *toolbelt.AquaPackage, err
 
 const (
 	aquaTypeGoInstall = "go_install"
+	aquaTypeHTTP      = "http"
 	aquaTypeCargo     = "cargo"
 )
 
@@ -814,6 +824,9 @@ func readAquaDef(aquaDir, ref string) (toolbelt.AquaPackage, error) {
 	}
 	if len(doc.Packages) == 0 {
 		return toolbelt.AquaPackage{}, errors.New("aqua definition has no packages")
+	}
+	if !addChecksum(ref, &doc.Packages[0]) {
+		fmt.Fprintf(stderr, "toolcatalog: the checksum rule for %s fits no address of its definition any more\n", ref)
 	}
 	return doc.Packages[0], nil
 }

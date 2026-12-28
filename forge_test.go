@@ -51,6 +51,21 @@ func (f *restForge) repoURL(repo forgeapi.RepoRef) string {
 	return "https://api.github.com/repos/" + repo.Selector
 }
 
+// noClient answers every question with an error of its own, so that no test asks the
+// real GitHub who built a file.
+var noClient = sync.OnceValue(func() *forgeapi.Client {
+	c, err := forgeapi.Open(context.Background(), forgeapi.Connection{WebBaseURL: "https://github.com", APIBaseURL: "https://api.github.com", Anonymous: true}, forgeapi.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		panic(err)
+	}
+	c.Close()
+	return c
+})
+
+func (f *restForge) ForgeClient() *forgeapi.Client { return noClient() }
+
+func (f *fakeForge) ForgeClient() *forgeapi.Client { return noClient() }
+
 // get answers few of the codes forgeapi's clients give, so a test of the
 // engine's failure classes reads through forgeapi's own fakes instead.
 func (f *restForge) get(ctx context.Context, op, u string, out any) error {
@@ -101,26 +116,32 @@ type restRelease struct {
 	Assets     json.RawMessage
 	Draft      bool      `json:"draft"`
 	Prerelease bool      `json:"prerelease"`
+	Created    time.Time `json:"created_at"`
 	Published  time.Time `json:"published_at"`
+	Released   time.Time `json:"released_at"`
 }
 
 func (r *restRelease) release(gitlab bool) forgeapi.Release {
-	out := forgeapi.Release{TagName: r.TagName, Draft: r.Draft, Prerelease: r.Prerelease, PublishedAt: r.Published}
-	var names []struct {
-		Name string `json:"name"`
+	out := forgeapi.Release{TagName: r.TagName, Draft: r.Draft, Prerelease: r.Prerelease, CreatedAt: r.Created, PublishedAt: r.Published}
+	if gitlab {
+		out.PublishedAt = r.Released
+	}
+	var files []struct {
+		Updated time.Time `json:"updated_at"`
+		Name    string    `json:"name"`
 	}
 	if gitlab {
 		var links struct {
 			Links json.RawMessage `json:"links"`
 		}
 		if json.Unmarshal(r.Assets, &links) == nil {
-			_ = json.Unmarshal(links.Links, &names)
+			_ = json.Unmarshal(links.Links, &files)
 		}
 	} else {
-		_ = json.Unmarshal(r.Assets, &names)
+		_ = json.Unmarshal(r.Assets, &files)
 	}
-	for _, n := range names {
-		out.Assets = append(out.Assets, forgeapi.Asset{Name: n.Name})
+	for _, file := range files {
+		out.Assets = append(out.Assets, forgeapi.Asset{Name: file.Name, UpdatedAt: file.Updated})
 	}
 	return out
 }

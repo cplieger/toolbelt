@@ -22,7 +22,6 @@
 package toolbelt
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,8 +35,10 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/filesafe"
 	"github.com/cplieger/go/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -129,6 +130,12 @@ type Config struct {
 	// System names image-baked binaries surfaced read-only in
 	// Inventory's System group (informational; not managed).
 	System []string
+	// Own are the tools the app itself cannot do without, by name, at the version
+	// it was built for. They live below <ToolsDir>/own/, apart from the tools of a
+	// person: no file lists them and no call changes them, so they install while
+	// tools.json is broken. EnsureInstalled installs one, Installed says which
+	// version works, and Inventory has them in Own.
+	Own map[string]OwnTool
 	// KeepVersions is how many SUPERSEDED versions of a tool to retain
 	// under <ToolsDir>/opt/<name>/ (the current version is always kept),
 	// so a bad update can be rolled back. 0 means DefaultKeepVersions; a
@@ -193,6 +200,10 @@ type Engine struct {
 	active       sync.WaitGroup
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
+	own          ownTools
+	// byName says that the running job names its tools, so a person or the app
+	// asked for them. Only the job worker reads and writes it.
+	byName bool
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }
@@ -245,31 +256,49 @@ func refreshURL(r *CatalogRefresh) weburl.URL {
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
-		return errors.New("toolbelt: ConfigDir and ToolsDir are required")
+		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
 	// The root check resolves ".." after a symlink while every managed path is
 	// Join-cleaned, so the two would judge and write different directories.
 	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if slices.Contains(strings.Split(f.dir, "/"), "..") {
-			return fmt.Errorf("toolbelt: %s %q must not contain a \"..\" component", f.name, f.dir)
+			return fmt.Errorf("%w: %s %q must not contain a \"..\" component", ErrConfig, f.name, f.dir)
 		}
 	}
 	for i, b := range cfg.System {
 		if !validToolName(b) {
-			return fmt.Errorf("toolbelt: System[%d] is not a binary name, which is %s", i, toolNameGrammar)
+			return fmt.Errorf("%w: System[%d] is not a binary name, which is %s", ErrConfig, i, toolNameGrammar)
 		}
 	}
 	for i, name := range cfg.InstallerEnv {
 		if name == "" || strings.ContainsAny(name, "=\x00") {
-			return fmt.Errorf("toolbelt: InstallerEnv[%d] is not a variable's name", i)
+			return fmt.Errorf("%w: InstallerEnv[%d] is not a variable's name", ErrConfig, i)
+		}
+	}
+	for name, t := range cfg.Own {
+		if err := t.check(name); err != nil {
+			return fmt.Errorf("%w: Own[%q]: %w", ErrConfig, name, err)
 		}
 	}
 	return nil
 }
 
+// logger is Logger, or slog.Default() at the moment of each line.
+func (cfg *Config) logger() *slog.Logger {
+	log := cfg.Logger
+	if log == nil {
+		log, _ = heldlog.New(nil)
+	}
+	return log
+}
+
 // New constructs and starts an Engine: initializes the manifest files
-// (seeding when absent; another schema version is an error), refuses a
-// ConfigDir that fails a probe write, and launches the job worker.
+// (seeding when absent), refuses a ConfigDir that fails a probe write, and
+// launches the job worker.
+//
+// Over a tools.json it refuses, one with another schema version included, it
+// starts all the same, logs an error and changes nothing until the file is
+// repaired: ManifestProblem says what is wrong.
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
 // construction with ErrRootIntegrity. New logs one warning for ConfigDir and
@@ -278,16 +307,22 @@ func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
-	log := cmp.Or(cfg.Logger, slog.Default())
+	log := cfg.logger()
 	// Before newStore and the managed-tree creation, so nothing is written
 	// through an unfit root; before newJobQueue, whose worker an error returned
 	// afterwards would leak.
 	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
+	// Before the first write: on a full disk, this can be what makes room for it.
+	sweepDownloads(cfg.ToolsDir, log)
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
-	if err := st.initFiles(); err != nil {
-		return nil, fmt.Errorf("toolbelt: init manifest: %w", err)
+	listErr := st.initFiles()
+	if listErr != nil && !st.awaitsRepair(listErr) {
+		if errors.Is(listErr, ErrManifestInvalid) {
+			return nil, fmt.Errorf("%w: Seed: %w", ErrConfig, listErr)
+		}
+		return nil, fmt.Errorf("toolbelt: init manifest: %w", listErr)
 	}
 	reach, err := verifyConfigWritable(log, cfg.ConfigDir)
 	if err != nil {
@@ -296,19 +331,7 @@ func New(cfg *Config) (*Engine, error) {
 	if err := ensureManagedDirs(cfg.ToolsDir, managedDirs(cfg.ToolsDir)...); err != nil {
 		return nil, fmt.Errorf("toolbelt: managed tree: %w", err)
 	}
-	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
-	// write to ToolsDir to all in it, so the first line of a tree says it all.
-	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
-	if !others && reach != nil {
-		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
-	}
-	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
-		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
-			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
-				break
-			}
-		}
-	}
+	warnOfOthers(log, cfg, reach)
 	client := newEngineClient(cfg.Proxy, log)
 	reads := forges{
 		github: newForge(forgeapi.FamilyGitHub, cfg.GitHub, cfg.Proxy, log),
@@ -344,8 +367,29 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
+	e.own.hold(cfg.Own, *e.inst)
+	e.own.prune()
 	e.startCatalogSchedule()
+	e.watchBrokenList(listErr)
 	return e, nil
+}
+
+// warnOfOthers logs, once for each tree, who else can write to cfg's folders, or
+// read the list by reach.
+func warnOfOthers(log *slog.Logger, cfg *Config, reach *filesafe.Reach) {
+	// Who can write to ConfigDir can write to a ToolsDir below it, and who can
+	// write to ToolsDir to all in it, so the first line of a tree says it all.
+	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
+	if !others && reach != nil {
+		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+	}
+	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
+		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {
+			if writers.Warn(log, dir, managedName(pathinside.Root(cfg.ToolsDir), dir), "") != "" {
+				break
+			}
+		}
+	}
 }
 
 // Shutdown stops admitting jobs, Inventory and SearchWithCounts calls and

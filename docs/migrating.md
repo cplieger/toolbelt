@@ -2,6 +2,101 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool that its publisher's build signed stays signed
+
+For a file from a GitHub release, the engine asks GitHub whether the publisher's own build made it, and `ToolInfo.Provenance`, `provenance` on the row, says `attested` when it did. An update of all tools leaves out a new version without that signature when the version in use has one. [Checksums](security-model.md#checksums) has the rule.
+
+Steps:
+
+1. If your app shows tools to a person, you can show `attested` beside `verified`.
+2. If your app passes a reader of its own in `Config.GitHub`, give it a method `ForgeClient() *forgeapi.Client` that answers the client it reads through now. Without it, the engine asks this one question anonymously.
+3. To go back to an older version of your app after using it, first remove every `signed` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
+## Language servers are asked in a job of their own
+
+The engine asked an overlay's language servers whether they can serve at the end of an install, update or reconcile job, and a server that said nothing held the job for 30 seconds. Now the job ends when everything is installed. If there is a server to ask, a job of the new kind `check-servers` follows. It installs nothing.
+
+Steps:
+
+1. If your app has a word for each kind of job, add one for `check-servers`, or leave these jobs out.
+2. If your app reads `server_error` when a job ends, read it again when this one ends.
+
+## An app can fix a tool for itself
+
+`Config.Own` holds the tools your app itself cannot do without, at a version and digest your app fixes. [The app's own tools](how-it-works.md#the-apps-own-tools) has the rules. It is meant to take the place of the `pin` package, which will go when no app uses it.
+
+- `GET {prefix}` and `Inventory` have a new list, `own`, and a job can have the kind `own`. Both appear only when your app sets `Config.Own`.
+- `New` makes one more folder, `own/`, under `ToolsDir`.
+
+Steps, if your app uses `pin`:
+
+1. Give the program in `Config.Own`, with the version and digests you gave to `pin.Config`. Name the variables of its `Env` in `Config.InstallerEnv`, and set them in your process.
+2. Before the other tools start, call `EnsureInstalled` with its name. After a failure, call it again later, for example with `httpclient.JitteredBackoff` between the calls.
+3. In place of `Path` and `Version`, use `Installed`. Say in your app when it names another version than yours. If your app goes on after an error of `New`, use `InstalledOwn` there.
+4. Run what you had in `Assertions` yourself, before your app says that it is ready.
+5. Tell people that they can delete `<name>-versions` under the tools folder. The engine takes over the link in `bin/`.
+
+## More downloads are checked against a checksum
+
+`toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A version that has such a checksum reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.
+
+Steps:
+
+1. Change nothing for the published catalog: the additions arrive with it. If you compile a catalog into your image, build it with the `toolcatalog` of this version.
+
+## Errors name the library, and a wrong setting is `ErrConfig`
+
+- `New` answers a value your app got wrong in `Config`, such as a missing folder or a name that is none, with an error that matches the new `ErrConfig`.
+- The text of each exported error now begins with `toolbelt: `. What a person reads leaves it out: the REST answers, `last_error`, and a job's error and output are as before.
+- With no logger, a line goes to `slog.Default()` as it is when the line is logged, where it was the one from when `New` ran. A panic in `OnJobChanged` or `OnJobOutput` is logged and ends that one call, where it ended your app.
+
+Steps:
+
+1. If your code or tests compare the text of such an error, use `errors.Is`.
+2. If your app shows an error of a Go call to a person, cut the leading `toolbelt: ` off.
+
+## A new kind of catalog entry no longer costs an older app the whole catalog
+
+When the published catalog held an entry with a kind of source the engine did not know, the engine refused the whole file. Now it leaves out that entry, lists it under the tools it cannot install with the reason `its source <kind> needs a newer version of this app`, and uses the rest. `CatalogInfo.Skipped` and `skipped` count these entries. This helps versions from this one on.
+
+Steps:
+
+1. Change nothing. If your app shows the age of the catalog, you can show `skipped` beside it.
+
+## A broken update of an npm, pip, cargo or go tool is taken back
+
+These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.
+
+- For every source but `apt:` and `manual`, a version that failed its check no longer stays on the row: `version` goes back to the one in use, with its `python`, and `last_error` says why.
+- An update of all tools passes over such a version for a week. [Install checks](security-model.md#install-checks) has the rules.
+
+Steps:
+
+1. Change nothing. If your app tells a person about a failed update, the error now ends with the version that stays in use, or says that it could not be installed again.
+2. To go back to an older version of your app, first remove every `source`, `refused` and `replaced` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+
+## A broken tools.json no longer stops the engine at its start
+
+`New` failed when `tools.json` had a syntax error or a value the engine refuses. Now it returns an engine that changes nothing and waits for the repair, as [A broken tools.json at the start](how-it-works.md#a-broken-toolsjson-at-the-start) describes. The new `Engine.ManifestProblem` says what is wrong with the file.
+
+Steps:
+
+1. If your app looks for `ErrManifestInvalid` in the error of `New`, look at `ManifestProblem` after `New` instead. Code that waits for the repair and then calls `New` again is no longer needed.
+2. If your app has a health check or a page for the tools, show `ManifestProblem` there.
+
+## New versions can wait a number of days
+
+`min_release_age_days` in `tools.json` holds a new version back until it has been out that many days. It is off without the field, and then nothing changes. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules. In Go, the field is `Manifest.MinReleaseAgeDays`, read and written with `Engine.Settings` and `Engine.SetSettings`. Over the network, it is `GET` and `PUT {prefix}/settings`.
+
+- A version check at crates.io works again. The site refuses the name Go's client gives itself, so every check of a `cargo:` tool failed.
+- `Latest` on an inventory row is now the version an update of all tools would take. A version that waits is in `WaitingVersion` and `WaitingUntil`.
+
+Steps:
+
+1. If your app shows tools to a person, show `waiting_version` with `waiting_until` in the row, and offer the number of days on your settings page. Say there that an update of a tool by its name takes its newest version at once.
+2. If you bind `httpapi.Routes()` with an access rule per route, add rules for `settings.get` and `settings.put`.
+3. To go back to an older version of your app after using it, first remove every `seen` from `tools-state.json`. An older engine refuses a state file with fields it does not know. It also drops `min_release_age_days` from `tools.json`, so set the number again when you return.
+
 ## tools.json is read by the rules of encoding/json/v2
 
 The engine reads `tools.json`, `tools-state.json`, the catalog and your overlays with a newer version of its JSON library, which stands on Go's own `encoding/json/v2`.

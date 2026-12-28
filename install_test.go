@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -130,7 +131,7 @@ func TestNew_createsTheWholeManagedTree(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer shutdownForTest(t, e)
-	for _, rel := range []string{"bin", "opt", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
+	for _, rel := range []string{"bin", "opt", "own", "npm", "npm/bin", "npm/lib", "npm/lib/node_modules", "python", "python/bin", "python/tools", "python/interpreters"} {
 		if got := storedDirMode(t, filepath.Join(toolsDir, rel)); got != managedDirStoredMode {
 			t.Errorf("mode of %s after New = %v, want %v", rel, got, managedDirStoredMode)
 		}
@@ -241,6 +242,60 @@ func TestExtractAndSwap_verifiesTheStoredModeOfThePublishedVersionTree(t *testin
 	}
 	if got := storedDirMode(t, in.optDir()); got != managedDirStoredMode {
 		t.Errorf("mode of opt = %v, want %v", got, managedDirStoredMode)
+	}
+}
+
+// An artifact that is no archive is one file. aqua's definitions name it after
+// the asset, as restic's does, or give it two names, as grok's does.
+func TestExtractAndSwap_PublishesTheOneFileUnderEachName(t *testing.T) {
+	const script = "#!/bin/sh\necho 1\n"
+	var packed bytes.Buffer
+	z := gzip.NewWriter(&packed)
+	if _, err := z.Write([]byte(script)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		content string
+		spec    InstallSpec
+		want    []string
+	}{
+		"named after the asset": {content: packed.String(), spec: InstallSpec{Format: formatGz, Files: []AquaFile{{Name: "tool", Src: "tool_1.0.0_linux_amd64"}}}, want: []string{"tool"}},
+		"with a folder":         {content: script, spec: InstallSpec{Format: formatRaw, Files: []AquaFile{{Name: "tool", Src: "bin/tool-linux"}}}, want: []string{"tool"}},
+		"two names":             {content: script, spec: InstallSpec{Format: formatRaw, Files: []AquaFile{{Name: "tool"}, {Name: "agent"}}}, want: []string{"tool", "agent"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			in := &installer{toolsDir: filepath.Join(dir, "tools"), output: func(string) {}}
+			artifact := filepath.Join(dir, "download")
+			if err := os.WriteFile(artifact, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			versDir, bins, err := in.extractAndSwap(t.Context(), "tool", "1.0.0", &tc.spec, openArtifact(t, artifact))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, b := range bins {
+				got = append(got, b.name)
+				if data, err := os.ReadFile(filepath.Join(versDir, b.rel)); err != nil || string(data) != script {
+					t.Errorf("%s = %q, %v; want the file itself", b.name, data, err)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("published %q, want %q", got, tc.want)
+			}
+			if _, err := in.linkDeclaredBins(versDir, bins); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.want {
+				if data, err := os.ReadFile(filepath.Join(in.binDir(), name)); err != nil || string(data) != script {
+					t.Errorf("bin/%s = %q, %v; want the file", name, data, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1365,7 +1420,7 @@ func TestPruneSuperseded_prunesReleaseTrees(t *testing.T) {
 		}
 	}
 
-	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"})
+	e.pruneSuperseded("r", &Tool{Source: "release:github/o/r", Version: "v3.0.0"}, e.keepVersions)
 
 	if _, err := os.Stat(filepath.Join(root, "v2.0.0")); err != nil {
 		t.Errorf("the retained predecessor was pruned: %v", err)
@@ -1538,3 +1593,91 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 
 // noUndo is a linkPMBins undo for a link that succeeds.
 func noUndo() error { return nil }
+
+// A download that a killed process left goes at the next start, and nothing else
+// in the folder does.
+func TestNew_SweepsDownloadsThatWereCutShort(t *testing.T) {
+	toolsDir := t.TempDir()
+	for dir, file := range map[string]string{".dl-kiro-123": "artifact", ".dl-notes": "mine.txt", "mine": "artifact"} {
+		if err := os.MkdirAll(filepath.Join(toolsDir, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(toolsDir, dir, file), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, err := New(&Config{ConfigDir: t.TempDir(), ToolsDir: toolsDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shutdownForTest(t, e)
+	for file, want := range map[string]bool{".dl-kiro-123": false, ".dl-notes/mine.txt": true, "mine/artifact": true} {
+		if _, err := os.Stat(filepath.Join(toolsDir, file)); (err == nil) != want {
+			t.Errorf("%s: %v after New, want it kept: %v", file, err, want)
+		}
+	}
+}
+
+// A full disk that such a download filled is what keeps the next start from
+// writing, so the sweep comes before the first write.
+func TestNew_SweepsBeforeItWrites(t *testing.T) {
+	configDir, toolsDir := t.TempDir(), t.TempDir()
+	left := filepath.Join(toolsDir, ".dl-kiro-123")
+	if err := os.Mkdir(left, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// No file can take the place of a folder, so the first write fails.
+	if err := os.Mkdir(filepath.Join(configDir, "tools.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := New(&Config{ConfigDir: configDir, ToolsDir: toolsDir}); err == nil {
+		shutdownForTest(t, e)
+		t.Fatal("New with a folder for tools.json = nil")
+	}
+	if _, err := os.Stat(left); !os.IsNotExist(err) {
+		t.Errorf("the download that was cut short: %v, want it gone", err)
+	}
+}
+
+// TestDownloadOnce_TheSpeedOfTheLineIsNoLimit pins that a slow download ends well
+// however long it takes, and that one to which nothing comes is ended and tried
+// again.
+func TestDownloadOnce_TheSpeedOfTheLineIsNoLimit(t *testing.T) {
+	prev := downloadStall
+	t.Cleanup(func() { downloadStall = prev })
+	downloadStall = 2 * time.Second
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		for range 8 {
+			fmt.Fprint(w, "x")
+			_ = http.NewResponseController(w).Flush()
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if r.URL.Path == "/stops" {
+			<-r.Context().Done()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := srv.Client()
+	client.Timeout = 3 * time.Second
+	in := &installer{client: client, output: func(string) {}}
+	dest := filepath.Join(t.TempDir(), "artifact")
+	if err := in.download(t.Context(), weburl.New(srv.URL+"/slow"), dest); err != nil {
+		t.Errorf("a download of four seconds = %v, want it whole", err)
+	}
+	if data, err := os.ReadFile(dest); err != nil || len(data) != 8 {
+		t.Errorf("the file has %d bytes, %v; want 8", len(data), err)
+	}
+	asked.Store(0)
+	if err := in.download(t.Context(), weburl.New(srv.URL+"/stops"), dest); err == nil || !strings.Contains(err.Error(), "the download stalled: nothing came for 2s") {
+		t.Errorf("a download that stops = %v, want it named", err)
+	}
+	if got := asked.Load(); got != 2 {
+		t.Errorf("asked %d times, want a second try", got)
+	}
+}

@@ -18,12 +18,17 @@ import (
 
 // ForgeReader is the forge reads the engine makes for its GitHub and GitLab
 // sources: a release source's latest release and the assets of the release it
-// installs, an aqua package's latest release or tag, and the newest releases of
-// a tool with Tool.Prereleases. *forgeapi.Client satisfies it. The engine never asserts it to another type, and every lookup
+// installs, an aqua package's latest release or tag, the release of a file whose
+// definition states no checksum, and the newest releases of a tool with
+// Tool.Prereleases. *forgeapi.Client satisfies it. Every lookup
 // calls it, the engine keeping only the latest version it resolved, for
 // Inventory; so an adapter may send each read through whichever client is
 // current. An error a read returns is read once, when it fails, and stays
 // under the engine's error. Must be safe for concurrent use.
+//
+// GitHub's word on who built a file needs a *forgeapi.Client. An adapter gives
+// the current one through a method ForgeClient() *forgeapi.Client. Without it, or
+// with nil, the engine asks with an anonymous client of its own.
 type ForgeReader interface {
 	LatestRelease(ctx context.Context, repo forgeapi.RepoRef) (forgeapi.Release, error)
 	ListReleases(ctx context.Context, repo forgeapi.RepoRef, opts ...forgeapi.ListOption) (forgeapi.Page[forgeapi.Release], error)
@@ -87,6 +92,11 @@ func (f *forge) reader(ctx context.Context) (ForgeReader, error) {
 	if f.passed != nil {
 		return f.passed, nil
 	}
+	return f.anonymous(ctx)
+}
+
+// anonymous is the engine's own client.
+func (f *forge) anonymous(ctx context.Context) (*forgeapi.Client, error) {
 	f.mu.Lock()
 	kept := f.anon
 	f.mu.Unlock()
@@ -170,11 +180,11 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 // newestReleases gives visit the releases of the repository at path, newest
 // first, a small page at a time until visit has enough: a page of 100 can pass
 // forgeapi's limit for one answer where a release has hundreds of files. It
-// ends after newestReleasePages; drafts the reader may see are included.
-func (f *forge) newestReleases(ctx context.Context, path string, visit func([]forgeapi.Release) (enough bool)) error {
+// ends after pages; drafts the reader may see are included.
+func (f *forge) newestReleases(ctx context.Context, path string, pages int, visit func([]forgeapi.Release) (enough bool)) error {
 	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
 		var after forgeapi.Cursor
-		for range newestReleasePages {
+		for range pages {
 			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
 			switch {
 			case err != nil:
@@ -194,11 +204,13 @@ func (f *forge) newestReleases(ctx context.Context, path string, visit func([]fo
 	return err
 }
 
-// newestReleases reads at most 30 releases: each page costs one of the 60
-// requests an hour that GitHub gives an anonymous client.
+// Each page costs one of the 60 requests an hour that GitHub gives an anonymous
+// client, so a search for a prerelease ends after 30 releases. One for a version
+// that is old enough goes on to 100, since a repository can publish several a day.
 const (
-	newestReleasePages    = 3
 	newestReleasePageSize = 10
+	prereleasePages       = 3
+	olderReleasePages     = 10
 )
 
 // tags is every tag of the repository at path, in no documented order.

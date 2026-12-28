@@ -56,6 +56,8 @@ const (
 	JobKindUpdate         = "update"
 	JobKindReconcile      = "reconcile"       // converge disk to intent (install missing + disable extras)
 	JobKindCatalogRefresh = "catalog-refresh" // fetch + verify + swap the published catalog
+	JobKindOwn            = "own"             // install a tool of Config.Own
+	JobKindCheckServers   = "check-servers"   // ask the language servers a job changed; installs nothing
 )
 
 // ErrorCodeForgeRateLimited is Job.ErrorCode for a job a GitHub or GitLab
@@ -145,21 +147,30 @@ type ToolInfo struct {
 	Description      string `json:"description,omitempty"`
 	Origin           string `json:"origin,omitempty"`
 	InstalledVersion string `json:"installed_version,omitempty"`
-	Latest           string `json:"latest,omitempty"`
-	LastError        string `json:"last_error,omitempty"`
+	// Latest is the version an update of all tools would take, when it is
+	// another than Version.
+	Latest string `json:"latest,omitempty"`
+	// WaitingVersion is a version that Settings.MinReleaseAgeDays still holds back,
+	// until WaitingUntil. An update that names this tool takes its newest version.
+	WaitingVersion string     `json:"waiting_version,omitempty"`
+	WaitingUntil   UnixMillis `json:"waiting_until,omitempty"`
+	LastError      string     `json:"last_error,omitempty"`
 	// ServerError says, in one line, why an installed language server cannot
 	// serve (CatalogEntry.LspCommand). It is empty when the server answered, took
 	// too long to say, or was not asked since this start.
 	ServerError string `json:"server_error,omitempty"`
 	// Checksum reports how the INSTALLED artifact's integrity was
 	// established (copied from ToolStatus.Checksum): "verified" or
-	// "unverified" per the definition's declared checksum source, empty
+	// "unverified" per the checksum the publisher or GitHub states, empty
 	// when the question does not apply (not installed, or a source with
 	// no artifact to checksum). A "no checksum" badge reads THIS, not
 	// the source kind — 252 of the catalog's aqua entries declare no
 	// checksum while the other 402 do.
-	Checksum string   `json:"checksum,omitempty"`
-	Requires []string `json:"requires,omitempty"`
+	Checksum string `json:"checksum,omitempty"`
+	// Provenance is "attested" when the publisher's own build signed the installed
+	// file, as GitHub's attestation of it shows, and else empty.
+	Provenance string   `json:"provenance,omitempty"`
+	Requires   []string `json:"requires,omitempty"`
 	// Commands names what an installed row puts on PATH, sorted: the bin
 	// names the engine linked for it or, for an apt: row, the entries dpkg
 	// records it placing directly in /usr/bin, /usr/sbin, /bin or /sbin.
@@ -218,12 +229,28 @@ type SystemTool struct {
 	Installed bool   `json:"installed"`
 }
 
+// OwnToolInfo is one tool of Config.Own in Inventory.
+type OwnToolInfo struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	// Version is the one the app wants, InstalledVersion the one that works now,
+	// empty for none. They differ while the wanted one cannot be had.
+	Version          string `json:"version"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	// LastError is why the wanted version could not be installed or checked.
+	LastError string `json:"last_error,omitempty"`
+}
+
 // Inventory is the full read-side snapshot: every manifest entry joined
 // with state, the system group, and the active job.
 type Inventory struct {
 	Job    *Job         `json:"job,omitempty"`
 	Tools  []ToolInfo   `json:"tools"`
 	System []SystemTool `json:"system"`
+	// Own are the tools the app itself fixed (Config.Own), sorted by name. No
+	// call changes or removes one, and a tool of the same name in Tools is
+	// another one.
+	Own []OwnToolInfo `json:"own,omitempty"`
 	// AptPackages are installed Debian packages with no manifest row: the
 	// ones a user or an agent installed themselves. Absent when apt is not
 	// this host's package manager, or when the enumeration failed — an
@@ -275,6 +302,8 @@ type CatalogInfo struct {
 	// Entries falling is upstream moving tools onto a backend the
 	// compiler does not support.
 	Unavailable Count `json:"unavailable"`
+	// Skipped counts those of Unavailable that a newer engine can install.
+	Skipped Count `json:"skipped,omitempty"`
 	// FetchedAt is the last successful refresh (Unix milliseconds; 0
 	// before the first).
 	FetchedAt UnixMillis `json:"fetched_at,omitempty"`

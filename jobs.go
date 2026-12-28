@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/scheduler/v3/admit"
+	"github.com/cplieger/go/slogx"
 	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
@@ -23,7 +24,7 @@ const (
 	// the lines past it are dropped from the stream (the ring still keeps
 	// them) and counted.
 	outputBatchBytes = 256 << 10
-	// jobQueueCap bounds queued (not yet running) jobs; a reconcile is
+	// jobQueueCap bounds queued (not yet running) jobs; a kind that joins is
 	// exempt, neither counted nor refused, because enqueue coalesces it to
 	// one.
 	jobQueueCap = 8
@@ -147,12 +148,12 @@ func newJobQueue(onChanged func(*Job), onOutput func(string, []string), log *slo
 	adm, err := admit.New(admit.Config[*job]{
 		Run:   q.runOne,
 		Moved: q.moved,
-		// A queued reconcile reads the manifest when it starts, so a later
-		// one joins it instead of queueing a second.
+		// A queued reconcile or server check reads what there is to do when it
+		// starts, so a later one joins it instead of queueing a second.
 		Coalesce: func(queued *job, _ bool, arriving *job) bool {
-			return queued.kind == JobKindReconcile && arriving.kind == JobKindReconcile
+			return queued.kind == arriving.kind && joins(arriving)
 		},
-		Exempt:    func(j *job) bool { return j.kind == JobKindReconcile },
+		Exempt:    joins,
 		NewID:     q.newID,
 		MaxQueued: jobQueueCap,
 		Finished:  jobWaitWindow,
@@ -171,6 +172,9 @@ func newJobQueue(onChanged func(*Job), onOutput func(string, []string), log *slo
 	})
 	return q
 }
+
+// joins reports a job of a kind that waits in the queue at most once.
+func joins(j *job) bool { return j.kind == JobKindReconcile || j.kind == JobKindCheckServers }
 
 func (q *jobQueue) newID() admit.ID {
 	q.nextID++
@@ -289,7 +293,7 @@ func (q *jobQueue) InstallingSet() map[string]bool {
 	out := map[string]bool{}
 	for _, v := range jobs {
 		j := v.Job
-		if j.kind == JobKindUninstall || j.kind == JobKindDisable {
+		if j.kind == JobKindUninstall || j.kind == JobKindDisable || j.kind == JobKindOwn {
 			continue
 		}
 		names := j.names
@@ -391,8 +395,22 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		}
 	}
 	if q.onChanged != nil {
-		q.onChanged(jv)
+		q.callApp("OnJobChanged", func() { q.onChanged(jv) })
 	}
+}
+
+// callApp runs a callback of the app. A panic in it costs that one call: the
+// job goes on, and the log says which callback it was.
+func (q *jobQueue) callApp(name string, call func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			// The app's log handler can panic as well.
+			defer func() { _ = recover() }()
+			q.log.LogAttrs(context.Background(), slog.LevelError, "toolbelt: a callback of the app panicked",
+				append([]slog.Attr{slog.String("callback", name)}, slogx.PanicAttrs(v)...)...)
+		}
+	}()
+	call()
 }
 
 // withDropNote ends a batch of lines, size bytes long, that dropped n more
@@ -424,7 +442,7 @@ func (q *jobQueue) runOne(ctx context.Context, id admit.ID, j *job) error {
 		if len(lines) == 0 || q.onOutput == nil {
 			return
 		}
-		q.onOutput(string(id), lines)
+		q.callApp("OnJobOutput", func() { q.onOutput(string(id), lines) })
 	}
 	done := make(chan struct{})
 	// flushed closes after the ticker goroutine's FINAL flush() returns.
