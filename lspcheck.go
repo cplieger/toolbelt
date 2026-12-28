@@ -26,8 +26,8 @@ import (
 // typescript-language-server is beside TypeScript 7. So each one an app names a
 // command for is started once and asked to initialize, as an editor does first.
 
-// lspAnswerWait is how long the servers of one job may take together, since an
-// app can wait for its first job before it opens. Silence after it is no
+// lspAnswerWait is how long the servers of one job may take together, since a
+// person's install can wait behind it. Silence after it is no
 // verdict: a busy host can be slow, and a false alarm sends a person after
 // nothing. A package var so a test need not wait for it.
 var lspAnswerWait = 30 * time.Second
@@ -75,13 +75,33 @@ func (c *serverChecks) set(name string, v serverCheck) {
 	c.byName[name] = v
 }
 
+// queueServerCheck queues a job of its own for checkServers, when there is a
+// server to ask: what waits for an install does not wait for that.
+func (e *Engine) queueServerCheck() {
+	m, st, ok := e.serverRows()
+	if !ok || !slices.ContainsFunc(slices.Collect(maps.Keys(m.Tools)), func(name string) bool {
+		command, _ := e.serverToAsk(name, m, &st)
+		return len(command) > 0
+	}) {
+		return
+	}
+	if _, err := e.queue.Enqueue(JobKindCheckServers, nil); err != nil && !errors.Is(err, ErrShuttingDown) {
+		e.log.Warn("toolbelt: the language servers are not asked", "error", err)
+	}
+}
+
+func (e *Engine) serverRows() (*Manifest, State, bool) {
+	m, merr := e.store.LoadManifest()
+	st, serr := e.store.State()
+	return m, st, merr == nil && serr == nil
+}
+
 // checkServers asks each installed language server that was itself installed, or
 // has a tool it needs that was, since it was last asked. It runs on the job
 // worker, one server after the other, and changes no tool.
 func (e *Engine) checkServers(ctx context.Context, output func(string)) {
-	m, merr := e.store.LoadManifest()
-	st, serr := e.store.State()
-	if merr != nil || serr != nil {
+	m, st, ok := e.serverRows()
+	if !ok {
 		return
 	}
 	wait, cancel := context.WithTimeout(ctx, lspAnswerWait)
@@ -93,9 +113,13 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) {
 			continue
 		}
 		why, answered, err := e.askServer(wait, command)
-		if ctx.Err() != nil || err == nil && !answered && !first {
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && !answered && !first {
 			// A server that had only what the ones before it left of the wait is
-			// asked by the next job, which has their verdicts.
+			// asked by a job after this one, which has their verdicts.
+			e.queueServerCheck()
 			return
 		}
 		first = false

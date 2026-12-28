@@ -1344,9 +1344,9 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		if err := e.hydrateStatic(); err != nil {
 			return err
 		}
-		// After the job's own work, and after a failed one too: the tools that did
-		// land may have changed what a server runs on.
-		defer e.checkServers(ctx, output)
+		// After a failed one too: the tools that did land may have changed what a
+		// server runs on.
+		defer e.queueServerCheck()
 	}
 	switch j.kind {
 	case JobKindInstall:
@@ -1361,6 +1361,9 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		return e.runReconcile(ctx, j, output)
 	case JobKindOwn:
 		return e.runOwn(ctx, j.names[0], output)
+	case JobKindCheckServers:
+		e.checkServers(ctx, output)
+		return nil
 	case JobKindCatalogRefresh:
 		// No hydration first: the refresh REPLACES the knowledge
 		// hydration reads. Sparse entries pick up the fresh catalog on

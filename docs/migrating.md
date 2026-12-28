@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Language servers are asked in a job of their own
+
+The engine asked an overlay's language servers whether they can serve at the end of an install, update or reconcile job, and a server that said nothing held the job for 30 seconds. Now the job ends when everything is installed. If there is a server to ask, a job of the new kind `check-servers` follows. It installs nothing.
+
+Steps:
+
+1. If your app has a word for each kind of job, add one for `check-servers`, or leave these jobs out.
+2. If your app reads `server_error` when a job ends, read it again when this one ends.
+
 ## More downloads are checked against a checksum
 
 `toolcatalog compile` adds the checksum of eight publishers whose aqua definition names none, among them Node.js, Go and Docker. [Checksums](security-model.md#checksums) lists them. A version that has such a checksum reads `verified` in `checksum` after its next install, where it read `unverified`. When the publisher's checksum file cannot be read, or does not match, that install is refused.

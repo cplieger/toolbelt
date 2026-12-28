@@ -57,6 +57,7 @@ const (
 	JobKindReconcile      = "reconcile"       // converge disk to intent (install missing + disable extras)
 	JobKindCatalogRefresh = "catalog-refresh" // fetch + verify + swap the published catalog
 	JobKindOwn            = "own"             // install a tool of Config.Own
+	JobKindCheckServers   = "check-servers"   // ask the language servers a job changed; installs nothing
 )
 
 // ErrorCodeForgeRateLimited is Job.ErrorCode for a job a GitHub or GitLab
