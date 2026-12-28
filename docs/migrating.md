@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## An app can fix a tool for itself
+
+`Config.Own` holds the tools your app itself cannot do without, at a version and digest that your app fixes. [The app's own tools](how-it-works.md#the-apps-own-tools) has the rules. `Engine.Installed` says which version of a tool works, and where. Together they do what the `pin` package does, in the one engine you already run.
+
+- An inventory row can carry `own`. No call changes such a tool.
+- When a downloaded version no longer runs and cannot be installed again, the engine takes the one it kept from before.
+
+Steps:
+
+1. Change nothing if you have no such tool.
+2. If your app shows tools to a person, show no controls on a row with `own`.
+3. If your app uses `pin`, move that program to `Config.Own`. Its folder `<name>-versions` is not used any more and can be deleted.
+
 ## A broken update of an npm, pip, cargo or go tool is taken back
 
 These four package managers install over the version in use. When the new version did not pass its install check, the job failed and the broken version stayed. Now the engine installs the version before it again, in the same job, which still fails and says both.

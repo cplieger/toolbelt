@@ -138,6 +138,10 @@ func TestOwn_InstallsWhileTheListIsBroken(t *testing.T) {
 	if err := os.WriteFile(e.store.manifestPath, broken, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	e.store = newStore(e.configDir, nil, slog.Default())
+	if err := e.store.initFiles(); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("Setup: %v, want a list that is broken from the start", err)
+	}
 	if err := e.EnsureInstalled(t.Context(), "kiro"); err != nil {
 		t.Fatal(err)
 	}

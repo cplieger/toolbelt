@@ -54,6 +54,8 @@ A tool is in one of three states, and the engine enforces each one in both direc
 
 Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/` holds the links that go on `PATH`. Before it links a tool into `bin/<name>`, the engine needs that entry absent or a link, absolute or relative, into `opt/`, `npm/` or `python/`, and anything else there fails the install, naming it. A removal applies the same rule to each name the tool recorded, also removes the regular file a `go`, `cargo` or `manual` install wrote there, and leaves a link another tool has since pointed into its own install. `go` and `cargo` choose their own file names and write into `bin/` themselves, so their installs are not checked first. `KeepVersions` sets how many replaced versions stay for rollback.
 
+When the version in use no longer runs and cannot be installed again, for example without a network, the engine takes the newest version it kept from before that passes its check. The row then names both: `installed_version` is the one that runs, and `version` the one that is wanted and tried again at the next start. This works for `aqua:` and `release:` tools, which have a folder for each version.
+
 ## Sources
 
 A source names where a tool comes from.
@@ -117,6 +119,28 @@ Each inventory row reports its `dependents`, the enabled entries that need it th
 A catalog overlay can mark a tool `essential`. That is your product saying a feature stops working without the binary, which registry data can never say. The engine reads the flag from the live catalog when a removal is requested and refuses it with `ErrEssential`, or `409 tool_essential` over HTTP. `force` does not override it, and a cascade whose dependents include an essential tool is refused whole.
 
 Disabling an essential tool still works. It uninstalls the files and keeps the entry. `Inventory` reports the flag on each row, so a client can hide a delete button the engine would refuse.
+
+## The app's own tools
+
+`Config.Own` holds the programs your app itself cannot do without, such as the engine it drives. Your code gives the whole entry: an `aqua:` source with the definition of its download, a `Version`, and in `Digests` the SHA-256 of that download for each processor. `New` refuses an entry that lacks one of them.
+
+```go
+Own: map[string]toolbelt.CatalogEntry{"kiro-cli": {
+    Source: "aqua:kiro/kiro-cli", Version: "3.14.0", VersionArgs: []string{"--version"},
+    Digests: map[string]string{"amd64": "sha256:71ff...", "arm64": "sha256:e13f..."},
+    Aqua: &toolbelt.AquaPackage{
+        Type: "http", RepoOwner: "kiro", RepoName: "kiro-cli", Format: "zip",
+        URL:          "https://prod.download.cli.kiro.dev/stable/{{.Version}}/kirocli-{{.Arch}}-linux.zip",
+        Replacements: map[string]string{"amd64": "x86_64", "arm64": "aarch64"},
+        Files:        []toolbelt.AquaFile{{Name: "kiro-cli", Src: "kirocli/bin/kiro-cli"}},
+    },
+}},
+```
+
+- These tools stand in no file. A row of the same name in `tools.json` does not count. `Patch` and `Remove` refuse them with `ErrEssential`, and an update of all tools leaves them alone. The inventory shows them with `own`.
+- `EnsureInstalled(ctx, name)` brings one onto disk. Call it before you start the other tools, because the engine runs one job at a time. It works even while `tools.json` cannot be read. After a failure, call it again when you want another try.
+- `Installed(ctx, name)` says which version works and where its program is. It can be another version than yours, because a new version that cannot be had, or that fails its check, leaves the one before in use. Compare the two, and tell the person when they differ.
+- The version before yours stays on disk, whatever `KeepVersions` says, so a program your app still runs is not taken away.
 
 ## Engine calls
 

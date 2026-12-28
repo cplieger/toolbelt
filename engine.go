@@ -1351,6 +1351,12 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 	ctx = withKill(ctx, e.kill)
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
+	if j.kind == JobKindInstall && len(j.names) == 1 {
+		if t, own := e.ownRow(j.names[0]); own {
+			// Before anything reads tools.json, which does not concern it.
+			return e.installOwn(ctx, j, j.names[0], t, output)
+		}
+	}
 	switch j.kind {
 	case JobKindInstall, JobKindUpdate, JobKindReconcile:
 		if err := e.hydrateStatic(); err != nil {
@@ -1483,11 +1489,6 @@ func hydrated(c *Catalog, name string, t *Tool) (h Tool, ok bool) {
 // every tool the job will touch as installing rather than discovering
 // dependency rows one at a time, each looking idle.
 func (e *Engine) runInstall(ctx context.Context, j *job, names []string, output func(string)) error {
-	if len(names) == 1 {
-		if t, own := e.ownRow(names[0]); own {
-			return e.installOwn(ctx, j, names[0], t, output)
-		}
-	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
 		return err
