@@ -41,27 +41,19 @@ func (u URL) Raw() string {
 	return *u.raw
 }
 
-// Origin returns "scheme://host", or false when the URL has none that can be
-// shown (urlform.LogOrigin).
-func (u URL) Origin() (string, bool) {
-	o := urlform.LogOrigin(u.Raw())
-	if !strings.Contains(o, "://") {
-		return "", false
+// Origin returns "scheme://host", or "" when the URL has none that can be shown
+// (urlform.LogOrigin).
+func (u URL) Origin() string {
+	if o := urlform.LogOrigin(u.Raw()); strings.Contains(o, "://") {
+		return o
 	}
-	return o, true
+	return ""
 }
 
-// Hostname returns the host without its port, or false as Origin does.
-func (u URL) Hostname() (string, bool) {
-	o, ok := u.Origin()
-	if !ok {
-		return "", false
-	}
-	p, err := url.Parse(o)
-	if err != nil {
-		return "", false
-	}
-	return p.Hostname(), true
+// Hostname returns the host of Origin without its port, escaped as it is there.
+func (u URL) Hostname() string {
+	_, host, _ := strings.Cut(u.Origin(), "://")
+	return (&url.URL{Host: host}).Hostname()
 }
 
 // String returns the origin, or a fixed text in brackets.

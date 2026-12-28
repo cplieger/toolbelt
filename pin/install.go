@@ -154,12 +154,11 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 		}
 		if se, ok := errors.AsType[*ssrf.Error](err); ok {
 			// The host is the configured one, never a redirect's.
-			host, _ := u.Hostname()
 			verb := "refused"
 			if se.Kind == ssrf.KindDNSFailed {
 				verb = "failed"
 			}
-			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", host, verb, se.Kind), err)
+			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", u.Hostname(), verb, se.Kind), err)
 		}
 		if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
 			// The reason alone: LastError can reach the app's own clients.

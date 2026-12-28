@@ -1387,7 +1387,7 @@ func fetchJSON(ctx context.Context, client *http.Client, log *slog.Logger, label
 // hostRequest names a request by its URL's host, the only part of a URL an
 // error may show.
 func hostRequest(u weburl.URL) string {
-	if h, ok := u.Hostname(); ok {
+	if h := u.Hostname(); h != "" {
 		return h + " request"
 	}
 	return "request"
