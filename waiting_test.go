@@ -306,6 +306,7 @@ func TestForgeOffers_ReadsBackToTheFirstOldEnough(t *testing.T) {
 		"the third":                         {row: "v1.0.0", want: 3, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v1.9.0", PublishedAt: young}, {TagName: "v1.8.0", PublishedAt: cutoff}}},
 		"a repair of an older line first":   {row: "v1.0.0", want: 3, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v0.9.1", PublishedAt: cutoff}, {TagName: "v1.1.0", PublishedAt: cutoff}}},
 		"the row itself":                    {row: "v1.9.0", want: 2, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v1.9.0", PublishedAt: cutoff}}},
+		"the row is younger than the wait":  {row: "v1.9.0", want: 3, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v1.9.0", PublishedAt: young}, {TagName: "v1.8.0", PublishedAt: cutoff}}},
 		"none":                              {row: "v1.0.0", want: olderReleasePages, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}}},
 		"a first install takes any of them": {want: 2, pages: []forgeapi.Release{{TagName: "v2.0.0", PublishedAt: young}, {TagName: "v0.9.1", PublishedAt: cutoff}}},
 	} {

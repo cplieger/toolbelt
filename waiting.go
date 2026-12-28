@@ -384,6 +384,8 @@ type releaseList struct {
 	q      *offerQuery
 	host   string
 	offers []offer
+	// aged is set by the first release that is old enough, passed by the row's.
+	aged, passed bool
 }
 
 // walk reads the releases of the repository at path. GitLab's are read whole,
@@ -398,7 +400,8 @@ func (l *releaseList) walk(ctx context.Context, f *forge, path string) error {
 }
 
 // add takes the releases of a page. The walk has enough once one is old enough
-// and not below the row: a repair of an older line may stand before it.
+// and not below the row, since a repair of an older line may stand before it, or
+// once it is past the row too, below which everything old enough lies then.
 func (l *releaseList) add(rels []forgeapi.Release) (enough bool) {
 	row := offer{version: l.q.row}
 	for i := range rels {
@@ -408,9 +411,11 @@ func (l *releaseList) add(rels []forgeapi.Release) (enough bool) {
 		}
 		o := offer{version: r.TagName, out: releasedAt(r, l.host), made: r.PublishedAt}
 		l.offers = append(l.offers, o)
-		enough = enough || !o.out.IsZero() && !o.out.After(l.q.cutoff) && !l.q.by.above(&row, &o)
+		old := !o.out.IsZero() && !o.out.After(l.q.cutoff)
+		enough = enough || old && !l.q.by.above(&row, &o)
+		l.aged, l.passed = l.aged || old, l.passed || o.version == row.version
 	}
-	return enough
+	return enough || l.aged && l.passed
 }
 
 // offered reports whether an update may take r while newest waits. Left out are
