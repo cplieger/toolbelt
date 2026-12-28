@@ -10,7 +10,7 @@ Steps:
 
 1. If your app shows tools to a person, you can show `attested` beside `verified`.
 2. If your app passes a reader of its own in `Config.GitHub`, give it a method `ForgeClient() *forgeapi.Client` that answers the client it reads through now. Without it, the engine asks this one question anonymously.
-3. To go back to an older version of your app after using it, first remove every `signed` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
+3. To go back to an older version of your app after using it, first remove every `signed` and `signed_by` from `tools-state.json`. An older engine refuses a state file with fields it does not know.
 
 ## Language servers are asked in a job of their own
 

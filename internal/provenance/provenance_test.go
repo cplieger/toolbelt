@@ -69,9 +69,9 @@ func TestCheck_RealBundles(t *testing.T) {
 		}), id: ripgrepID, digest: pnpmDigest, wantErr: "signature does not fit"},
 		"another type of text": {raw: changed(func(b *bundle) { b.DSSEEnvelope.PayloadType = "text/plain" }), id: ripgrepID, digest: ripgrepDigest, wantErr: "signature does not fit"},
 		"no signature":         {raw: changed(func(b *bundle) { b.DSSEEnvelope.Signatures = nil }), id: ripgrepID, digest: ripgrepDigest, wantErr: "signature does not fit"},
-		"no certificate":       {raw: changed(func(b *bundle) { b.VerificationMaterial.Certificate.RawBytes = nil }), id: ripgrepID, digest: ripgrepDigest, wantErr: "cannot be read"},
-		"no bundle":            {raw: []byte(`[]`), id: ripgrepID, digest: ripgrepDigest, wantErr: "no Sigstore bundle"},
-		"null":                 {raw: []byte(`null`), id: ripgrepID, digest: ripgrepDigest, wantErr: "no statement"},
+		"no certificate":       {raw: changed(func(b *bundle) { b.VerificationMaterial.Certificate.RawBytes = nil }), id: ripgrepID, digest: ripgrepDigest, other: true},
+		"no bundle":            {raw: []byte(`[]`), id: ripgrepID, digest: ripgrepDigest, other: true},
+		"null":                 {raw: []byte(`null`), id: ripgrepID, digest: ripgrepDigest, other: true},
 	} {
 		about, err := Check(tc.raw, tc.id, tc.digest)
 		if about == tc.other || (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
@@ -158,16 +158,19 @@ func TestCheck_WhoSigned(t *testing.T) {
 		repo    string
 		use     x509.ExtKeyUsage
 		wantErr string
+		unknown bool // it counts as no signature
 	}{
-		"a build of the repository": {ours, issuer, "7", x509.ExtKeyUsageCodeSigning, ""},
-		"another authority":         {theirs, issuer, "7", x509.ExtKeyUsageCodeSigning, "not from Sigstore's authority"},
-		"a certificate for a site":  {ours, issuer, "7", x509.ExtKeyUsageServerAuth, "not from Sigstore's authority"},
-		"a person's sign-in":        {ours, "https://accounts.google.com", "7", x509.ExtKeyUsageCodeSigning, "not signed by a build on GitHub"},
-		"a build of another one":    {ours, issuer, "77", x509.ExtKeyUsageCodeSigning, "another repository's build"},
-		"a repository without one":  {ours, issuer, "", x509.ExtKeyUsageCodeSigning, "another repository's build"},
+		"a build of the repository": {ours, issuer, "7", x509.ExtKeyUsageCodeSigning, "", false},
+		"another authority":         {theirs, issuer, "7", x509.ExtKeyUsageCodeSigning, "", true},
+		"a certificate for a site":  {ours, issuer, "7", x509.ExtKeyUsageServerAuth, "", true},
+		"an enterprise's address":   {ours, issuer + "/acme", "7", x509.ExtKeyUsageCodeSigning, "", false},
+		"an address that begins so": {ours, issuer + ".example.com", "7", x509.ExtKeyUsageCodeSigning, "not signed by a build on GitHub", false},
+		"a person's sign-in":        {ours, "https://accounts.google.com", "7", x509.ExtKeyUsageCodeSigning, "not signed by a build on GitHub", false},
+		"a build of another one":    {ours, issuer, "77", x509.ExtKeyUsageCodeSigning, "another repository's build", false},
+		"a repository without one":  {ours, issuer, "", x509.ExtKeyUsageCodeSigning, "another repository's build", false},
 	} {
 		about, err := check(tc.by.bundle(t, tc.who, tc.repo, digest, tc.use), 7, digest, roots, x509.NewCertPool())
-		if !about || (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+		if about == tc.unknown || (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%s: check = %v, %v; want %q", name, about, err, tc.wantErr)
 		}
 	}

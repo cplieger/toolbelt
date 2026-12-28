@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/attestations"
@@ -36,55 +37,67 @@ func (s *ToolStatus) provenance() string {
 var checkAttestation = provenance.Check
 
 // signedBy asks GitHub whether the publisher's own build signed art, downloaded
-// from address for t's version. A signature that does not fit is an error. So is a
-// missing one, or no answer from GitHub, where st knows a signed version and
-// nobody named the tool.
-func (e *Engine) signedBy(ctx context.Context, t *Tool, st *ToolStatus, address string, art downloaded) (bool, error) {
+// from address for t's version, and returns the GitHub number of its repository, 0
+// for none. A signature that does not fit is an error. So is a missing one, one of
+// another repository that has the name now, or no answer from GitHub, where st knows
+// a signed version and nobody named the tool.
+func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolStatus, address string, art downloaded) (int64, error) {
 	file, ok := githubFileAt(address)
-	if !ok || e.inst.forges.github == nil {
-		return false, nil
+	held := st.Signed != "" && st.sameSource(t) && !slices.Contains(e.named, name)
+	if !ok || e.inst.forges.github == nil || e.noAnswer && !held {
+		return 0, nil
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, io.NewSectionReader(art.data, 0, art.data.Size())); err != nil {
-		return false, oserr.Failure("read the download", err)
+		return 0, oserr.Failure("read the download", err)
 	}
-	held := st.Signed != "" && st.sameSource(t) && !e.byName
 	statements, err := e.inst.forges.github.attestations(ctx, file.repo, [sha256.Size]byte(h.Sum(nil)))
+	e.noAnswer = err != nil
 	switch {
 	case ctx.Err() != nil:
-		return false, ctx.Err()
+		return 0, ctx.Err()
 	case err != nil && held:
-		return false, fmt.Errorf("GitHub could not be asked who built %s, and the publisher's own build signed %s: %w", t.Version, st.Signed, err)
+		return 0, fmt.Errorf("GitHub could not be asked who built %s, and the publisher's own build signed %s: %w", t.Version, st.Signed, err)
 	case err != nil:
 		e.log.Warn("toolbelt: GitHub could not be asked who built a download", "version", t.Version, "repo", file.repo, "error", err)
-		return false, nil
+		return 0, nil
 	}
-	signed, misfit := anyFits(statements, hex.EncodeToString(h.Sum(nil)))
+	by, misfit := anyFits(statements, hex.EncodeToString(h.Sum(nil)))
 	switch {
-	case signed:
+	case by != 0 && held && by != st.SignedBy:
+		return 0, e.heldBack(name, t, st, "is signed by a build of another repository that has the name now")
+	case by != 0:
 		e.inst.logf("signed by a build of %s on GitHub", file.repo)
-		return true, nil
+		return by, nil
 	case misfit != nil:
-		return false, checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
+		return 0, checkError{fmt.Errorf("the signature that GitHub holds for %s does not fit: %w", t.Version, misfit)}
 	case held:
-		return false, checkError{fmt.Errorf("%s has no signature of the publisher's own build, as %s has. An update of this tool by its name takes it all the same", t.Version, st.Signed)}
+		return 0, e.heldBack(name, t, st, "has no signature of the publisher's own build")
 	}
-	return false, nil
+	return 0, nil
+}
+
+// heldBack is the error of a version that waits for a person, and its line in the
+// log.
+func (e *Engine) heldBack(name string, t *Tool, st *ToolStatus, why string) error {
+	e.log.Warn("toolbelt: a new version waits for a person: it "+why, "tool", name, "version", t.Version, "signed_before", st.Signed,
+		"to_take_it", fmt.Sprintf(`POST {prefix}/update {"names":[%q]}`, name))
+	return checkError{fmt.Errorf("%s %s, and the publisher's own build signed %s. An update of this tool by its name takes it all the same", t.Version, why, st.Signed)}
 }
 
 // anyFits reports whether one of statements proves the file whose SHA-256 is
 // digest, and else why one about it does not.
-func anyFits(statements []attestations.Attestation, digest string) (signed bool, misfit error) {
+func anyFits(statements []attestations.Attestation, digest string) (by int64, misfit error) {
 	for i := range statements {
 		about, err := checkAttestation(statements[i].Bundle, statements[i].RepositoryID, digest)
 		switch {
 		case about && err == nil:
-			return true, nil
+			return statements[i].RepositoryID, nil
 		case about:
 			misfit = cmp.Or(misfit, err)
 		}
 	}
-	return false, misfit
+	return 0, misfit
 }
 
 // attestations is what GitHub holds of builds about the file whose SHA-256 is sum

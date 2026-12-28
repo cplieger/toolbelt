@@ -201,9 +201,12 @@ type Engine struct {
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
 	own          ownTools
-	// byName says that the running job names its tools, so a person or the app
-	// asked for them. Only the job worker reads and writes it.
-	byName bool
+	// named are the tools the running job names. What they depend on is not among
+	// them. Only the job worker reads and writes it.
+	named []string
+	// noAnswer says that GitHub did not say who built a file in the running job, so
+	// the job does not wait for it again where nothing hangs on the answer.
+	noAnswer bool
 	// keepVersions mirrors Config.KeepVersions (0 = DefaultKeepVersions).
 	keepVersions int
 }
