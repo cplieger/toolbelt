@@ -614,14 +614,14 @@ func TestRunOwned_StopLeader(t *testing.T) {
 			want:   func(pid int) []sentSignal { return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGTERM}} },
 		},
 		{
-			// The leader exits 1s into the 2s grace: a SIGKILL deadline
-			// taken from that exit would end the run past 3s. The bound
+			// The leader exits 3s into the 4s grace: a SIGKILL deadline
+			// taken from that exit would end the run past 7s. The bound
 			// sits below that, not at the grace, so a loaded host passes.
 			name:   "leader_exits_late_member_ignores_sigterm",
-			script: `trap 'sleep 1; exit 130' INT; (trap '' TERM; exec sleep 600) & echo $!; wait`,
-			grace:  2 * time.Second,
+			script: `trap 'sleep 3; exit 130' INT; (trap '' TERM; exec sleep 600) & echo $!; wait`,
+			grace:  4 * time.Second,
 			cancel: true,
-			within: 2800 * time.Millisecond,
+			within: 6500 * time.Millisecond,
 			want: func(pid int) []sentSignal {
 				return []sentSignal{{pid, syscall.SIGINT}, {-pid, syscall.SIGTERM}, {-pid, syscall.SIGKILL}}
 			},
