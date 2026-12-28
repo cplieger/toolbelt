@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"hash/fnv"
@@ -25,6 +26,13 @@ import (
 // tryWait is how long one tool may take: a Rust tool is compiled.
 const tryWait = 20 * time.Minute
 
+// The errors of a tool whose turn did not come. The daily run tries it again the next
+// day, like one that failed.
+const (
+	atLimit = "not tried, because the request limit was reached"
+	noTime  = "not tried, because the time was up"
+)
+
 // tried is what one tool's installation came to.
 type tried struct {
 	Name       string `json:"name"`
@@ -41,8 +49,6 @@ type tried struct {
 type tryReport struct {
 	Catalog string  `json:"catalog"`
 	Tools   []tried `json:"tools"`
-	// Untried names the tools left out because GitHub's request limit was reached.
-	Untried []string `json:"untried,omitempty"`
 }
 
 // runTry installs tools of a catalog for real, each into an empty place, and
@@ -53,25 +59,28 @@ func runTry(args []string) {
 	part := fl.Int("part", 1, "which of -parts parts of the catalog to install, from 1")
 	parts := fl.Int("parts", 1, "how many parts the catalog is cut into, by each tool's name")
 	also := fl.String("also", "", "comma-separated tools to install too, whichever part they are in")
+	limit := fl.Duration("for", 0, "how long to begin new tools, no limit when 0")
 	outPath := fl.String("out", "tries.json", "where to write the report")
 	parseFlags(fl, args)
 	if *parts < 1 || *part < 1 || *part > *parts {
 		log.Fatal("toolcatalog try: -part must be between 1 and -parts")
 	}
 	catalog := readCatalog(*catalogPath)
-	names := partOf(catalog, *part, *parts, strings.Split(*also, ","))
-	dir, err := os.MkdirTemp("", "toolcatalog-try-*")
-	if err != nil {
-		fatalf("toolcatalog try: %v", oserr.Reduce(err))
-	}
-	ctx := context.Background()
-	engine, err := tryEngine(ctx, dir, *catalogPath, os.Getenv("GITHUB_TOKEN"))
+	path, err := filepath.Abs(*catalogPath)
 	if err != nil {
 		fatalf("toolcatalog try: %v", err)
 	}
-	report := tryAll(ctx, engine, catalog, names)
-	_ = engine.Shutdown(ctx)
-	_ = os.RemoveAll(dir)
+	ctx := context.Background()
+	cfg := toolbelt.Config{CatalogPath: path, Logger: slog.New(slog.DiscardHandler), KeepVersions: -1}
+	if token := os.Getenv("GITHUB_TOKEN"); token != "" {
+		if cfg.GitHub, err = tryClient(ctx, token); err != nil {
+			fatalf("toolcatalog try: %v", err)
+		}
+	}
+	until := time.Now().Add(cmp.Or(*limit, 1000*time.Hour))
+	report := tryAll(catalog, partOf(catalog, *part, *parts, strings.Split(*also, ",")), until, func(name string) (toolbelt.ToolInfo, error) {
+		return tryOne(ctx, cfg, name)
+	})
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
 		fatalf("toolcatalog try: %v", err)
@@ -95,68 +104,69 @@ func partOf(catalog *toolbelt.Catalog, part, parts int, also []string) []string 
 	return names
 }
 
-// tryEngine is an engine over an empty folder, whose GitHub requests carry token
-// when there is one.
-func tryEngine(ctx context.Context, dir, catalogPath, token string) (*toolbelt.Engine, error) {
-	catalogPath, err := filepath.Abs(catalogPath)
-	if err != nil {
+// tryClient reads GitHub with token, for its higher request limit.
+func tryClient(ctx context.Context, token string) (*forgeapi.Client, error) {
+	conn := forgeapi.Connection{WebBaseURL: "https://github.com", Family: forgeapi.FamilyGitHub}
+	var err error
+	if conn.Credential, err = forgeapi.NewStaticSource(conn, masked.NewSecret(token), forgeapi.WithMutations(false)); err != nil {
 		return nil, err
 	}
-	cfg := &toolbelt.Config{
-		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: catalogPath,
-		Logger: slog.New(slog.DiscardHandler), KeepVersions: -1,
-	}
-	if token != "" {
-		conn := forgeapi.Connection{WebBaseURL: "https://github.com", Family: forgeapi.FamilyGitHub}
-		if conn.Credential, err = forgeapi.NewStaticSource(conn, masked.NewSecret(token), forgeapi.WithMutations(false)); err != nil {
-			return nil, err
-		}
-		client, err := forgeapi.Open(ctx, conn, forgeapi.WithMutations(false))
-		if err != nil {
-			return nil, err
-		}
-		cfg.GitHub = client
-	}
-	return toolbelt.New(cfg)
+	return forgeapi.Open(ctx, conn, forgeapi.WithMutations(false))
 }
 
-// trier is what tryAll needs of an engine.
-type trier interface {
-	Add(ctx context.Context, req *toolbelt.AddRequest) (*toolbelt.Job, error)
-	Wait(ctx context.Context, id string) (*toolbelt.Job, error)
-	Remove(name string) (*toolbelt.Job, []string, error)
-	Inventory() (*toolbelt.Inventory, error)
-}
-
-func tryAll(ctx context.Context, e trier, catalog *toolbelt.Catalog, names []string) *tryReport {
+// tryAll gives each of names to try, beginning none after until, and reports what came
+// of it.
+func tryAll(catalog *toolbelt.Catalog, names []string, until time.Time, try func(name string) (toolbelt.ToolInfo, error)) *tryReport {
 	report := &tryReport{Catalog: catalog.Generated, Tools: []tried{}}
+	stopped := "" // why no further tool is begun
 	for i, name := range names {
-		start := time.Now()
-		err := tryOne(ctx, e, name)
-		if limit, ok := toolbelt.ForgeRateLimitOf(err); ok {
-			fmt.Fprintf(stdout, "GitHub's request limit is reached at %s (%s). %d tools are left for the next run\n", name, limit.Family, len(names)-i)
-			report.Untried = names[i:]
-			return report
+		got := tried{Name: name, Source: catalog.Entries[name].Source}
+		if stopped == "" && time.Now().After(until) {
+			stopped = noTime
 		}
-		got := tried{Name: name, Source: catalog.Entries[name].Source, Seconds: int(time.Since(start).Seconds())}
-		if err != nil {
-			got.Error = strings.ReplaceAll(err.Error(), "toolbelt: ", "")
-		}
-		if row := rowOf(e, name); row != nil {
+		if stopped == "" {
+			start := time.Now()
+			row, err := try(name)
 			got.Version, got.Checksum, got.Provenance = row.Version, row.Checksum, row.Provenance
+			got.Seconds = int(time.Since(start).Seconds())
+			if _, limited := toolbelt.ForgeRateLimitOf(err); limited {
+				stopped = atLimit
+			} else if err != nil {
+				got.Error = strings.ReplaceAll(err.Error(), "toolbelt: ", "")
+			}
 		}
+		got.Error = cmp.Or(got.Error, stopped)
 		fmt.Fprintf(stdout, "%3d of %d  %-30s %-12s %s\n", i+1, len(names), name, got.Version, cmp.Or(got.Error, "ok"))
 		report.Tools = append(report.Tools, got)
-		// What it needed stays for the next one: node, uv, Go.
-		if job, _, err := e.Remove(name); err == nil && job != nil {
-			_, _ = e.Wait(ctx, job.ID)
-		}
 	}
 	return report
 }
 
-// tryOne installs name and returns why it could not.
-func tryOne(ctx context.Context, e trier, name string) error {
+// tryOne installs name into an empty place, and returns its row and why it could
+// not be installed.
+func tryOne(ctx context.Context, cfg toolbelt.Config, name string) (row toolbelt.ToolInfo, err error) {
+	dir, err := os.MkdirTemp("", "toolcatalog-try-*")
+	if err != nil {
+		return row, oserr.Reduce(err)
+	}
+	defer os.RemoveAll(dir)
+	cfg.ConfigDir, cfg.ToolsDir = dir, filepath.Join(dir, "tools")
+	engine, err := toolbelt.New(&cfg)
+	if err != nil {
+		return row, err
+	}
+	// It also ends an installation that took too long.
+	defer func() { _ = engine.Shutdown(ctx) }()
+	err = install(ctx, engine, name)
+	if inv, ierr := engine.Inventory(); ierr == nil {
+		if i := slices.IndexFunc(inv.Tools, func(t toolbelt.ToolInfo) bool { return t.Name == name }); i >= 0 {
+			row = inv.Tools[i]
+		}
+	}
+	return row, err
+}
+
+func install(ctx context.Context, e *toolbelt.Engine, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, tryWait)
 	defer cancel()
 	job, err := e.Add(ctx, &toolbelt.AddRequest{Name: name})
@@ -172,18 +182,5 @@ func tryOne(ctx context.Context, e trier, name string) error {
 	case done.Err() != nil:
 		return done.Err()
 	}
-	return fmt.Errorf("%s", cmp.Or(done.Error, done.State))
-}
-
-func rowOf(e trier, name string) *toolbelt.ToolInfo {
-	inv, err := e.Inventory()
-	if err != nil {
-		return nil
-	}
-	for i := range inv.Tools {
-		if inv.Tools[i].Name == name {
-			return &inv.Tools[i]
-		}
-	}
-	return nil
+	return errors.New(cmp.Or(done.Error, done.State))
 }

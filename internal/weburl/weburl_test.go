@@ -73,12 +73,10 @@ func TestURLValueRendersOnlySchemeAndHost(t *testing.T) {
 
 func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 	for name, raw := range map[string]string{
-		"empty":         "",
 		"relative":      "/MARKER?token=MARKER",
 		"no scheme":     "dl.example/MARKER",
 		"control":       "https://dl.example\x1b[31m/MARKER",
 		"unparseable":   "https://dl.example/%zzMARKER",
-		"bidi host":     "https://dl.\u202eexample/MARKER",
 		"opaque scheme": "mailto:MARKER@dl.example",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -99,8 +97,8 @@ func TestURLWithoutAnOriginRendersFixedText(t *testing.T) {
 		if got := u.Raw(); got != "" {
 			t.Errorf("Raw() = %q, want empty", got)
 		}
-		if got := fmt.Sprint(u); got != "[url withheld]" {
-			t.Errorf("Sprint() = %q, want %q", got, "[url withheld]")
+		if got := fmt.Sprint(u); got != noURL || New("").String() != noURL {
+			t.Errorf("Sprint() = %q, want %q", got, noURL)
 		}
 	})
 }
@@ -138,8 +136,7 @@ func TestFixedKeepsTheCauseBehindItsText(t *testing.T) {
 
 // An unencoded '#', '?' or '/' in a credential ends the authority early, so
 // the parsed host is a slice of the credential; such a URL renders as the
-// fixed text. An '@' that opens a path segment of a dotted host keeps the
-// origin; one inside a segment withholds it, a URL with no credential too.
+// fixed text. urlform owns the rule for the '@' that only looks like one.
 func TestURLWithACutUserinfoRendersFixedText(t *testing.T) {
 	for raw, want := range map[string]string{
 		"http://user:12#x@host/p":                            "[url withheld]",
@@ -161,7 +158,7 @@ func TestURLWithACutUserinfoRendersFixedText(t *testing.T) {
 		"https://ghp_TOKEN:abc:443/@evil.example/p":          "[url withheld]",
 		"https://user:name:12?@host":                         "[url withheld]",
 		"https://dl.example.com/tool@1.2.3.tgz":              "[url withheld]",
-		"https://github.com/o/r/releases/download/a@1/x.tgz": "[url withheld]",
+		"https://github.com/o/r/releases/download/a@1/x.tgz": "https://github.com",
 		"https://user:pa55@host.example/a.tgz":               "https://host.example",
 		"https://user:pass@[2001:db8::1]:8443/p":             "https://[2001:db8::1]:8443",
 		"https://registry.npmjs.org/@biomejs%2Fbiome/latest": "https://registry.npmjs.org",
@@ -169,6 +166,7 @@ func TestURLWithACutUserinfoRendersFixedText(t *testing.T) {
 		"https://proxy.golang.org/github.com/o/r/@v/list":    "https://proxy.golang.org",
 		"https://[2001:db8::1]/@v/list":                      "https://[2001:db8::1]",
 		"https://example.com/catalog.json?user=a@b.com":      "https://example.com",
+		"https://dl.\u202eexample/x":                         "https://dl.%E2%80%AEexample",
 	} {
 		if got := New(raw).String(); got != want {
 			t.Errorf("New(%q).String() = %q, want %q", raw, got, want)

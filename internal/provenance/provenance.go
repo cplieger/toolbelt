@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -37,6 +38,7 @@ var (
 const (
 	issuer        = "https://token.actions.githubusercontent.com"
 	payloadType   = "application/vnd.in-toto+json"
+	statementType = "https://in-toto.io/Statement/v1"
 	predicateType = "https://slsa.dev/provenance/v1"
 )
 
@@ -59,6 +61,7 @@ type bundle struct {
 
 // statement is the signed text (https://in-toto.io/Statement/v1).
 type statement struct {
+	Type          string `json:"_type"`
 	PredicateType string `json:"predicateType"`
 	Subject       []struct {
 		Digest map[string]string `json:"digest"`
@@ -67,12 +70,14 @@ type statement struct {
 
 // Check reads one attestation of the file whose SHA-256, in lower-case hex, is
 // digest. about is false when it is no statement about a build, such as GitHub's
-// own that a release cannot be changed any more. Otherwise err says why a build
-// of the repository with this GitHub number did not make the file, nil when it
-// did.
+// own that a release cannot be changed any more, and when this version cannot judge
+// it: a newer authority, another kind of key. That says as much as none. Otherwise
+// err says why a build of the repository with this GitHub number did not make the
+// file, nil when it did.
 //
-// Sigstore's public log is not asked, and the time of the signature is not
-// proven: a certificate is good for ten minutes and its key is thrown away.
+// Sigstore's public log is not asked, so the time of the signature is not proven. A
+// certificate is good for ten minutes, but whoever ran code once in the publisher's
+// build can have kept its key, and sign with it later.
 func Check(raw []byte, repositoryID int64, digest string) (about bool, err error) {
 	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(rootPEM) || !intermediates.AppendCertsFromPEM(intermediatePEM) {
@@ -84,17 +89,20 @@ func Check(raw []byte, repositoryID int64, digest string) (about bool, err error
 func check(raw []byte, repositoryID int64, digest string, roots, intermediates *x509.CertPool) (about bool, err error) {
 	var b bundle
 	if json.Unmarshal(raw, &b) != nil {
-		return true, errors.New("the attestation is no Sigstore bundle")
+		return false, nil
 	}
 	var st statement
 	if json.Unmarshal(b.DSSEEnvelope.Payload, &st) != nil {
-		return true, errors.New("the signed text is no statement")
+		return false, nil
 	}
-	if st.PredicateType != predicateType {
+	if st.Type != statementType || st.PredicateType != predicateType {
 		return false, nil
 	}
 	key, err := signer(b.VerificationMaterial.Certificate.RawBytes, repositoryID, roots, intermediates)
-	if err != nil {
+	switch {
+	case errors.Is(err, errUnknown):
+		return false, nil
+	case err != nil:
 		return true, err
 	}
 	env := &b.DSSEEnvelope
@@ -111,12 +119,16 @@ func check(raw []byte, repositoryID int64, digest string, roots, intermediates *
 	return true, errors.New("the signature is for another file")
 }
 
+// errUnknown is a certificate that this version cannot judge: of a newer authority,
+// or with another kind of key. It says as much as none.
+var errUnknown = errors.New("the certificate is not one this version knows")
+
 // signer is the key of the workflow that der was given to, once der comes from the
 // authority and names repositoryID.
 func signer(der []byte, repositoryID int64, roots, intermediates *x509.CertPool) (*ecdsa.PublicKey, error) {
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, errors.New("the certificate cannot be read")
+		return nil, errUnknown
 	}
 	if _, err := cert.Verify(x509.VerifyOptions{
 		Roots: roots, Intermediates: intermediates,
@@ -124,9 +136,10 @@ func signer(der []byte, repositoryID int64, roots, intermediates *x509.CertPool)
 		CurrentTime: cert.NotBefore.Add(time.Second),
 		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 	}); err != nil {
-		return nil, errors.New("the certificate is not from Sigstore's authority")
+		return nil, errUnknown
 	}
-	if extension(cert, oidIssuer) != issuer {
+	// An enterprise can have an address of its own below GitHub's.
+	if !strings.HasPrefix(extension(cert, oidIssuer)+"/", issuer+"/") {
 		return nil, errors.New("it was not signed by a build on GitHub")
 	}
 	if extension(cert, oidRepositoryID) != strconv.FormatInt(repositoryID, 10) {
@@ -134,7 +147,7 @@ func signer(der []byte, repositoryID int64, roots, intermediates *x509.CertPool)
 	}
 	key, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	if !ok || key.Curve != elliptic.P256() {
-		return nil, errors.New("the certificate has another kind of key")
+		return nil, errUnknown
 	}
 	return key, nil
 }

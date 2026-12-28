@@ -30,6 +30,22 @@ func (s *store) problem() error {
 	return nil
 }
 
+// tellChangeLocked logs once that a tools.json which was good has a mistake now, and
+// once that it is repaired. watchBrokenList tells it of one that was broken at the
+// start.
+func (s *store) tellChangeLocked(r *manifestRead) {
+	broken := r.kind == SeenUnreadable
+	if s.applied.kind != SeenValid || r.kind == SeenAbsent || broken == s.broken {
+		return
+	}
+	s.broken = broken
+	if broken {
+		s.log.Error("toolbelt: tools.json cannot be used, so the last good one counts until it is repaired", "path", manifestFile, "error", r.err)
+		return
+	}
+	s.log.Info("toolbelt: tools.json can be used again", "path", manifestFile)
+}
+
 // watchBrokenList waits for a tools.json the engine can use in place of the one
 // refused for cause, nil for none, and then converges to it. It ends there:
 // later edits are read by the calls that need them.

@@ -253,7 +253,7 @@ func (e *Engine) passesOver(name string, t *Tool, version string, explicit bool,
 	if until.IsZero() {
 		return false, nil
 	}
-	output(fmt.Sprintf("%s: %s did not work here on %s, so %s stays. It is tried again after %s, or at once when you update this tool alone",
+	output(fmt.Sprintf("%s: %s was not taken here on %s, for the reason its row gives, so %s stays. It is tried again after %s, or at once when you update this tool alone",
 		name, version, st.Refused.At.UTC().Format(time.DateOnly), t.Version, until.UTC().Format(time.DateOnly)))
 	return true, nil
 }

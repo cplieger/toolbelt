@@ -80,7 +80,7 @@ func TestUpdate_APackageManagersBrokenVersionIsTakenBack(t *testing.T) {
 
 			calls := len(readArgv(t, argv))
 			final = update(t, e)
-			if out := strings.Join(final.OutputTail, "\n"); final.State != JobDone || len(readArgv(t, argv)) != calls || !strings.Contains(out, "2.0.0 did not work here on") {
+			if out := strings.Join(final.OutputTail, "\n"); final.State != JobDone || len(readArgv(t, argv)) != calls || !strings.Contains(out, "2.0.0 was not taken here on") {
 				t.Errorf("the next update = %s after %d more calls of npm, output %q; want it to pass over 2.0.0", final.State, len(readArgv(t, argv))-calls, out)
 			}
 			if rowOf(t, e).LastError == "" {

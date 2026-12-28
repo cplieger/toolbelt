@@ -153,3 +153,44 @@ func TestShutdown_EndsTheWatchOfABrokenList(t *testing.T) {
 	e, _, _ := brokenEngine(t)
 	shutdownForTest(t, e)
 }
+
+// A mistake that comes while the app runs is told once, and so is its repair,
+// whichever call reads the file.
+func TestManifest_AMistakeWhileTheAppRunsIsTold(t *testing.T) {
+	var logged strings.Builder
+	dir := t.TempDir()
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), Logger: slog.New(slog.NewTextHandler(&logged, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shutdownForTest(t, e)
+	file := filepath.Join(dir, "tools.json")
+	good, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := []func(){
+		func() { _ = e.ManifestProblem() },
+		func() { _, _ = e.Inventory() },
+		func() { _, _ = e.Patch("nobody", PatchRequest{}) },
+	}
+	for i, read := range reads {
+		read()
+		if err := os.WriteFile(file, []byte(`{"version":2,"tools":{`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read()
+		read()
+		if got := strings.Count(logged.String(), "the last good one counts until it is repaired"); got != i+1 {
+			t.Errorf("round %d: the mistake was told %d times, want once each", i, got)
+		}
+		if err := os.WriteFile(file, good, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		read()
+		read()
+		if got := strings.Count(logged.String(), "tools.json can be used again"); got != i+1 {
+			t.Errorf("round %d: the repair was told %d times, want once each", i, got)
+		}
+	}
+}
