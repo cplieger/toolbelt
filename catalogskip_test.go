@@ -2,6 +2,8 @@ package toolbelt
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -85,5 +87,23 @@ func TestCatalogInfo_CountsWhatANewerEngineInstalls(t *testing.T) {
 	c.tellSkipped(slog.New(slog.NewTextHandler(&logged, nil)))
 	if !strings.Contains(logged.String(), "count=1 first=x") {
 		t.Errorf("log = %q, want the one entry named", logged.String())
+	}
+}
+
+// The count reaches a running engine, whose catalog is a copy with the app's
+// overlays on it.
+func TestNew_CountsWhatANewerEngineInstalls(t *testing.T) {
+	dir := t.TempDir()
+	catalog := filepath.Join(dir, "catalog.json")
+	if err := os.WriteFile(catalog, []byte(`{"entries":{"gh":{"source":"aqua:cli/cli"},"x":{"source":"oci:y"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := New(&Config{ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"), CatalogPath: catalog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { shutdownForTest(t, e) })
+	if got := e.CatalogInfo(); got.Entries != 1 || got.Skipped != 1 {
+		t.Errorf("CatalogInfo = %d entries, %d skipped; want 1 and 1", got.Entries, got.Skipped)
 	}
 }

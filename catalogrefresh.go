@@ -220,20 +220,10 @@ func (e *Engine) prepareCatalog(c *Catalog, raw []byte) (prepared *Catalog, acce
 // naming a vanished tool is skipped by itself, with a warning. whole reports
 // that no file was left out.
 func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (cp *Catalog, whole bool) {
-	cp = &Catalog{
-		Refs:      c.Refs,
-		Commits:   c.Commits,
-		Licenses:  c.Licenses,
-		Generated: c.Generated,
-		Backends:  c.Backends,
-		Entries:   maps.Clone(c.Entries),
-		skipped:   c.skipped,
-		// Carried explicitly. This copy enumerates fields rather than
-		// copying the struct, so a map omitted here is silently dropped on
-		// every load AND every refresh, which reads as the compiler never
-		// having emitted it.
-		Unavailable: maps.Clone(c.Unavailable),
-	}
+	// The whole struct, so that no field is lost on a load or a refresh.
+	dup := *c
+	cp = &dup
+	cp.Entries, cp.Unavailable = maps.Clone(c.Entries), maps.Clone(c.Unavailable)
 	if dropEssential {
 		for _, entries := range []map[string]CatalogEntry{cp.Entries, cp.Unavailable} {
 			for n := range entries {
