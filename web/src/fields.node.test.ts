@@ -58,10 +58,18 @@ it("sends what the page reads", () => {
   expectTypeOf<Go.OwnToolInfo>().toExtend<OwnTool>();
   expectTypeOf<Go.Job>().toExtend<Job>();
   expectTypeOf<Go.ForgeRateLimit>().toExtend<Limit>();
-  expectTypeOf<Go.CatalogInfo>().toExtend<Omit<ListInfo, "refs">>();
+  expectTypeOf<Go.CatalogInfo & Required<Pick<Go.CatalogInfo, "refs">>>().toExtend<ListInfo>();
   expectTypeOf<Go.SearchHit>().toExtend<SearchHit>();
   expectTypeOf<Go.SearchResponse>().toExtend<SearchAnswer>();
   expectTypeOf<Required<Go.Inventory>>().toExtend<Inventory>();
+  expectTypeOf<
+    NonNullable<
+      | Go.JobsResponse["active"]
+      | Go.JobsResponse["waiting"][number]
+      | Go.JobsResponse["recent"][number]
+    >
+  >().toExtend<Job>();
+  expectTypeOf<Go.Settings>().toEqualTypeOf<{ min_release_age_days: number }>();
   const reasons = Object.values(LEFT).flatMap((left) => Object.values<string>(left));
   expect(reasons).not.toContain("");
 });

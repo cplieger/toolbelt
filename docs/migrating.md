@@ -8,7 +8,7 @@ This page lists each change that needs something from your code or your operator
 
 Steps:
 
-1. Where your Go code gives them an `int` variable, write `toolbelt.Count(days)`, and `int(settings.MinReleaseAgeDays)` where it needs an `int`.
+1. Where your Go code gives `Settings` an `int` variable, write `toolbelt.Count(days)`, and `int(settings.MinReleaseAgeDays)` where it needs an `int`. `SettingsRequest` takes a pointer: after `count := toolbelt.Count(days)`, give it `&count`.
 2. If your page has its own code for the tools, look at [`@cplieger/ui/tools`](https://github.com/cplieger/ui/blob/dev/docs/screens/tools.md), which can take its place.
 
 ## A yes to removing other tools names them, and the waiting jobs are listed

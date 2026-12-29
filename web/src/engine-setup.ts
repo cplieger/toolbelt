@@ -10,12 +10,10 @@ declare module "vitest" {
 }
 
 /** Starts the test server SSE_FIXTURE names and stops it after the run. */
-export default async function setup(project: TestProject): Promise<(() => void) | undefined> {
-  const binary = process.env["SSE_FIXTURE"] ?? "";
-  if (binary === "") {
-    return undefined;
-  }
-  const child = spawn(binary, [], { stdio: ["ignore", "pipe", "inherit"] });
+export default async function setup(project: TestProject): Promise<() => void> {
+  const child = spawn(process.env["SSE_FIXTURE"] ?? "", [], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   const url = await new Promise<string>((resolve, reject) => {
     child.on("error", reject);
     child.on("exit", (code) => {

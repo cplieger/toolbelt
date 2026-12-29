@@ -31,6 +31,7 @@ It downloads the pinned mise and aqua registries, compiles them, checks the engi
 `web/` holds tests only and is never published. They run the page of `@cplieger/ui/tools` against the engine as it stands:
 
 ```sh
+cd web
 npm ci
 (cd testserver && go build -o /tmp/toolbelt-testserver .)
 SSE_FIXTURE=/tmp/toolbelt-testserver npm test
