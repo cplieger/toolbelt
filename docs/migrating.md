@@ -9,7 +9,8 @@ toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, 
 Steps:
 
 1. Give `Config.GitHub` and `Config.GitLab` a client of the `forgeapi` version that toolbelt requires. Its sign-in takes a `masked.Secret` from `github.com/cplieger/go/core/masked`.
-2. Where your code compares a toolbelt value with one of these libraries, import it from `core` too. That is `httpapi.CodeSpecs()` and the `Code` of its answers with `errcode`, and the error of an unreadable `tools.json` with `jsonx`. [core's page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has the new paths.
+2. Where your app keeps its own list of error codes, or a function you give to `httpapi.WithErrors` names `errcode.Code`, import `errcode` from `core`. `httpapi.CodeSpecs()` returns its types.
+3. Where your code compares the error of an unreadable `tools.json` with a value of `jsonx`, import that from `core` too. [core's page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has the new paths.
 
 ## The number of days a version waits is a Count
 
