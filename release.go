@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
 // The release source installs a binary from a forge release, for tools
@@ -375,7 +373,7 @@ func stemAffinity(stem, t string) int {
 // releaseStem is the lowercased asset name without its archive extension:
 // the text the token and affinity matches read.
 func releaseStem(name string) string {
-	stem, _ := unpack.FormatOf(name)
+	stem, _ := formatOf(name)
 	return strings.ToLower(stem)
 }
 

@@ -70,7 +70,7 @@ A `manual` entry runs a bash script by design. It is an escape hatch for a volum
 
 ## Processes the engine starts
 
-Every command the engine runs, whether a package manager, a `manual` script, `apt-get`, `apt-cache`, `apt-mark`, `dpkg`, `dpkg-query` or an install check, starts in its own session and process group, with stdin on `/dev/null`. The exception is the `xz` or `zstd` process that decompresses a download. It reads the archive on stdin, gets only `PATH` in its environment, stays in your server's process group and is killed, alone, when its unpack stops.
+Every command the engine runs, whether a package manager, a `manual` script, `apt-get`, `apt-cache`, `apt-mark`, `dpkg`, `dpkg-query` or an install check, starts in its own session and process group, with stdin on `/dev/null`. The exception is the `xz` or `zstd` process that decompresses a download. It reads the archive on stdin, sees only `PATH` and a memory limit in its environment, and has a process group of its own. When its unpack stops early, the engine kills it and everything it started.
 
 When a command exits or its job is cancelled, the engine signals the command's original process group: SIGTERM, then SIGKILL once the grace runs out, 2 minutes for a command that changes the disk and 2 seconds for a query or an install check, or as soon as the `ctx` of an `Engine.Shutdown` ends while a command the engine started still runs. A cancelled `apt-get install` is stopped another way, as [How toolbelt works](how-it-works.md#jobs) describes: SIGINT to `apt-get` alone, SIGTERM to the group once apt-get has exited, and SIGKILL to the group 2 minutes after the cancel. A `manual` script or a package's install hook therefore cannot keep a process running inside the group after its job. A process that leaves the command's session or group, with `setsid` or `setpgid`, is not ended with its job. It cannot hold the job either: the job still finishes, because the engine stops reading the command's output 2 seconds after the group is gone, and a query whose output was cut fails. The engine leaves the command's first process unreaped until it has finished signalling the group, so the group's number cannot pass to another process while the engine signals it. Run your server under an init that reaps orphaned processes (tini, `docker run --init` or compose `init: true`): without one, the zombie of each process the engine ends after its command exited stays in your container.
 
@@ -94,7 +94,7 @@ Package managers, `manual` scripts and install checks see these too:
 - For npm: `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_CACHE`, `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_CAFILE`, in capital or small letters.
 - For Python and Rust: `UV_CACHE_DIR`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER` and `RUSTUP_UPDATE_ROOT`.
 
-If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` alone.
+If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` and their memory limit alone.
 
 The address of a proxy or a registry can hold a password. It is passed on, because the installer has to use it. Every other secret in your server's environment stays out of what an installer sees at its start. That does not stop a script that looks for secrets: it runs as your server's user, who can read the environment of your server's own process.
 
@@ -112,7 +112,7 @@ A package that comes from a git address is built by its `prepare` script. It doe
 
 ## Job output
 
-A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. An archive that fails to decompress adds the start of the decompressor's error output. A job that fails to install several tools lists each tool with its error.
+A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. What `xz` and `zstd` print is left out, and such an archive reads as a corrupt one. A job that fails to install several tools lists each tool with its error.
 
 The text an installer prints can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer sees the variables [Processes the engine starts](#processes-the-engine-starts) lists, so a script that prints one of them puts it in the job.
 
@@ -154,7 +154,7 @@ The engine unpacks an archive itself, from the same open file it checked the che
 - Device nodes, FIFOs and other special files are refused.
 - Files belong to the account the engine runs as, never the owner recorded in the archive, which is the account that built the release and can belong to another account on your host.
 - Setuid, setgid and sticky bits are dropped. A file keeps at most `0755`, and directories are `0755`.
-- One archive can unpack at most 16 GiB and 250,000 files, links and directories. A zip archive's file list is read whole before that count applies, at about 240 bytes of memory per entry, so a hostile zip of many empty entries can take a few times its own size in memory before it is refused. A download is limited to 1 GiB.
+- One archive can unpack at most 16 GiB and 250,000 files, links and directories. The engine counts the file list of a zip archive before it reads it, so a list of millions of empty entries is refused before it fills the memory. `xz` and `zstd` get at most 1 GiB of memory for their dictionary, and 64 MiB beside it. A download is limited to 1 GiB.
 
 A refused archive fails the install, and the previous version keeps serving. A refused entry is named by its number, such as `unpack: entry 12: the name leaves the destination`. The count starts at 1 in the order the archive lists its members, and a tar's long-name and extended-header records belong to the member they describe. A failure to read the archive, an exceeded limit and the final check of every symlink in the unpacked tree are reported for the archive as a whole.
 

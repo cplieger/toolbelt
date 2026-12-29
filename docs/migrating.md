@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Archives are unpacked by a library of its own
+
+The engine and `pin` unpack with [`github.com/cplieger/go/unpack`](https://github.com/cplieger/go/tree/dev/unpack) now. The rules for names, links and permissions stay the same, and so do the limits of 16 GiB and 250,000 entries, or 3 GiB and 20,000 for `pin`. What differs:
+
+- A zip archive with too many entries is refused before its list is read into memory.
+- `xz` and `zstd` get at most 1 GiB of memory for their dictionary, and 64 MiB beside it.
+- A tar archive that ends without its two closing blocks is refused, since it can have been cut off.
+- The texts of a failed unpack are other ones, such as `unpack: corrupt tar.xz stream`, and what `xz` or `zstd` printed is no longer in them. A refused entry keeps its form, such as `unpack: entry 12: the name leaves the destination`.
+
+Steps:
+
+1. If your code, a test or an alert matches the text of a failed unpack, match the new one.
+
 ## The small Go libraries come from one module, core
 
 toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, `systembin`, `textsafe` and `urlform` from `github.com/cplieger/go/core`, where each was a module of its own. Nothing the engine or the routes do changes. `httpapi.CodeSpecs()` also states the waits of `tool_queue_full` and `tool_shutting_down` now, in `RetryAfter`.

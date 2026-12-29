@@ -21,6 +21,7 @@ import (
 
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
+	"github.com/cplieger/go/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
@@ -187,7 +188,7 @@ type Manager struct {
 	// substituted. The version is pinned rather than a floating "latest" so a
 	// deployment is reproducible and the digest check is meaningful.
 	archiveURL  weburl.URL
-	format      string
+	format      unpack.Format
 	digest      string
 	primary     string
 	versionsDir string

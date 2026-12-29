@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"errors"
@@ -10,12 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/cplieger/go/core/pathinside"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
+	"github.com/cplieger/go/unpack"
 )
 
 // installBase stands in for the version directory the containment rule
@@ -317,13 +319,37 @@ func TestCanonicalFormat(t *testing.T) {
 // declared or read off an asset name, resolves to a format the extractor
 // opens.
 func TestExtractable_RefusesTheRemovedFormats(t *testing.T) {
-	for _, f := range []string{"tar.lz4", "tlz4", "tar.sz", "tsz", "tar.br", "tbr", "lz4", "sz", "br"} {
+	for _, f := range []string{"tar.lz4", "tlz4", "tar.sz", "tsz", "tar.br", "tbr", "lz4", "sz", "br", "rar"} {
 		if extractable(canonicalFormat(f)) {
 			t.Errorf("extractable(canonicalFormat(%q)) = true, want false", f)
 		}
-		if _, inferred := unpack.FormatOf("tool." + f); extractable(inferred) && inferred != formatRaw {
+		if _, inferred := formatOf("tool." + f); extractable(inferred) && inferred != formatRaw {
 			t.Errorf("FormatOf(tool.%s) = %q, want no extractable archive format", f, inferred)
 		}
+	}
+}
+
+// TestExtractArtifact_RefusesAZipOfTooManyEntries: by their number alone, since
+// they hold nothing.
+func TestExtractArtifact_RefusesAZipOfTooManyEntries(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for i := range maxExtractEntries + 1 {
+		if _, err := w.CreateRaw(&zip.FileHeader{Name: strconv.FormatInt(i, 36)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	err := extractArtifact(t.Context(), io.NewSectionReader(bytes.NewReader(b.Bytes()), 0, int64(b.Len())), formatZip, dir, "tool")
+	if over, ok := errors.AsType[*unpack.LimitError](err); !ok || over.Limit != unpack.MaxEntries {
+		t.Errorf("extractArtifact = %v, want the limit of entries", err)
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Errorf("the refused archive left %d entries, %v", len(left), err)
 	}
 }
 
@@ -729,7 +755,7 @@ func TestExtractArtifact_GrantsNoPrivilegeTheArchiveRecords(t *testing.T) {
 		t.Parallel()
 		var extractErr error
 		destDir := extractTestTar(t, &tar.Header{Typeflag: tar.TypeChar, Name: "null", Mode: 0o666, Devmajor: 1, Devminor: 3}, &extractErr)
-		if extractErr == nil || extractErr.Error() != "unpack: entry 1: character device entries are refused" {
+		if extractErr == nil || extractErr.Error() != "unpack: entry 1: device entries are refused" {
 			t.Errorf("extractArtifact = %v, want the device entry refused by its position", extractErr)
 		}
 		if _, err := os.Lstat(filepath.Join(destDir, "null")); !errors.Is(err, fs.ErrNotExist) {

@@ -12,6 +12,7 @@ require (
 	github.com/cplieger/go/keyenc v1.4.0-dev.4
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.34.0.20261229214931-15c125ec7a63
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.26.0.20261229214931-15c125ec7a63
+	github.com/cplieger/go/unpack v1.0.0-dev.4
 	github.com/expr-lang/expr v1.18.2
 	github.com/hashicorp/go-version v1.9.0
 	go.yaml.in/yaml/v4 v4.0.0

@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/cplieger/go/core/pathinside"
+	"github.com/cplieger/go/unpack"
+	"github.com/cplieger/toolbelt/v3/internal/decompressor"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
 // Aqua format names: what a definition's format field holds, what an asset
@@ -30,18 +32,37 @@ const (
 	formatZst    = "zst"
 )
 
+// formats are the ones extractArtifact unpacks.
+var formats = map[string]unpack.Format{
+	formatRaw: unpack.Raw, formatGz: unpack.Gz, formatBz2: unpack.Bz2, formatXz: unpack.Xz, formatZst: unpack.Zstd,
+	formatTar: unpack.Tar, formatTarGz: unpack.TarGz, formatTarBz2: unpack.TarBz2, formatTarXz: unpack.TarXz,
+	formatTarZst: unpack.TarZstd, formatZip: unpack.Zip,
+}
+
 // extractable reports whether extractArtifact unpacks a canonical format.
 func extractable(format string) bool {
-	canonical, ok := unpack.Canonical(format)
-	return format == formatRaw || ok && canonical == format
+	_, ok := formats[format]
+	return ok
+}
+
+// formatOf returns an asset name without its archive or compression extension and
+// the format that extension names, raw for none.
+func formatOf(asset string) (stem, format string) {
+	stem, f := unpack.FormatOf(asset)
+	for name, known := range formats {
+		if known == f {
+			return stem, name
+		}
+	}
+	return stem, asset[len(stem)+1:] // .rar, which nothing here reads
 }
 
 // canonicalFormat maps a short tar spelling a definition may declare (tgz,
 // tbz, ...) onto the long name extractArtifact switches on. Any other value,
 // the empty one included, is returned unchanged.
 func canonicalFormat(format string) string {
-	if canonical, ok := unpack.Canonical(format); ok {
-		return canonical
+	if stem, long := formatOf("x." + format); stem == "x" && format == strings.ToLower(format) {
+		return long
 	}
 	return format
 }
@@ -50,33 +71,73 @@ func canonicalFormat(format string) string {
 // archive. The largest catalog archives measured on 2026-11-05: codeql 2.27.4
 // (zip, 3,831 entries, 772 MB), zig 0.17.1 (20,792 entries, 374 MB), temurin
 // 21 (542 entries, 362 MB); the Go 1.27.3 toolchain tree is 17,374 entries.
-// archive/zip reads the whole central directory before the entry count
-// applies, measured on go1.27.4 at about 240 bytes allocated per empty entry: 57 MB
-// at this limit, 0.9 GB for a 385 MB archive of 4,000,000 of them.
 const (
 	maxExtractBytes   int64 = 16 << 30
-	maxExtractEntries       = 250_000
+	maxExtractEntries int64 = 250_000
 )
 
 // extractArtifact unpacks a verified artifact into destDir, an empty
-// directory, through internal/unpack, by its canonical format (see
-// canonicalFormat). A format it cannot extract is an error, never a raw
-// install: an archive written out as the binary passes every later check.
+// directory, by its canonical format (see canonicalFormat). A format it cannot
+// extract is an error, never a raw install: an archive written out as the binary
+// passes every later check.
 func extractArtifact(ctx context.Context, artifact *io.SectionReader, format, destDir, binName string) error {
-	lim := unpack.Limits{MaxBytes: maxExtractBytes, MaxEntries: maxExtractEntries}
-	switch format {
-	case formatTarGz, formatTarXz, formatTarBz2, formatTarZst, formatTar, formatZip:
-		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Archive(ctx, artifact, format, root, lim, systemCommand)
-		})
-	case formatRaw, formatGz, formatBz2, formatXz, formatZst:
-		name := filepath.Base(binName)
-		return withRoot(destDir, func(root *os.Root) error {
-			return unpack.Single(ctx, artifact, format, root, name, lim, systemCommand)
-		})
-	default:
+	f, ok := formats[format]
+	if !ok {
 		return errors.New("unsupported archive format")
 	}
+	with, err := decompressor.For(f)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return oserr.Failure("open the extraction directory", err)
+	}
+	defer root.Close()
+	if !singleFile(format) {
+		_, err = unpack.Extract(ctx, root, artifact, f, unpack.Limits{
+			MaxBytes: maxExtractBytes, MaxEntries: maxExtractEntries, MaxEntryBytes: maxExtractBytes, MaxDict: decompressor.MaxDict,
+		}, with...)
+		return err
+	}
+	content, err := unpack.Decompress(ctx, artifact, f, maxExtractBytes, decompressor.MaxDict, with...)
+	if err != nil {
+		return err
+	}
+	defer content.Close()
+	return writeNew(root, filepath.Base(binName), content)
+}
+
+// writeNew writes content to name in root, where nothing of that name may be. Its
+// own errors name no path; content's are passed on.
+func writeNew(root *os.Root, name string, content io.Reader) error {
+	const step = "write the unpacked file"
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, binExecMode)
+	if err != nil {
+		return oserr.Failure(step, err)
+	}
+	defer f.Close()
+	if _, err := io.Copy(failingAs{f, step}, content); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return oserr.Failure(step, err)
+	}
+	return nil
+}
+
+// failingAs is a file whose write errors name the step and no path.
+type failingAs struct {
+	f    *os.File
+	step string
+}
+
+func (w failingAs) Write(p []byte) (int, error) {
+	n, err := w.f.Write(p)
+	if err != nil {
+		err = oserr.Failure(w.step, err)
+	}
+	return n, err
 }
 
 // singleFile reports whether an artifact of a canonical format is one file and no
@@ -87,15 +148,6 @@ func singleFile(format string) bool {
 		return true
 	}
 	return false
-}
-
-func withRoot(dir string, fn func(*os.Root) error) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return oserr.Failure("open the extraction directory", err)
-	}
-	defer root.Close()
-	return fn(root)
 }
 
 // binExecMode is the mode an installed binary is pinned to: runnable by

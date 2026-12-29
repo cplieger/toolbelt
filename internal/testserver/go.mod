@@ -20,6 +20,7 @@ require (
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.34.0.20261229214931-15c125ec7a63 // indirect
 	github.com/cplieger/go/sse/v3 v3.0.0-dev.51.0.20261229100221-f07c2fd38eea // indirect
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.26.0.20261229214931-15c125ec7a63 // indirect
+	github.com/cplieger/go/unpack v1.0.0-dev.4 // indirect
 	github.com/expr-lang/expr v1.18.2 // indirect
 	github.com/hashicorp/go-version v1.9.0 // indirect
 	golang.org/x/mod v0.44.0 // indirect

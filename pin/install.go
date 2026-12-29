@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
-	"github.com/cplieger/go/core/systembin"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/go/unpack"
+	"github.com/cplieger/toolbelt/v3/internal/decompressor"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -327,10 +327,7 @@ const (
 
 // extractLimits bound one extraction: a pinned archive is commonly hundreds of
 // megabytes, so these are sanity bounds against a hostile or corrupt response.
-var extractLimits = unpack.Limits{MaxBytes: 3 << 30, MaxEntries: 20000}
-
-// systemCommand is a variable so a test can point the decompressor at a stub.
-var systemCommand = systembin.Command
+var extractLimits = unpack.Limits{MaxBytes: 3 << 30, MaxEntries: 20000, MaxEntryBytes: 3 << 30, MaxDict: decompressor.MaxDict}
 
 // stageTree is one in-progress installation: the extracted archive and the
 // version directory that will be renamed into place. Both live under the
@@ -397,15 +394,19 @@ func (m *Manager) install(ctx context.Context, dl *download) error {
 	return nil
 }
 
-// extract unpacks the verified archive into the staging tree through
-// internal/unpack, which confines every entry to the extraction directory.
+// extract unpacks the verified archive into the staging tree. unpack confines
+// every entry to the extraction directory.
 func (m *Manager) extract(ctx context.Context, archive *verifiedArchive, stage *stageTree) error {
 	dst, err := os.OpenRoot(stage.extract)
 	if err != nil {
 		return oserr.Failure("opening the extraction directory", err)
 	}
 	defer func() { _ = dst.Close() }()
-	if err := unpack.Archive(ctx, archive.reader(), m.format, dst, extractLimits, systemCommand); err != nil {
+	with, err := decompressor.For(m.format)
+	if err == nil {
+		_, err = unpack.Extract(ctx, dst, archive.reader(), m.format, extractLimits, with...)
+	}
+	if err != nil {
 		return fmt.Errorf("unpacking the archive: %w", err)
 	}
 	return nil

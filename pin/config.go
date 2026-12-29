@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/cplieger/go/core/pathinside"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
+	"github.com/cplieger/go/unpack"
 )
 
 // Config is one pinned release and its deployment: the profile of the package,
@@ -112,31 +112,20 @@ type Assertion struct {
 	Required bool
 }
 
-// The internal/unpack formats pin supports.
-const (
-	formatZip    = "zip"
-	formatTar    = "tar"
-	formatTarGz  = "tar.gz"
-	formatTarBz2 = "tar.bz2"
-	formatTarXz  = "tar.xz"
-	formatTarZst = "tar.zst"
-)
-
 // formatOf returns the archive format of the URL's last path segment. A
 // single-file format (gz, xz, ...) or a bare extension names no archive.
-func formatOf(rawURL string) (string, bool) {
+func formatOf(rawURL string) (unpack.Format, bool) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return "", false
+		return 0, false
 	}
 	stem, format := unpack.FormatOf(u.Path[strings.LastIndex(u.Path, "/")+1:])
 	switch format {
-	case formatZip, formatTar, formatTarGz, formatTarBz2, formatTarXz, formatTarZst:
-		if stem != "" {
-			return format, true
-		}
+	case unpack.Zip, unpack.Tar, unpack.TarGz, unpack.TarBz2, unpack.TarXz, unpack.TarZstd:
+		return format, stem != ""
+	default:
+		return 0, false
 	}
-	return "", false
 }
 
 // snapshot returns a Config that shares no memory with c, so nothing the

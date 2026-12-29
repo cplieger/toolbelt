@@ -412,7 +412,7 @@ func archiveCandidateNames(t *testing.T, versionsRoot string) []string {
 }
 
 // TestEnsureRefusesAnArchiveItCannotUnpack pins that an archive whose digest
-// matches but which internal/unpack refuses aborts the install and publishes
+// matches but which unpack refuses aborts the install and publishes
 // nothing.
 func TestEnsureRefusesAnArchiveItCannotUnpack(t *testing.T) {
 	env := newFakeEnv(t)
