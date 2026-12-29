@@ -8,9 +8,12 @@ toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, 
 
 Steps:
 
-1. Give `Config.GitHub` and `Config.GitLab` a client of the `forgeapi` version that toolbelt requires. Its sign-in takes a `masked.Secret` from `github.com/cplieger/go/core/masked`.
-2. Where your app keeps its own list of error codes, or a function you give to `httpapi.WithErrors` names `errcode.Code`, import `errcode` from `core`. `httpapi.CodeSpecs()` returns its types.
-3. Where your code compares the error of an unreadable `tools.json` with a value of `jsonx`, import that from `core` too. [core's page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has the new paths.
+1. Take the newest version of every other library of `cplieger/go` that your app uses, in the same change. An older `httpwire`, for example, is written for the old `errcode` and does not compile beside this toolbelt.
+2. Give `Config.GitHub` and `Config.GitLab` a client of the `forgeapi` version that toolbelt requires. Its sign-in takes a `masked.Secret` from `github.com/cplieger/go/core/masked`.
+3. Where your app keeps its own list of error codes, or a function you give to `httpapi.WithErrors` names `errcode.Code`, import `errcode` from `core`. `httpapi.CodeSpecs()` returns its types.
+4. Where your code compares an error of toolbelt or `pin` with a value or a type of `filesafe` or `jsonx`, such as `filesafe.ErrNotRegular` or `*jsonx.Error`, import that from `core` too. The old import still compiles, but it never matches.
+
+[core's page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has the new paths.
 
 ## The number of days a version waits is a Count
 
