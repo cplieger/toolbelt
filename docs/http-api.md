@@ -1,6 +1,6 @@
 # The REST handler
 
-This page lists the routes `toolbelt/httpapi` serves, what each returns, and how it handles caching. It is for a developer exposing the engine to a web UI or to another process. For a web UI, [`@cplieger/ui/tools`](https://github.com/cplieger/ui/blob/dev/docs/screens/tools.md) makes these calls and draws the page.
+This page lists the routes `toolbelt/httpapi` serves, what each returns, and how it handles caching. It is for a developer exposing the engine to a web UI or to another process. For a web UI, [`@cplieger/ui/tools`](https://github.com/cplieger/ui/blob/dev/docs/screens/tools.md) makes these calls and draws the page, from version 1.3 of `@cplieger/ui` on.
 
 ## Mounting it
 

@@ -1,6 +1,6 @@
 /**
  * Go's answers fit what the page of tools reads, and each field that it does not read has its
- * reason here. A field that Go gains, or changes, stops the typecheck until somebody decides.
+ * reason here. A field that Go gains, loses or changes stops the typecheck until somebody decides.
  */
 
 import type {
@@ -20,6 +20,10 @@ import type * as Go from "./wire/types.gen.js";
 
 /** Go's fields that the page does not read. */
 type Left<From, To> = Record<Exclude<keyof From, keyof To>, string>;
+/** The page's fields that Go does not send. */
+type Lost<From, To> = Exclude<keyof To, keyof From>;
+type Image = Inventory["system"][number];
+type Package = Inventory["apt_packages"][number];
 
 const LEFT = {
   tool: {
@@ -50,6 +54,8 @@ const LEFT = {
   inventory: {
     job: "GET /jobs has it, with the ones that wait",
   } satisfies Left<Go.Inventory, Inventory>,
+  image: {} satisfies Left<Go.SystemTool, Image>,
+  package: {} satisfies Left<Go.AptPackage, Package>,
   jobs: {} satisfies Left<Go.JobsResponse, Jobs>,
 };
 
@@ -61,7 +67,9 @@ it("sends what the page reads", () => {
   expectTypeOf<Go.CatalogInfo & Required<Pick<Go.CatalogInfo, "refs">>>().toExtend<ListInfo>();
   expectTypeOf<Go.SearchHit>().toExtend<SearchHit>();
   expectTypeOf<Go.SearchResponse>().toExtend<SearchAnswer>();
-  expectTypeOf<Required<Go.Inventory>>().toExtend<Inventory>();
+  expectTypeOf<
+    Go.Inventory & Required<Pick<Go.Inventory, "own" | "apt_packages">>
+  >().toExtend<Inventory>();
   expectTypeOf<
     NonNullable<
       | Go.JobsResponse["active"]
@@ -70,6 +78,19 @@ it("sends what the page reads", () => {
     >
   >().toExtend<Job>();
   expectTypeOf<Go.Settings>().toEqualTypeOf<{ min_release_age_days: number }>();
+  expectTypeOf<
+    | Lost<Go.ToolInfo, ToolInfo>
+    | Lost<Go.OwnToolInfo, OwnTool>
+    | Lost<Go.Job, Job>
+    | Lost<Go.ForgeRateLimit, Limit>
+    | Lost<Go.CatalogInfo, ListInfo>
+    | Lost<Go.SearchHit, SearchHit>
+    | Lost<Go.SearchResponse, SearchAnswer>
+    | Lost<Go.Inventory, Inventory>
+    | Lost<Go.SystemTool, Image>
+    | Lost<Go.AptPackage, Package>
+    | Lost<Go.JobsResponse, Jobs>
+  >().toBeNever();
   const reasons = Object.values(LEFT).flatMap((left) => Object.values<string>(left));
   expect(reasons).not.toContain("");
 });
