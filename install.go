@@ -767,8 +767,9 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 // root, else falls back to the artifact's only executable — a FALLBACK
 // so a matching guess is never re-litigated. Ranking is a total order
 // (shallowest first, then a bin/ parent, then lexicographic) so a
-// re-run cannot pick a different file; foreign-OS paths are dropped
-// first, only when something is left to fall back to.
+// re-run cannot pick a different file; paths naming another OS, then
+// another architecture, are dropped first, each only when something is
+// left to fall back to.
 func searchInstallTree(root, guess, base string) (string, error) {
 	// Regular file, not a directory: pandoc's archive carries a
 	// share/pandoc data dir a name-only check would resolve to.
@@ -793,8 +794,10 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		}
 		cands = executable
 	}
-	if kept := rejectForeignOSPaths(root, cands); len(kept) > 0 {
-		cands = kept
+	for _, foreign := range [][]string{releaseForeignOS, releaseForeignArch[runtime.GOARCH]} {
+		if kept := rejectPathsNaming(root, cands, foreign); len(kept) > 0 {
+			cands = kept
+		}
 	}
 	slices.SortFunc(cands, func(a, b string) int {
 		if c := cmp.Compare(pathDepth(a), pathDepth(b)); c != 0 {
@@ -841,16 +844,15 @@ func walkInstallTree(root, base string) (named, executable []string, err error) 
 	return named, executable, nil
 }
 
-// rejectForeignOSPaths drops candidates whose path inside root holds a
-// known token of an operating system other than Linux.
-func rejectForeignOSPaths(root string, cands []string) []string {
+// rejectPathsNaming drops candidates whose path inside root holds one of tokens.
+func rejectPathsNaming(root string, cands, tokens []string) []string {
 	out := make([]string, 0, len(cands))
 	for _, p := range cands {
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			rel = p
 		}
-		if !hasAnyToken(rel, releaseForeignOS) {
+		if !hasAnyToken(rel, tokens) {
 			out = append(out, p)
 		}
 	}
