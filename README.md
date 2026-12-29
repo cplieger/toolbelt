@@ -64,7 +64,7 @@ job, err := engine.Add(ctx, &toolbelt.AddRequest{Name: "gopls"})
 
 Installed tools are linked into `bin/` under `ToolsDir`, so put that directory on the `PATH` of whatever runs them. `DefaultSeed` lists four language servers as disabled templates, which download nothing until somebody enables them.
 
-- To serve the engine over HTTP, mount `httpapi.Handler`. It has no authentication, so mount it behind yours. [The REST handler](docs/http-api.md) lists its routes and what each one can refuse with.
+- To serve the engine over HTTP, mount `httpapi.Handler`. It has no authentication, so mount it behind yours. [The REST handler](docs/http-api.md) lists its routes and what each one can refuse with. For a page where people install and update tools, take [`@cplieger/ui/tools`](https://github.com/cplieger/ui/blob/dev/docs/screens/tools.md), which calls these routes from a browser.
 - To use your GitHub token, pass `GitHub`. Without it, the engine reads GitHub anonymously, and GitHub allows 60 of those requests an hour per IP address. The engine does not use a `gh auth login` session or a `GH_TOKEN` variable. `GitLab` does the same for gitlab.com.
 - For a program your app cannot do without, fix the version and digest in `Own`. It is kept apart from the tools of a person, as [The app's own tools](docs/how-it-works.md#the-apps-own-tools) describes.
 

@@ -11,7 +11,7 @@ import (
 // a value out of range changes nothing, and that a tool may be called settings.
 func TestSettingsRoutes(t *testing.T) {
 	srv := newServer(t)
-	read := func() int {
+	read := func() toolbelt.Count {
 		t.Helper()
 		var got toolbelt.Settings
 		if code := call(t, srv, http.MethodGet, "/api/tools/settings", "", &got); code != http.StatusOK {
