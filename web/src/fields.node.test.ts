@@ -14,25 +14,12 @@ import type {
   SearchHit,
   ToolInfo,
 } from "@cplieger/ui/tools";
-import { expect, it } from "vitest";
+import { expect, expectTypeOf, it } from "vitest";
 
 import type * as Go from "./wire/types.gen.js";
 
-/** `From` can stand where the page reads `To`. */
-type Fits<From extends To, To> = From;
 /** Go's fields that the page does not read. */
 type Left<From, To> = Record<Exclude<keyof From, keyof To>, string>;
-
-export type AllFit = [
-  Fits<Go.ToolInfo, ToolInfo>,
-  Fits<Go.OwnToolInfo, OwnTool>,
-  Fits<Go.Job, Job>,
-  Fits<Go.ForgeRateLimit, Limit>,
-  Fits<Go.CatalogInfo, Omit<ListInfo, "refs">>,
-  Fits<Go.SearchHit, SearchHit>,
-  Fits<Go.SearchResponse, SearchAnswer>,
-  Fits<Required<Go.Inventory>, Inventory>,
-];
 
 const LEFT = {
   tool: {
@@ -66,7 +53,15 @@ const LEFT = {
   jobs: {} satisfies Left<Go.JobsResponse, Jobs>,
 };
 
-it("has a reason for each field of Go's that the page leaves out", () => {
-  const reasons: string[] = Object.values(LEFT).flatMap((left) => Object.values<string>(left));
+it("sends what the page reads", () => {
+  expectTypeOf<Go.ToolInfo>().toExtend<ToolInfo>();
+  expectTypeOf<Go.OwnToolInfo>().toExtend<OwnTool>();
+  expectTypeOf<Go.Job>().toExtend<Job>();
+  expectTypeOf<Go.ForgeRateLimit>().toExtend<Limit>();
+  expectTypeOf<Go.CatalogInfo>().toExtend<Omit<ListInfo, "refs">>();
+  expectTypeOf<Go.SearchHit>().toExtend<SearchHit>();
+  expectTypeOf<Go.SearchResponse>().toExtend<SearchAnswer>();
+  expectTypeOf<Required<Go.Inventory>>().toExtend<Inventory>();
+  const reasons = Object.values(LEFT).flatMap((left) => Object.values<string>(left));
   expect(reasons).not.toContain("");
 });
