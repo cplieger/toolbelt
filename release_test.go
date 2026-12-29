@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -761,6 +762,24 @@ func TestSearchInstallTree(t *testing.T) {
 			name:  "a foreign-OS path loses to a native one",
 			files: []string{"darwin-amd64/tool", "linux-amd64/tool"},
 			guess: "tool", base: "tool", want: "linux-amd64/tool",
+		},
+		// broot's one zip holds a folder for each target.
+		{
+			name: "a foreign-architecture path loses to the host's",
+			files: []string{
+				"aarch64-apple-darwin/tool", "aarch64-linux-android/tool",
+				"aarch64-unknown-linux-gnu/tool", "armv7-unknown-linux-gnueabihf/tool",
+				"x86_64-unknown-linux-gnu/tool", "x86_64-unknown-linux-musl/tool",
+			},
+			guess: "tool", base: "tool", want: map[string]string{
+				goarchAMD64: "x86_64-unknown-linux-gnu/tool",
+				goarchARM64: "aarch64-unknown-linux-gnu/tool",
+			}[runtime.GOARCH],
+		},
+		{
+			name:  "a foreign-architecture path still wins when it is all there is",
+			files: []string{"riscv64/tool"},
+			guess: "tool", base: "tool", want: "riscv64/tool",
 		},
 		// But it must not lose the ONLY candidate either: the filter
 		// narrows when it can and abstains when it cannot.
