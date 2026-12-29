@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 )
 
 // TestEverySinkCleansControlAndBidi pins that the job-output ring and its

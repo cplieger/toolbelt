@@ -23,7 +23,7 @@ import (
 
 	"github.com/cplieger/go/keyenc"
 	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 

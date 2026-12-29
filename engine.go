@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/textsafe/v2"
 	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
