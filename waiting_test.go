@@ -425,7 +425,7 @@ func waitingEngine(t *testing.T, days int) (e *Engine, argv string) {
 		Entries:  map[string]CatalogEntry{"x": {Name: "x", Source: "npm:x"}},
 		Backends: map[string]string{SourceNpm: ""},
 	}, srv.Client(), nil)
-	if err := e.SetSettings(Settings{MinReleaseAgeDays: days}); err != nil {
+	if err := e.SetSettings(Settings{MinReleaseAgeDays: Count(days)}); err != nil {
 		t.Fatal(err)
 	}
 	return e, argv
@@ -526,7 +526,7 @@ func TestSettings_AreKeptInTheToolList(t *testing.T) {
 		t.Errorf("Settings = %+v, %v; want 3 days", got, err)
 	}
 	for _, days := range []int{-1, 366} {
-		if err := e.SetSettings(Settings{MinReleaseAgeDays: days}); err == nil {
+		if err := e.SetSettings(Settings{MinReleaseAgeDays: Count(days)}); err == nil {
 			t.Errorf("%d days are taken, want them refused", days)
 		}
 		if _, err := ParseManifest([]byte(fmt.Sprintf(`{"version":%d,"tools":{},"min_release_age_days":%d}`, ManifestVersion, days))); err == nil {

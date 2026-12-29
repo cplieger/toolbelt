@@ -13,6 +13,7 @@ The [shared rules](https://github.com/cplieger/.github/blob/main/CONTRIBUTING.md
 - A cached answer is keyed on every input that decides it. A missing part keeps the old answer after that input changes.
 - A folder under `ToolsDir` that holds programs joins `managedDirs`. Otherwise it can be a link out of `ToolsDir`, and `New` does not refuse it.
 - A new exported error that a route returns needs a case in `writeEngineError`, or the route answers `400 bad_request`. List it in `docs/http-api.md`.
+- A field that is added to an answer the page of tools reads, or changed or removed there, stops the typecheck in `web/`. After such a change, run `go run ./codegen` in `internal/testserver`. Then give the reason in `web/src/fields.node.test.ts` why the page does not read the field, or have `@cplieger/ui/tools` read the new form first. The details of a refusal and the answers to a write are not compared there.
 - A new field that decides an install needs three things: a transition in `Patch`, a comparison in `converged`, and a `Reconcile` test that fails without it. Otherwise `Reconcile` reports that all is well while the manifest asks for something else.
 
 ## Checks
@@ -26,6 +27,20 @@ TOOLCATALOG_VERSION=v3.0.0 TOOLCATALOG_RUN='go run -C ../toolbelt ./cmd/toolcata
 ```
 
 It downloads the pinned mise and aqua registries, compiles them, checks the engine's required tools and writes `./tool-catalog.json`. `TOOLCATALOG_VERSION` only labels the result. It needs `curl`, `jq` and `tar`.
+
+`web/` holds tests only and is never published. They run the page of `@cplieger/ui/tools` against the engine as it stands:
+
+```sh
+cd web
+npm ci
+(cd ../internal/testserver && go build -o /tmp/toolbelt-testserver .)
+SSE_FIXTURE=/tmp/toolbelt-testserver npm test
+npm run typecheck && npm run lint:eslint && npm run lint:prettier
+```
+
+When the build of `internal/testserver` asks for updates to its `go.mod`, run `go mod tidy` there.
+
+A change that breaks the page goes into `@cplieger/ui` first, so that it reads both forms. Then raise the version in `web/package.json` together with the change here.
 
 ## Releases
 

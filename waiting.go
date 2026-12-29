@@ -631,7 +631,7 @@ func (e *Engine) dependencyCutoff(ctx context.Context, t *Tool) (time.Time, erro
 // Settings are the choices in tools.json that hold for every tool.
 type Settings struct {
 	// MinReleaseAgeDays is Manifest.MinReleaseAgeDays.
-	MinReleaseAgeDays int `json:"min_release_age_days"`
+	MinReleaseAgeDays Count `json:"min_release_age_days"`
 }
 
 // Settings reads the choices that hold for every tool.
@@ -640,7 +640,7 @@ func (e *Engine) Settings() (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	return Settings{MinReleaseAgeDays: m.MinReleaseAgeDays}, nil
+	return Settings{MinReleaseAgeDays: Count(m.MinReleaseAgeDays)}, nil
 }
 
 // SetSettings writes s to tools.json. It takes effect at the next update and
@@ -651,11 +651,11 @@ func (e *Engine) SetSettings(s Settings) error {
 		return err
 	}
 	defer done()
-	if bad := validateReleaseAge(s.MinReleaseAgeDays); bad != nil {
+	if bad := validateReleaseAge(int(s.MinReleaseAgeDays)); bad != nil {
 		return bad
 	}
 	return e.store.MutateManifest(func(m *Manifest) error {
-		m.MinReleaseAgeDays = s.MinReleaseAgeDays
+		m.MinReleaseAgeDays = int(s.MinReleaseAgeDays)
 		return nil
 	})
 }

@@ -178,7 +178,7 @@ type UpdateRequest struct {
 // SettingsRequest is the PUT {prefix}/settings body: the whole of
 // toolbelt.Settings, each field required.
 type SettingsRequest struct {
-	MinReleaseAgeDays *int `json:"min_release_age_days"`
+	MinReleaseAgeDays *toolbelt.Count `json:"min_release_age_days"`
 }
 
 // ReconcileRequest is the reconcile route's body: mode "missing" or "full",

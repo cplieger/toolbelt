@@ -2,6 +2,15 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The number of days a version waits is a Count
+
+`Settings.MinReleaseAgeDays` and `httpapi.SettingsRequest.MinReleaseAgeDays` are a `toolbelt.Count` and no longer an `int`, so the TypeScript types can be written from them. The JSON is the same.
+
+Steps:
+
+1. Where your Go code gives `Settings` an `int` variable, write `toolbelt.Count(days)`, and `int(settings.MinReleaseAgeDays)` where it needs an `int`. `SettingsRequest` takes a pointer: after `count := toolbelt.Count(days)`, give it `&count`.
+2. If your page has its own code for the tools, look at [`@cplieger/ui/tools`](https://github.com/cplieger/ui/blob/dev/docs/screens/tools.md), which can take its place. It needs `@cplieger/ui` 1.3.0-dev.147 or later, which npm has under the tag `dev`.
+
 ## A yes to removing other tools names them, and the waiting jobs are listed
 
 Removing or disabling a tool that others need took a yes to all of them, whichever they were by then. Now the yes names the tools. If another one needs the tool in the meantime, nothing is removed and the call answers with all of them.

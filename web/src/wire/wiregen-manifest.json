@@ -1,0 +1,326 @@
+{
+  "wiregen_manifest": 1,
+  "generator": "github.com/cplieger/go/wiregen/v3",
+  "pairs": [
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "AptPackage"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeAptPackage"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "AptPackage"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "AptPackage"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "CatalogInfo"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeCatalogInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "CatalogInfo"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "CatalogInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "ForgeRateLimit"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeForgeRateLimit"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "ForgeRateLimit"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "ForgeRateLimit"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Inventory"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeInventory"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Inventory"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "Inventory"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Job"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeJob"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Job"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "Job"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "OwnToolInfo"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeOwnToolInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "OwnToolInfo"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "OwnToolInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Settings"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeSettings"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "Settings"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "Settings"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "SystemTool"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeSystemTool"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "SystemTool"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "SystemTool"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "ToolInfo"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeToolInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3",
+        "name": "ToolInfo"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "ToolInfo"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "DependentsDetail"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeDependentsDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "DependentsDetail"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "DependentsDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "EssentialDetail"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeEssentialDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "EssentialDetail"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "EssentialDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "JobResponse"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeJobResponse"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "JobResponse"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "JobResponse"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "JobsResponse"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeJobsResponse"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "JobsResponse"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "JobsResponse"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "RateLimitDetail"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeRateLimitDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "RateLimitDetail"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "RateLimitDetail"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "SearchHit"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeSearchHit"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "SearchHit"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "SearchHit"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "SearchResponse"
+      },
+      "ts": {
+        "file": "decoders.gen.ts",
+        "export": "decodeSearchResponse"
+      }
+    },
+    {
+      "go": {
+        "package": "github.com/cplieger/toolbelt/v3/httpapi",
+        "name": "SearchResponse"
+      },
+      "ts": {
+        "file": "types.gen.ts",
+        "export": "SearchResponse"
+      }
+    }
+  ]
+}
