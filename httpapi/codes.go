@@ -26,10 +26,10 @@ var codeSpecs = map[errcode.Code]errcode.Spec{
 	"tool_disabled":                    {Status: http.StatusConflict, Remediation: "Enable the tool's entry, then install it.", NoEffect: true},
 	"tool_not_configured":              {Status: http.StatusConflict, Remediation: "This server has no catalog refresh configured, so the request cannot run here.", NoEffect: true},
 	toolbelt.ErrorCodeAptUnavailable:   {Status: http.StatusConflict, Remediation: "Install apt packages only where the server runs as root on a Debian-based image, or pick another source.", NoEffect: true},
-	queueFullCode:                      {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true},
+	queueFullCode:                      {Status: http.StatusServiceUnavailable, Remediation: "Retry once a queued job finishes.", NoEffect: true, RetryAfter: queueRetry},
 	"tool_upstream_failed":             {Status: http.StatusBadGateway, Remediation: "The tool's registry or the outbound proxy failed or sent an answer that does not decode; retry later, and check the proxy if one is set.", NoEffect: true},
 	"tool_upstream_refused":            {Status: http.StatusBadGateway, Remediation: "The tool's registry refused the request in a way a retry will not fix; check the tool's source and version.", NoEffect: true},
-	shuttingDownCode:                   {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true},
+	shuttingDownCode:                   {Status: http.StatusServiceUnavailable, Remediation: "Retry after the server restarts.", NoEffect: true, RetryAfter: shutdownRetry},
 }
 
 const (
@@ -46,18 +46,16 @@ const (
 	shuttingDownCode = "tool_shutting_down"
 )
 
-// codeFacts holds each code's [Code] facts besides its code and status.
-var codeFacts = map[errcode.Code]Code{
-	"tool_has_dependents":              {Detail: reflect.TypeFor[DependentsDetail]()},
-	"tool_essential":                   {Detail: reflect.TypeFor[EssentialDetail]()},
-	toolbelt.ErrorCodeForgeRateLimited: {Detail: reflect.TypeFor[RateLimitDetail]()},
-	queueFullCode:                      {RetryAfter: queueRetry},
-	shuttingDownCode:                   {RetryAfter: shutdownRetry},
+// codeDetails holds the type of the extra fields a code's answer carries.
+var codeDetails = map[errcode.Code]reflect.Type{
+	"tool_has_dependents":              reflect.TypeFor[DependentsDetail](),
+	"tool_essential":                   reflect.TypeFor[EssentialDetail](),
+	toolbelt.ErrorCodeForgeRateLimited: reflect.TypeFor[RateLimitDetail](),
 }
 
 // CodeSpecs returns every code this package answers that httpserver's own
-// CodeSpecs does not list, with its status and default remediation, for an
-// application's error catalog. The map is the caller's own copy.
+// CodeSpecs does not list, with its status, its default remediation and the wait
+// it states, for an application's error catalog. The map is the caller's own copy.
 func CodeSpecs() map[errcode.Code]errcode.Spec {
 	return maps.Clone(codeSpecs)
 }
@@ -72,9 +70,7 @@ func codeOf(name string) Code {
 	if !ok {
 		spec = httpserver.CodeSpecs()[c]
 	}
-	out := codeFacts[c]
-	out.Code, out.Status = name, spec.Status
-	return out
+	return Code{Code: name, Status: spec.Status, RetryAfter: spec.RetryAfter, Detail: codeDetails[c]}
 }
 
 // Option configures Handler and Routes; a nil Option is skipped.
@@ -122,7 +118,7 @@ func newRouteServer(e *toolbelt.Engine, opts []Option) *server {
 // refuse writes a plain refusal through the configured writer, with the
 // Retry-After its code states.
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, code errcode.Code, msg string) {
-	if d := codeFacts[code].RetryAfter; d > 0 {
+	if d := codeSpecs[code].RetryAfter; d > 0 {
 		setRetryAfter(w, d)
 	}
 	s.errs(w, r, status, code, msg)

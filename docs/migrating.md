@@ -4,7 +4,7 @@ This page lists each change that needs something from your code or your operator
 
 ## The small Go libraries come from one module, core
 
-toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, `systembin`, `textsafe` and `urlform` from `github.com/cplieger/go/core`, where each was a module of its own. Nothing the engine or the routes do changes.
+toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, `systembin`, `textsafe` and `urlform` from `github.com/cplieger/go/core`, where each was a module of its own. Nothing the engine or the routes do changes. `httpapi.CodeSpecs()` also states the waits of `tool_queue_full` and `tool_shutting_down` now, in `RetryAfter`.
 
 Steps:
 
