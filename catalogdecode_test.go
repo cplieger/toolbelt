@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/go/core/jsonx"
 )
 
 // zeros is a catalog document whose ignored member holds n array elements,

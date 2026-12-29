@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/systembin"
+	"github.com/cplieger/go/core/systembin"
 )
 
 // stubSystemBin stages an executable stand-in for an image-baked binary and

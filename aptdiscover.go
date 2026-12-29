@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 )
 
 // Discovery of apt packages this engine did not install. The manifest is

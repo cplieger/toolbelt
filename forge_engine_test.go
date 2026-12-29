@@ -22,9 +22,9 @@ import (
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/forgeapi/v3/github/githubtest"
 	"github.com/cplieger/forgeapi/v3/gitlab/gitlabtest"
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/scheduler/v3/admit"
-	"github.com/cplieger/go/slogx/capture"
 )
 
 // engineReading is an engine built through New whose GitHub reads go to gh.

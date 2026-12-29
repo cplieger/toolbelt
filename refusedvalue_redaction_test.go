@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/go/core/pathinside"
 )
 
 // TestRefusedUpstreamValuesAreNamedByField: a value the catalog, a registry

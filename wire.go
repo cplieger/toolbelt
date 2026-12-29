@@ -4,7 +4,7 @@ package toolbelt
 // and, unchanged, the JSON wire shapes of the httpapi projection —
 // consumers that generate client types (wiregen) alias them.
 
-import "github.com/cplieger/go/jsonx/v2"
+import "github.com/cplieger/go/core/jsonx"
 
 // Job states.
 const (

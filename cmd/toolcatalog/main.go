@@ -38,7 +38,7 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/toolbelt/v3"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"go.yaml.in/yaml/v4"

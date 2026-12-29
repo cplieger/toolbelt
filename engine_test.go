@@ -29,8 +29,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/systembin"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/systembin"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a

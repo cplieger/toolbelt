@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cplieger/go/core/slogx"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/scheduler/v3/admit"
-	"github.com/cplieger/go/slogx"
-	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 )
 

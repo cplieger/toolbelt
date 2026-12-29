@@ -13,9 +13,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/jsonx/v2"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/jsonx"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )

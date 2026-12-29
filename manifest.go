@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/jsonx/v2"
-	"github.com/cplieger/go/slogx"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/jsonx"
+	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
