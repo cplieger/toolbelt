@@ -1,4 +1,4 @@
-module web-ignore/testserver
+module github.com/cplieger/toolbelt/v3/internal/testserver
 
 go 1.27.5
 

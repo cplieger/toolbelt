@@ -3,7 +3,7 @@
   "private": true,
   "description": "Runs the tools page of @cplieger/ui against the real engine. For tests only, never published.",
   "type": "module",
-  "sseFixture": "testserver",
+  "sseFixture": "../internal/testserver",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "typecheck:tests": "tsc -p tsconfig.test.json",

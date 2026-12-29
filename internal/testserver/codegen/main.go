@@ -1,5 +1,5 @@
 // Command codegen writes the TypeScript types and decoders of the httpapi package's
-// answers. Run "go run ./codegen" in web/testserver after a change of a wire type.
+// answers. Run "go run ./codegen" in internal/testserver after a change of a wire type.
 package main
 
 import (
@@ -23,7 +23,7 @@ func main() {
 		wiregen.TypeRef[httpapi.EssentialDetail](),
 		wiregen.TypeRef[httpapi.RateLimitDetail](),
 	}}
-	if err := r.Generate(context.Background(), wiregen.WithTSDir("../src/wire")); err != nil {
+	if err := r.Generate(context.Background(), wiregen.WithTSDir("../../web/src/wire")); err != nil {
 		log.Fatal(err)
 	}
 }

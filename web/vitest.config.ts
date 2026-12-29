@@ -1,8 +1,8 @@
 import { defineConfig } from "vitest/config";
 
-// The real engine: CI builds testserver/ from package.json's sseFixture and names it in SSE_FIXTURE.
+// The real engine: CI builds internal/testserver, package.json's sseFixture, and names it in SSE_FIXTURE.
 if ((process.env["SSE_FIXTURE"] ?? "") === "") {
-  throw new Error("SSE_FIXTURE is unset: build testserver/ and set it to the program");
+  throw new Error("SSE_FIXTURE is unset: build internal/testserver and set it to the program");
 }
 
 export default defineConfig({
