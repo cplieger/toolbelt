@@ -1187,7 +1187,7 @@ func (in *installer) claimBin(name string) error {
 		return nil
 	case err != nil:
 		return oserr.Failure("look up the bin/ entry", err)
-	case linkInto(link, in.optDir(), in.npmDir(), in.pythonDir(), ownDir(in.toolsDir)):
+	case linkInto(link, in.linkedTrees()...):
 		return nil
 	}
 	return fmt.Errorf("bin/%s is not a link into this engine's opt, own, npm or python tree; move it away first", textsafe.SanitizeSingleLine(name))

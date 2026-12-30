@@ -383,6 +383,7 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
+	e.inst.relink()
 	e.own.hold(cfg.Own, *e.inst)
 	e.own.prune()
 	e.startCatalogSchedule()
