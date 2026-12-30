@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/ssrf/v2"
 )
 
@@ -154,10 +155,11 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	logger, rec := capture.New()
 	dir := t.TempDir()
 	e, err := New(&Config{
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
-		Logger:  slog.New(slog.DiscardHandler),
+		Logger:  logger,
 		Refresh: &CatalogRefresh{URL: "https://1.1.1.1/tool-catalog.json"},
 		Proxy:   func(*http.Request) (*url.URL, error) { return proxyURL, nil },
 	})
@@ -172,6 +174,9 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	const want = "fetch catalog failed. The proxy refused to connect to the server"
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
+	}
+	if got := logged(rec); !strings.Contains(got, "job failed") || !strings.Contains(got, "cause=refused") {
+		t.Errorf("log = %s; want the failed job with its cause", got)
 	}
 }
 

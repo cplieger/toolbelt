@@ -6,8 +6,8 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cplieger/forgeapi/v3 v3.0.0-dev.134
 	github.com/cplieger/go/apptest v1.0.0-dev.31
-	github.com/cplieger/go/core v1.0.0-dev.7
-	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.48
+	github.com/cplieger/go/core v1.0.0-dev.8
+	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.49
 	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.92
 	github.com/cplieger/go/keyenc v1.4.0-dev.4
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.37
@@ -20,7 +20,7 @@ require (
 )
 
 require (
-	github.com/cplieger/go/health/v2 v2.1.0-dev.19 // indirect
+	github.com/cplieger/go/health/v2 v2.1.0-dev.20 // indirect
 	github.com/cplieger/go/httpcache/v2 v2.0.0-dev.3 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.4 // indirect
 	golang.org/x/net v0.65.0 // indirect
