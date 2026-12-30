@@ -13,7 +13,8 @@ The engine and `pin` unpack with [`github.com/cplieger/go/unpack`](https://githu
 
 Steps:
 
-1. If your code, a test or an alert matches the text of a failed unpack, match the new one.
+1. If your code, a test or an alert matches the text of a failed unpack, match the new one. A crossed limit is a `*unpack.LimitError`, so ask for it with `errors.As`.
+2. If your app installs an archive of its own with `Config.Own` or `pin`, unpack it once with the new version. When it is refused for its missing end or its dictionary, pack it again with `tar` and `xz -9` or less.
 
 ## The small Go libraries come from one module, core
 

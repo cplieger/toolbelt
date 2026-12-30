@@ -70,7 +70,7 @@ A `manual` entry runs a bash script by design. It is an escape hatch for a volum
 
 ## Processes the engine starts
 
-Every command the engine runs, whether a package manager, a `manual` script, `apt-get`, `apt-cache`, `apt-mark`, `dpkg`, `dpkg-query` or an install check, starts in its own session and process group, with stdin on `/dev/null`. The exception is the `xz` or `zstd` process that decompresses a download. It reads the archive on stdin, sees only `PATH` and a memory limit in its environment, and has a process group of its own. When its unpack stops early, the engine kills it and everything it started.
+Every command the engine runs, whether a package manager, a `manual` script, `apt-get`, `apt-cache`, `apt-mark`, `dpkg`, `dpkg-query` or an install check, starts in its own session and process group, with stdin on `/dev/null`. The exception is the `xz` or `zstd` process that decompresses a download. It reads the archive on stdin, gets `PATH` alone of your server's environment and a limit on its memory, and has a process group of its own. When its unpack stops early, the engine kills that group.
 
 When a command exits or its job is cancelled, the engine signals the command's original process group: SIGTERM, then SIGKILL once the grace runs out, 2 minutes for a command that changes the disk and 2 seconds for a query or an install check, or as soon as the `ctx` of an `Engine.Shutdown` ends while a command the engine started still runs. A cancelled `apt-get install` is stopped another way, as [How toolbelt works](how-it-works.md#jobs) describes: SIGINT to `apt-get` alone, SIGTERM to the group once apt-get has exited, and SIGKILL to the group 2 minutes after the cancel. A `manual` script or a package's install hook therefore cannot keep a process running inside the group after its job. A process that leaves the command's session or group, with `setsid` or `setpgid`, is not ended with its job. It cannot hold the job either: the job still finishes, because the engine stops reading the command's output 2 seconds after the group is gone, and a query whose output was cut fails. The engine leaves the command's first process unreaped until it has finished signalling the group, so the group's number cannot pass to another process while the engine signals it. Run your server under an init that reaps orphaned processes (tini, `docker run --init` or compose `init: true`): without one, the zombie of each process the engine ends after its command exited stays in your container.
 
@@ -94,7 +94,7 @@ Package managers, `manual` scripts and install checks see these too:
 - For npm: `NPM_CONFIG_REGISTRY`, `NPM_CONFIG_CACHE`, `NPM_CONFIG_USERCONFIG` and `NPM_CONFIG_CAFILE`, in capital or small letters.
 - For Python and Rust: `UV_CACHE_DIR`, `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`, `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `CARGO_HOME`, `RUSTUP_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_DIST_SERVER` and `RUSTUP_UPDATE_ROOT`.
 
-If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` and their memory limit alone.
+If a registry or a `manual` script needs another variable, such as `NETRC` or a token, name it in `Config.InstallerEnv`. The engine's own values, such as `GOBIN`, win over yours, and apt sees no variable you name. `xz` and `zstd` see `PATH` alone of your server's environment.
 
 The address of a proxy or a registry can hold a password. It is passed on, because the installer has to use it. Every other secret in your server's environment stays out of what an installer sees at its start. That does not stop a script that looks for secrets: it runs as your server's user, who can read the environment of your server's own process.
 
@@ -112,7 +112,7 @@ A package that comes from a git address is built by its `prepare` script. It doe
 
 ## Job output
 
-A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. What `xz` and `zstd` print is left out, and such an archive reads as a corrupt one. A job that fails to install several tools lists each tool with its error.
+A job's output holds the lines its package managers and `manual` scripts print, along with the engine's own messages. When a command fails, the job's `error` and the tool's `last_error` include text from that command. For a failed installer, the engine joins its captured output into one line and keeps up to the last 500 bytes of it. What `xz` and `zstd` print is left out: an archive they cannot read is called corrupt. A job that fails to install several tools lists each tool with its error.
 
 The text an installer prints can name absolute paths on your server, inside `ToolsDir` or outside it. It can name the hosts and proxies an installer reached, and any value an installer prints. An installer sees the variables [Processes the engine starts](#processes-the-engine-starts) lists, so a script that prints one of them puts it in the job.
 

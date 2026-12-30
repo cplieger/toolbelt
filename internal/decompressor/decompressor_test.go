@@ -1,7 +1,6 @@
 package decompressor
 
 import (
-	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -42,9 +41,12 @@ func TestForRunsTheSystemsProgram(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", program, err)
 		}
-		lines := strings.Fields(string(got))
-		if len(lines) == 0 || lines[0] != program || !slices.Contains(lines, "PATH="+systembin.SearchPath()) || bytes.Contains(got, []byte("sentinel")) {
-			t.Errorf("%s ran as %q, want its own program with the trusted PATH and no token", program, got)
+		// PWD is the shell's own, and unpack gives xz its memory limit in XZ_ variables.
+		lines := slices.DeleteFunc(strings.Split(strings.TrimSpace(string(got)), "\n"), func(l string) bool {
+			return strings.HasPrefix(l, "PWD=") || strings.HasPrefix(l, "XZ_")
+		})
+		if want := []string{program, "PATH=" + systembin.SearchPath()}; !slices.Equal(lines, want) {
+			t.Errorf("%s ran as %q, want %q", program, lines, want)
 		}
 	}
 }
