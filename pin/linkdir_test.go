@@ -102,3 +102,45 @@ func warnedWith(logs *logRecorder, prefix, path string) bool {
 	}
 	return false
 }
+
+// TestAMovedRootTakesItsLinkAlong pins that a manager whose Root was moved
+// publishes over the link it made there before, and over no other.
+func TestAMovedRootTakesItsLinkAlong(t *testing.T) {
+	for name, tc := range map[string]struct {
+		text func(env *fakeEnv, gone string) string
+		ours bool
+	}{
+		"the link from before": {func(env *fakeEnv, gone string) string {
+			return filepath.Join(gone, filepath.Base(env.versionsRoot()), pinnedVersion, toolName)
+		}, true},
+		"of a version not here": {func(env *fakeEnv, gone string) string {
+			return filepath.Join(gone, filepath.Base(env.versionsRoot()), "0.0.1", toolName)
+		}, false},
+		"of another program's own": {func(_ *fakeEnv, gone string) string {
+			return filepath.Join(gone, "other-versions", pinnedVersion, toolName)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newFakeEnv(t)
+			if err := env.manager().Ensure(t.Context()); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+			link := filepath.Join(env.root, "bin", toolName)
+			want := readLink(t, link)
+			text := tc.text(env, filepath.Join(t.TempDir(), "config", "tools"))
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			symlinkAt(t, text, link)
+			if err := env.manager().Ensure(t.Context()); err != nil {
+				t.Fatalf("Ensure after the move: %v", err)
+			}
+			if !tc.ours {
+				want = text
+			}
+			if got := readLink(t, link); got != want {
+				t.Errorf("the link leads to %q, want %q", got, want)
+			}
+		})
+	}
+}

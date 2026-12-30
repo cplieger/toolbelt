@@ -162,7 +162,7 @@ func (m *Manager) slotWritable(dir *os.Root, entry, artifact string, removeOwn b
 		m.log.Warn("not publishing a convenience symlink: an entry at its name could not be examined",
 			"package", m.cfg.Name, "path", path, "reason", oserr.Reduce(err).Error())
 		return false
-	case !free && !own:
+	case !free && !own && (entry != artifact || !m.leftByMove(dir, entry)):
 		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
 			"package", m.cfg.Name, "path", path)
 		return false
@@ -274,6 +274,22 @@ func (m *Manager) linkSlot(dir *os.Root, entry, artifact string) (free, own bool
 		return false, false, err
 	}
 	return false, m.ownsLink(artifact, text), nil
+}
+
+// leftByMove reports whether the entry of dir is this manager's link from before
+// Root was moved: its file is gone there and is here, in the same version.
+func (m *Manager) leftByMove(dir *os.Root, name string) bool {
+	text, err := dir.Readlink(name)
+	if err != nil || !filepath.IsAbs(text) || filepath.Clean(text) != text || filepath.Base(text) != name {
+		return false
+	}
+	version := filepath.Dir(text)
+	if filepath.Base(filepath.Dir(version)) != filepath.Base(m.versionsDir) {
+		return false
+	}
+	_, there := os.Stat(text)
+	_, here := os.Lstat(filepath.Join(m.versionsDir, filepath.Base(version), name))
+	return errors.Is(there, fs.ErrNotExist) && here == nil
 }
 
 // ownsLink reports whether a symlink for artifact name with this text has the shape

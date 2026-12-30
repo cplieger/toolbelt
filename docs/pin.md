@@ -62,6 +62,8 @@ A missing `LinkDir` is created inside `Root` only. The links are staged, renamed
 
 An entry another owner put in `LinkDir` is never replaced or removed, including one at the name the link is staged under, `.<Name>.newlink`, which then keeps the link from being published. An entry `pin` cannot examine is left alone and logged. `New` refuses a `LinkDir` or former directory inside `<Name>-versions`, where it would read as an incomplete version. Keep every link directory outside `<Name>-versions` after symlinks are resolved too. When one reaches it through a symlink, the next start removes the directory it reaches as an incomplete version and leaves the symlink dangling.
 
+When you move `Root`, the link in `LinkDir` follows at the next start, if its version moved along.
+
 When you move `LinkDir`, list the old directories in `FormerLinkDirs`. Each activation removes the links this manager published there, so none is left pointing at a removed version, and leaves every other entry alone. A former directory that resolves to `LinkDir` through a symlink, in either direction, is skipped, so keeping the old name as a symlink to the new one is safe. When `LinkDir` cannot be opened or examined, the links in every former directory are kept, since one of them could be `LinkDir` under another name.
 
 A former directory that cannot be examined keeps its own links for the same reason. When `LinkDir` does not exist and cannot be created, no former directory can be `LinkDir`, so their links are still removed.
