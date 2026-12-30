@@ -41,7 +41,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", "https://x.example:"+marker+"/a.zip")
 				w.WriteHeader(http.StatusFound)
 			},
-			want: "fetching the archive failed at a redirect. The request failed, and the cause is not known",
+			want: "fetching the archive failed at a redirect. The server points to an address that is not valid",
 		},
 		"redirect to an unreachable host": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
@@ -544,7 +544,7 @@ func TestFailedFetch_HasTheWordForItsCause(t *testing.T) {
 		want []any
 	}{
 		"a refused address": {fetchFailure("x", &ssrf.Error{Kind: ssrf.KindNonPublicIP}), []any{"reason", "install: x", "cause", "non_public_ip"}},
-		"a dead proxy":      {fetchFailure("x", &ssrf.ProxyError{Reason: ssrf.ProxyDialFailed}), []any{"reason", "install: x", "cause", "dial_failed"}},
+		"a dead proxy":      {fetchFailure("x", &ssrf.ProxyError{Reason: ssrf.ProxyDialFailed}), []any{"reason", "install: x", "cause", "proxy_dial_failed"}},
 		"a refused dial":    {fetchFailure("x", syscall.ECONNREFUSED), []any{"reason", "install: x", "cause", "refused"}},
 		"a status":          {fetchFailure("x", &httpclient.StatusError{Code: http.StatusNotFound}), []any{"reason", "install: x"}},
 		"no fetch":          {errors.New("x"), []any{"reason", "install: x"}},

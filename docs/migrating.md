@@ -26,7 +26,7 @@ The error of a failed request ended in a word such as `refused` or `dns_failed`.
 | `fetch catalog failed at the outbound proxy: dial_failed` | `fetch catalog failed. The proxy could not be reached` |
 | `fetching the archive from example.com refused: bad_port` | `fetching the archive from example.com failed. The address uses a port that is not allowed` |
 
-The error codes stay the same, and so does what `errors.Is` and `errors.As` find. In the log, the lines `install failed` of `pin` and `toolbelt: job failed` of the engine have the short word as `cause`.
+The error codes stay the same, and so does what `errors.Is` and `errors.As` find. In the log, the lines `install failed` of `pin` and `toolbelt: job failed` of the engine have the short word as `cause`. A failure at a proxy begins with `proxy_`, such as `proxy_dial_failed`. A name that could not be looked up is `dns`.
 
 1. If a test of yours, or a log query on `pin`'s `reason`, looks for one of the old words, look for the new sentence or for `cause`.
 

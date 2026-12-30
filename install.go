@@ -1451,7 +1451,7 @@ func loggedReason(err error) any {
 // "" for none. As in loggedReason, nothing under an engine verdict is read.
 func loggedCause(err error) string {
 	if e, ok := verdict.AsType[*weburl.Error](err); ok {
-		return errtext.Cause(e)
+		return httpclient.CauseWord(e)
 	}
 	return ""
 }
