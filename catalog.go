@@ -12,10 +12,12 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/jsonx"
 	"github.com/cplieger/go/core/textsafe"
+	"github.com/cplieger/go/textfold"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -404,7 +406,7 @@ const searchLimit = 25
 // The returned entries alias the catalog: do not mutate their slice fields
 // (see [CatalogEntry]).
 func (c *Catalog) Search(query string) []CatalogEntry {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.TrimSpace(query)
 	if q == "" {
 		return c.Featured()
 	}
@@ -416,18 +418,19 @@ func (c *Catalog) Search(query string) []CatalogEntry {
 // query returns nothing: the unavailable set is not a browse surface. The
 // returned entries alias the catalog: do not mutate their slice fields.
 func (c *Catalog) SearchUnavailable(query string) []CatalogEntry {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil
 	}
 	return rankEntries(c.Unavailable, q)
 }
 
-// rankEntries scores one entry map against a lowercased query and
+// rankEntries scores one entry map against a query and
 // returns every match, best first. Scoring and ordering are [Match] and
 // [CompareRank], shared with the Debian package corpus. The cap is the
 // engine's, applied after its installed filter (see cutSearch).
 func rankEntries(entries map[string]CatalogEntry, q string) []CatalogEntry {
+	words := searchWords(q)
 	type scored struct {
 		e     CatalogEntry
 		score int
@@ -435,7 +438,7 @@ func rankEntries(entries map[string]CatalogEntry, q string) []CatalogEntry {
 	var hits []scored
 	for name := range entries {
 		e := entries[name]
-		_, score := Match(name, e.Aliases, e.Description, q)
+		_, score := matchWords(name, e.Aliases, e.Description, words)
 		if score == 0 {
 			continue
 		}
@@ -472,34 +475,71 @@ const (
 
 // Match reports how query hits an entry, and how strongly, on the one scale
 // every corpus shares, so a merged list sorts on it directly (see
-// [CompareRank]). Pass nil aliases for a corpus that has none. Score 0 means
-// no match and pairs with MatchNone, and an empty query scores 0;
-// [Catalog.Search] answers that query with the featured set instead.
+// [CompareRank]). Every word of query must stand in the name, an alias or the
+// description, without case and accents, and the weakest hit counts; what
+// stands in double quotes is one piece. Pass nil aliases for a corpus that has
+// none. Score 0 means no match and pairs with MatchNone, and an empty query
+// scores 0; [Catalog.Search] answers that query with the featured set instead.
 func Match(name string, aliases []string, description, query string) (kind MatchKind, score int) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return MatchNone, 0
+	return matchWords(name, aliases, description, searchWords(query))
+}
+
+// searchWords are the pieces of query that a hit must have, folded.
+func searchWords(query string) []string {
+	var words []string
+	for rest := strings.TrimSpace(textfold.Fold(query)); rest != ""; rest = strings.TrimSpace(rest) {
+		word, after, quoted := strings.Cut(rest[1:], `"`)
+		if rest[0] != '"' || !quoted {
+			end := strings.IndexFunc(rest, unicode.IsSpace)
+			if end < 0 {
+				end = len(rest)
+			}
+			word, after = rest[:end], rest[end:]
+		}
+		if word = strings.TrimSpace(word); word != "" {
+			words = append(words, word)
+		}
+		rest = after
 	}
-	ln := strings.ToLower(name)
+	return words
+}
+
+// matchWords is Match for a query that searchWords has taken apart.
+func matchWords(name string, aliases []string, description string, words []string) (kind MatchKind, score int) {
+	name, description = textfold.Fold(name), textfold.Fold(description)
+	for i, word := range words {
+		k, s := matchWord(name, aliases, description, word)
+		if s == 0 {
+			return MatchNone, 0
+		}
+		if i == 0 || s < score {
+			kind, score = k, s
+		}
+	}
+	return kind, score
+}
+
+// matchWord is matchWords for one word; name and description are folded.
+func matchWord(name string, aliases []string, description, word string) (kind MatchKind, score int) {
 	switch {
-	case ln == q:
+	case name == word:
 		return MatchName, 100
-	case strings.HasPrefix(ln, q):
+	case strings.HasPrefix(name, word):
 		return MatchName, 80
 	}
 	for _, a := range aliases {
-		la := strings.ToLower(a)
-		if la == q {
+		alias := textfold.Fold(a)
+		if alias == word {
 			return MatchAlias, 90
 		}
-		if strings.HasPrefix(la, q) {
+		if strings.HasPrefix(alias, word) {
 			return MatchAlias, 70
 		}
 	}
-	if strings.Contains(ln, q) {
+	if strings.Contains(name, word) {
 		return MatchName, 50
 	}
-	if strings.Contains(strings.ToLower(description), q) {
+	if strings.Contains(description, word) {
 		return MatchDescription, 20
 	}
 	return MatchNone, 0

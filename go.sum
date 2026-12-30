@@ -22,6 +22,8 @@ github.com/cplieger/go/scheduler/v3 v3.0.0-dev.37 h1:5Tmbh9NmWt+Cvj9+MI8ZK2zbaQQ
 github.com/cplieger/go/scheduler/v3 v3.0.0-dev.37/go.mod h1:YuI42cswbkKgCOEliuI0uKsKY5loLP7M+arXuHRN/xs=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27 h1:JMM3l102ckVKrdcvwaVDwbkWU7xaEV+6eN9wMbXMrlo=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27/go.mod h1:T2Sf1vrn1ttglJlZRi2WBLJ2gEYXGFAg55kZeEmo2Rw=
+github.com/cplieger/go/textfold v1.0.0-dev.1 h1:KIxSWZuN+00Bnim0D8j4JO1KhmpVwiUfHWnOG4bA0js=
+github.com/cplieger/go/textfold v1.0.0-dev.1/go.mod h1:jwHNCuvW8wlPcYijK0ustcylA/qS+bV8VExQ3hRT78c=
 github.com/cplieger/go/unpack v1.0.0-dev.4 h1:jmkjcrT6XwdKU8zdr9FLEMeQn2g/Lp9cwdK9POHKcs8=
 github.com/cplieger/go/unpack v1.0.0-dev.4/go.mod h1:ILUydybDqEHSquMY7xdG+o1CEYH/L85VoX2INMxR9NQ=
 github.com/expr-lang/expr v1.18.2 h1:GKxKdrmk6zPdYUPR4jgQgkKSuoKcZRv0RWd9njNFbrc=

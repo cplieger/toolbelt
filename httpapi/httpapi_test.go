@@ -316,7 +316,7 @@ func TestRoutes_DependentsConflict(t *testing.T) {
 		}
 	}
 	var rm RemoveResponse
-	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=dep,other", "", &rm); code != http.StatusAccepted {
+	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=x,other&force=dep", "", &rm); code != http.StatusAccepted {
 		t.Fatalf("DELETE that names dep = %d", code)
 	}
 	if rm.Job == nil || len(rm.Dependents) != 1 {

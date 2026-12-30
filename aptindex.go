@@ -146,7 +146,7 @@ func (a *aptIndex) stale() bool {
 // aptMinQuery returns nothing: one character matches tens of thousands of
 // names.
 func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.TrimSpace(query)
 	if a == nil || len(q) < aptMinQuery {
 		return nil, 0, a != nil && a.ready()
 	}
@@ -191,9 +191,10 @@ func rankAptNames(names map[string]string, q string) (hits []AptHit, matched int
 		hit   AptHit
 		score int
 	}
+	words := searchWords(q)
 	var ranked []scored
 	for name, desc := range names {
-		_, score := Match(name, nil, desc, q)
+		_, score := matchWords(name, nil, desc, words)
 		if score == 0 {
 			continue
 		}

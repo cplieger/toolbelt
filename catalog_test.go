@@ -78,6 +78,36 @@ func TestSearch_RanksExactNameOverPrefixOverAlias(t *testing.T) {
 	}
 }
 
+// TestMatch_EveryWordAnywhere pins what a query of several words finds, and
+// that a hit counts as its weakest word does.
+func TestMatch_EveryWordAnywhere(t *testing.T) {
+	const about = "Linter that finds errors in Terraform's modules for the Café"
+	for query, want := range map[string]struct {
+		kind  MatchKind
+		score int
+	}{
+		"tflint":            {MatchName, 100},
+		"TFLint":            {MatchName, 100},
+		"tf lint":           {MatchName, 50},
+		"terraform lint":    {MatchName, 50},
+		"errors linter":     {MatchDescription, 20},
+		"terraforms cafe":   {MatchDescription, 20},
+		"terraform docker":  {MatchNone, 0},
+		`"finds errors" tf`: {MatchDescription, 20},
+		`"errors finds"`:    {MatchNone, 0},
+		`"finds errors`:     {MatchNone, 0},
+		"terraform-lint":    {MatchAlias, 90},
+		"\t tflint \n":      {MatchName, 100},
+		"'":                 {MatchNone, 0},
+		`""`:                {MatchNone, 0},
+		"":                  {MatchNone, 0},
+	} {
+		if kind, score := Match("tflint", []string{"terraform-lint"}, about, query); kind != want.kind || score != want.score {
+			t.Errorf("Match(%q) = %s, %d; want %s, %d", query, kind, score, want.kind, want.score)
+		}
+	}
+}
+
 // TestRankEntries_BreaksTiesOnNameLength covers CompareRank's tie-break
 // (see its doc comment for the measurement this guards against).
 func TestRankEntries_BreaksTiesOnNameLength(t *testing.T) {
