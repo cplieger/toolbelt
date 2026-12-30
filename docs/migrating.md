@@ -12,7 +12,7 @@ Since `v3.16.0-dev.212`, an update moved a tool on a prerelease to the newest re
 
 Steps:
 
-1. If your Go code sets one of the two, write `new(true)`.
+1. If your Go code sets one of the two, write `new(true)` or `new(false)`. Leave it out to let the version decide.
 2. If a tool of yours is on a prerelease and shall go back to releases, switch `prereleases` off for it.
 
 ## Archives are unpacked by a library of its own
