@@ -78,7 +78,7 @@ A host that resolves to a private address, as split-horizon DNS can answer, or a
 
 The archive download dials direct unless `Config.Proxy` names a proxy. It takes the `http.Transport.Proxy` shape that `httpclient.ProxyFunc` returns, so pass the function your app builds from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. The download asks it once per new connection with only `scheme://host:port/`, so a function of your own must decide on that alone.
 
-Through a proxy, the download is held to the same address check, as [Network](security-model.md#network) describes, so the proxy must accept a `CONNECT` to an IP address. A failed proxy reads as a fixed sentence without its address, such as `fetching the archive from downloads.example.com failed. The proxy could not be reached`, as [Network](security-model.md#network) also says.
+Through a proxy, the download is held to the same address check, as [Network](security-model.md#network) describes, so the proxy must accept a `CONNECT` to an IP address. A failed proxy reads as a fixed sentence without its address, such as `fetching the archive failed. The proxy could not be reached`, as [Network](security-model.md#network) also says.
 
 A failure of your server's own filesystem during an install reads as the step and the system's reason. `errors.Is` matches the system error. For example, a full volume while the archive downloads reads `writing the archive file: no space left on device` and matches `syscall.ENOSPC`. An install error names a file in pin's tree by its path under `Root`, never by the server path an operating-system error holds, because `LastError` can reach your app's clients.
 

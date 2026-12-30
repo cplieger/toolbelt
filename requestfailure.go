@@ -35,8 +35,9 @@ func (e upstreamError) Error() string   { return e.err.Error() }
 func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
 // requestError renders a failed outbound request as op and [errtext.Why]: any
-// part of the error itself can quote the URL or a server's free text. The returned error has fixed text, and the request's
-// *url.Error is reduced away, so a caller that unwraps it never gets the URL.
+// part of the error itself can quote the URL or a server's free text. The
+// request's *url.Error is reduced away, so a caller that unwraps the returned
+// error never gets the URL.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)
 	// Read from err, since the reduction drops the *url.Error: a request
@@ -44,11 +45,13 @@ func requestError(op string, err error) error {
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
 		return weburl.Fixed(op+": the URL does not parse", cause)
 	}
-	msg := op + " failed. " + errtext.Why(err)
+	var msg string
 	if fe, ok := errors.AsType[*weburl.Error](cause); ok {
 		msg = op + ": " + fe.Error()
 	} else if se, ok := errors.AsType[*httpclient.StatusError](cause); ok {
 		msg = fmt.Sprintf("%s: HTTP %d. %s", op, se.Code, errtext.Why(se))
+	} else {
+		msg = op + " failed. " + errtext.Why(err)
 	}
 	if mark := upstreamMark(cause); mark != nil {
 		return weburl.Fixed(msg, upstreamError{mark, cause})

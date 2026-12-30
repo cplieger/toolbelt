@@ -152,8 +152,12 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 			// Every round trip answered, so the client refused a redirect.
 			return fetchFailure("fetching the archive failed at a redirect. "+errtext.Why(err), err)
 		}
-		// The host is the configured one, never a redirect's.
-		return transferError("fetching the archive from "+u.Hostname(), err)
+		op := "fetching the archive"
+		if _, ok := errors.AsType[*ssrf.Error](err); ok {
+			// The configured host, never a redirect's.
+			op += " from " + u.Hostname()
+		}
+		return transferError(op, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -47,7 +47,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", fmt.Sprintf("https://%s@gone.example.test:%d/%s?sig=%s", marker, closedAddr.Port(), marker, marker))
 				w.WriteHeader(http.StatusFound)
 			},
-			want:  "fetching the archive from 127.0.0.1 failed. Nothing answers at the server's address and port",
+			want:  "fetching the archive failed. Nothing answers at the server's address and port",
 			cause: syscall.ECONNREFUSED,
 		},
 		"status with a reason phrase": {
@@ -435,7 +435,7 @@ func TestConfigProxy_ADeadProxyReadsAsItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "fetching the archive from archive.example.test failed. The proxy could not be reached"
+	const want = "fetching the archive failed. The proxy could not be reached"
 	if err := m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard); err == nil || err.Error() != want {
 		t.Errorf("fetch through a dead proxy = %v, want %q", err, want)
 	}
