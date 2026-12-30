@@ -7,12 +7,19 @@ import (
 	"testing"
 )
 
-// A tools folder may be moved or copied: the links an engine made there lead to
+// A tools folder may be moved: the links an engine made there lead to
 // the files beside them again, and what a person linked is left alone.
 func TestRelink_AfterToolsDirMoved(t *testing.T) {
 	in, target := ownershipInstaller(t)
 	in.log = slog.New(slog.DiscardHandler)
-	mine := filepath.Join(t.TempDir(), "opt", "tool", "2", "tool")
+	other := &installer{toolsDir: t.TempDir()}
+	mine := filepath.Join(other.optDir(), "tool", "1", "tool")
+	if err := os.MkdirAll(filepath.Dir(mine), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mine, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for link, to := range map[string]string{
 		"moved":   "/config/tools/opt/tool/1/tool",
 		"nested":  "/opt/tools/opt/tool/1/tool",

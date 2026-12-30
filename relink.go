@@ -1,6 +1,8 @@
 package toolbelt
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,9 +11,9 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 
-// relink points the links in bin/ at their files again after ToolsDir was moved
-// or copied: a link names its file by the whole path, so it leads to the old
-// place, and claimBin would take it for somebody else's.
+// relink points the links in bin/ at their files again after ToolsDir was moved:
+// a link names its file by the whole path, so it leads nowhere, and claimBin
+// would take it for somebody else's. A link that leads to a file is left alone.
 func (in *installer) relink() {
 	entries, err := os.ReadDir(in.binDir())
 	if err != nil {
@@ -25,7 +27,7 @@ func (in *installer) relink() {
 			continue
 		}
 		here := in.sameFileHere(target)
-		if here == "" {
+		if _, err := os.Stat(link); here == "" || !errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err := swapLink(link, here); err != nil {
@@ -40,7 +42,7 @@ func (in *installer) relink() {
 	if err := fsyncDir(in.binDir()); err != nil {
 		in.log.Warn("toolbelt: the links in bin/ may lead to the old folder again after a crash", "error", oserr.Reduce(err))
 	}
-	in.log.Info("toolbelt: ToolsDir was moved or copied, and the links in bin/ lead to it now", "links", done)
+	in.log.Info("toolbelt: ToolsDir was moved, and the links in bin/ lead to it again", "links", done)
 }
 
 // linkedTrees are the trees that links in bin/ lead into.
