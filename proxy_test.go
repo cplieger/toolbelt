@@ -38,7 +38,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
-	const want = "fetch catalog failed at the outbound proxy: func_failed"
+	const want = "fetch catalog failed. The app could not work out which proxy to use"
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
@@ -154,10 +154,11 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var log lockedBuffer
 	dir := t.TempDir()
 	e, err := New(&Config{
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
-		Logger:  slog.New(slog.DiscardHandler),
+		Logger:  slog.New(slog.NewTextHandler(&log, nil)),
 		Refresh: &CatalogRefresh{URL: "https://1.1.1.1/tool-catalog.json"},
 		Proxy:   func(*http.Request) (*url.URL, error) { return proxyURL, nil },
 	})
@@ -169,10 +170,11 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RefreshCatalog: %v", err)
 	}
-	want := "fetch catalog failed at the outbound proxy: " + ssrf.ProxyRefused.String()
+	const want = "fetch catalog failed. The proxy refused to connect to the server"
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
+	wantLogged(t, &log, `kind=catalog-refresh reason="" cause=refused`)
 }
 
 // TestRequestError_OtherSchemeIsARefusal pins how a fetch to a scheme other
@@ -186,7 +188,7 @@ func TestRequestError_OtherSchemeIsARefusal(t *testing.T) {
 		resp.Body.Close()
 	}
 	got := requestError("download", err)
-	if want := "download refused: " + ssrf.KindBadScheme.String(); got.Error() != want {
+	if want := "download failed. The address uses a protocol that is not allowed"; got.Error() != want {
 		t.Errorf("requestError = %q, want %q", got, want)
 	}
 	if errors.Is(got, ErrUpstream) || errors.Is(got, ErrUpstreamRefused) {

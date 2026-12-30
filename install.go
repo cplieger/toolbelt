@@ -1447,6 +1447,15 @@ func loggedReason(err error) any {
 	return verdict.Reason(err)
 }
 
+// loggedCause is the word for the failed request of the engine's own in err,
+// "" for none. As in loggedReason, nothing under an engine verdict is read.
+func loggedCause(err error) string {
+	if e, ok := verdict.AsType[*weburl.Error](err); ok {
+		return errtext.Cause(e)
+	}
+	return ""
+}
+
 // binDiff snapshots dir before fn and returns entries added by fn.
 func binDiff(dir string, fn func() error) ([]string, error) {
 	before := map[string]bool{}

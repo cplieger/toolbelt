@@ -485,7 +485,7 @@ func TestCatalogRefreshJob(t *testing.T) {
 			t.Fatalf("job = %s, want failed", final.State)
 		}
 		lastErr := e.CatalogInfo().LastError
-		if !strings.Contains(lastErr, "refused: scheme") {
+		if !strings.Contains(lastErr, "uses a protocol that is not allowed") {
 			t.Errorf("LastError = %q, want the scheme refusal named", lastErr)
 		}
 		if tail := strings.Join(final.OutputTail, "\n"); strings.Contains(tail+final.Error+lastErr, marker) {
