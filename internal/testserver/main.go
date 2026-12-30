@@ -41,7 +41,7 @@ func run() error {
 	}
 	defer os.RemoveAll(dir)
 	list := filepath.Join(dir, "catalog.json")
-	if err := os.WriteFile(list, []byte(catalog), 0o600); err != nil {
+	if err = os.WriteFile(list, []byte(catalog), 0o600); err != nil {
 		return err
 	}
 	var out news
