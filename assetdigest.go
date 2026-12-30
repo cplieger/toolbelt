@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // githubFile is a file of a release at github.com.
@@ -30,6 +34,17 @@ func githubFileAt(address string) (githubFile, bool) {
 	tag, terr := url.PathUnescape(strings.Join(parts[4:last], "/"))
 	name, nerr := url.PathUnescape(parts[last])
 	return githubFile{repo: parts[0] + "/" + parts[1], tag: tag, name: name}, terr == nil && nerr == nil
+}
+
+// missingFile is err, a failed download from address, in words where the release
+// at GitHub lacks the file: its maker left it out or gave it another name.
+func missingFile(address string, err error) error {
+	file, ok := githubFileAt(address)
+	se, answered := errors.AsType[*httpclient.StatusError](err)
+	if !ok || !answered || se.Code != http.StatusNotFound {
+		return err
+	}
+	return weburl.Fixed(fmt.Sprintf("download: release %s of %s has no file %s, which the tool's definition names", file.tag, file.repo, file.name), err)
 }
 
 // githubDigest is the SHA-256, in hex, that GitHub computed for spec's release file

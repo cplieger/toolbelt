@@ -353,7 +353,7 @@ func (in *installer) fetch(ctx context.Context, name, version string, spec *Inst
 	dl := filepath.Join(tmp, downloadFile)
 	artifact := weburl.New(spec.URL)
 	if derr := in.download(ctx, artifact, dl); derr != nil {
-		return "", nil, "", derr
+		return "", nil, "", missingFile(spec.URL, derr)
 	}
 	f, err := os.Open(dl)
 	if err != nil {

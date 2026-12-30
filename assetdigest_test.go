@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/httpclient/v2"
 )
 
 func TestGithubFileAt(t *testing.T) {
@@ -109,6 +110,30 @@ func TestInstallRelease_TheListHoldsTheDigest(t *testing.T) {
 			_, checksum, err := e.inst.installRelease(t.Context(), "r", "github/o/r", "v1.0.0", nil)
 			if tc.want == "" && (err != nil || checksum != checksumVerified) || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) || asked != 1 {
 				t.Errorf("installRelease = %q, %v after %d questions; want %q after one", checksum, err, asked, tc.want)
+			}
+		})
+	}
+}
+
+func TestMissingFileNamesWhatTheReleaseLacks(t *testing.T) {
+	const file = "https://github.com/o/r/releases/download/tool-v2/tool-linux-musl.tar.gz"
+	answer := func(code int) error {
+		return requestError("download", &httpclient.StatusError{Code: code})
+	}
+	for name, tc := range map[string]struct {
+		address string
+		want    string
+		code    int
+	}{
+		"a file the release lacks": {file, "download: release tool-v2 of o/r has no file tool-linux-musl.tar.gz, which the tool's definition names", http.StatusNotFound},
+		"another failure":          {file, "download: HTTP 503", http.StatusServiceUnavailable},
+		"another host":             {"https://dl.example.com/s3cret/tool.tar.gz", "download: HTTP 404", http.StatusNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := missingFile(tc.address, answer(tc.code))
+			se, ok := errors.AsType[*httpclient.StatusError](got)
+			if got.Error() != tc.want || !ok || se.Code != tc.code {
+				t.Errorf("missingFile = %q (status %v), want %q", got, se, tc.want)
 			}
 		})
 	}
