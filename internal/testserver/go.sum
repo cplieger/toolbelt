@@ -24,6 +24,8 @@ github.com/cplieger/go/sse/v3 v3.0.0-dev.51.0.20261230000413-4739d149b2c6 h1:p1z
 github.com/cplieger/go/sse/v3 v3.0.0-dev.51.0.20261230000413-4739d149b2c6/go.mod h1:VXixapnLL37JGTi04CQxQWfKOX5VqRQLiy7Sk+F9hPk=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27 h1:JMM3l102ckVKrdcvwaVDwbkWU7xaEV+6eN9wMbXMrlo=
 github.com/cplieger/go/ssrf/v2 v2.0.0-dev.27/go.mod h1:T2Sf1vrn1ttglJlZRi2WBLJ2gEYXGFAg55kZeEmo2Rw=
+github.com/cplieger/go/unpack v1.0.0-dev.4 h1:jmkjcrT6XwdKU8zdr9FLEMeQn2g/Lp9cwdK9POHKcs8=
+github.com/cplieger/go/unpack v1.0.0-dev.4/go.mod h1:ILUydybDqEHSquMY7xdG+o1CEYH/L85VoX2INMxR9NQ=
 github.com/cplieger/go/wiregen/v3 v3.0.0-dev.103.0.20261230000413-4739d149b2c6 h1:iSKQUxVCAaSCSE9EV4ONp0Ook8E//TRSnmU72OiaxNQ=
 github.com/cplieger/go/wiregen/v3 v3.0.0-dev.103.0.20261230000413-4739d149b2c6/go.mod h1:Z+Qr2bE2PXSzh/A/lHifdwukS/y547YN0hCilyCi8E8=
 github.com/expr-lang/expr v1.18.2 h1:GKxKdrmk6zPdYUPR4jgQgkKSuoKcZRv0RWd9njNFbrc=
@@ -34,6 +36,8 @@ github.com/hashicorp/go-version v1.9.0 h1:CeOIz6k+LoN3qX9Z0tyQrPtiB1DFYRPfCIBtaX
 github.com/hashicorp/go-version v1.9.0/go.mod h1:fltr4n8CU8Ke44wwGCBoEymUuxUHl09ZGVZPK5anwXA=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 h1:1EYB5IzjZawrrnELUi78f9fPu57HuXjmddZPjrls/28=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.3/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
+github.com/ulikunitz/xz v0.5.18 h1:N5hrSL8tezzRkkJpxFtrPuyyHI18rRDtjN/lbDhuKT0=
+github.com/ulikunitz/xz v0.5.18/go.mod h1:H9Rt/W6/Qj27PGauhQc6nfCDy7vHpzsOThBSaYDoEhw=
 golang.org/x/mod v0.44.0 h1:hg0fDBZ88WVX4qybWUskhnZCKlW/QT+FsC6RL0a8DhQ=
 golang.org/x/mod v0.44.0/go.mod h1:xvLutBHi5/CniiRvjdOQFmiqkA+6W75eqB/YrRpUnVo=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=

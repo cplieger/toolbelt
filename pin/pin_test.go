@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/unpack"
 )
 
 // TestNewValidatesItsPins pins the architecture-dependent half of construction
@@ -49,8 +50,8 @@ func TestNewValidatesItsPins(t *testing.T) {
 				if err != nil {
 					t.Fatalf("New: %v", err)
 				}
-				if m.cfg.MaxAttempts <= 0 || m.archiveURL.Raw() == "" || m.format != "zip" {
-					t.Errorf("New left a default unset: attempts=%d url=%q format=%q",
+				if m.cfg.MaxAttempts <= 0 || m.archiveURL.Raw() == "" || m.format != unpack.Zip {
+					t.Errorf("New left a default unset: attempts=%d url=%q format=%d",
 						m.cfg.MaxAttempts, m.archiveURL.Raw(), m.format)
 				}
 			case err == nil:
