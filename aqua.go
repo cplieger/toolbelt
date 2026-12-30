@@ -17,7 +17,6 @@ import (
 
 	"github.com/cplieger/forgeapi/v3"
 	"github.com/cplieger/go/core/textsafe"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/expr-lang/expr"
 	goversion "github.com/hashicorp/go-version"
 )
@@ -156,7 +155,7 @@ type InstallSpec struct {
 	// Format is the canonical aqua format name (tar.gz, zip, gz, raw, ...):
 	// the definition's own when it declares one, a short spelling such as
 	// tgz mapped onto its long name (canonicalFormat), else read off the
-	// asset name's extension (unpack.FormatOf). Never empty.
+	// asset name's extension (formatOf). Never empty.
 	Format      string
 	ChecksumURL string // empty = nothing to fetch; see ChecksumDeclared
 	ChecksumAlg string
@@ -356,7 +355,7 @@ func (d *flatDef) spec(p *AquaPackage, version, goarch, libc string) (*InstallSp
 		return nil, err
 	}
 	vars.Asset = lastPathSegment(artifact)
-	stem, inferred := unpack.FormatOf(vars.Asset)
+	stem, inferred := formatOf(vars.Asset)
 	vars.AssetWithoutExt = stem
 	spec := &InstallSpec{URL: artifact, Format: cmp.Or(canonicalFormat(d.format), inferred)}
 	if !extractable(spec.Format) {

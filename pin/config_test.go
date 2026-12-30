@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cplieger/go/unpack"
 )
 
 // TestConfigValidationRefusesEachBrokenField pins New's validation: one row per
@@ -195,38 +197,38 @@ func TestConfigValidationOmitsTheRefusedValue(t *testing.T) {
 // TestFormatOfReadsTheURLExtension pins R12: the archive format comes from the
 // last path segment of the URL New resolves, never its query or fragment.
 func TestFormatOfReadsTheURLExtension(t *testing.T) {
-	tests := map[string]string{
-		"https://x/1.0/a-amd64.zip":        "zip",
-		"https://x/1.0/a-amd64.ZIP":        "zip",
-		"https://x/1.0/a-amd64.tar":        "tar",
-		"https://x/1.0/a-amd64.tar.gz":     "tar.gz",
-		"https://x/1.0/a-amd64.tgz":        "tar.gz",
-		"https://x/1.0/a-amd64.tar.bz2":    "tar.bz2",
-		"https://x/1.0/a-amd64.tbz2":       "tar.bz2",
-		"https://x/1.0/a-amd64.tbz":        "tar.bz2",
-		"https://x/1.0/a-amd64.zip?sig=1":  "zip",
-		"https://x/1.0/a-amd64.tar.xz":     "tar.xz",
-		"https://x/1.0/a-amd64.txz":        "tar.xz",
-		"https://x/1.0/a-amd64.tar.zst":    "tar.zst",
-		"https://x/1.0/a-amd64.zst":        "",
-		"https://x/1.0/a-amd64.gz":         "",
-		"https://x/1.0/a-amd64.bz2":        "",
-		"https://x/1.0/a-amd64.xz":         "",
-		"https://x/1.0/a-amd64.tar.gz.raw": "",
-		"https://x/1.0/.tar.gz":            "",
+	tests := map[string]unpack.Format{
+		"https://x/1.0/a-amd64.zip":        unpack.Zip,
+		"https://x/1.0/a-amd64.ZIP":        unpack.Zip,
+		"https://x/1.0/a-amd64.tar":        unpack.Tar,
+		"https://x/1.0/a-amd64.tar.gz":     unpack.TarGz,
+		"https://x/1.0/a-amd64.tgz":        unpack.TarGz,
+		"https://x/1.0/a-amd64.tar.bz2":    unpack.TarBz2,
+		"https://x/1.0/a-amd64.tbz2":       unpack.TarBz2,
+		"https://x/1.0/a-amd64.tbz":        unpack.TarBz2,
+		"https://x/1.0/a-amd64.zip?sig=1":  unpack.Zip,
+		"https://x/1.0/a-amd64.tar.xz":     unpack.TarXz,
+		"https://x/1.0/a-amd64.txz":        unpack.TarXz,
+		"https://x/1.0/a-amd64.tar.zst":    unpack.TarZstd,
+		"https://x/1.0/a-amd64.zst":        0,
+		"https://x/1.0/a-amd64.gz":         0,
+		"https://x/1.0/a-amd64.bz2":        0,
+		"https://x/1.0/a-amd64.xz":         0,
+		"https://x/1.0/a-amd64.tar.gz.raw": 0,
+		"https://x/1.0/.tar.gz":            0,
 		// U+0130 lowers to an ASCII i: a match on a lowered copy read
 		// this as .zip.
-		"https://x/1.0/a-amd64.z\u0130p":    "",
-		"https://x/1.0.zip/a-amd64":         "",
-		"https://x/1.0/a-amd64.tar.gz#frag": "tar.gz",
-		"https://x/1.0/a-amd64#.zip":        "",
-		"https://x/1.0/a.tar.gz?v=.zip":     "tar.gz",
+		"https://x/1.0/a-amd64.z\u0130p":    0,
+		"https://x/1.0.zip/a-amd64":         0,
+		"https://x/1.0/a-amd64.tar.gz#frag": unpack.TarGz,
+		"https://x/1.0/a-amd64#.zip":        0,
+		"https://x/1.0/a.tar.gz?v=.zip":     unpack.TarGz,
 	}
 	for rawURL, want := range tests {
 		t.Run(rawURL, func(t *testing.T) {
 			got, ok := formatOf(rawURL)
-			if got != want || ok != (want != "") {
-				t.Errorf("formatOf(%q) = %q, %v, want %q", rawURL, got, ok, want)
+			if ok != (want != 0) || ok && got != want {
+				t.Errorf("formatOf(%q) = %d, %v, want %d", rawURL, got, ok, want)
 			}
 		})
 	}
@@ -243,8 +245,8 @@ func TestNewJudgesTheFormatOnTheResolvedURL(t *testing.T) {
 	if want := "https://x.example/dl/2.14.2/kiro.tar.gz?v=.zip"; m.archiveURL.Raw() != want {
 		t.Errorf("archiveURL = %q, want %q", m.archiveURL.Raw(), want)
 	}
-	if m.format != formatTarGz {
-		t.Errorf("format = %q, want %q: the fetched path ends in .tar.gz", m.format, formatTarGz)
+	if m.format != unpack.TarGz {
+		t.Errorf("format = %d, want %d: the fetched path ends in .tar.gz", m.format, unpack.TarGz)
 	}
 }
 
