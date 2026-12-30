@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -36,15 +37,16 @@ func githubFileAt(address string) (githubFile, bool) {
 	return githubFile{repo: parts[0] + "/" + parts[1], tag: tag, name: name}, terr == nil && nerr == nil
 }
 
-// missingFile is err, a failed download from address, in words where the release
-// at GitHub lacks the file: its maker left it out or gave it another name.
+// missingFile is err, a failed download from address, in words where GitHub has
+// no such file: its maker left it out or renamed it, or there is no such release.
 func missingFile(address string, err error) error {
 	file, ok := githubFileAt(address)
 	se, answered := errors.AsType[*httpclient.StatusError](err)
 	if !ok || !answered || se.Code != http.StatusNotFound {
 		return err
 	}
-	return weburl.Fixed(fmt.Sprintf("download: release %s of %s has no file %s, which the tool's definition names", file.tag, file.repo, file.name), err)
+	return weburl.Fixed(textsafe.SanitizeSingleLine(fmt.Sprintf(
+		"download: GitHub has no file %s in release %s (HTTP 404); the version or the file's name may be wrong", file.name, file.tag)), err)
 }
 
 // githubDigest is the SHA-256, in hex, that GitHub computed for spec's release file
