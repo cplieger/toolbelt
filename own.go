@@ -332,7 +332,7 @@ func (in *installer) unlinked(name string, v *ownVersion) []declaredBin {
 
 func (in *installer) ownsLink(name, link string) bool {
 	_, err := os.Lstat(link)
-	return errors.Is(err, os.ErrNotExist) || linkInto(link, filepath.Join(in.optDir(), name), filepath.Join(in.toolsDir, name+"-versions"))
+	return errors.Is(err, os.ErrNotExist) || linkInto(link, filepath.Join(in.optDir(), name), pinVersions(in.toolsDir, name))
 }
 
 // linkOwn points bin/ at v for the shells of a person. The app goes by
