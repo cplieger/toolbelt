@@ -397,7 +397,11 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
 			q.log.Warn("toolbelt: job timed out", "job", jv.ID, "kind", jv.Kind)
 		case v.State == admit.Failed:
-			q.log.Warn("toolbelt: job failed", "job", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err))
+			attrs := []any{"job", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err)}
+			if cause := loggedCause(v.Err); cause != "" {
+				attrs = append(attrs, "cause", cause)
+			}
+			q.log.Warn("toolbelt: job failed", attrs...)
 		}
 	}
 	if q.onChanged != nil {

@@ -36,7 +36,7 @@ func TestArtifactInstallOmitsTheURL(t *testing.T) {
 		{name: "success", checksum: digest + "  tool.raw\n", wantState: checksumVerified},
 		{name: "retry", checksum: digest + "  tool.raw\n", failFirst: true, wantState: checksumVerified},
 		{name: "download status", artifactCode: http.StatusNotFound, wantErr: "download: HTTP 404"},
-		{name: "policy refusal", policy: true, wantErr: "download refused"},
+		{name: "policy refusal", policy: true, wantErr: "download failed. The address uses a protocol that is not allowed"},
 		{name: "checksum fetch fails", wantErr: "fetch checksum: HTTP 404"},
 		{name: "checksum entry missing", checksum: digest + "  other.raw\n", wantErr: "checksum file has no sha256 digest for the artifact"},
 		{

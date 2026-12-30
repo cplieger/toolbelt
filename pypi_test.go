@@ -110,7 +110,7 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, `{"info":{"version":"1.0"}}`)
 		}, 2, "", false},
-		"404": {func(w http.ResponseWriter, _ int) { w.WriteHeader(http.StatusNotFound) }, 1, "pypi.org request: HTTP 404", false},
+		"404": {func(w http.ResponseWriter, _ int) { w.WriteHeader(http.StatusNotFound) }, 1, "pypi.org request: HTTP 404. The server does not have what was asked for", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			attempts := 0
@@ -142,7 +142,7 @@ func TestLatestPyPI_RetriesAsGetBytesDoes(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body), Request: r}, nil
 		})}
 		_, err := newVersionResolver(client, forges{}, nil, slog.Default()).latestPyPI(t.Context(), "ruff", false)
-		if err == nil || err.Error() != "pypi.org request failed: reset" || attempts != 1 {
+		if err == nil || err.Error() != "pypi.org request failed. The connection ended before the answer was complete" || attempts != 1 {
 			t.Errorf("latestPyPI = %v after %d attempts, want one attempt and the reset", err, attempts)
 		}
 	})

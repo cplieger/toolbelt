@@ -24,8 +24,8 @@ func TestErrUpstream_MarksWhatTheUpstreamCaused(t *testing.T) {
 	if got := requestError("download", unparsable).Error(); got != "download: the URL does not parse" {
 		t.Errorf("requestError(a URL that does not parse) = %q, want %q", got, "download: the URL does not parse")
 	}
-	if got := requestError("x", &ssrf.Error{Kind: ssrf.KindDNSFailed}).Error(); got != "x failed: dns_failed" {
-		t.Errorf("requestError(failed lookup) = %q, want %q", got, "x failed: dns_failed")
+	if got := requestError("x", &ssrf.Error{Kind: ssrf.KindDNSFailed}).Error(); got != "x failed. The server's name could not be looked up" {
+		t.Errorf("requestError(failed lookup) = %q, want %q", got, "x failed. The server's name could not be looked up")
 	}
 	if err := requestError("x", context.Canceled); errors.Is(err, ErrUpstream) {
 		t.Errorf("requestError(canceled) = %v, want no ErrUpstream", err)

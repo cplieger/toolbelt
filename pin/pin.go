@@ -429,7 +429,7 @@ func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) 
 // stay, and returns err.
 func (m *Manager) installFailed(err error) error {
 	m.log.Warn("install failed; keeping any previously complete version",
-		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
+		append([]any{"package", m.cfg.Name, "pinned", m.cfg.Version}, failedFetch(err)...)...)
 	return err
 }
 

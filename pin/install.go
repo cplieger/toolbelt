@@ -23,6 +23,7 @@ import (
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/decompressor"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -148,58 +149,42 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 		return fmt.Errorf("fetching the archive: no response within %s", requestWindow)
 	}
 	if err != nil {
-		if transport.err == nil {
-			// Every round trip answered, so the client refused a redirect.
-			return fetchFailure("fetching the archive failed at a redirect", err)
+		what := "fetching the archive failed"
+		if transport.err == nil || transport.redirected {
+			// With every round trip answered, the client refused the redirect.
+			what += " at a redirect"
+		} else if _, ok := errors.AsType[*ssrf.Error](err); ok {
+			what = "fetching the archive from " + u.Hostname() + " failed"
 		}
-		if se, ok := errors.AsType[*ssrf.Error](err); ok {
-			// The host is the configured one, never a redirect's.
-			verb := "refused"
-			if se.Kind == ssrf.KindDNSFailed {
-				verb = "failed"
-			}
-			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", u.Hostname(), verb, se.Kind), err)
-		}
-		if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
-			// The reason alone: LastError can reach the app's own clients.
-			return fetchFailure("fetching the archive failed at the outbound proxy: "+pe.Reason.String(), err)
-		}
-		return transferError("fetching the archive", err)
+		return transferError(what, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetching the archive: unexpected status %d", resp.StatusCode)
+		return transferError(fmt.Sprintf("fetching the archive: HTTP %d", resp.StatusCode), &httpclient.StatusError{Code: resp.StatusCode})
 	}
 	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes), stallWindow)
 }
 
-// lastTripTransport records the last round trip's error, so a failed request
-// can be told apart as a transport failure or a refused redirect.
+// lastTripTransport records the last round trip's error and whether a redirect
+// asked for it, so a failure is told of the right server.
 type lastTripTransport struct {
-	next *http.Transport
-	err  error
+	next       *http.Transport
+	err        error
+	redirected bool
 }
 
 func (t *lastTripTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
-	t.err = err
+	t.err, t.redirected = err, req.Response != nil
 	return resp, err
 }
 
 func (t *lastTripTransport) CloseIdleConnections() { t.next.CloseIdleConnections() }
 
-// transferError renders a failed transfer as op with its cancellation or its
-// failure's class.
-func transferError(op string, err error) error {
-	cause := withoutURL(err)
-	if errors.Is(cause, context.Canceled) {
-		return fetchFailure(op+" canceled", cause)
-	}
-	msg := op + " failed"
-	if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
-		msg = fmt.Sprintf("%s: %s", msg, c)
-	}
-	return fetchFailure(msg, cause)
+// transferError renders a failed transfer as what and [errtext.Why] alone:
+// LastError can reach the app's own clients.
+func transferError(what string, err error) error {
+	return fetchFailure(what+". "+errtext.Why(err), err)
 }
 
 // fetchError is a failed fetch: a fixed message, and a cause that errors.Is
@@ -228,13 +213,16 @@ func (e *fetchError) Is(target error) bool { return errors.Is(e.cause.err, targe
 // Format prints the message for every verb, %#v included.
 func (e *fetchError) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, e.msg) }
 
-// withoutURL unwraps a *url.Error, which renders the raw request URL with
-// its userinfo username and query intact, to its cause.
-func withoutURL(err error) error {
-	if urlErr, ok := errors.AsType[*url.Error](err); ok {
-		return urlErr.Err
+// failedFetch is err as the attributes of a log line: its text, and beside a
+// failed fetch the word for its cause.
+func failedFetch(err error) []any {
+	attrs := []any{"reason", err.Error()}
+	if e, ok := errors.AsType[*fetchError](err); ok {
+		if cause := errtext.Cause(e.cause.err); cause != "" {
+			attrs = append(attrs, "cause", cause)
+		}
 	}
-	return err
+	return attrs
 }
 
 // copyWithStallGuard streams src into dst, cancelling the transfer when no bytes
@@ -285,7 +273,7 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 		return oserr.Failure("writing the archive file", out.err)
 	}
 	if err != nil {
-		return transferError("reading the archive body", err)
+		return transferError("reading the archive body failed", err)
 	}
 	if written == 0 {
 		return errors.New("archive body was empty, which suggests a partial download")
