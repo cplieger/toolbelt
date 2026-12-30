@@ -18,6 +18,9 @@ const ownDirName = "own"
 
 func ownDir(toolsDir string) string { return filepath.Join(toolsDir, ownDirName) }
 
+// pinVersions is where the pin package keeps the versions of name.
+func pinVersions(toolsDir, name string) string { return filepath.Join(toolsDir, name+"-versions") }
+
 // npmDir is the npm prefix; npmBinDir is the bin dir npm writes under it.
 func npmDir(toolsDir string) string    { return filepath.Join(toolsDir, "npm") }
 func npmBinDir(toolsDir string) string { return filepath.Join(npmDir(toolsDir), "bin") }

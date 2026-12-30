@@ -13,8 +13,13 @@ import (
 
 // relink points the links in bin/ at their files again after ToolsDir was moved:
 // a link names its file by the whole path, so it leads nowhere, and claimBin
-// would take it for somebody else's. A link that leads to a file is left alone.
-func (in *installer) relink() {
+// would take it for somebody else's. One that leads to another file than the one
+// here is left alone. own are the names in Config.Own, whose links pin made.
+func (in *installer) relink(own []string) {
+	trees := in.linkedTrees()
+	for _, name := range own {
+		trees = append(trees, pinVersions(in.toolsDir, name))
+	}
 	entries, err := os.ReadDir(in.binDir())
 	if err != nil {
 		return // the first install says why
@@ -23,11 +28,11 @@ func (in *installer) relink() {
 	for _, entry := range entries {
 		link := filepath.Join(in.binDir(), entry.Name())
 		target, err := os.Readlink(link)
-		if err != nil || linkInto(link, in.linkedTrees()...) {
+		if err != nil || linkInto(link, trees...) {
 			continue
 		}
-		here := in.sameFileHere(target)
-		if _, err := os.Stat(link); here == "" || !errors.Is(err, fs.ErrNotExist) {
+		here := sameFileHere(target, trees)
+		if here == "" || !deadOrSame(link, here) {
 			continue
 		}
 		if err := swapLink(link, here); err != nil {
@@ -50,15 +55,26 @@ func (in *installer) linkedTrees() []string {
 	return []string{in.optDir(), in.npmDir(), in.pythonDir(), ownDir(in.toolsDir)}
 }
 
-// sameFileHere is the file in this ToolsDir that an engine with another one
+// deadOrSame reports whether link leads nowhere or to the very file at here, by
+// another path: ToolsDir can still be reached under its old name.
+func deadOrSame(link, here string) bool {
+	there, err := os.Stat(link)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	mine, err := os.Stat(here)
+	return err == nil && os.SameFile(there, mine)
+}
+
+// sameFileHere is the file in one of trees that an engine with another ToolsDir
 // links as target, "" for none: what follows the tree's name is the same.
-func (in *installer) sameFileHere(target string) string {
+func sameFileHere(target string, trees []string) string {
 	if !filepath.IsAbs(target) {
 		return ""
 	}
 	names := strings.Split(filepath.Clean(target), string(filepath.Separator))
 	for i, name := range names {
-		for _, tree := range in.linkedTrees() {
+		for _, tree := range trees {
 			if name != filepath.Base(tree) || i == len(names)-1 {
 				continue
 			}

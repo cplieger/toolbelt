@@ -113,6 +113,11 @@ func TestAMovedRootTakesItsLinkAlong(t *testing.T) {
 		"the link from before": {func(env *fakeEnv, gone string) string {
 			return filepath.Join(gone, filepath.Base(env.versionsRoot()), pinnedVersion, toolName)
 		}, true},
+		"by Root's old name": {func(env *fakeEnv, gone string) string {
+			old := filepath.Join(filepath.Dir(filepath.Dir(gone)), "old")
+			symlinkAt(env.t, env.root, old)
+			return filepath.Join(old, filepath.Base(env.versionsRoot()), pinnedVersion, toolName)
+		}, true},
 		"of a version not here": {func(env *fakeEnv, gone string) string {
 			return filepath.Join(gone, filepath.Base(env.versionsRoot()), "0.0.1", toolName)
 		}, false},

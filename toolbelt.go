@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -383,7 +384,7 @@ func New(cfg *Config) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
-	e.inst.relink()
+	e.inst.relink(slices.Collect(maps.Keys(cfg.Own)))
 	e.own.hold(cfg.Own, *e.inst)
 	e.own.prune()
 	e.startCatalogSchedule()

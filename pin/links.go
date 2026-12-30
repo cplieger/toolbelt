@@ -277,7 +277,8 @@ func (m *Manager) linkSlot(dir *os.Root, entry, artifact string) (free, own bool
 }
 
 // leftByMove reports whether the entry of dir is this manager's link from before
-// Root was moved: its file is gone there and is here, in the same version.
+// Root was moved: the same version is here, and the link leads nowhere, or to the
+// very file here by Root's old name.
 func (m *Manager) leftByMove(dir *os.Root, name string) bool {
 	text, err := dir.Readlink(name)
 	if err != nil || !filepath.IsAbs(text) || filepath.Clean(text) != text || filepath.Base(text) != name {
@@ -287,9 +288,12 @@ func (m *Manager) leftByMove(dir *os.Root, name string) bool {
 	if filepath.Base(filepath.Dir(version)) != filepath.Base(m.versionsDir) {
 		return false
 	}
-	_, there := os.Stat(text)
-	_, here := os.Lstat(filepath.Join(m.versionsDir, filepath.Base(version), name))
-	return errors.Is(there, fs.ErrNotExist) && here == nil
+	here, err := os.Stat(filepath.Join(m.versionsDir, filepath.Base(version), name))
+	if err != nil {
+		return false
+	}
+	there, err := os.Stat(text)
+	return errors.Is(err, fs.ErrNotExist) || err == nil && os.SameFile(there, here)
 }
 
 // ownsLink reports whether a symlink for artifact name with this text has the shape
