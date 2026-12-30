@@ -15,6 +15,21 @@ Steps:
 1. If your Go code sets one of the two, write `new(true)` or `new(false)`. Leave it out to let the version decide.
 2. If a tool of yours is on a prerelease and shall go back to releases, switch `prereleases` off for it.
 
+## A failed download or lookup says why in a sentence
+
+The error of a failed request ended in a word such as `refused` or `dns_failed`. Now it ends in a sentence of [httpclient](https://github.com/cplieger/go/tree/dev/httpclient), the same that the other apps show. This holds for a job's error, for the `message` of an API reply and for `LastError` of `pin`.
+
+| Before | Now |
+| --- | --- |
+| `nodejs.org request failed: timeout` | `nodejs.org request failed. No answer came in time` |
+| `download: HTTP 403` | `download: HTTP 403. The server does not allow this` |
+| `fetch catalog failed at the outbound proxy: dial_failed` | `fetch catalog failed. The proxy could not be reached` |
+| `fetching the archive from example.com refused: bad_port` | `fetching the archive from example.com failed. The address uses a port that is not allowed` |
+
+The error codes stay the same, and so does what `errors.Is` and `errors.As` find. In the log, the lines `install failed` of `pin` and `toolbelt: job failed` of the engine have the short word as `cause`.
+
+1. If a test of yours, or a log query on `pin`'s `reason`, looks for one of the old words, look for the new sentence or for `cause`.
+
 ## Archives are unpacked by a library of its own
 
 The engine and `pin` unpack with [`github.com/cplieger/go/unpack`](https://github.com/cplieger/go/tree/dev/unpack) now. The rules for names, links and permissions stay the same, and so do the limits of 16 GiB and 250,000 entries, or 3 GiB and 20,000 for `pin`. What differs:

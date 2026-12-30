@@ -127,8 +127,8 @@ func TestMissingFileNamesWhatTheReleaseLacks(t *testing.T) {
 	}{
 		"a file the release lacks": {file, "download: GitHub has no file tool-linux-musl.tar.gz in release tool-v2 (HTTP 404); the version or the file's name may be wrong", http.StatusNotFound},
 		"an odd name":              {"https://github.com/o/r/releases/download/v2/a%0Ab", "download: GitHub has no file a b in release v2 (HTTP 404); the version or the file's name may be wrong", http.StatusNotFound},
-		"another failure":          {file, "download: HTTP 503", http.StatusServiceUnavailable},
-		"another host":             {"https://dl.example.com/s3cret/tool.tar.gz", "download: HTTP 404", http.StatusNotFound},
+		"another failure":          {file, "download: HTTP 503. The server is not available at the moment", http.StatusServiceUnavailable},
+		"another host":             {"https://dl.example.com/s3cret/tool.tar.gz", "download: HTTP 404. The server does not have what was asked for", http.StatusNotFound},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := missingFile(tc.address, answer(tc.code))
