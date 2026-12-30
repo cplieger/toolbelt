@@ -113,7 +113,7 @@ describe.each<[string, Way]>([
 
   it("shows a job's output while it runs, and stops it", async () => {
     const { kept } = begin(way);
-    await entry(`slow-${way}`, { install: "echo begun; exec sleep 60" });
+    await entry(`slow-${way}`, { install: "sleep 1; echo begun; exec sleep 60" });
     await until(kept, () => kept.bar().work?.lines.includes("begun") === true);
     await kept.bar().work?.stop?.run();
     await until(kept, () => kept.bar().work?.live === false);
