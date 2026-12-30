@@ -77,9 +77,12 @@ func TestForNamesAMissingProgram(t *testing.T) {
 	prev := systemPath
 	systemPath = func(string) (string, error) { return "", systembin.ErrNotFound }
 	t.Cleanup(func() { systemPath = prev })
-	for f, program := range map[unpack.Format]string{unpack.TarXz: "xz", unpack.Zstd: "zstd"} {
-		if _, err := For(f); !errors.Is(err, systembin.ErrNotFound) || !strings.HasPrefix(err.Error(), program+": ") {
-			t.Errorf("For(%s form) = %v, want the missing program by name", program, err)
+	for f, want := range map[unpack.Format]string{
+		unpack.TarXz: "the file is packed with xz, and this server does not have that program; Debian's package xz-utils brings it",
+		unpack.Zstd:  "the file is packed with zstd, and this server does not have that program; Debian's package zstd brings it",
+	} {
+		if _, err := For(f); !errors.Is(err, systembin.ErrNotFound) || err.Error() != want {
+			t.Errorf("For(%d) = %v, want %q", f, err, want)
 		}
 	}
 	for _, f := range []unpack.Format{unpack.Zip, unpack.TarGz, unpack.Bz2, unpack.Raw} {

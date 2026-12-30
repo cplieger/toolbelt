@@ -8,6 +8,7 @@ import (
 
 	"github.com/cplieger/go/core/systembin"
 	"github.com/cplieger/go/unpack"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // MaxDict is the dictionary an xz or zstd download may use. zstd --ultra needs
@@ -16,6 +17,9 @@ const MaxDict = 1 << 30
 
 // systemPath is a variable so a test can point it at a stub.
 var systemPath = systembin.Path
+
+// debianPackage is where each program comes from.
+var debianPackage = map[string]string{"xz": "xz-utils", "zstd": "zstd"}
 
 // For returns what unpack needs to read f: the program for an xz or zstd form,
 // nothing for the others. The program sees the trusted PATH and nothing else of
@@ -26,6 +30,9 @@ func For(f unpack.Format) ([]unpack.Option, error) {
 		return nil, nil
 	}
 	path, err := systemPath(name)
+	if errors.Is(err, systembin.ErrNotFound) {
+		return nil, weburl.Fixed(fmt.Sprintf("the file is packed with %s, and this server does not have that program; Debian's package %s brings it", name, debianPackage[name]), err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
