@@ -740,7 +740,12 @@ func postInstall(s *server, w http.ResponseWriter, r *http.Request) {
 }
 
 func deleteTool(s *server, w http.ResponseWriter, r *http.Request) {
-	job, dependents, err := s.e.Remove(r.PathValue("name"), strings.Split(r.URL.Query().Get("force"), ",")...)
+	force := r.URL.Query()["force"]
+	with := make([]string, 0, len(force))
+	for _, names := range force {
+		with = append(with, strings.Split(names, ",")...)
+	}
+	job, dependents, err := s.e.Remove(r.PathValue("name"), with...)
 	if err != nil {
 		s.writeEngineError(w, r, err)
 		return
