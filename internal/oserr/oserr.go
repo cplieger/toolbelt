@@ -9,7 +9,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 )
 
 // Reduce returns err, as the call that failed returned it, with no way to a

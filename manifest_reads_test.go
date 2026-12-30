@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 )
 
 // manifestState puts an engine's tools.json into one state of the one rule:

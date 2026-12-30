@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cplieger/go/jsonx/v2"
+	"github.com/cplieger/go/core/jsonx"
 )
 
 // TestManifestDecodeErrorsOmitTheValue keeps a value or a key from the

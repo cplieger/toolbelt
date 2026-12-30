@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/httpclient/v2"
-	"github.com/cplieger/go/slogx/capture"
 )
 
 // restForge is a ForgeReader reading the REST routes of api.github.com and

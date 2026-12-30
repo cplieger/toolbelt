@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"

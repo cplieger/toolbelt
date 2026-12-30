@@ -36,8 +36,8 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/go/filesafe"
-	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/go/core/filesafe"
+	"github.com/cplieger/go/core/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"

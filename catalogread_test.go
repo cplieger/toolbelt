@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 )
 
 // TestCatalogReaders_RefuseOversizeAndFIFO pins that the baked catalog, the

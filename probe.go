@@ -21,9 +21,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cplieger/go/core/pathinside"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/keyenc"
-	"github.com/cplieger/go/pathinside"
-	"github.com/cplieger/go/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 )
 

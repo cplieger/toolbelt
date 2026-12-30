@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/cplieger/go/filesafe"
+	"github.com/cplieger/go/core/filesafe"
 )
 
 type publishFileFunc = func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error)

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cplieger/go/pathinside"
+	"github.com/cplieger/go/core/pathinside"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 

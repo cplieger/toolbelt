@@ -36,7 +36,7 @@ The engine asks the filesystem to keep its own files, `tools.json` and `tools-st
 
 The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, to a directory above one or to one of the directories named here, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names the directory, such as `ToolsDir` or `bin`, the account, such as `group 568`, and where its right is: `the directory itself`, `a directory above it`, `a link on its path` or, when a link leads there, `a directory on its path`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
 
-When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/main/filesafe) about each before `New`.
+When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) about each before `New`.
 
 A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. When it does not, as on a mount with `noexec`, the install of a downloaded tool fails and says so.
 

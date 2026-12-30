@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/cplieger/go/systembin"
+	"github.com/cplieger/go/core/systembin"
 )
 
 // apt writes into /usr, the container layer, so an apt entry dies with the

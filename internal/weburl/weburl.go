@@ -13,7 +13,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/cplieger/go/urlform"
+	"github.com/cplieger/go/core/urlform"
 )
 
 // noURL is what the empty URL renders as.

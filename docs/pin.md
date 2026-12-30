@@ -38,7 +38,7 @@ pin does not decide who may write to its folder. If another account can write to
 
 The question covers each directory's owner, its mode and its access-control list. Root and the account the process runs as are not named. When pin cannot find out, such as for a list it cannot read, it warns with `who else can write to this directory could not be found out` and the reason, and goes on.
 
-An account that can write there can replace the program your server runs, whatever pin checks. To refuse such a folder instead, create it, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/main/filesafe) before `New` and before each `Ensure`.
+An account that can write there can replace the program your server runs, whatever pin checks. To refuse such a folder instead, create it, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) before `New` and before each `Ensure`.
 
 pin needs the right to create, rename and delete in the folder. Without it, an install fails with the step that failed and the system's reason. A version that is already there still starts, with a warning for each thing pin could not write.
 

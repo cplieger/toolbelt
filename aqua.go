@@ -16,7 +16,7 @@ import (
 	"unicode"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/go/textsafe"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/toolbelt/v3/internal/unpack"
 	"github.com/expr-lang/expr"
 	goversion "github.com/hashicorp/go-version"

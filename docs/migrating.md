@@ -2,6 +2,19 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## The small Go libraries come from one module, core
+
+toolbelt takes `errcode`, `filesafe`, `jsonx`, `masked`, `pathinside`, `slogx`, `systembin`, `textsafe` and `urlform` from `github.com/cplieger/go/core`, where each was a module of its own. Nothing the engine or the routes do changes. `httpapi.CodeSpecs()` also states the waits of `tool_queue_full` and `tool_shutting_down` now, in `RetryAfter`.
+
+Steps:
+
+1. Take the newest version of every other library of `cplieger/go` that your app uses, in the same change. `httpwire` up to `v1.0.0-dev.119`, for example, is written for the old `errcode` and does not compile beside this toolbelt.
+2. Give `Config.GitHub` and `Config.GitLab` a client of the `forgeapi` version that toolbelt requires. Its sign-in takes a `masked.Secret` from `github.com/cplieger/go/core/masked`.
+3. Where your app keeps its own list of error codes, or a function you give to `httpapi.WithErrors` names `errcode.Code`, import `errcode` from `core`. `httpapi.CodeSpecs()` returns its types.
+4. Where your code compares an error of toolbelt or `pin` with a value or a type of `filesafe` or `jsonx`, such as `filesafe.ErrNotRegular` or `*jsonx.Error`, import that from `core` too. The old import still compiles, but it never matches.
+
+[core's page](https://github.com/cplieger/go/blob/dev/core/docs/migrating.md) has the new paths.
+
 ## The number of days a version waits is a Count
 
 `Settings.MinReleaseAgeDays` and `httpapi.SettingsRequest.MinReleaseAgeDays` are a `toolbelt.Count` and no longer an `int`, so the TypeScript types can be written from them. The JSON is the same.
