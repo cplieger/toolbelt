@@ -46,7 +46,8 @@ func missingFile(address string, err error) error {
 		return err
 	}
 	return weburl.Fixed(textsafe.SanitizeSingleLine(fmt.Sprintf(
-		"download: GitHub has no file %s in release %s (HTTP 404); the version or the file's name may be wrong", file.name, file.tag)), err)
+		"download: GitHub has no file %s in release %s (HTTP 404); the version or the file's name may be wrong", file.name, file.tag,
+	)), err)
 }
 
 // githubDigest is the SHA-256, in hex, that GitHub computed for spec's release file
