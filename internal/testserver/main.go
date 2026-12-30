@@ -29,6 +29,9 @@ func main() {
 	}
 }
 
+// catalog holds one tool, which cannot be installed.
+const catalog = `{"entries": {}, "unavailable": {"zzgreet": {"name": "zzgreet", "source": "", "reason": "vfox:example/zzgreet"}}}`
+
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -37,8 +40,14 @@ func run() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	list := filepath.Join(dir, "catalog.json")
+	err = os.WriteFile(list, []byte(catalog), 0o600)
+	if err != nil {
+		return err
+	}
 	var out news
 	e, err := toolbelt.New(&toolbelt.Config{
+		CatalogPath:  list,
 		ConfigDir:    dir,
 		ToolsDir:     filepath.Join(dir, "tools"),
 		Logger:       slog.New(slog.DiscardHandler),
