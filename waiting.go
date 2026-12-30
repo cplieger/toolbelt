@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -144,6 +145,9 @@ func (v *versionResolver) hold(ctx context.Context, t *Tool, aq *AquaPackage, ne
 	if err != nil {
 		return decision{}, fmt.Errorf("since when its versions are out: %w", err)
 	}
+	if t.Prereleases == nil && !rollingBuild.MatchString(newest) {
+		offers = slices.DeleteFunc(offers, func(o offer) bool { return rollingBuild.MatchString(o.version) })
+	}
 	d, err := choose(newest, t.Version, by, offers, age, seen, now)
 	if err != nil || d.take == newest || d.take == t.Version || by.find(offers, d.take) >= 0 {
 		return d, err
@@ -240,6 +244,10 @@ func (by ordering) prerelease(version string) bool {
 	}
 	return isPrereleaseTag(version, by.prefix)
 }
+
+// rollingBuild matches a build made from every change, which nobody gets in
+// place of a version that waits without having asked for it.
+var rollingBuild = regexp.MustCompile(`(?i)nightly|canary|snapshot|experimental|insiders|[.-]dev`)
 
 // find is the place of version in offers, -1 for none. Python writes one version
 // in several ways: 1.37 is 1.37.0.
@@ -554,6 +562,9 @@ func npmOffers(r io.Reader) ([]offer, error) {
 	}
 	out := make([]offer, 0, len(deprecated))
 	for version, bad := range deprecated {
+		if npmVariant(version, func(other string) bool { _, ok := deprecated[other]; return ok }) {
+			continue
+		}
 		out = append(out, offer{version: version, out: times[version], withdrawn: bad})
 	}
 	return out, nil

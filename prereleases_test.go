@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cplieger/forgeapi/v3"
 )
@@ -143,25 +144,54 @@ func TestLatest_AMakerWithPrereleasesAlone(t *testing.T) {
 	}
 }
 
-// A maker's nightly has a higher number than what the maker calls the latest,
-// and is taken only with the switch.
-func TestLatest_NpmsLatestTagBeforeANightly(t *testing.T) {
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/latest") {
-			fmt.Fprint(w, `{"version":"1.0.0-beta.4"}`)
-			return
+// Without the switch a tool takes what its maker calls the newest, and a higher
+// prerelease only when it is above that already.
+func TestLatest_WhatTheMakerCallsTheNewestComesFirst(t *testing.T) {
+	const latest, tags = "registry.npmjs.org/x/latest", "registry.npmjs.org/-/package/x/dist-tags"
+	beta := map[string]string{latest: `{"version":"1.0.0-beta.4"}`, tags: `{"latest":"1.0.0-beta.4","nightly":"1.0.0-nightly.77","next":"1.1.0-beta.2"}`}
+	done := map[string]string{latest: `{"version":"1.0.0"}`, tags: `{"latest":"1.0.0","nightly":"1.1.0-nightly.5","linux":"1.1.0-nightly.5-linux-x64"}`}
+	marked := func(newest string) map[string]string {
+		return map[string]string{
+			"api.github.com/repos/o/r/releases/latest": `{"tag_name":"` + newest + `"}`,
+			"api.github.com/repos/o/r/releases":        `[{"tag_name":"4.8-dev3","prerelease":true,"assets":[{"name":"r"}]},{"tag_name":"` + newest + `"}]`,
 		}
-		fmt.Fprint(w, `{"latest":"1.0.0-beta.4","nightly":"1.0.0-nightly.77"}`)
-	}))
-	for want, tools := range map[string][]*Tool{
-		"1.0.0-beta.4":     {{Source: "npm:x"}, {Source: "npm:x", Version: "1.0.0-beta.3"}},
-		"1.0.0-nightly.77": {{Source: "npm:x", Prereleases: new(true)}},
+	}
+	for name, tc := range map[string]struct {
+		routes          map[string]string
+		source, on, get string
+	}{
+		"a first version":                               {beta, "npm:x", "", "1.0.0-beta.4"},
+		"below a maker's newest prerelease":             {beta, "npm:x", "1.0.0-beta.3", "1.0.0-beta.4"},
+		"above it":                                      {beta, "npm:x", "1.1.0-beta.1", "1.1.0-beta.2"},
+		"below the finished version":                    {done, "npm:x", "1.0.0-beta.4", "1.0.0"},
+		"above it, past the builds for one system":      {done, "npm:x", "1.1.0-beta.1", "1.1.0-nightly.5"},
+		"above it at a maker who marks finished ones":   {marked("4.7.2-stable"), "release:github/o/r", "4.8-dev3", "4.8-dev3"},
+		"on a finished one that is marked":              {marked("4.7.2-stable"), "release:github/o/r", "4.7.1-stable", "4.7.2-stable"},
+		"on the last one that is marked":                {marked("4.7.2"), "release:github/o/r", "4.7.1-stable", "4.7.2"},
+		"on the newest finished one, which is a marked": {marked("4.7.2-stable"), "release:github/o/r", "4.7.2-stable", "4.7.2-stable"},
 	} {
-		for _, tool := range tools {
-			if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), tool, nil); err != nil || got != want {
-				t.Errorf("Latest(%+v) = %q, %v; want %q", tool, got, err, want)
-			}
+		if got, err := fakeSources(t, tc.routes).Latest(t.Context(), &Tool{Source: tc.source, Version: tc.on}, nil); err != nil || got != tc.get {
+			t.Errorf("%s: Latest = %q, %v; want %q", name, got, err, tc.get)
 		}
+	}
+	if got, err := fakeSources(t, beta).Latest(t.Context(), &Tool{Source: "npm:x", Prereleases: new(true)}, nil); err != nil || got != "1.1.0-beta.2" {
+		t.Errorf("with the switch: Latest = %q, %v; want the highest", got, err)
+	}
+}
+
+// While a maker's newest prerelease waits its days, an older one is taken for a
+// first install, never a nightly and never a build for another system.
+func TestChoose_NoNightlyInPlaceOfAPrereleaseThatWaits(t *testing.T) {
+	out := func(days int) string { return time.Now().Add(-time.Duration(days) * day).UTC().Format(time.RFC3339) }
+	v := fakeSources(t, map[string]string{
+		"registry.npmjs.org/x/latest":              `{"version":"1.0.0-rc.1"}`,
+		"registry.npmjs.org/-/package/x/dist-tags": `{"latest":"1.0.0-rc.1","nightly":"1.0.0-nightly.77"}`,
+		"registry.npmjs.org/x": fmt.Sprintf(`{"versions":{"1.0.0-rc.1":{},"1.0.0-nightly.77":{},"1.0.0-beta.4":{},"1.0.0-beta.4-win32-x64":{}},"time":{"1.0.0-rc.1":%q,"1.0.0-nightly.77":%q,"1.0.0-beta.4":%q,"1.0.0-beta.4-win32-x64":%q}}`,
+			out(1), out(5), out(9), out(9)),
+	})
+	d, err := v.Choose(t.Context(), &Tool{Source: "npm:x"}, nil, 3*day, offer{})
+	if err != nil || d.take != "1.0.0-beta.4" || d.waiting != "1.0.0-rc.1" {
+		t.Errorf("Choose = %+v, %v; want 1.0.0-beta.4 while 1.0.0-rc.1 waits", d, err)
 	}
 }
 

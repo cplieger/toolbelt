@@ -153,10 +153,10 @@ func onPrerelease(t *Tool, aq *AquaPackage) bool {
 // firstVersion reports a tool that has no version yet and no word on prereleases.
 func firstVersion(t *Tool) bool { return t.Prereleases == nil && t.Version == "" }
 
-// latest is Latest, and says whether prereleases counted. They do for a first
-// version where the maker has published nothing else. A version that reads as
-// one says nothing where the maker's finished versions do too, such as
-// 4.7.2-stable, so the newest finished one is asked for first.
+// latest is Latest, and says whether prereleases counted. Without a word on them
+// they do for a tool that is above what its maker calls the newest, and where
+// there is nothing else. That version is asked for first, since makers also
+// write finished ones as 4.7.2-stable.
 func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) (latest string, pre bool, err error) {
 	// apt's index refresh runs under aptUpdateBudget, which is longer than
 	// this budget.
@@ -167,13 +167,14 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 	}
 	pre = t.Prereleases != nil && *t.Prereleases
 	latest, err = v.resolve(ctx, t.Source, pre, aq)
-	on, alone := onPrerelease(t, aq), verdict.Is(err, errOnlyPrereleases)
+	alone := verdict.Is(err, errOnlyPrereleases)
 	switch {
-	case alone && (on || firstVersion(t)) && latest != "":
-		pre, err = true, nil
-	case alone && (on || firstVersion(t)), on && err == nil && !orderOf(t.Source, aq).prerelease(latest):
+	case !onPrerelease(t, aq) && !firstVersion(t), err != nil && !alone:
+	case latest == "" || orderOf(t.Source, aq).higher(t.Version, latest):
 		pre = true
 		latest, err = v.resolve(ctx, t.Source, pre, aq)
+	case alone:
+		pre, err = true, nil
 	}
 	if err != nil {
 		return "", pre, err
@@ -731,11 +732,25 @@ func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg, latest stri
 	return latest, fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
 }
 
-// npmTags is the version each of pkg's tags names.
+// npmTags is the version each of pkg's tags names, without npmVariant's.
 func (v *versionResolver) npmTags(ctx context.Context, pkg string) ([]string, error) {
 	var tags map[string]string
 	err := v.getJSON(ctx, labelRegistry, weburl.New("https://registry.npmjs.org/-/package/"+url.PathEscape(pkg)+"/dist-tags"), &tags)
-	return slices.Collect(maps.Values(tags)), err
+	all := slices.Collect(maps.Values(tags))
+	return slices.DeleteFunc(slices.Clone(all), func(version string) bool {
+		return npmVariant(version, func(other string) bool { return slices.Contains(all, other) })
+	}), err
+}
+
+// npmVariant reports a build for one system that a maker publishes beside a
+// listed prerelease: 1.0.0-rc.1-linux-x64 beside 1.0.0-rc.1.
+func npmVariant(version string, listed func(string) bool) bool {
+	for i, c := range version {
+		if c == '-' && isPrereleaseTag(version[:i], "") && listed(version[:i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // latestPyPI reads info.version from PyPI's JSON for pkg, the newest release.
