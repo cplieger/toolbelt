@@ -212,7 +212,6 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		Version:          t.Version,
 		Pin:              t.Pin,
 		AllowScripts:     t.AllowScripts,
-		Prereleases:      t.Prereleases,
 		Disabled:         t.Disabled,
 		Requires:         t.Requires,
 		Dependents:       dependents,
@@ -240,9 +239,11 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 		v.InstalledAt = unixMilli(s.InstalledAt)
 		v.UpdatedAt = unixMilli(s.UpdatedAt)
 	}
+	aq := e.aquaDef(t.Source)
+	d := e.versions.Cached(t, aq)
+	v.Prereleases = d.takesPrereleases(t, aq)
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
-		d := e.versions.Cached(t, e.aquaDef(t.Source))
 		if d.age < age {
 			// The wait is longer now than when it was asked.
 			d = decision{}
@@ -547,7 +548,7 @@ type AddRequest struct {
 	// AllowScripts sets Tool.AllowScripts.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
 	// Prereleases sets Tool.Prereleases.
-	Prereleases bool `json:"prereleases,omitempty"`
+	Prereleases *bool `json:"prereleases,omitempty"`
 	// Disabled adds the entry as a template: recorded, not installed,
 	// no job enqueued (Add then returns a nil Job).
 	Disabled bool `json:"disabled,omitempty"`
@@ -926,7 +927,9 @@ func applyPatch(t *Tool, req *PatchRequest) patchOutcome {
 		pinChanged:      overlay(&t.Pin, req.Pin),
 	}
 	out.nowDisabled = t.Disabled
-	overlay(&t.Prereleases, req.Prereleases)
+	if req.Prereleases != nil {
+		t.Prereleases = req.Prereleases
+	}
 	if req.Description != nil {
 		t.Description = *req.Description
 	}
@@ -2440,8 +2443,11 @@ func (e *Engine) stillToInstall(n string, t *Tool, explicit bool) (bool, error) 
 // sameRow reports whether cur still has the source, version, pin, prereleases
 // and disabled flag a version check or an install read from checked.
 func sameRow(cur, checked *Tool) bool {
-	return cur.Source == checked.Source && cur.Version == checked.Version && cur.Pin == checked.Pin && cur.Prereleases == checked.Prereleases && cur.Disabled == checked.Disabled
+	return cur.Source == checked.Source && cur.Version == checked.Version && cur.Pin == checked.Pin && sameWord(cur.Prereleases, checked.Prereleases) && cur.Disabled == checked.Disabled
 }
+
+// sameWord reports whether a and b say the same, nothing included.
+func sameWord(a, b *bool) bool { return a == b || a != nil && b != nil && *a == *b }
 
 // candidateUninstallable reports why a newer version must not be written
 // into the manifest, or "" when it may be. It runs before the bump is

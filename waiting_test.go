@@ -241,7 +241,7 @@ func TestChoose_TakesNothingThatIsNoLongerOffered(t *testing.T) {
 			before = seen
 		}
 		row := cmp.Or(tc.row, "v1.0.0")
-		d, err := fakeSources(t, tc.routes).Choose(t.Context(), &Tool{Source: tc.source, Version: row, Prereleases: tc.pre}, tc.aq, 3*day, before)
+		d, err := fakeSources(t, tc.routes).Choose(t.Context(), &Tool{Source: tc.source, Version: row, Prereleases: new(tc.pre)}, tc.aq, 3*day, before)
 		if err != nil || d.take != tc.take {
 			t.Errorf("%s: %+v, %v; want %s", name, d, err, tc.take)
 		}

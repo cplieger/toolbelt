@@ -198,7 +198,8 @@ type ToolInfo struct {
 	Pin            bool     `json:"pin,omitempty"`
 	// AllowScripts is Tool.AllowScripts.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
-	// Prereleases is Tool.Prereleases.
+	// Prereleases says whether updates take prereleases: Tool.Prereleases, or for
+	// a tool without it whether it is on one.
 	Prereleases bool `json:"prereleases,omitempty"`
 	Disabled    bool `json:"disabled,omitempty"`
 	// Essential marks a tool this application NEEDS: the engine
