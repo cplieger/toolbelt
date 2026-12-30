@@ -218,7 +218,7 @@ func (e *fetchError) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, e.ms
 func failedFetch(err error) []any {
 	attrs := []any{"reason", err.Error()}
 	if e, ok := errors.AsType[*fetchError](err); ok {
-		if cause := errtext.Cause(e.cause.err); cause != "" {
+		if cause := httpclient.CauseWord(e.cause.err); cause != "" {
 			attrs = append(attrs, "cause", cause)
 		}
 	}
