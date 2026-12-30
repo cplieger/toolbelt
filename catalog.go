@@ -488,15 +488,17 @@ func Match(name string, aliases []string, description, query string) (kind Match
 func searchWords(query string) []string {
 	var words []string
 	for rest := strings.TrimSpace(textfold.Fold(query)); rest != ""; rest = strings.TrimSpace(rest) {
-		word, after, quoted := strings.Cut(rest[1:], `"`)
-		if rest[0] != '"' || !quoted {
-			end := strings.IndexFunc(rest, unicode.IsSpace)
-			if end < 0 {
-				end = len(rest)
-			}
-			word, after = rest[:end], rest[end:]
+		end := strings.IndexFunc(rest, unicode.IsSpace)
+		if end < 0 {
+			end = len(rest)
 		}
-		if word = strings.TrimSpace(word); word != "" {
+		word, after := rest[:end], rest[end:]
+		if rest[0] == '"' {
+			if piece, behind, closed := strings.Cut(rest[1:], `"`); closed {
+				word, after = strings.TrimSpace(piece), behind
+			}
+		}
+		if word != "" {
 			words = append(words, word)
 		}
 		rest = after
@@ -527,6 +529,7 @@ func matchWord(name string, aliases []string, description, word string) (kind Ma
 	case strings.HasPrefix(name, word):
 		return MatchName, 80
 	}
+	inAlias := false
 	for _, a := range aliases {
 		alias := textfold.Fold(a)
 		if alias == word {
@@ -535,9 +538,13 @@ func matchWord(name string, aliases []string, description, word string) (kind Ma
 		if strings.HasPrefix(alias, word) {
 			return MatchAlias, 70
 		}
+		inAlias = inAlias || strings.Contains(alias, word)
 	}
 	if strings.Contains(name, word) {
 		return MatchName, 50
+	}
+	if inAlias {
+		return MatchAlias, 40
 	}
 	if strings.Contains(description, word) {
 		return MatchDescription, 20

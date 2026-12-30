@@ -99,6 +99,7 @@ func TestMatch_EveryWordAnywhere(t *testing.T) {
 		"terraform-lint":    {MatchAlias, 90},
 		"\t tflint \n":      {MatchName, 100},
 		"'":                 {MatchNone, 0},
+		"form-l":            {MatchAlias, 40},
 		`""`:                {MatchNone, 0},
 		"":                  {MatchNone, 0},
 	} {
