@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A tool on a prerelease goes on to newer ones again
+
+Since `v3.16.0-dev.212`, an update moved a tool on a prerelease to the newest release, unless its entry had `"prereleases": true`. Now such a tool goes on to newer prereleases without the field, on every source that has them. A tool on a release gets releases, as before.
+
+- `"prereleases": false` is new. It keeps a tool to releases, and `PATCH` with `false` writes it.
+- In Go, `Tool.Prereleases` and `AddRequest.Prereleases` are a `*bool`, where nil means that nobody said anything. `ToolInfo.Prereleases` and the row in the list stay a bool, and say what an update does.
+
+Steps:
+
+1. If your Go code sets one of the two, write `new(true)`.
+2. If a tool of yours is on a prerelease and shall go back to releases, switch `prereleases` off for it.
+
 ## Archives are unpacked by a library of its own
 
 The engine and `pin` unpack with [`github.com/cplieger/go/unpack`](https://github.com/cplieger/go/tree/dev/unpack) now. The rules for names, links and permissions stay the same, and so do the limits of 16 GiB and 250,000 entries, or 3 GiB and 20,000 for `pin`. What differs:
@@ -173,7 +185,7 @@ Steps:
 
 Until now, a tool whose installed version was a prerelease followed prereleases from then on, and nothing showed it. Now the entry's `prereleases` decides, off by default: `Tool.Prereleases`, `AddRequest.Prereleases`, `PatchRequest.Prereleases` and `prereleases` on the inventory row. With it, npm, PyPI, crates.io and GitHub releases give a prerelease that is above the newest release, which they did not before.
 
-- Without it, the next update moves an installed prerelease to the newest release, even a lower one.
+- Without it, the next update moves an installed prerelease to the newest release, even a lower one. A later version changed this: see the section above on tools that are on a prerelease.
 - A tool whose maker has published only prereleases stays where it is, and an update no longer fails for it. On npm, PyPI and crates.io, such a tool was updated before.
 - A counter in a prerelease counts as a number: `2.0.0rc10` is above `2.0.0rc9`.
 - The refusal of a lookup that finds only prereleases now ends with `set prereleases on the tool to take them`.

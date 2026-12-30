@@ -164,7 +164,7 @@ func validateAllowScripts(t *Tool) error {
 // validatePrereleases refuses Tool.Prereleases on a source whose versions the
 // engine does not choose: Debian picks an apt: tool's, and nobody a manual one's.
 func validatePrereleases(t *Tool) error {
-	if kind := sourceKind(t.Source); t.Prereleases && (kind == SourceApt || kind == SourceManual) {
+	if kind := sourceKind(t.Source); t.Prereleases != nil && *t.Prereleases && (kind == SourceApt || kind == SourceManual) {
 		return errors.New("prereleases does not apply to apt: and manual sources")
 	}
 	return nil

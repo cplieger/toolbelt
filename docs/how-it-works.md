@@ -86,7 +86,9 @@ An entry with `prereleases` takes a newer prerelease when there is one, and that
 - On npm, it is the highest version any of the package's tags names. On PyPI and crates.io, it is the highest version that is not withdrawn.
 - Many aqua definitions leave out release candidates with a filter. With `prereleases`, a version also passes when its release would: `go1.28rc1` passes when `go1.28` does.
 
-Without `prereleases`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
+A tool that is on a prerelease goes on to newer ones by itself, as if it had the field, until a release with a higher number comes. A tool whose maker writes finished versions that way, such as `4.7.2-stable`, does not count as one.
+
+With `"prereleases": false`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases then stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
 
 With `min_release_age_days` in `tools.json`, a new version waits that many days. An attack on a package is often found within hours, and a broken release is often replaced within a day. The wait also holds back security fixes, so an update that names a tool takes its newest version at once.
 

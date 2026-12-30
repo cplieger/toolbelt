@@ -95,7 +95,7 @@ func TestLatest_PrereleasesBySource(t *testing.T) {
 		{source: "aqua:golang/go", aq: &AquaPackage{Type: aquaTypeHTTP, VersionFilter: releasesAlone}, stable: "go1.27.5", pre: "go1.28rc10"},
 	} {
 		for with, want := range map[bool]string{false: tc.stable, true: tc.pre} {
-			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: tc.source, Version: "1.0.0", Prereleases: with}, tc.aq)
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: tc.source, Version: "1.0.0", Prereleases: new(with)}, tc.aq)
 			if err != nil || got != want {
 				t.Errorf("%s, prereleases %v: Latest = %q, %v; want %q", tc.source, with, got, err, want)
 			}
@@ -126,11 +126,13 @@ func TestLatest_PrereleasesAloneNeedTheSwitch(t *testing.T) {
 		if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: source}, nil); !errors.Is(err, errOnlyPrereleases) {
 			t.Errorf("%s: Latest = %q, %v; want errOnlyPrereleases", source, got, err)
 		}
-		if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: source, Prereleases: true}, nil); err != nil || got != want {
-			t.Errorf("%s with the switch: Latest = %q, %v; want %q", source, got, err, want)
+		for name, tool := range map[string]*Tool{"with the switch": {Source: source, Prereleases: new(true)}, "on a prerelease": {Source: source, Version: "0.9.0-beta.1"}} {
+			if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), tool, nil); err != nil || got != want {
+				t.Errorf("%s %s: Latest = %q, %v; want %q", source, name, got, err, want)
+			}
 		}
 	}
-	if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "release:github/o/nightly", Prereleases: true}, nil); !errors.Is(err, errNoNumbered) {
+	if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "release:github/o/nightly", Prereleases: new(true)}, nil); !errors.Is(err, errNoNumbered) {
 		t.Errorf("a rolling tag alone: Latest = %q, %v; want errNoNumbered", got, err)
 	}
 }
@@ -168,9 +170,9 @@ func TestLatest_AGitHubRepositoryWithPrereleasesAlone(t *testing.T) {
 	}
 }
 
-// TestUpdate_LeavesThePrereleaseWithoutTheSwitch pins both ways of the switch
-// on an installed prerelease, and that it alone starts no job.
-func TestUpdate_LeavesThePrereleaseWithoutTheSwitch(t *testing.T) {
+// TestUpdate_AToolOnAPrereleaseGoesOnUntilItsSwitchSaysNo pins the three states
+// of the switch on an installed prerelease, and that it alone starts no job.
+func TestUpdate_AToolOnAPrereleaseGoesOnUntilItsSwitchSaysNo(t *testing.T) {
 	tool := func(version string) string { return "#!/bin/sh\necho tool " + version }
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch p := r.URL.Path; {
@@ -201,25 +203,53 @@ func TestUpdate_LeavesThePrereleaseWithoutTheSwitch(t *testing.T) {
 			t.Errorf("update = %s %s, installed %s; want %s", final.State, final.Error, got.InstalledVersion, want)
 		}
 	}
-	update("v1.0.0")
-	on := true
-	if job, err := e.Patch("tool", PatchRequest{Prereleases: &on}); err != nil || job != nil {
-		t.Fatalf("Patch = %v, %v; want no job", job, err)
+	set := func(on bool) {
+		t.Helper()
+		if job, err := e.Patch("tool", PatchRequest{Prereleases: &on}); err != nil || job != nil {
+			t.Fatalf("Patch = %v, %v; want no job", job, err)
+		}
+		if got := rowOf(t, e).Prereleases; got != on {
+			t.Errorf("the row says %v, want %v", got, on)
+		}
 	}
 	if !rowOf(t, e).Prereleases {
-		t.Error("the row does not say that it takes prereleases")
+		t.Error("the row of a tool on a prerelease says that it takes none")
 	}
+	update("v2.0.0-rc.2")
+	set(false)
+	update("v1.0.0")
+	set(true)
 	update("v2.0.0-rc.2")
 }
 
+// TestLatest_AMakerWhoseFinishedVersionsReadAsPrereleases: 4.7.1-stable is no
+// prerelease, so its tool gets none.
+func TestLatest_AMakerWhoseFinishedVersionsReadAsPrereleases(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+			fmt.Fprint(w, `{"tag_name":"4.7.2-stable"}`)
+			return
+		}
+		fmt.Fprint(w, `[{"tag_name":"4.8-dev3","prerelease":true,"assets":[{"name":"tool"}]},{"tag_name":"4.7.2-stable"}]`)
+	}))
+	v, tool := newTestVersionResolver(srv.Client()), &Tool{Source: "release:github/o/r", Version: "4.7.1-stable"}
+	d, err := v.Choose(t.Context(), tool, nil, 0, offer{})
+	if err != nil || d.take != "4.7.2-stable" {
+		t.Errorf("Choose = %q, %v; want the newest finished one", d.take, err)
+	}
+	if asked := v.Cached(tool, nil); asked.takesPrereleases(tool, nil) {
+		t.Error("the row says that it takes prereleases")
+	}
+}
+
 // A maker who has published prereleases alone leaves an installed one where it
-// is; the job says why and does not fail.
+// is when the switch is off; the job says why and does not fail.
 func TestUpdate_KeepsAToolThatHasPrereleasesAlone(t *testing.T) {
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `[{"tag_name":"v2.0.0-rc.1"}]`)
 	}))
 	e := newTestEngineClient(t, nil, srv.Client(), nil)
-	seedManifest(t, e, map[string]Tool{"tool": {Source: "release:gitlab/o/tool", Version: "v2.0.0-beta.1"}})
+	seedManifest(t, e, map[string]Tool{"tool": {Source: "release:gitlab/o/tool", Version: "v2.0.0-beta.1", Prereleases: new(false)}})
 	job, err := e.Update()
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +265,7 @@ func TestUpdate_KeepsAToolThatHasPrereleasesAlone(t *testing.T) {
 
 func TestPrereleases_RefusedWhereTheEngineChoosesNoVersion(t *testing.T) {
 	e := newTestEngine(t, nil)
-	if _, err := e.Add(t.Context(), &AddRequest{Name: "x", Source: SourceManual, Version: "1", Install: "true", Prereleases: true}); err == nil || !strings.Contains(err.Error(), "prereleases") {
+	if _, err := e.Add(t.Context(), &AddRequest{Name: "x", Source: SourceManual, Version: "1", Install: "true", Prereleases: new(true)}); err == nil || !strings.Contains(err.Error(), "prereleases") {
 		t.Errorf("Add = %v, want it refused", err)
 	}
 	seedManifest(t, e, map[string]Tool{"jq": {Source: "apt:jq", Version: "1.7", Disabled: true}})
@@ -294,7 +324,7 @@ func TestUpdate_ASwitchTurnedOffDuringTheLookupWins(t *testing.T) {
 		fmt.Fprint(w, `{"latest":"1.0.0","next":"2.0.0-rc.1"}`)
 	}))
 	e = newTestEngineClient(t, nil, srv.Client(), nil)
-	seedManifest(t, e, map[string]Tool{"x": {Source: "npm:x", Version: "1.0.0", Prereleases: true}})
+	seedManifest(t, e, map[string]Tool{"x": {Source: "npm:x", Version: "1.0.0", Prereleases: new(true)}})
 	job, err := e.Update()
 	if err != nil {
 		t.Fatal(err)
@@ -358,7 +388,7 @@ func TestNewestReleases_ReadsNoFurtherThanNeeded(t *testing.T) {
 func TestLatestPyPI_ReadsAllReleasesOfABusyPackage(t *testing.T) {
 	doc := `{"info":{"version":"1.0.0"},"releases":{"1.0.0":[{"url":"` + strings.Repeat("x", versionResponseCap) + `"}],"2.0.0b1":[{}]}}`
 	client := &http.Client{Transport: handlerTransport(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, doc) })}
-	if got, err := newTestVersionResolver(client).Latest(t.Context(), &Tool{Source: "pip:x", Prereleases: true}, nil); err != nil || got != "2.0.0b1" {
+	if got, err := newTestVersionResolver(client).Latest(t.Context(), &Tool{Source: "pip:x", Prereleases: new(true)}, nil); err != nil || got != "2.0.0b1" {
 		t.Errorf("Latest = %q, %v; want 2.0.0b1", got, err)
 	}
 }

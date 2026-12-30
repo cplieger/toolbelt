@@ -86,10 +86,11 @@ type Tool struct {
 	// cannot set it. Only an npm: or not-yet-hydrated entry may carry it.
 	AllowScripts bool `json:"allow_scripts,omitempty"`
 	// Prereleases lets an update take a version its maker marks as not
-	// finished, when it is the highest there is. Without it an update takes the
-	// newest release, a lower one too where a prerelease is installed. The
-	// catalog cannot set it. A manual or apt: entry may not carry it.
-	Prereleases bool `json:"prereleases,omitempty"`
+	// finished, when it is the highest there is. False keeps an update to
+	// releases, a lower one too where a prerelease is installed. Nil means as
+	// the version is: a tool on a prerelease goes on to newer ones. The catalog
+	// cannot set it. A manual or apt: entry may not have it true.
+	Prereleases *bool `json:"prereleases,omitempty"`
 	// Disabled marks the entry a template: recorded intent whose
 	// install is explicitly bypassed. The reconciler uninstalls a
 	// disabled tool's engine-owned footprint and keeps the entry.

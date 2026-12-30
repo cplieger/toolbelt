@@ -53,6 +53,20 @@ type decision struct {
 	seen offer
 	// undated marks a version taken although nobody knows how old it is.
 	undated bool
+	// pre says that prereleases counted.
+	pre bool
+}
+
+// takesPrereleases is t's own word, else what the last lookup made of its
+// version, else what the version reads as.
+func (d *decision) takesPrereleases(t *Tool, aq *AquaPackage) bool {
+	switch {
+	case t.Prereleases != nil:
+		return *t.Prereleases
+	case d.take != "":
+		return d.pre
+	}
+	return onPrerelease(t, aq)
 }
 
 // errTooYoung is a first install that finds no version old enough.
@@ -96,35 +110,36 @@ type offerQuery struct {
 // newest version if it has been out that long, else the highest one below it
 // that has. seen is what the last call for this row answered in decision.seen.
 func (v *versionResolver) Choose(ctx context.Context, t *Tool, aq *AquaPackage, age time.Duration, seen offer) (decision, error) {
-	newest, err := v.Latest(ctx, t, aq)
+	newest, pre, err := v.latest(ctx, t, aq)
 	if err != nil {
 		return decision{}, err
 	}
 	d := decision{take: newest}
 	if age > 0 && newest != t.Version && !strings.HasPrefix(t.Source, SourceApt+":") {
-		if d, err = v.hold(ctx, t, aq, newest, age, seen); err != nil {
+		if d, err = v.hold(ctx, t, aq, newest, pre, age, seen); err != nil {
 			return decision{}, err
 		}
 	}
-	d.age = age
+	d.age, d.pre = age, pre
 	v.mu.Lock()
 	v.cache[toolLatestKey(t, aq)] = d
 	v.mu.Unlock()
 	return d, nil
 }
 
-// hold is Choose for a newest version other than the row's.
-func (v *versionResolver) hold(ctx context.Context, t *Tool, aq *AquaPackage, newest string, age time.Duration, seen offer) (decision, error) {
+// hold is Choose for a newest version other than the row's; pre says whether
+// prereleases count.
+func (v *versionResolver) hold(ctx context.Context, t *Tool, aq *AquaPackage, newest string, pre bool, age time.Duration, seen offer) (decision, error) {
 	ctx, cancel := context.WithTimeout(ctx, latestResolutionBudget)
 	defer cancel()
 	now := time.Now()
 	by := orderOf(t.Source, aq)
-	by.odd = !t.Prereleases && by.prerelease(newest)
-	if seen.out.After(now) || !t.Prereleases && !by.odd && by.prerelease(seen.version) {
+	by.odd = !pre && by.prerelease(newest)
+	if seen.out.After(now) || !pre && !by.odd && by.prerelease(seen.version) {
 		// The clock was set back, or the tool took prereleases then.
 		seen = offer{}
 	}
-	q := &offerQuery{source: t.Source, aq: aq, hints: t.Release, allowPre: t.Prereleases, newest: newest, row: t.Version, seen: seen.version, by: by, cutoff: now.Add(-age)}
+	q := &offerQuery{source: t.Source, aq: aq, hints: t.Release, allowPre: pre, newest: newest, row: t.Version, seen: seen.version, by: by, cutoff: now.Add(-age)}
 	offers, err := v.offers(ctx, q)
 	if err != nil {
 		return decision{}, fmt.Errorf("since when its versions are out: %w", err)

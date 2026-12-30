@@ -98,7 +98,8 @@ func newVersionResolver(client *http.Client, f forges, aptIdx *aptIndex, log *sl
 }
 
 // latestKey keys the latest-version cache: the answer for a source depends
-// on whether the tool takes prereleases and on the aqua fields
+// on whether the tool takes prereleases, by its own word or as its version is,
+// and on the aqua fields
 // latestAqua picks by, which a catalog refresh can change.
 type latestKey struct {
 	source        string
@@ -108,10 +109,11 @@ type latestKey struct {
 	versionFilter string
 	versionPrefix string
 	allowPre      bool
+	asVersion     bool
 }
 
 func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
-	key := latestKey{source: t.Source, allowPre: t.Prereleases}
+	key := latestKey{source: t.Source, allowPre: t.Prereleases != nil && *t.Prereleases, asVersion: onPrerelease(t, aq)}
 	if ref, ok := strings.CutPrefix(t.Source, SourceAqua+":"); ok {
 		owner, repo, _ := aquaRepo(ref, aq)
 		key.repo = owner + "/" + repo
@@ -132,10 +134,25 @@ func (v *versionResolver) Cached(t *Tool, aq *AquaPackage) decision {
 }
 
 // Latest resolves the newest upstream version for the tool. aq carries the catalog's aqua definition when the source is
-// aqua: (for version_source/filter/prefix semantics). Without Tool.Prereleases
-// it is what the maker calls the newest, or the highest release of a source
-// that names none; with it, the highest version there is.
+// aqua: (for version_source/filter/prefix semantics). It is what the maker calls
+// the newest, or the highest release of a source that names none; for a tool that
+// takes prereleases, the highest version there is.
 func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) (string, error) {
+	latest, _, err := v.latest(ctx, t, aq)
+	return latest, err
+}
+
+// onPrerelease reports a tool that has no word on prereleases and whose version
+// reads as one.
+func onPrerelease(t *Tool, aq *AquaPackage) bool {
+	kind := sourceKind(t.Source)
+	return t.Prereleases == nil && kind != SourceApt && kind != SourceManual && orderOf(t.Source, aq).prerelease(t.Version)
+}
+
+// latest is Latest, and says whether prereleases counted. A version that reads as
+// one says nothing where the maker's finished versions do too, such as
+// 4.7.2-stable, so the newest finished one is asked for first.
+func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) (latest string, pre bool, err error) {
 	// apt's index refresh runs under aptUpdateBudget, which is longer than
 	// this budget.
 	if !strings.HasPrefix(t.Source, SourceApt+":") {
@@ -143,14 +160,19 @@ func (v *versionResolver) Latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		ctx, cancel = context.WithTimeout(ctx, latestResolutionBudget)
 		defer cancel()
 	}
-	latest, err := v.resolve(ctx, t.Source, t.Prereleases, aq)
+	pre = t.Prereleases != nil && *t.Prereleases
+	latest, err = v.resolve(ctx, t.Source, pre, aq)
+	if onPrerelease(t, aq) && (verdict.Is(err, errOnlyPrereleases) || err == nil && !orderOf(t.Source, aq).prerelease(latest)) {
+		pre = true
+		latest, err = v.resolve(ctx, t.Source, pre, aq)
+	}
 	if err != nil {
-		return "", err
+		return "", pre, err
 	}
 	if !validVersion(t.Source, latest) {
-		return "", fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
+		return "", pre, fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
-	return latest, nil
+	return latest, pre, nil
 }
 
 func (v *versionResolver) resolve(ctx context.Context, source string, allowPre bool, aq *AquaPackage) (string, error) {
