@@ -78,8 +78,8 @@ func TestForNamesAMissingProgram(t *testing.T) {
 	systemPath = func(string) (string, error) { return "", systembin.ErrNotFound }
 	t.Cleanup(func() { systemPath = prev })
 	for f, want := range map[unpack.Format]string{
-		unpack.TarXz: "the file is packed with xz, and this server does not have that program; Debian's package xz-utils brings it",
-		unpack.Zstd:  "the file is packed with zstd, and this server does not have that program; Debian's package zstd brings it",
+		unpack.TarXz: "the file is packed with xz, and this server has no such program in /usr/bin or /bin; Debian's package xz-utils brings it",
+		unpack.Zstd:  "the file is packed with zstd, and this server has no such program in /usr/bin or /bin; Debian's package zstd brings it",
 	} {
 		if _, err := For(f); !errors.Is(err, systembin.ErrNotFound) || err.Error() != want {
 			t.Errorf("For(%d) = %v, want %q", f, err, want)

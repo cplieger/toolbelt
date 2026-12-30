@@ -28,7 +28,7 @@ func For(f unpack.Format) ([]unpack.Option, error) {
 	}
 	path, err := systemPath(name)
 	if errors.Is(err, systembin.ErrNotFound) {
-		return nil, weburl.Fixed(fmt.Sprintf("the file is packed with %s, and this server does not have that program; Debian's package %s brings it", name, debian), err)
+		return nil, weburl.Fixed(fmt.Sprintf("the file is packed with %s, and this server has no such program in /usr/bin or /bin; Debian's package %s brings it", name, debian), err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
