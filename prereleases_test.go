@@ -148,7 +148,7 @@ func TestLatest_AMakerWithPrereleasesAlone(t *testing.T) {
 // prerelease only when it is above that already.
 func TestLatest_WhatTheMakerCallsTheNewestComesFirst(t *testing.T) {
 	const latest, tags = "registry.npmjs.org/x/latest", "registry.npmjs.org/-/package/x/dist-tags"
-	beta := map[string]string{latest: `{"version":"1.0.0-beta.4"}`, tags: `{"latest":"1.0.0-beta.4","nightly":"1.0.0-nightly.77","next":"1.1.0-beta.2"}`}
+	beta := map[string]string{latest: `{"version":"1.0.0-beta.4"}`, tags: `{"latest":"1.0.0-beta.4","nightly":"1.0.0-nightly.77","old":"1.1.0-beta","next":"1.1.0-beta-2"}`}
 	done := map[string]string{latest: `{"version":"1.0.0"}`, tags: `{"latest":"1.0.0","nightly":"1.1.0-nightly.5","linux":"1.1.0-nightly.5-linux-x64"}`}
 	marked := func(newest string) map[string]string {
 		return map[string]string{
@@ -162,7 +162,7 @@ func TestLatest_WhatTheMakerCallsTheNewestComesFirst(t *testing.T) {
 	}{
 		"a first version":                               {beta, "npm:x", "", "1.0.0-beta.4"},
 		"below a maker's newest prerelease":             {beta, "npm:x", "1.0.0-beta.3", "1.0.0-beta.4"},
-		"above it":                                      {beta, "npm:x", "1.1.0-beta.1", "1.1.0-beta.2"},
+		"above it":                                      {beta, "npm:x", "1.1.0-beta", "1.1.0-beta-2"},
 		"below the finished version":                    {done, "npm:x", "1.0.0-beta.4", "1.0.0"},
 		"above it, past the builds for one system":      {done, "npm:x", "1.1.0-beta.1", "1.1.0-nightly.5"},
 		"above it at a maker who marks finished ones":   {marked("4.7.2-stable"), "release:github/o/r", "4.8-dev3", "4.8-dev3"},
@@ -174,7 +174,7 @@ func TestLatest_WhatTheMakerCallsTheNewestComesFirst(t *testing.T) {
 			t.Errorf("%s: Latest = %q, %v; want %q", name, got, err, tc.get)
 		}
 	}
-	if got, err := fakeSources(t, beta).Latest(t.Context(), &Tool{Source: "npm:x", Prereleases: new(true)}, nil); err != nil || got != "1.1.0-beta.2" {
+	if got, err := fakeSources(t, beta).Latest(t.Context(), &Tool{Source: "npm:x", Prereleases: new(true)}, nil); err != nil || got != "1.1.0-beta-2" {
 		t.Errorf("with the switch: Latest = %q, %v; want the highest", got, err)
 	}
 }

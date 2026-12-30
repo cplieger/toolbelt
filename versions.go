@@ -732,26 +732,17 @@ func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg, latest stri
 	return latest, fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
 }
 
-// npmTags is the version each of pkg's tags names, without npmVariant's.
+// npmTags is the version each of pkg's tags names, without systemBuild's.
 func (v *versionResolver) npmTags(ctx context.Context, pkg string) ([]string, error) {
 	var tags map[string]string
 	err := v.getJSON(ctx, labelRegistry, weburl.New("https://registry.npmjs.org/-/package/"+url.PathEscape(pkg)+"/dist-tags"), &tags)
-	all := slices.Collect(maps.Values(tags))
-	return slices.DeleteFunc(slices.Clone(all), func(version string) bool {
-		return npmVariant(version, func(other string) bool { return slices.Contains(all, other) })
-	}), err
+	return slices.DeleteFunc(slices.Collect(maps.Values(tags)), systemBuild.MatchString), err
 }
 
-// npmVariant reports a build for one system that a maker publishes beside a
-// listed prerelease: 1.0.0-rc.1-linux-x64 beside 1.0.0-rc.1.
-func npmVariant(version string, listed func(string) bool) bool {
-	for i, c := range version {
-		if c == '-' && isPrereleaseTag(version[:i], "") && listed(version[:i]) {
-			return true
-		}
-	}
-	return false
-}
+// systemBuild matches a version for one system that a maker publishes beside the
+// one for all, 1.0.0-rc.1-linux-x64, by the names of
+// https://nodejs.org/api/process.html#processplatform.
+var systemBuild = regexp.MustCompile(`-(aix|android|darwin|freebsd|linux|openbsd|sunos|win32)\b`)
 
 // latestPyPI reads info.version from PyPI's JSON for pkg, the newest release.
 // The document also holds every release's files, several MiB for a busy

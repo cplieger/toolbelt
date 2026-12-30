@@ -562,7 +562,7 @@ func npmOffers(r io.Reader) ([]offer, error) {
 	}
 	out := make([]offer, 0, len(deprecated))
 	for version, bad := range deprecated {
-		if npmVariant(version, func(other string) bool { _, ok := deprecated[other]; return ok }) {
+		if systemBuild.MatchString(version) {
 			continue
 		}
 		out = append(out, offer{version: version, out: times[version], withdrawn: bad})
