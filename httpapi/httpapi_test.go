@@ -292,12 +292,13 @@ func TestRoutes_DependentsConflict(t *testing.T) {
 	var jr JobResponse
 	call(t, srv, http.MethodPost, "/api/tools", addBody("base"), &jr)
 	waitDone(t, srv, jr.Job.ID)
-	body := `{"name":"dep","source":"manual","version":"1","requires":["base"],` +
-		strings.TrimPrefix(addBody("dep"), `{"name":"dep","source":"manual","version":"1",`)
-	call(t, srv, http.MethodPost, "/api/tools", body, &jr)
-	waitDone(t, srv, jr.Job.ID)
+	for _, name := range []string{"dep", "dep2"} {
+		head := `{"name":"` + name + `","source":"manual","version":"1",`
+		call(t, srv, http.MethodPost, "/api/tools", head+`"requires":["base"],`+strings.TrimPrefix(addBody(name), head), &jr)
+		waitDone(t, srv, jr.Job.ID)
+	}
 
-	// DELETE without force: 409 has_dependents naming dep.
+	// DELETE without force: 409 has_dependents naming both.
 	var conflict struct {
 		Code       string   `json:"code"`
 		Dependents []string `json:"dependents"`
@@ -305,21 +306,21 @@ func TestRoutes_DependentsConflict(t *testing.T) {
 	if code := call(t, srv, http.MethodDelete, "/api/tools/base", "", &conflict); code != http.StatusConflict {
 		t.Fatalf("DELETE with dependents = %d", code)
 	}
-	if conflict.Code != "tool_has_dependents" || len(conflict.Dependents) != 1 || conflict.Dependents[0] != "dep" {
+	if conflict.Code != "tool_has_dependents" || !slices.Equal(conflict.Dependents, []string{"dep", "dep2"}) {
 		t.Fatalf("conflict body = %+v", conflict)
 	}
 
-	// A yes that leaves dep out is no yes to it.
-	for _, force := range []string{"1", "other"} {
+	// A yes that leaves one out is no yes to it.
+	for _, force := range []string{"1", "other", "dep"} {
 		if code := call(t, srv, http.MethodDelete, "/api/tools/base?force="+force, "", &conflict); code != http.StatusConflict {
 			t.Fatalf("DELETE with force=%s = %d, want 409", force, code)
 		}
 	}
 	var rm RemoveResponse
-	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=dep,other", "", &rm); code != http.StatusAccepted {
-		t.Fatalf("DELETE that names dep = %d", code)
+	if code := call(t, srv, http.MethodDelete, "/api/tools/base?force=x,dep&force=dep2", "", &rm); code != http.StatusAccepted {
+		t.Fatalf("DELETE that names both = %d", code)
 	}
-	if rm.Job == nil || len(rm.Dependents) != 1 {
+	if rm.Job == nil || len(rm.Dependents) != 2 {
 		t.Fatalf("remove response = %+v", rm)
 	}
 }

@@ -142,12 +142,12 @@ func (a *aptIndex) stale() bool {
 
 // Search ranks the package list against a query. It returns (nil, 0,
 // false) when no index is available, which a consumer must render as "apt
-// search is unavailable", not as an empty result. A query shorter than
-// aptMinQuery returns nothing: one character matches tens of thousands of
-// names.
+// search is unavailable", not as an empty result. A query without a word of
+// aptMinQuery bytes returns nothing: one character matches tens of thousands
+// of names.
 func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
-	q := strings.ToLower(strings.TrimSpace(query))
-	if a == nil || len(q) < aptMinQuery {
+	typed := func(word string) bool { return len(word) >= aptMinQuery }
+	if a == nil || !slices.ContainsFunc(newSearchText(query).words, typed) {
 		return nil, 0, a != nil && a.ready()
 	}
 	a.mu.RLock()
@@ -155,11 +155,11 @@ func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
 	if len(a.names) == 0 {
 		return nil, 0, false
 	}
-	hits, matched = rankAptNames(a.names, q)
+	hits, matched = rankAptNames(a.names, query)
 	return hits, matched, true
 }
 
-// aptMinQuery is the shortest query the package corpus answers.
+// aptMinQuery is the shortest word the package corpus answers.
 const aptMinQuery = 2
 
 // aptSearchLimit caps the apt result block. It is capped independently
@@ -191,9 +191,10 @@ func rankAptNames(names map[string]string, q string) (hits []AptHit, matched int
 		hit   AptHit
 		score int
 	}
+	text := newSearchText(q)
 	var ranked []scored
 	for name, desc := range names {
-		_, score := Match(name, nil, desc, q)
+		_, score := text.match(name, nil, desc)
 		if score == 0 {
 			continue
 		}
