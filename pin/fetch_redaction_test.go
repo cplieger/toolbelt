@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -47,7 +49,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", fmt.Sprintf("https://%s@gone.example.test:%d/%s?sig=%s", marker, closedAddr.Port(), marker, marker))
 				w.WriteHeader(http.StatusFound)
 			},
-			want:  "fetching the archive failed. Nothing answers at the server's address and port",
+			want:  "fetching the archive failed at a redirect. Nothing answers at the server's address and port",
 			cause: syscall.ECONNREFUSED,
 		},
 		"status with a reason phrase": {
@@ -61,7 +63,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				_, _ = buf.WriteString("HTTP/1.1 403 " + marker + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 				_ = buf.Flush()
 			},
-			want: "fetching the archive: unexpected status 403",
+			want: "fetching the archive: HTTP 403. The server does not allow this",
 		},
 	}
 	for name, tc := range tests {
@@ -336,7 +338,7 @@ func TestHTTPFetchNonOKDoesNotWaitForTheBody(t *testing.T) {
 	admitLoopback(t, srv.URL)
 	start := time.Now()
 	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "unexpected status 500") {
+	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Errorf("error = %v, want the status", err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
@@ -509,7 +511,7 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 			}
 			t.Cleanup(func() { fetchTestOptions = nil })
 			raw := fmt.Sprintf("https://origin.example.test:%d/a.zip", originAddr.Port())
-			want := "fetching the archive from origin.example.test failed. " + tc.want
+			want := "fetching the archive failed at a redirect. " + tc.want
 			if err := httpFetch(t.Context(), weburl.New(raw), io.Discard, nil, nil); err == nil || err.Error() != want {
 				t.Errorf("httpFetch = %v, want %q", err, want)
 			}
@@ -532,4 +534,23 @@ func (r nameResolver) LookupNetIP(_ context.Context, _, host string) ([]netip.Ad
 		return []netip.Addr{a}, nil
 	}
 	return nil, errors.New("no such host")
+}
+
+// A search of the log for a word such as refused still finds a failed fetch,
+// behind whatever the install wraps around it.
+func TestFailedFetch_HasTheWordForItsCause(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want []any
+	}{
+		"a refused address": {fetchFailure("x", &ssrf.Error{Kind: ssrf.KindNonPublicIP}), []any{"reason", "install: x", "cause", "non_public_ip"}},
+		"a dead proxy":      {fetchFailure("x", &ssrf.ProxyError{Reason: ssrf.ProxyDialFailed}), []any{"reason", "install: x", "cause", "dial_failed"}},
+		"a refused dial":    {fetchFailure("x", syscall.ECONNREFUSED), []any{"reason", "install: x", "cause", "refused"}},
+		"a status":          {fetchFailure("x", &httpclient.StatusError{Code: http.StatusNotFound}), []any{"reason", "install: x"}},
+		"no fetch":          {errors.New("x"), []any{"reason", "install: x"}},
+	} {
+		if got := failedFetch(fmt.Errorf("install: %w", tc.err)); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: failedFetch = %v, want %v", name, got, tc.want)
+		}
+	}
 }

@@ -463,7 +463,7 @@ func TestHTTPFetchRefusesEmptyAndNonOK(t *testing.T) {
 		},
 		"not found": {
 			handler: func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
-			want:    "unexpected status",
+			want:    "HTTP 404",
 		},
 	}
 	for name, tc := range tests {

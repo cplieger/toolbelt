@@ -13,9 +13,9 @@ The error of a failed request ended in a word such as `refused` or `dns_failed`.
 | `fetch catalog failed at the outbound proxy: dial_failed` | `fetch catalog failed. The proxy could not be reached` |
 | `fetching the archive from example.com refused: bad_port` | `fetching the archive from example.com failed. The address uses a port that is not allowed` |
 
-The error codes stay the same, and so does what `errors.Is` and `errors.As` find.
+The error codes stay the same, and so does what `errors.Is` and `errors.As` find. In the log, `pin`'s line `install failed` has the old word as `cause`, and httpclient's own lines keep theirs.
 
-1. If an alert, a log query or a test of yours looks for one of the old words, look for the new sentence.
+1. If a test of yours, or a log query on `pin`'s `reason`, looks for one of the old words, look for the new sentence or for `cause`.
 
 ## Archives are unpacked by a library of its own
 
