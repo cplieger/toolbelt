@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cplieger/go/core/slogx/capture"
 	"github.com/cplieger/go/ssrf/v2"
 )
 
@@ -155,11 +154,11 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	logger, rec := capture.New()
+	var log lockedBuffer
 	dir := t.TempDir()
 	e, err := New(&Config{
 		ConfigDir: dir, ToolsDir: filepath.Join(dir, "tools"),
-		Logger:  logger,
+		Logger:  slog.New(slog.NewTextHandler(&log, nil)),
 		Refresh: &CatalogRefresh{URL: "https://1.1.1.1/tool-catalog.json"},
 		Proxy:   func(*http.Request) (*url.URL, error) { return proxyURL, nil },
 	})
@@ -175,9 +174,7 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
-	if got := logged(rec); !strings.Contains(got, "job failed") || !strings.Contains(got, "cause=refused") {
-		t.Errorf("log = %s; want the failed job with its cause", got)
-	}
+	wantLogged(t, &log, `kind=catalog-refresh reason="" cause=refused`)
 }
 
 // TestRequestError_OtherSchemeIsARefusal pins how a fetch to a scheme other
