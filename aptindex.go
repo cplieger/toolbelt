@@ -147,7 +147,7 @@ func (a *aptIndex) stale() bool {
 // of names.
 func (a *aptIndex) Search(query string) (hits []AptHit, matched int, ok bool) {
 	typed := func(word string) bool { return len(word) >= aptMinQuery }
-	if a == nil || !slices.ContainsFunc(searchWords(query), typed) {
+	if a == nil || !slices.ContainsFunc(newSearchText(query).words, typed) {
 		return nil, 0, a != nil && a.ready()
 	}
 	a.mu.RLock()
@@ -191,10 +191,10 @@ func rankAptNames(names map[string]string, q string) (hits []AptHit, matched int
 		hit   AptHit
 		score int
 	}
-	words := searchWords(q)
+	text := newSearchText(q)
 	var ranked []scored
 	for name, desc := range names {
-		_, score := matchWords(name, nil, desc, words)
+		_, score := text.match(name, nil, desc)
 		if score == 0 {
 			continue
 		}

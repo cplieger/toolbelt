@@ -430,7 +430,7 @@ func (c *Catalog) SearchUnavailable(query string) []CatalogEntry {
 // [CompareRank], shared with the Debian package corpus. The cap is the
 // engine's, applied after its installed filter (see cutSearch).
 func rankEntries(entries map[string]CatalogEntry, q string) []CatalogEntry {
-	words := searchWords(q)
+	text := newSearchText(q)
 	type scored struct {
 		e     CatalogEntry
 		score int
@@ -438,7 +438,7 @@ func rankEntries(entries map[string]CatalogEntry, q string) []CatalogEntry {
 	var hits []scored
 	for name := range entries {
 		e := entries[name]
-		_, score := matchWords(name, e.Aliases, e.Description, words)
+		_, score := text.match(name, e.Aliases, e.Description)
 		if score == 0 {
 			continue
 		}
@@ -475,19 +475,26 @@ const (
 
 // Match reports how query hits an entry, and how strongly, on the one scale
 // every corpus shares, so a merged list sorts on it directly (see
-// [CompareRank]). Every word of query must stand in the name, an alias or the
-// description, without case and accents, and the weakest hit counts; what
-// stands in double quotes is one piece. Pass nil aliases for a corpus that has
-// none. Score 0 means no match and pairs with MatchNone, and an empty query
-// scores 0; [Catalog.Search] answers that query with the featured set instead.
+// [CompareRank]). The query is looked for as it is typed, without case and
+// accents, and then word by word: every word must stand in the name, an alias
+// or the description, and the weakest hit counts. What stands in double quotes
+// is one word. Pass nil aliases for a corpus that has none. Score 0 means no
+// match and pairs with MatchNone, and an empty query scores 0;
+// [Catalog.Search] answers that query with the featured set instead.
 func Match(name string, aliases []string, description, query string) (kind MatchKind, score int) {
-	return matchWords(name, aliases, description, searchWords(query))
+	text := newSearchText(query)
+	return text.match(name, aliases, description)
 }
 
-// searchWords are the pieces of query that a hit must have, folded.
-func searchWords(query string) []string {
-	var words []string
-	for rest := strings.TrimSpace(textfold.Fold(query)); rest != ""; rest = strings.TrimSpace(rest) {
+// searchText is a query, folded, and its words.
+type searchText struct {
+	whole string
+	words []string
+}
+
+func newSearchText(query string) searchText {
+	t := searchText{whole: strings.TrimSpace(textfold.Fold(query))}
+	for rest := t.whole; rest != ""; rest = strings.TrimSpace(rest) {
 		end := strings.IndexFunc(rest, unicode.IsSpace)
 		if end < 0 {
 			end = len(rest)
@@ -499,17 +506,24 @@ func searchWords(query string) []string {
 			}
 		}
 		if word != "" {
-			words = append(words, word)
+			t.words = append(t.words, word)
 		}
 		rest = after
 	}
-	return words
+	slices.Sort(t.words)
+	t.words = slices.Compact(t.words)
+	return t
 }
 
-// matchWords is Match for a query that searchWords has taken apart.
-func matchWords(name string, aliases []string, description string, words []string) (kind MatchKind, score int) {
+func (t *searchText) match(name string, aliases []string, description string) (kind MatchKind, score int) {
+	if len(t.words) == 0 {
+		return MatchNone, 0
+	}
 	name, description = textfold.Fold(name), textfold.Fold(description)
-	for i, word := range words {
+	if kind, score = matchWord(name, aliases, description, t.whole); score > 0 {
+		return kind, score
+	}
+	for i, word := range t.words {
 		k, s := matchWord(name, aliases, description, word)
 		if s == 0 {
 			return MatchNone, 0
@@ -518,10 +532,13 @@ func matchWords(name string, aliases []string, description string, words []strin
 			kind, score = k, s
 		}
 	}
+	if len(t.words) > 1 {
+		score /= 2 // below a text that has the words as they are typed
+	}
 	return kind, score
 }
 
-// matchWord is matchWords for one word; name and description are folded.
+// matchWord is match for one word; name and description are folded.
 func matchWord(name string, aliases []string, description, word string) (kind MatchKind, score int) {
 	switch {
 	case name == word:
@@ -543,11 +560,11 @@ func matchWord(name string, aliases []string, description, word string) (kind Ma
 	if strings.Contains(name, word) {
 		return MatchName, 50
 	}
-	if inAlias {
-		return MatchAlias, 40
-	}
 	if strings.Contains(description, word) {
 		return MatchDescription, 20
+	}
+	if inAlias {
+		return MatchAlias, 20
 	}
 	return MatchNone, 0
 }
