@@ -6,6 +6,7 @@ This page lists each change that needs something from your code or your operator
 
 Since `v3.16.0-dev.212`, an update moved a tool on a prerelease to the newest release, unless its entry had `"prereleases": true`. Now such a tool goes on to newer prereleases without the field, on every source that has them. A tool on a release gets releases, as before.
 
+- A tool whose maker has published only prereleases can be added without a version again on npm, PyPI and crates.io, and now on the other sources too.
 - `"prereleases": false` is new. It keeps a tool to releases, and `PATCH` with `false` writes it.
 - In Go, `Tool.Prereleases` and `AddRequest.Prereleases` are a `*bool`, where nil means that nobody said anything. `ToolInfo.Prereleases` and the row in the list stay a bool, and say what an update does.
 

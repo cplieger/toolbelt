@@ -110,10 +110,11 @@ type latestKey struct {
 	versionPrefix string
 	allowPre      bool
 	asVersion     bool
+	first         bool
 }
 
 func toolLatestKey(t *Tool, aq *AquaPackage) latestKey {
-	key := latestKey{source: t.Source, allowPre: t.Prereleases != nil && *t.Prereleases, asVersion: onPrerelease(t, aq)}
+	key := latestKey{source: t.Source, allowPre: t.Prereleases != nil && *t.Prereleases, asVersion: onPrerelease(t, aq), first: firstVersion(t)}
 	if ref, ok := strings.CutPrefix(t.Source, SourceAqua+":"); ok {
 		owner, repo, _ := aquaRepo(ref, aq)
 		key.repo = owner + "/" + repo
@@ -149,7 +150,11 @@ func onPrerelease(t *Tool, aq *AquaPackage) bool {
 	return t.Prereleases == nil && kind != SourceApt && kind != SourceManual && orderOf(t.Source, aq).prerelease(t.Version)
 }
 
-// latest is Latest, and says whether prereleases counted. A version that reads as
+// firstVersion reports a tool that has no version yet and no word on prereleases.
+func firstVersion(t *Tool) bool { return t.Prereleases == nil && t.Version == "" }
+
+// latest is Latest, and says whether prereleases counted. They do for a first
+// version where the maker has published nothing else. A version that reads as
 // one says nothing where the maker's finished versions do too, such as
 // 4.7.2-stable, so the newest finished one is asked for first.
 func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) (latest string, pre bool, err error) {
@@ -162,7 +167,11 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 	}
 	pre = t.Prereleases != nil && *t.Prereleases
 	latest, err = v.resolve(ctx, t.Source, pre, aq)
-	if onPrerelease(t, aq) && (verdict.Is(err, errOnlyPrereleases) || err == nil && !orderOf(t.Source, aq).prerelease(latest)) {
+	on, alone := onPrerelease(t, aq), verdict.Is(err, errOnlyPrereleases)
+	switch {
+	case alone && (on || firstVersion(t)) && latest != "":
+		pre, err = true, nil
+	case alone && (on || firstVersion(t)), on && err == nil && !orderOf(t.Source, aq).prerelease(latest):
 		pre = true
 		latest, err = v.resolve(ctx, t.Source, pre, aq)
 	}
@@ -703,14 +712,15 @@ func (v *versionResolver) latestNpm(ctx context.Context, pkg string, allowPre bo
 		return "", noVersion("npm package", pkg)
 	}
 	if isPrereleaseTag(doc.Version, "") {
-		return v.taggedNpmRelease(ctx, pkg)
+		return v.taggedNpmRelease(ctx, pkg, doc.Version)
 	}
 	return doc.Version, nil
 }
 
 // taggedNpmRelease is the highest release a tag names, for a maker whose latest
-// tag names a prerelease.
-func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg string) (string, error) {
+// tag names a prerelease. Without one it is that prerelease beside
+// errOnlyPrereleases: another tag may name a higher one, of every night say.
+func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg, latest string) (string, error) {
 	tags, err := v.npmTags(ctx, pkg)
 	if err != nil {
 		return "", err
@@ -718,7 +728,7 @@ func (v *versionResolver) taggedNpmRelease(ctx context.Context, pkg string) (str
 	if pick := latestTag(tags, "", false); pick != "" {
 		return pick, nil
 	}
-	return "", fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
+	return latest, fmt.Errorf("npm package %q: %w", pkg, errOnlyPrereleases)
 }
 
 // npmTags is the version each of pkg's tags names.

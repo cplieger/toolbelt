@@ -88,7 +88,9 @@ An entry with `prereleases` takes a newer prerelease when there is one, and that
 
 A tool that is on a prerelease goes on to newer ones by itself, as if it had the field, until a release with a higher number comes. A tool whose maker writes finished versions that way, such as `4.7.2-stable`, does not count as one.
 
-With `"prereleases": false`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases then stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
+If a tool's maker has published only prereleases, adding the tool without a version installs the newest one, and the tool goes on from there. On npm, that is the version that the maker's `latest` tag names. A pseudo-version counts as a prerelease, so a Go module with no tagged version is such a tool.
+
+With `"prereleases": false`, an update moves an installed prerelease to the newest release, even a lower one. A tool whose maker has published only prereleases then stays where it is, and the job's output says why. Adding such a tool without a version fails and names the field.
 
 With `min_release_age_days` in `tools.json`, a new version waits that many days. An attack on a package is often found within hours, and a broken release is often replaced within a day. The wait also holds back security fixes, so an update that names a tool takes its newest version at once.
 

@@ -88,8 +88,8 @@ type Tool struct {
 	// Prereleases lets an update take a version its maker marks as not
 	// finished, when it is the highest there is. False keeps an update to
 	// releases, a lower one too where a prerelease is installed. Nil means as
-	// the version is: a tool on a prerelease goes on to newer ones. The catalog
-	// cannot set it. A manual or apt: entry may not have it true.
+	// the version is: a tool on a prerelease goes on to newer ones, and a first
+	// version may be one where the maker has nothing else. The catalog cannot set it. A manual or apt: entry may not have it true.
 	Prereleases *bool `json:"prereleases,omitempty"`
 	// Disabled marks the entry a template: recorded intent whose
 	// install is explicitly bypassed. The reconciler uninstalls a

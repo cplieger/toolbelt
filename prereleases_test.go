@@ -103,14 +103,14 @@ func TestLatest_PrereleasesBySource(t *testing.T) {
 	}
 }
 
-// A maker who has published prereleases alone is followed only with the switch,
-// at every source.
-func TestLatest_PrereleasesAloneNeedTheSwitch(t *testing.T) {
+// A maker who has published prereleases alone: a tool begins with one and goes
+// on, at every source, unless the switch says no or it is on a release.
+func TestLatest_AMakerWithPrereleasesAlone(t *testing.T) {
 	routes := map[string]string{
 		"api.github.com/repos/o/r/releases":        `[{"tag_name":"v1.0.0-rc.1","prerelease":true,"assets":[{"name":"r"}]}]`,
 		"api.github.com/repos/o/nightly/releases":  `[{"tag_name":"nightly","prerelease":true}]`,
 		"registry.npmjs.org/x/latest":              `{"version":"1.0.0-beta.3"}`,
-		"registry.npmjs.org/-/package/x/dist-tags": `{"latest":"1.0.0-beta.3"}`,
+		"registry.npmjs.org/-/package/x/dist-tags": `{"latest":"1.0.0-beta.3","placeholder":"0.0.0-placeholder"}`,
 		"pypi.org/pypi/x/json":                     `{"info":{"version":"1.0.0.dev3"},"releases":{"1.0.0.dev3":[{}]}}`,
 		"crates.io/api/v1/crates/x":                `{"crate":{"max_version":"1.0.0-beta.3","max_stable_version":null,"newest_version":"1.0.0-beta.3"}}`,
 	}
@@ -123,17 +123,45 @@ func TestLatest_PrereleasesAloneNeedTheSwitch(t *testing.T) {
 		fmt.Fprint(w, body)
 	}))
 	for source, want := range map[string]string{"release:github/o/r": "v1.0.0-rc.1", "npm:x": "1.0.0-beta.3", "pip:x": "1.0.0.dev3", "cargo:x": "1.0.0-beta.3"} {
-		if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: source}, nil); !errors.Is(err, errOnlyPrereleases) {
-			t.Errorf("%s: Latest = %q, %v; want errOnlyPrereleases", source, got, err)
-		}
-		for name, tool := range map[string]*Tool{"with the switch": {Source: source, Prereleases: new(true)}, "on a prerelease": {Source: source, Version: "0.9.0-beta.1"}} {
-			if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), tool, nil); err != nil || got != want {
-				t.Errorf("%s %s: Latest = %q, %v; want %q", source, name, got, err, want)
+		v := newTestVersionResolver(srv.Client())
+		for name, tool := range map[string]*Tool{"new, switched off": {Source: source, Prereleases: new(false)}, "on a release": {Source: source, Version: "0.9.0"}} {
+			if got, err := v.Choose(t.Context(), tool, nil, 0, offer{}); !errors.Is(err, errOnlyPrereleases) {
+				t.Errorf("%s %s: Choose = %q, %v; want errOnlyPrereleases", source, name, got.take, err)
 			}
+		}
+		for name, tool := range map[string]*Tool{"new": {Source: source}, "with the switch": {Source: source, Prereleases: new(true)}, "on a prerelease": {Source: source, Version: "0.9.0-beta.1"}} {
+			if got, err := v.Choose(t.Context(), tool, nil, 0, offer{}); err != nil || got.take != want || !got.pre {
+				t.Errorf("%s %s: Choose = %q, prereleases %v, %v; want %q", source, name, got.take, got.pre, err, want)
+			}
+		}
+		if got := v.Cached(&Tool{Source: source, Version: "0.9.0"}, nil); got.take != "" {
+			t.Errorf("%s: a tool on a release is offered %q", source, got.take)
 		}
 	}
 	if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "release:github/o/nightly", Prereleases: new(true)}, nil); !errors.Is(err, errNoNumbered) {
 		t.Errorf("a rolling tag alone: Latest = %q, %v; want errNoNumbered", got, err)
+	}
+}
+
+// A maker's nightly has a higher number than what the maker calls the latest,
+// and is taken only with the switch.
+func TestLatest_NpmsLatestTagBeforeANightly(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/latest") {
+			fmt.Fprint(w, `{"version":"1.0.0-beta.4"}`)
+			return
+		}
+		fmt.Fprint(w, `{"latest":"1.0.0-beta.4","nightly":"1.0.0-nightly.77"}`)
+	}))
+	for want, tools := range map[string][]*Tool{
+		"1.0.0-beta.4":     {{Source: "npm:x"}, {Source: "npm:x", Version: "1.0.0-beta.3"}},
+		"1.0.0-nightly.77": {{Source: "npm:x", Prereleases: new(true)}},
+	} {
+		for _, tool := range tools {
+			if got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), tool, nil); err != nil || got != want {
+				t.Errorf("Latest(%+v) = %q, %v; want %q", tool, got, err, want)
+			}
+		}
 	}
 }
 
@@ -159,7 +187,7 @@ func TestLatest_AGitHubRepositoryWithPrereleasesAlone(t *testing.T) {
 		fmt.Fprint(w, releases)
 	}))
 	for source, only := range map[string]bool{"release:github/o/r": true, "release:github/o/gone": false} {
-		_, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: source}, nil)
+		_, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: source, Version: "v0.9.0"}, nil)
 		if err == nil || errors.Is(err, errOnlyPrereleases) != only {
 			t.Errorf("%s: Latest = %v, want an error that names prereleases: %v", source, err, only)
 		}

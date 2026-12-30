@@ -626,7 +626,7 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 			routes: map[string]string{"go.dev/dl/": `[{"version":"go1.28rc1"}]`},
 		},
 		{
-			name: "github tag list", source: "aqua:o/r", aq: &AquaPackage{VersionSource: "github_tag"}, pre: "v3.0.0-beta.1", want: "v3.0.0-rc.1",
+			name: "github tag list", source: "aqua:o/r", aq: &AquaPackage{VersionSource: "github_tag"}, stable: "v2.0.0", pre: "v3.0.0-beta.1", want: "v3.0.0-rc.1",
 			routes: map[string]string{"api.github.com/repos/o/r/tags": `[{"name":"v3.0.0-rc.1"}]`},
 		},
 		{
@@ -641,7 +641,7 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 			},
 		},
 		{
-			name: "go module pseudo-version", source: "go:mvdan.cc/unparam", pre: pseudo, want: pseudo,
+			name: "go module pseudo-version", source: "go:mvdan.cc/unparam", stable: "v0.1.0", pre: pseudo, want: pseudo,
 			routes: map[string]string{
 				"proxy.golang.org/mvdan.cc/unparam/@v/list":               "",
 				"proxy.golang.org/mvdan.cc/unparam/@latest":               `{"Version":"` + pseudo + `"}`,
@@ -669,7 +669,7 @@ func TestLatest_OnlyPrereleasesListed(t *testing.T) {
 		})
 		t.Run(tc.name+" answers a row that does", func(t *testing.T) {
 			v := newTestVersionResolver(srv.Client())
-			for _, tool := range []*Tool{{Source: tc.source, Version: tc.pre}, {Source: tc.source, Version: tc.stable, Prereleases: new(true)}} {
+			for _, tool := range []*Tool{{Source: tc.source}, {Source: tc.source, Version: tc.pre}, {Source: tc.source, Version: tc.stable, Prereleases: new(true)}} {
 				got, err := v.Latest(t.Context(), tool, tc.aq)
 				if err != nil || got != tc.want {
 					t.Errorf("Latest(recorded %q) = %q, %v; want %q", tool.Version, got, err, tc.want)
@@ -1587,7 +1587,7 @@ func TestLatestGoModule_LatestPseudoVersionWithNoGoMod(t *testing.T) {
 	})
 	t.Run("a stable row", func(t *testing.T) {
 		v, asked := goProxy(t, routes)
-		got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m"}, nil)
+		got, err := v.Latest(t.Context(), &Tool{Source: "go:example.com/m", Version: "v0.1.0"}, nil)
 		if !errors.Is(err, errOnlyPrereleases) || slices.Contains(*asked, mod) {
 			t.Errorf("Latest = %q, %v after asking %v; want errOnlyPrereleases without asking for %s", got, err, *asked, mod)
 		}
