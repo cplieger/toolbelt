@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/cplieger/forgeapi/v3"
-	"github.com/cplieger/toolbelt/v3/internal/unpack"
 )
 
 // The release source's install path. Selection is release.go's job;
@@ -93,7 +92,7 @@ func releaseSpec(rr releaseRef, name, version string, assets []string, hints *Re
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", name, version, err)
 	}
-	_, format := unpack.FormatOf(choice.Asset)
+	_, format := formatOf(choice.Asset)
 	spec := &InstallSpec{
 		URL:    releaseDownloadURL(rr, version, choice.Asset),
 		Format: format,

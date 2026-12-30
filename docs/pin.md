@@ -72,7 +72,7 @@ A former directory that cannot be examined keeps its own links for the same reas
 
 The format comes from the extension of the URL `New` resolves, one of `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.xz`, `.txz` or `.tar.zst`. `.tar.xz` and `.txz` need `xz`, and `.tar.zst` needs `zstd`, in `/usr/bin` or `/bin` of your image. The unpacker runs it with a `PATH` of those two directories alone, as the engine does.
 
-The archive is unpacked with the engine's own unpacker, which applies the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's. One archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
+The archive is unpacked as the engine unpacks one, with the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's. One archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
 A host that resolves to a private address, as split-horizon DNS can answer, or a port other than 443, is refused before any request is sent, with an error such as `fetching the archive from prod.example.com refused: non_public_ip`. The host named is always the one in `URLTemplate`, even when a redirect was refused. A redirect whose `Location` names `localhost`, a host name with no dot, or an address that is not public, such as `https://127.0.0.1/`, is refused before any request goes there, with `fetching the archive failed at a redirect`.
 

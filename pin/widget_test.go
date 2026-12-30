@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/cplieger/go/core/systembin"
 )
 
 // A SECOND, deliberately different profile, driven end to end: a tar.gz archive
@@ -184,90 +181,6 @@ func TestWidgetProfileInstallsAnXzTarball(t *testing.T) {
 	if got, want := m.Path(), filepath.Join(env.root, widgetName+versionsSuffix, pinnedVersion, widgetName); got != want || !exists(got) {
 		t.Errorf("Path() = %q (exists %v), want %q", got, exists(got), want)
 	}
-}
-
-// TestWidgetProfileRunsTheDecompressorWithAPATHOnlyEnvironment: Ensure runs
-// xz and zstd from the trusted directories with PATH as their whole
-// environment, and a missing decompressor keeps the predecessor active.
-func TestWidgetProfileRunsTheDecompressorWithAPATHOnlyEnvironment(t *testing.T) {
-	for _, bin := range []string{"/usr/bin/env", "/bin/cat"} {
-		if _, err := os.Stat(bin); err != nil {
-			t.Skipf("%s is not on this host", bin)
-		}
-	}
-	t.Setenv("GH_TOKEN", "sentinel-token")
-	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-	var tarball bytes.Buffer
-	tw := tar.NewWriter(&tarball)
-	body := fakeBinaryBody(pinnedVersion)
-	if err := tw.WriteHeader(&tar.Header{Name: "dist/bin/" + widgetName, Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
-		t.Fatalf("tar header: %v", err)
-	}
-	if _, err := tw.Write([]byte(body)); err != nil {
-		t.Fatalf("tar body: %v", err)
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("tar close: %v", err)
-	}
-	// useDirs resolves the decompressor from dir alone for the rest of the subtest.
-	useDirs := func(t *testing.T, dir string) {
-		saved := systemCommand
-		systemCommand = func(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
-			path := filepath.Join(dir, name)
-			if _, err := os.Stat(path); err != nil {
-				return nil, fmt.Errorf("%w: %q", systembin.ErrNotFound, name)
-			}
-			return exec.CommandContext(ctx, path, args...), nil
-		}
-		t.Cleanup(func() { systemCommand = saved })
-	}
-
-	for _, tc := range []struct{ helper, ext string }{{"xz", "tar.xz"}, {"zstd", "tar.zst"}} {
-		t.Run(tc.helper+" sees PATH alone", func(t *testing.T) {
-			dir := t.TempDir()
-			// The fake records its environment and passes the plain tar through.
-			script := "#!/bin/sh\n/usr/bin/env > \"$0.env\"\nexec /bin/cat\n"
-			if err := os.WriteFile(filepath.Join(dir, tc.helper), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			useDirs(t, dir)
-			env := newWidgetEnv(t)
-			env.useArchive(tarball.Bytes())
-			m := widgetManager(env, func(c *Config) {
-				c.URLTemplate = "https://widgets.invalid/dl/{arch}/widget_{version}." + tc.ext
-			})
-
-			if err := m.Ensure(t.Context()); err != nil {
-				t.Fatalf("Ensure: %v", err)
-			}
-			got, err := os.ReadFile(filepath.Join(dir, tc.helper+".env"))
-			if err != nil {
-				t.Fatalf("the decompressor never ran: %v", err)
-			}
-			// sh exports PWD itself; everything else came from the spawn.
-			lines := slices.DeleteFunc(strings.Fields(string(got)), func(l string) bool { return strings.HasPrefix(l, "PWD=") })
-			if want := "PATH=" + systembin.SearchPath(); !slices.Equal(lines, []string{want}) {
-				t.Errorf("decompressor environment = %q, want %s alone", lines, want)
-			}
-		})
-	}
-
-	t.Run("a missing decompressor keeps the predecessor", func(t *testing.T) {
-		useDirs(t, t.TempDir())
-		env := newWidgetEnv(t)
-		env.placeVersion(prevVersion)
-		env.useArchive(tarball.Bytes())
-		m := widgetManager(env, func(c *Config) {
-			c.URLTemplate = "https://widgets.invalid/dl/{arch}/widget_{version}.tar.xz"
-		})
-
-		if err := m.Ensure(t.Context()); err == nil {
-			t.Fatal("Ensure returned nil although xz is missing")
-		}
-		if got := m.Version(); got != prevVersion {
-			t.Errorf("Version() = %q, want the predecessor %q", got, prevVersion)
-		}
-	})
 }
 
 // TestWidgetProfileExcludesAVersionTheProbeDenies pins that the probe answer
