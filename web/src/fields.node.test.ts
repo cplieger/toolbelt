@@ -40,14 +40,12 @@ const LEFT = {
   limit: {} satisfies Left<Go.ForgeRateLimit, Limit>,
   list: {
     commits: "the tag in refs says it",
-    unavailable: "what cannot be installed is not offered",
-    skipped: "the same",
+    unavailable: "the search shows them one by one",
+    skipped: "a tool this engine is too old for is among them, with that reason",
   } satisfies Left<Go.CatalogInfo, ListInfo>,
   hit: {
-    reason: "only with unavailable, which the page does not ask for",
     match: "the server's order has it already",
     featured: "the empty search shows the featured ones",
-    unavailable: "the page does not ask for these",
     apt: "the source says it",
   } satisfies Left<Go.SearchHit, SearchHit>,
   found: {} satisfies Left<Go.SearchResponse, SearchAnswer>,
