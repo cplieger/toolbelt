@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
-	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/go/unpack"
 	"github.com/cplieger/toolbelt/v3/internal/decompressor"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
@@ -150,21 +150,10 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 	if err != nil {
 		if transport.err == nil {
 			// Every round trip answered, so the client refused a redirect.
-			return fetchFailure("fetching the archive failed at a redirect", err)
+			return fetchFailure("fetching the archive failed at a redirect. "+errtext.Why(err), err)
 		}
-		if se, ok := errors.AsType[*ssrf.Error](err); ok {
-			// The host is the configured one, never a redirect's.
-			verb := "refused"
-			if se.Kind == ssrf.KindDNSFailed {
-				verb = "failed"
-			}
-			return fetchFailure(fmt.Sprintf("fetching the archive from %s %s: %s", u.Hostname(), verb, se.Kind), err)
-		}
-		if pe, ok := errors.AsType[*ssrf.ProxyError](err); ok {
-			// The reason alone: LastError can reach the app's own clients.
-			return fetchFailure("fetching the archive failed at the outbound proxy: "+pe.Reason.String(), err)
-		}
-		return transferError("fetching the archive", err)
+		// The host is the configured one, never a redirect's.
+		return transferError("fetching the archive from "+u.Hostname(), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -188,18 +177,10 @@ func (t *lastTripTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func (t *lastTripTransport) CloseIdleConnections() { t.next.CloseIdleConnections() }
 
-// transferError renders a failed transfer as op with its cancellation or its
-// failure's class.
+// transferError renders a failed transfer as op and [errtext.Why] alone:
+// LastError can reach the app's own clients.
 func transferError(op string, err error) error {
-	cause := withoutURL(err)
-	if errors.Is(cause, context.Canceled) {
-		return fetchFailure(op+" canceled", cause)
-	}
-	msg := op + " failed"
-	if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
-		msg = fmt.Sprintf("%s: %s", msg, c)
-	}
-	return fetchFailure(msg, cause)
+	return fetchFailure(op+" failed. "+errtext.Why(err), withoutURL(err))
 }
 
 // fetchError is a failed fetch: a fixed message, and a cause that errors.Is

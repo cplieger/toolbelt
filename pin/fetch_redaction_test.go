@@ -39,7 +39,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", "https://x.example:"+marker+"/a.zip")
 				w.WriteHeader(http.StatusFound)
 			},
-			want: "fetching the archive failed at a redirect",
+			want: "fetching the archive failed at a redirect. The request failed, and the cause is not known",
 		},
 		"redirect to an unreachable host": {
 			handler: func(w http.ResponseWriter, _ *http.Request) {
@@ -47,7 +47,7 @@ func TestHTTPFetchErrorsOmitRedirectAndReason(t *testing.T) {
 				w.Header().Set("Location", fmt.Sprintf("https://%s@gone.example.test:%d/%s?sig=%s", marker, closedAddr.Port(), marker, marker))
 				w.WriteHeader(http.StatusFound)
 			},
-			want:  "fetching the archive failed: refused",
+			want:  "fetching the archive from 127.0.0.1 failed. Nothing answers at the server's address and port",
 			cause: syscall.ECONNREFUSED,
 		},
 		"status with a reason phrase": {
@@ -104,7 +104,7 @@ func TestHTTPFetchBodyFailureOmitsTheCause(t *testing.T) {
 	defer srv.Close()
 	admitLoopback(t, srv.URL)
 	err := httpFetch(t.Context(), weburl.New(srv.URL+"/a.zip"), io.Discard, nil, nil)
-	if err == nil || err.Error() != "reading the archive body failed: reset" {
+	if err == nil || err.Error() != "reading the archive body failed. The connection ended before the answer was complete" {
 		t.Errorf("error = %v, want the fixed reset class with no address", err)
 	}
 	if !errors.Is(err, syscall.ECONNRESET) {
@@ -270,10 +270,10 @@ func TestHTTPFetchRefusesARedirectToALocalHost(t *testing.T) {
 			}))
 			defer origin.Close()
 			serveAs(t, map[string]*httptest.Server{"github.com": origin, "localhost": inner})
-			const want = "fetching the archive failed at a redirect"
+			const want = "fetching the archive failed at a redirect. The address "
 			err := httpFetch(t.Context(), weburl.New(asName("github.com", origin)+"/a.zip"), io.Discard, nil, nil)
-			if err == nil || err.Error() != want {
-				t.Errorf("httpFetch = %v, want %q", err, want)
+			if err == nil || !strings.HasPrefix(err.Error(), want) || strings.Contains(err.Error(), marker) {
+				t.Errorf("httpFetch = %v, want %q and why, without the address", err, want)
 			}
 		})
 	}
@@ -435,7 +435,7 @@ func TestConfigProxy_ADeadProxyReadsAsItsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "fetching the archive failed at the outbound proxy: dial_failed"
+	const want = "fetching the archive from archive.example.test failed. The proxy could not be reached"
 	if err := m.fetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard); err == nil || err.Error() != want {
 		t.Errorf("fetch through a dead proxy = %v, want %q", err, want)
 	}
@@ -451,13 +451,13 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 	defer inner.Close()
 	t.Run("a private answer for the host", func(t *testing.T) {
 		resolveTo(t, netip.MustParseAddr("192.168.1.10"))
-		const want = "fetching the archive from archive.example.test refused: non_public_ip"
+		const want = "fetching the archive from archive.example.test failed. The address is not public, and only public ones are allowed"
 		if err := httpFetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard, nil, nil); err == nil || err.Error() != want {
 			t.Errorf("httpFetch = %v, want %q", err, want)
 		}
 	})
 	t.Run("another port", func(t *testing.T) {
-		const want = "fetching the archive from archive.example.test refused: bad_port"
+		const want = "fetching the archive from archive.example.test failed. The address uses a port that is not allowed"
 		if err := httpFetch(t.Context(), weburl.New("https://archive.example.test:8443/a.zip"), io.Discard, nil, nil); err == nil || err.Error() != want {
 			t.Errorf("httpFetch = %v, want %q", err, want)
 		}
@@ -468,7 +468,7 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 		port := netip.MustParseAddrPort(strings.TrimPrefix(inner.URL, "https://")).Port()
 		fetchTestOptions = []ssrf.TransportOption{ssrf.WithAllowedPorts(port)}
 		t.Cleanup(func() { fetchTestOptions = nil })
-		const want = "fetching the archive from 127.0.0.1 refused: non_public_ip"
+		const want = "fetching the archive from 127.0.0.1 failed. The address is not public, and only public ones are allowed"
 		if err := httpFetch(t.Context(), weburl.New(inner.URL+"/a.zip"), io.Discard, nil, nil); err == nil || err.Error() != want {
 			t.Errorf("httpFetch = %v, want %q", err, want)
 		}
@@ -476,16 +476,16 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 	t.Run("a host with no DNS answer", func(t *testing.T) {
 		fetchTestOptions = []ssrf.TransportOption{ssrf.WithResolver(nameResolver{})}
 		t.Cleanup(func() { fetchTestOptions = nil })
-		const want = "fetching the archive from archive.example.test failed: dns_failed"
+		const want = "fetching the archive from archive.example.test failed. The server's name could not be looked up"
 		if err := httpFetch(t.Context(), weburl.New("https://archive.example.test/a.zip"), io.Discard, nil, nil); err == nil || err.Error() != want {
 			t.Errorf("httpFetch = %v, want %q", err, want)
 		}
 	})
 	for name, tc := range map[string]struct{ location, want string }{
-		// The test's own address policy reports its refusal as policy_denied;
-		// production's default policy says non_public_ip.
-		"a redirect to a private answer": {"https://private.example.test/a.zip", "policy_denied"},
-		"a redirect to another port":     {"https://public.example.test:8443/a.zip", "bad_port"},
+		// The test's own address policy has a sentence of its own; production's
+		// default policy says that the address is not public.
+		"a redirect to a private answer": {"https://private.example.test/a.zip", "The address leads to a place that is not allowed"},
+		"a redirect to another port":     {"https://public.example.test:8443/a.zip", "The address uses a port that is not allowed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -509,7 +509,7 @@ func TestHTTPFetchRefusesAPrivateAddress(t *testing.T) {
 			}
 			t.Cleanup(func() { fetchTestOptions = nil })
 			raw := fmt.Sprintf("https://origin.example.test:%d/a.zip", originAddr.Port())
-			want := "fetching the archive from origin.example.test refused: " + tc.want
+			want := "fetching the archive from origin.example.test failed. " + tc.want
 			if err := httpFetch(t.Context(), weburl.New(raw), io.Discard, nil, nil); err == nil || err.Error() != want {
 				t.Errorf("httpFetch = %v, want %q", err, want)
 			}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/errtext"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
@@ -33,9 +34,8 @@ type upstreamError struct{ mark, err error }
 func (e upstreamError) Error() string   { return e.err.Error() }
 func (e upstreamError) Unwrap() []error { return []error{e.mark, e.err} }
 
-// requestError renders a failed outbound request as op and the failure's
-// most specific safe detail: any other part of the error can quote the URL or
-// a server's free text. The returned error has fixed text, and the request's
+// requestError renders a failed outbound request as op and [errtext.Why]: any
+// part of the error itself can quote the URL or a server's free text. The returned error has fixed text, and the request's
 // *url.Error is reduced away, so a caller that unwraps it never gets the URL.
 func requestError(op string, err error) error {
 	cause := httpclient.LogSafeError(err)
@@ -44,25 +44,11 @@ func requestError(op string, err error) error {
 	if ue, ok := errors.AsType[*url.Error](err); ok && ue.Op == "parse" {
 		return weburl.Fixed(op+": the URL does not parse", cause)
 	}
-	msg := op + " failed"
+	msg := op + " failed. " + errtext.Why(err)
 	if fe, ok := errors.AsType[*weburl.Error](cause); ok {
 		msg = op + ": " + fe.Error()
 	} else if se, ok := errors.AsType[*httpclient.StatusError](cause); ok {
-		msg = fmt.Sprintf("%s: HTTP %d", op, se.Code)
-	} else if re, ok := errors.AsType[*ssrf.Error](cause); ok {
-		verb := "refused"
-		if re.Kind == ssrf.KindDNSFailed {
-			verb = "failed"
-		}
-		msg = fmt.Sprintf("%s %s: %s", op, verb, re.Kind)
-	} else if errors.Is(cause, context.Canceled) {
-		msg = op + " canceled"
-	} else if pe, ok := errors.AsType[*ssrf.ProxyError](cause); ok {
-		// The reason alone: the proxy's address is the operator's
-		// configuration, which a caller of the REST handler must not learn.
-		msg = op + " failed at the outbound proxy: " + pe.Reason.String()
-	} else if c := httpclient.CauseOf(cause); c != httpclient.CauseUnknown {
-		msg = fmt.Sprintf("%s failed: %s", op, c)
+		msg = fmt.Sprintf("%s: HTTP %d. %s", op, se.Code, errtext.Why(se))
 	}
 	if mark := upstreamMark(cause); mark != nil {
 		return weburl.Fixed(msg, upstreamError{mark, cause})
