@@ -101,7 +101,7 @@ func TestStateRecordLogsOnTheConfiguredLogger(t *testing.T) {
 // archive fetch's outbound checks log on slog.Default as it is when the line is
 // written, as every other line of the manager does.
 func TestArchiveFetchLogsOnTheDefaultOfTheMoment(t *testing.T) {
-	const refused = "ssrf proxy failed"
+	const refused = "ssrf.proxy.failed"
 	atNew := captureLogs(t)
 	resolveTo(t, publicAddr)
 	env := newFakeEnv(t)

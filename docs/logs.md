@@ -1,6 +1,6 @@
 # Log lines
 
-This page lists every line of toolbelt's own in `Config.Logger`. It is for whoever reads the log of an app that uses toolbelt, or writes an alert or a search on it. The libraries that toolbelt uses for its requests write lines of their own to the same logger, such as `forgeapi request` and `ssrf dial blocked`. This page does not list them.
+This page lists every line of toolbelt's own in `Config.Logger`. It is for whoever reads the log of an app that uses toolbelt, or writes an alert or a search on it. The libraries that toolbelt uses for its requests write lines of their own to the same logger, such as `forgeapi request` and `ssrf.dial.blocked`. This page does not list them.
 
 The message of each line is a fixed name of the form `<area>.<object>.<event>`, which is what an alert or a search looks for. The field `detail` says the same in a sentence for a person. The sentence can change with any version, so do not search for it. [Upgrading](migrating.md) lists a name that changes.
 
