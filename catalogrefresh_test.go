@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/ssrf/v2"
@@ -67,8 +68,6 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 	}
 	e := &Engine{
 		store:           st,
-		refresh:         cfg.Refresh,
-		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          http.DefaultClient,
 		versions:        newTestVersionResolver(http.DefaultClient),
@@ -76,6 +75,7 @@ func newRefreshEngine(t *testing.T, cfg *Config) *Engine {
 		configDir:       dir,
 		toolsDir:        toolsDir,
 	}
+	e.refresh.Store(newRefreshSource(cfg.Refresh))
 	e.initLife()
 	e.initCatalog(cfg)
 	e.inst = &installer{toolsDir: toolsDir, client: http.DefaultClient, output: func(string) {}}
@@ -961,6 +961,118 @@ func TestCatalogSchedule_ZeroIntervalIsOnDemandOnly(t *testing.T) {
 	}
 }
 
+func TestSetRefresh_TheNextFetchAsksTheNewAddress(t *testing.T) {
+	var asked []string
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Host+r.URL.Path)
+		_, _ = w.Write(catalogJSON(t, bigCatalog("new-marker", "gen-new")))
+	}))
+	dir := t.TempDir()
+	e := newRefreshEngine(t, &Config{
+		ConfigDir: dir, CatalogPath: writeBaked(t, dir, bigCatalog("old-marker", "gen-old")),
+		Refresh: &CatalogRefresh{URL: "https://old.example.com/c.json", Require: []string{"new-marker"}},
+	})
+	e.client = srv.Client()
+	const secret = "https://user:sentinel@new.example.com/c.json?key=sentinel"
+	if err := e.SetRefresh(secret, 0); err != nil {
+		t.Fatal(err)
+	}
+	if j := refreshAndWait(t, e); j.State != JobDone {
+		t.Fatalf("refresh = %s, %s", j.State, j.Error)
+	}
+	if want := []string{"new.example.com/c.json"}; !slices.Equal(asked, want) {
+		t.Errorf("asked %v, want %v", asked, want)
+	}
+	if info := e.CatalogInfo(); info.URL != secret || info.Source != CatalogSourceRemote || info.Scheduled {
+		t.Errorf("CatalogInfo = %+v, want the new address, taken from it, and no schedule", info)
+	}
+	if s := fmt.Sprintf("%+v", e.refresh.Load()); strings.Contains(s, "sentinel") {
+		t.Errorf("the source shows its secret: %s", s)
+	}
+}
+
+func TestSetRefresh_TheSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var fetches atomic.Int64
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			fetches.Add(1)
+			_, _ = w.Write(catalogJSON(t, bigCatalog("marker", "gen")))
+		}))
+		dir := t.TempDir()
+		const at = "https://example.com/c.json"
+		e := newRefreshEngine(t, &Config{
+			ConfigDir: dir, CatalogPath: writeBaked(t, dir, bigCatalog("marker", "gen")),
+			Refresh: &CatalogRefresh{URL: at},
+		})
+		e.client = srv.Client()
+		set := func(every time.Duration) {
+			t.Helper()
+			if err := e.SetRefresh(at, every); err != nil {
+				t.Fatal(err)
+			}
+		}
+		during := func(d time.Duration) int64 {
+			before := fetches.Load()
+			time.Sleep(d)
+			synctest.Wait()
+			return fetches.Load() - before
+		}
+		if n := during(48 * time.Hour); n != 0 {
+			t.Errorf("%d fetches without a schedule, want none", n)
+		}
+		set(10 * time.Hour)
+		// The jitter is a tenth either way.
+		if n := during(8 * time.Hour); n != 0 {
+			t.Errorf("%d fetches before the first interval was over, want none", n)
+		}
+		if n := during(4 * time.Hour); n != 1 {
+			t.Errorf("%d fetches in the first interval, want 1", n)
+		}
+		set(time.Minute) // held to an hour
+		if n := during(10 * time.Hour); n < 9 || n > 11 {
+			t.Errorf("%d fetches in ten hours with the shortest interval, want about 10", n)
+		}
+		n := int64(0)
+		for range 20 { // a save of the settings that changes nothing here
+			set(time.Hour)
+			n += during(30 * time.Minute)
+		}
+		if n < 9 || n > 11 {
+			t.Errorf("%d fetches in ten hours with the same interval set again and again, want about 10", n)
+		}
+		set(0)
+		if n := during(48 * time.Hour); n != 0 || e.CatalogInfo().Scheduled {
+			t.Errorf("%d fetches after the schedule was switched off, scheduled %v, want none", n, e.CatalogInfo().Scheduled)
+		}
+	})
+}
+
+func TestSetRefresh_Refuses(t *testing.T) {
+	dir := t.TempDir()
+	const at = "https://example.com/c.json"
+	e := newRefreshEngine(t, &Config{ConfigDir: dir, Refresh: &CatalogRefresh{URL: at}})
+	for name, bad := range map[string]string{
+		"nothing": "", "no HTTPS": "http://example.com/c.json", "at home": "https://192.168.1.4/c.json", "no address": "example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := e.SetRefresh(bad, time.Hour); !errors.Is(err, ErrConfig) {
+				t.Errorf("SetRefresh(%q) = %v, want ErrConfig", bad, err)
+			}
+			if info := e.CatalogInfo(); info.URL != at || info.Scheduled {
+				t.Errorf("a refused address changed something: %+v", info)
+			}
+		})
+	}
+	shutdownForTest(t, e)
+	if err := e.SetRefresh(at, time.Hour); !errors.Is(err, ErrShuttingDown) {
+		t.Errorf("SetRefresh after Shutdown = %v, want ErrShuttingDown", err)
+	}
+	other := t.TempDir()
+	if err := newRefreshEngine(t, &Config{ConfigDir: other}).SetRefresh(at, 0); !errors.Is(err, ErrRefreshNotConfigured) {
+		t.Errorf("SetRefresh without Config.Refresh = %v, want ErrRefreshNotConfigured", err)
+	}
+}
+
 func TestCatalogSwapIsRaceSafe(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(catalogJSON(t, bigCatalog("race-marker", "gen-race")))
@@ -1166,8 +1278,8 @@ func TestClampRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		shutdownForTest(t, e)
-		if e.refresh.Interval != MinCatalogRefresh || in.Interval != 10*time.Minute {
-			t.Errorf("engine interval %v, caller's %v, want %v and 10m", e.refresh.Interval, in.Interval, MinCatalogRefresh)
+		if got := e.refresh.Load().every; got != MinCatalogRefresh || in.Interval != 10*time.Minute {
+			t.Errorf("engine interval %v, caller's %v, want %v and 10m", got, in.Interval, MinCatalogRefresh)
 		}
 	})
 }
