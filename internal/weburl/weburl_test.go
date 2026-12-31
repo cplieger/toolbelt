@@ -104,8 +104,8 @@ func TestHostname(t *testing.T) {
 	for raw, want := range map[string]string{
 		secretURL:                       "dl.example",
 		"https://[2001:db8::1]:8443/p":  "2001:db8::1",
-		"https://dl.\u202eexample/x":    "dl.%E2%80%AEexample",
-		"https://dl.%C2%9B31mexample/x": "dl.%C2%9B31mexample",
+		"https://dl.\u202eexample/x":    "",
+		"https://dl.%C2%9B31mexample/x": "",
 	} {
 		if got := New(raw).Hostname(); got != want {
 			t.Errorf("New(%q).Hostname() = %q, want %q", raw, got, want)

@@ -153,7 +153,7 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 		if transport.err == nil || transport.redirected {
 			// With every round trip answered, the client refused the redirect.
 			what += " at a redirect"
-		} else if _, ok := errors.AsType[*ssrf.Error](err); ok {
+		} else if _, ok := errors.AsType[*ssrf.Error](err); ok && u.Hostname() != "" {
 			what = "fetching the archive from " + u.Hostname() + " failed"
 		}
 		return transferError(what, err)
