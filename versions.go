@@ -417,8 +417,8 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 		return version, nil
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return "", weburl.Fixed("the list of Debian packages was not ready in time", ErrUpstream)
-	case errors.Is(v.aptIdx.ensureLists(ctx), errNoLists): // apt-cache knows no package then
-		return "", weburl.Fixed("the list of Debian packages could not be fetched, as without a network", ErrUpstream)
+	case v.aptIdx.ensureLists(ctx) != nil: // apt-cache knows no package then
+		return "", weburl.Fixed("the list of Debian packages could not be fetched", ErrUpstream)
 	}
 	return "", err
 }

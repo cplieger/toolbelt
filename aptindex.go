@@ -54,24 +54,30 @@ const aptIndexTTL = 24 * time.Hour
 const aptUpdateBudget = 3 * time.Minute
 
 // aptUpdateAgain is how long a failed update counts: the next caller after that starts
-// another one. A search asks for one with each key that is pressed. A var for tests.
+// another one. It doubles with each failure in a row, up to 15 times as much, since a
+// source of the host can be broken for good. A search asks with each key that is pressed.
+// A var for tests.
 var aptUpdateAgain = time.Minute
 
 // aptListsDir is where apt stores the package indexes it downloads. A var for tests.
 var aptListsDir = "/var/lib/apt/lists"
 
-// listsFetch is one `apt-get update`. err and ended are set once done is closed.
+// listsFetch is one `apt-get update`, or the look that none is needed. The fields below
+// done are set once it is closed.
 type listsFetch struct {
-	done  chan struct{}
-	err   error
-	ended time.Time
+	first  bool // none before it in this process
+	done   chan struct{}
+	err    error
+	ended  time.Time
+	failed int  // failures in a row up to this one, 0 for a good one
+	ran    bool // apt-get ran
 }
 
-// stale reports a fetch that failed long enough ago for another one.
-func (f *listsFetch) stale() bool {
+// over reports a fetch that failed long enough ago for another one.
+func (f *listsFetch) over() bool {
 	select {
 	case <-f.done:
-		return f.err != nil && time.Since(f.ended) >= aptUpdateAgain
+		return f.err != nil && time.Since(f.ended) >= aptUpdateAgain*time.Duration(min(1<<min(f.failed-1, 4), 15))
 	default:
 		return false
 	}
@@ -86,7 +92,9 @@ func (f *listsFetch) stale() bool {
 // install error instead of costing a network round trip per converge.
 //
 // The update belongs to nobody who waits for it: one of them who gives up must not end it
-// for the others, and its failure must not last until the app is started again.
+// for the others, and its failure must not last until the app is started again. Where a
+// failed one has left a part of the lists, that part is used, and nobody waits for the
+// next try.
 func (a *aptIndex) ensureLists(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -94,69 +102,76 @@ func (a *aptIndex) ensureLists(ctx context.Context) error {
 	if err := aptUnavailable(); err != nil {
 		return err
 	}
-	f := a.fetchLists()
+	f, first := a.fetchLists()
+	if !first && aptListsOnDisk() {
+		return nil
+	}
 	select {
 	case <-f.done:
-		return f.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if f.err != nil && aptListsOnDisk() {
+		return nil
+	}
+	return f.err
 }
 
-// fetchLists is the fetch to wait for: the one that runs or worked, else a new one.
-func (a *aptIndex) fetchLists() *listsFetch {
+// fetchLists is the fetch to wait for: the one that runs or worked, else a new one. first
+// reports that none came to its end before it.
+func (a *aptIndex) fetchLists() (f *listsFetch, first bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.lists != nil && !a.lists.stale() {
-		return a.lists
+	if a.lists != nil && !a.lists.over() {
+		return a.lists, a.lists.first
 	}
-	again := a.lists != nil
-	f := &listsFetch{done: make(chan struct{})}
+	f = &listsFetch{done: make(chan struct{}), first: a.lists == nil}
+	if !f.first {
+		f.failed = a.lists.failed
+	}
 	a.lists = f
 	if a.closed {
-		f.err = ErrShuttingDown
+		f.err, f.failed = ErrShuttingDown, f.failed+1
 		close(f.done)
-		return f
+		return f, f.first
 	}
 	life := a.life
 	if life == nil {
 		life = context.Background()
 	}
 	a.refreshing.Go(func() {
-		defer close(f.done)
-		f.err = updateLists(life, again)
-		f.ended = time.Now()
+		f.ran = !f.first || !aptListsOnDisk()
+		if f.ran {
+			f.err = updateLists(life)
+		}
+		f.ended, f.failed = time.Now(), f.failed+1
+		if f.err == nil {
+			f.failed = 0
+		}
+		close(f.done)
+		// After done: a handler of the log may ask for the list itself.
+		if f.err != nil && life.Err() == nil {
+			a.log.Warn("tools.apt_index.update_failed", "detail", "apt-get update failed, so the list of packages on the disk is read as it is, and a later search or install tries again.", "reason", loggedReason(f.err))
+		}
 	})
-	return f
+	return f, f.first
 }
 
-var errNoLists = errors.New("apt-get update fetched no package list, as without a network")
-
-// updateLists runs `apt-get update` when no index is on disk, and again after one that
-// failed, since that can have fetched a part.
-func updateLists(ctx context.Context, again bool) error {
-	if !again && aptListsOnDisk() {
-		return nil
-	}
+func updateLists(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
 	defer cancel()
-	cmd, err := systemCommand(ctx, "apt-get", "-qq", "update")
+	// Without the option it ends with 0 when it reached a part of the sources or none
+	// (tried with apt 2.4.15, 2.6.2, 2.8.4 and 3.0.4).
+	cmd, err := systemCommand(ctx, "apt-get", "-qq", "-o", "APT::Update::Error-Mode=any", "update")
 	if err != nil {
 		return err
 	}
 	cmd.Env = aptEnv()
-	if err := runTail(ctx, cmd, "apt-get update"); err != nil {
-		return err
-	}
-	// apt-get ends with 0 also when it reached no server (apt 3.0.3, tried).
-	if !aptListsOnDisk() {
-		return errNoLists
-	}
-	return nil
+	return runTail(ctx, cmd, "apt-get update")
 }
 
-// aptListsOnDisk reports whether aptListsDir holds a package index. An update that
-// fetched nothing leaves the lock file and two folders there.
+// aptListsOnDisk reports whether aptListsDir holds a package index, of all sources or of
+// some. An update that fetched nothing leaves the lock file and two folders there.
 func aptListsOnDisk() bool {
 	entries, err := os.ReadDir(aptListsDir)
 	return err == nil && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.Contains(e.Name(), "_Packages") })
@@ -194,7 +209,20 @@ func (a *aptIndex) has(pkg string) bool {
 func (a *aptIndex) stale() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL
+	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL || a.behind()
+}
+
+// behind reports names that were read before the last good update. The caller holds mu.
+func (a *aptIndex) behind() bool {
+	if a.lists == nil {
+		return false
+	}
+	select {
+	case <-a.lists.done:
+		return a.lists.ran && a.lists.err == nil && a.lists.ended.After(a.fetched)
+	default:
+		return false
+	}
 }
 
 // Search ranks the package list against a query. It returns (nil, 0,
@@ -283,16 +311,19 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 	if err := a.ensureLists(ctx); err != nil {
 		return err
 	}
-	if a.ready() {
+	a.mu.RLock()
+	current := len(a.names) > 0 && !a.behind()
+	a.mu.RUnlock()
+	if current {
 		return nil
 	}
+	began := time.Now()
 	names, err := a.load(ctx)
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.names = names
-	a.fetched = time.Now()
+	a.names, a.fetched = names, began
 	a.mu.Unlock()
 	a.log.Info("tools.apt_index.loaded", "detail", "The list of Debian packages is loaded.", "packages", len(names))
 	return nil
@@ -355,8 +386,10 @@ func (a *aptIndex) refresh(ctx context.Context) {
 	a.diskRead = a.diskRead || !update
 	a.loading = true
 	a.refreshing.Go(func() {
+		_ = a.ensureLists(ctx) // which says in the log what went wrong
+		began := time.Now()
 		names, err := a.load(ctx)
-		a.finishRefresh(names, err, update)
+		a.finishRefresh(names, err, update, began)
 	})
 }
 
@@ -364,12 +397,11 @@ func (a *aptIndex) refresh(ctx context.Context) {
 // keeps whatever list is already parsed: stale rather than none, the same
 // keep-last-good posture the catalog refresh takes. A failed disk read where
 // apt cannot install (updated false) is no fault: images ship without a list.
-func (a *aptIndex) finishRefresh(names map[string]string, err error, updated bool) {
+func (a *aptIndex) finishRefresh(names map[string]string, err error, updated bool, began time.Time) {
 	a.mu.Lock()
 	a.loading = false
 	if err == nil {
-		a.names = names
-		a.fetched = time.Now()
+		a.names, a.fetched = names, began
 	}
 	closed := a.closed
 	a.mu.Unlock()
@@ -399,16 +431,10 @@ func (a *aptIndex) wait() {
 	}
 }
 
-// load runs apt-get update where apt can install, and parses the
-// available-package list.
+// load parses the available-package list. Ask ensureLists first.
 func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
 	defer cancel()
-	if err := a.ensureLists(ctx); err != nil && !errors.Is(err, ErrAptUnavailable) {
-		// Not fatal to the parse: an index from a previous run may still
-		// be on disk, and a stale one yields false negatives only.
-		a.log.Warn("tools.apt_index.update_failed", "detail", "apt-get update failed, so the list of packages on the disk is read as it is.", "reason", loggedReason(err))
-	}
 	cmd, err := systemCommand(ctx, "apt-cache", "dumpavail")
 	if err != nil {
 		return nil, err

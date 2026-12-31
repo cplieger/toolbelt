@@ -541,10 +541,10 @@ func TestShutdown_ALogHandlerMayCallTheEngine(t *testing.T) {
 		load    func(t *testing.T, a *aptIndex)
 	}{
 		"refresh": {loaded, func(_ *testing.T, a *aptIndex) {
-			a.finishRefresh(map[string]string{"jq": "JSON processor"}, nil, true)
+			a.finishRefresh(map[string]string{"jq": "JSON processor"}, nil, true, time.Now())
 		}},
 		"failed refresh": {failed, func(_ *testing.T, a *aptIndex) {
-			a.finishRefresh(nil, errors.New("apt-get update failed"), true)
+			a.finishRefresh(nil, errors.New("apt-get update failed"), true, time.Now())
 		}},
 		"ensure": {loaded, func(t *testing.T, a *aptIndex) {
 			s := stubApt(t)

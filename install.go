@@ -1454,9 +1454,6 @@ func loggedReason(err error) any {
 	if oe, ok := verdict.AsType[*outputError](err); ok {
 		return oe
 	}
-	if verdict.Is(err, errNoLists) {
-		return errNoLists.Error()
-	}
 	return verdict.Reason(err)
 }
 

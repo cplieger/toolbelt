@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,23 +12,32 @@ import (
 )
 
 // newContainer is an index in a container without package lists, whose apt-get behaves as
-// apt 3.0.3 does: without a network ("offline") it ends with 0 and leaves its lock file
-// alone. It waits for the file "gate" when gated. The function counts its updates.
+// apt 2.4.15 to 3.0.4 do: where it reaches no server ("offline") or only some ("part"), it
+// ends with 0, and with 100 by the option for it. It leaves its lock file in any case. It
+// waits for the file "gate" when gated. The function counts its updates.
 func newContainer(t *testing.T, gated bool) (*aptIndex, *aptStub, func() int) {
 	t.Helper()
 	fakeRoot(t)
 	s := stubApt(t)
 	dir := aptListsDir
 	aptListsDir = t.TempDir()
-	d, gate := s.dir+"/", ""
+	d, lists, gate := s.dir+"/", aptListsDir+"/deb.debian.org_", ""
 	if gated {
 		gate = "while [ ! -e " + d + "gate ]; do sleep 0.02; done\n"
 	}
-	script := "#!/bin/sh\ntrap 'echo stopped >> " + s.log + "; exit 130' INT TERM\necho \"apt-get $*\" >> " + s.log + "\n" + gate +
-		"touch " + aptListsDir + "/lock\n[ -e " + d + "broken ] && exit 100\n[ -e " + d + "offline ] && exit 0\n" +
-		"touch " + aptListsDir + "/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages.lz4\n"
-	if err := os.WriteFile(d+"apt-get", []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	scripts := map[string]string{
+		"apt-get": "trap 'echo stopped >> " + s.log + "; exit 130' INT TERM\necho \"apt-get $*\" >> " + s.log + "\n" + gate +
+			"touch " + aptListsDir + "/lock\nmissing=0; case \"$*\" in *APT::Update::Error-Mode=any*) missing=100;; esac\n" +
+			"[ -e " + d + "broken ] && exit 100\n[ -e " + d + "offline ] && exit $missing\n" +
+			"touch " + lists + "debian-security_Packages.lz4\n[ -e " + d + "part ] && exit $missing\ntouch " + lists + "debian_Packages.lz4\n",
+		"apt-cache": "[ -e " + lists + "debian-security_Packages.lz4 ] && printf 'Package: openssl\\n\\n'\n" +
+			"[ -e " + lists + "debian_Packages.lz4 ] || exit 0\n" +
+			"case \"$1\" in dumpavail) printf 'Package: jq\\n\\n';; policy) printf 'jq:\\n  Candidate: " + aptStubCandidate + "\\n';; esac\n",
+	}
+	for name, body := range scripts {
+		if err := os.WriteFile(d+name, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a := newAptIndex(slog.New(slog.DiscardHandler))
 	t.Cleanup(func() {
@@ -40,7 +48,7 @@ func newContainer(t *testing.T, gated bool) (*aptIndex, *aptStub, func() int) {
 	return a, s, func() int {
 		n := 0
 		for _, line := range s.lines(t) {
-			if line == "apt-get -qq update" {
+			if strings.HasPrefix(line, "apt-get ") && strings.HasSuffix(line, " update") {
 				n++
 			}
 		}
@@ -48,37 +56,78 @@ func newContainer(t *testing.T, gated bool) (*aptIndex, *aptStub, func() int) {
 	}
 }
 
+// updateAgainAtOnce lets each failed update be followed by another one.
+func updateAgainAtOnce(t *testing.T) {
+	t.Helper()
+	again := aptUpdateAgain
+	aptUpdateAgain = 0
+	t.Cleanup(func() { aptUpdateAgain = again })
+}
+
 // The network is not there yet when the app starts. Once it is, a Debian package can be
 // installed without another start.
 func TestAptLists_AFailedUpdateIsTriedAgain(t *testing.T) {
 	for _, how := range []string{"offline", "broken"} {
-		t.Run(how, func(t *testing.T) { failsThenWorks(t, how) })
+		t.Run(how, func(t *testing.T) {
+			a, s, updates := newContainer(t, false)
+			s.set(t, how)
+			for range 2 { // two keys pressed in a search
+				if err := a.ensureLists(t.Context()); err == nil {
+					t.Error("ensureLists = nil although no list was fetched")
+				}
+			}
+			if n := updates(); n != 1 {
+				t.Errorf("%d updates within a minute of a failed one, want 1", n)
+			}
+			updateAgainAtOnce(t)
+			s.clear(t, how)
+			for range 2 {
+				if err := a.ensureLists(t.Context()); err != nil {
+					t.Errorf("ensureLists with the network back = %v", err)
+				}
+			}
+			if n := updates(); n != 2 {
+				t.Errorf("%d updates, want one more and none after it worked", n)
+			}
+		})
 	}
 }
 
-func failsThenWorks(t *testing.T, how string) {
-	t.Helper()
+// Only some of the sources could be reached. What is there is used at once, nobody waits
+// for the next try, and what that brings is seen.
+func TestAptLists_APartIsUsedAndCompletedLater(t *testing.T) {
 	a, s, updates := newContainer(t, false)
-	s.set(t, how)
-	for range 2 { // two keys pressed in a search
-		if err := a.ensureLists(t.Context()); err == nil {
-			t.Error("ensureLists = nil although apt-get update failed")
-		}
+	s.set(t, "part")
+	if err := a.ensure(t.Context()); err != nil || !a.has("openssl") || a.has("jq") {
+		t.Fatalf("ensure with a part of the lists = %v, openssl %v, jq %v, want the part", err, a.has("openssl"), a.has("jq"))
 	}
-	if n := updates(); n != 1 {
-		t.Errorf("%d updates within a minute of a failed one, want 1", n)
+	updateAgainAtOnce(t)
+	s.clear(t, "part")
+	if err := a.ensure(t.Context()); err != nil {
+		t.Errorf("ensure while the rest is fetched = %v", err)
 	}
-	again := aptUpdateAgain
-	aptUpdateAgain = 0
-	t.Cleanup(func() { aptUpdateAgain = again })
-	s.clear(t, how)
-	for range 2 {
-		if err := a.ensureLists(t.Context()); err != nil {
-			t.Errorf("ensureLists with the network back = %v", err)
-		}
+	a.refreshing.Wait()
+	if err := a.knownName(t.Context(), "jq"); err != nil {
+		t.Errorf("knownName(jq) once the rest is there = %v", err)
 	}
 	if n := updates(); n != 2 {
-		t.Errorf("%d updates, want one more and none after it worked", n)
+		t.Errorf("%d updates, want 2", n)
+	}
+}
+
+// One source of the host is broken for good, so each update fails.
+func TestListsFetch_WaitsLongerAfterEachFailure(t *testing.T) {
+	done := make(chan struct{})
+	close(done)
+	for failed, minutes := range map[int]int{1: 1, 2: 2, 3: 4, 4: 8, 5: 15, 60: 15} {
+		want := time.Duration(minutes) * time.Minute
+		f := &listsFetch{done: done, err: errors.New("x"), failed: failed}
+		f.ended = time.Now().Add(5*time.Second - want)
+		early := f.over()
+		f.ended = time.Now().Add(-want)
+		if early || !f.over() {
+			t.Errorf("after %d failures another update is due before %v (%v) or not then (%v)", failed, want, early, !f.over())
+		}
 	}
 }
 
@@ -118,21 +167,24 @@ func TestLatest_ASlowDebianMirrorIsUpstreamsFault(t *testing.T) {
 	}
 }
 
-func TestLatest_ADebianPackageWithoutANetworkSaysSo(t *testing.T) {
-	a, s, _ := newContainer(t, false)
-	var log lockedBuffer
-	a.log = slog.New(slog.NewTextHandler(&log, nil))
-	s.set(t, "offline")
-	if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil { // as apt 3.0.3 without lists
-		t.Fatal(err)
+func TestLatest_ADebianPackageWithoutAListSaysSo(t *testing.T) {
+	for _, how := range []string{"offline", "broken"} {
+		t.Run(how, func(t *testing.T) {
+			a, s, _ := newContainer(t, false)
+			var log lockedBuffer
+			a.log = slog.New(slog.NewTextHandler(&log, nil))
+			s.set(t, how)
+			v := newTestVersionResolver(nil)
+			v.aptIdx = a
+			got, err := v.Latest(t.Context(), &Tool{Source: "apt:jq"}, nil)
+			if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "could not be fetched") {
+				t.Errorf("Latest = %q, %v, want ErrUpstream that names the list", got, err)
+			}
+			a.refreshing.Wait()
+			wantLogged(t, &log, "tools.apt_index.update_failed")
+			wantLogged(t, &log, "reason.exit_status=100")
+		})
 	}
-	v := newTestVersionResolver(nil)
-	v.aptIdx = a
-	got, err := v.Latest(t.Context(), &Tool{Source: "apt:jq"}, nil)
-	if !errors.Is(err, ErrUpstream) || !strings.Contains(err.Error(), "could not be fetched") {
-		t.Errorf("Latest = %q, %v, want ErrUpstream that names the list", got, err)
-	}
-	wantLogged(t, &log, `reason="apt-get update fetched no package list, as without a network"`)
 }
 
 // An image that was built with an update and a cleanup of the lists can keep the lock file.
