@@ -735,3 +735,65 @@ func TestWriteManifest_ValidatesAndWritesVerbatim(t *testing.T) {
 		t.Errorf("a refused WriteManifest changed tools.json to %q", got2)
 	}
 }
+
+// Who deletes tools.json asks for the seed. A folder that went away is no such wish: a
+// disk can come back, and the tools that a person added would be gone.
+func TestSyncManifest_AFolderThatWentAwayIsNoWishForTheSeed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		goes  func(config string) error
+		stays bool
+		saves bool // a job writes down its result before the app looks
+	}{
+		"the folder is deleted":        {os.RemoveAll, true, false},
+		"while a job runs":             {os.RemoveAll, true, true},
+		"its disk goes away, so empty": {func(d string) error { return errors.Join(os.RemoveAll(d), os.Mkdir(d, 0o700)) }, true, false},
+		"the file alone is deleted":    {func(d string) error { return os.Remove(filepath.Join(d, manifestFile)) }, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			config := filepath.Join(root, "config")
+			var log lockedBuffer
+			e, err := New(&Config{ConfigDir: config, ToolsDir: filepath.Join(root, "tools"), Logger: slog.New(slog.NewTextHandler(&log, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer shutdownForTest(t, e)
+			addManual(t, e, "mine", nil)
+			kept := filepath.Join(root, "kept")
+			if err := os.CopyFS(kept, os.DirFS(config)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.goes(config); err != nil {
+				t.Fatal(err)
+			}
+			if tc.saves {
+				if err := e.store.MutateState(func(*State) {}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if changed, err := e.SyncManifest(nil, SeenAbsent); changed == tc.stays || err != nil {
+				t.Errorf("SyncManifest = %v, %v, want changed %v", changed, err, !tc.stays)
+			}
+			if told := strings.Contains(log.String(), "gone with all else in its folder"); told != (tc.stays && !tc.saves) {
+				t.Errorf("the log tells of a folder that went away: %v", told)
+			}
+			reconcileJob(t, e)
+			inv, err := e.Inventory()
+			if err != nil || (len(inv.Tools) == 1 && inv.Tools[0].Installed) != tc.stays {
+				t.Errorf("Inventory = %+v, %v, want the tool there: %v", inv, err, tc.stays)
+			}
+			if !tc.stays {
+				return
+			}
+			// The disk is back, and what was on it counts as before.
+			if err := errors.Join(os.RemoveAll(config), os.Rename(kept, config)); err != nil {
+				t.Fatal(err)
+			}
+			addManual(t, e, "next", nil)
+			b, err := os.ReadFile(filepath.Join(config, manifestFile))
+			if m, perr := ParseManifest(b); err != nil || perr != nil || len(m.Tools) != 2 {
+				t.Errorf("tools.json after the next change = %s, %v, %v, want both tools", b, err, perr)
+			}
+		})
+	}
+}

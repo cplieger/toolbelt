@@ -1544,3 +1544,57 @@ func reconcileJob(t *testing.T, e *Engine) *Job {
 	}
 	return waitJob(t, e, jv.ID)
 }
+
+// Somebody deletes the tools folder to clean up, and the app goes on running.
+func TestReconcile_TheToolsFolderWasDeleted(t *testing.T) {
+	root := t.TempDir()
+	tools := filepath.Join(root, "tools")
+	var log lockedBuffer
+	e, err := New(&Config{ConfigDir: root, ToolsDir: tools, Logger: slog.New(slog.NewTextHandler(&log, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shutdownForTest(t, e)
+	tool := manualEntry("greet")
+	j, err := e.Add(t.Context(), &AddRequest{Name: "greet", Source: tool.Source, Version: tool.Version, Install: tool.Install})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j = waitJob(t, e, j.ID); j.State != JobDone {
+		t.Fatalf("add = %s, %s", j.State, j.Error)
+	}
+	repair := func() *Job {
+		t.Helper()
+		j, _, err := e.Reconcile(ReconcileMissing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waitJob(t, e, j.ID)
+	}
+	if err := os.RemoveAll(tools); err != nil {
+		t.Fatal(err)
+	}
+	if j := repair(); j.State != JobDone {
+		t.Errorf("repair after the folder was deleted = %s, %s", j.State, j.Error)
+	}
+	if inv, err := e.Inventory(); err != nil || len(inv.Tools) != 1 || !inv.Tools[0].Installed {
+		t.Errorf("Inventory after the repair = %+v, %v, want the tool back", inv, err)
+	}
+	if _, err := os.Stat(filepath.Join(tools, workLockFile)); err != nil || strings.Contains(log.String(), "cannot be locked") {
+		t.Errorf("the folder made anew was used without its lock: %v, %s", err, log.String())
+	}
+	// One that this job does not need is no reason to refuse it.
+	other := filepath.Join(tools, "python", "interpreters")
+	if err := errors.Join(os.RemoveAll(filepath.Join(tools, "opt")), os.RemoveAll(other), os.WriteFile(other, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if j := repair(); j.State != JobDone {
+		t.Errorf("repair beside a file in the place of another tool's folder = %s, %s", j.State, j.Error)
+	}
+	if err := errors.Join(os.RemoveAll(tools), os.WriteFile(tools, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if j := repair(); j.State != JobFailed || !strings.Contains(j.Error, "not a directory") {
+		t.Errorf("repair with a file in the folder's place = %s, %q, want the reason", j.State, j.Error)
+	}
+}

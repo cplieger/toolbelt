@@ -190,6 +190,16 @@ func ensureManagedDir(toolsDir, dir string) error {
 	return nil
 }
 
+// remakeFolders makes the folders of the tools again that somebody deleted since the
+// start. Where that fails, the job that needs one says so.
+func (e *Engine) remakeFolders() {
+	for _, dir := range managedDirs(e.toolsDir) {
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			_ = ensureManagedDir(e.toolsDir, dir)
+		}
+	}
+}
+
 // managedName is how an error names file, which lies under the tools root:
 // its path relative to the root, ToolsDir for the root itself, and its base
 // name for a file outside it.

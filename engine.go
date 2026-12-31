@@ -1319,6 +1319,7 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 	e.inst.output = output
 	defer func() { e.inst.output = func(string) {} }()
 	e.named, e.noAnswer = j.names, false
+	e.remakeFolders()
 	switch j.kind {
 	case JobKindInstall, JobKindUpdate, JobKindReconcile:
 		if err := e.hydrateStatic(); err != nil {
