@@ -59,6 +59,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Where apt cannot install, the first search waits for the whole package list on
+	// disk, which can take a busy machine longer than a test waits for an answer.
+	if _, err = e.SearchWithCounts("zzgreet"); err != nil {
+		return err
+	}
 	mux := http.NewServeMux()
 	h := httpapi.Handler(e, "/tools")
 	mux.Handle("/tools", h)

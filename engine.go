@@ -21,7 +21,7 @@ import (
 // carries the dependent names, *EssentialError the essential tool and
 // *RootIntegrityError the offending roots (errors.As).
 var (
-	// ErrConfig marks a New refused for a value the app itself got wrong.
+	// ErrConfig marks a New or a SetRefresh refused for a value the app itself got wrong.
 	ErrConfig = errors.New("toolbelt: invalid config")
 	// ErrNotFound marks an operation on a tool the manifest doesn't have.
 	ErrNotFound = errors.New("toolbelt: tool not found")
