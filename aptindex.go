@@ -53,8 +53,8 @@ const aptIndexTTL = 24 * time.Hour
 // should delay a search result, not fail it.
 const aptUpdateBudget = 3 * time.Minute
 
-// aptUpdateAgain is how long a failed update counts, since a search asks for one with
-// each key that is pressed. A var so a test need not wait for it.
+// aptUpdateAgain is how long a failed update counts: the next caller after that starts
+// another one. A search asks for one with each key that is pressed. A var for tests.
 var aptUpdateAgain = time.Minute
 
 // aptListsDir is where apt stores the package indexes it downloads. A var for tests.
@@ -110,6 +110,7 @@ func (a *aptIndex) fetchLists() *listsFetch {
 	if a.lists != nil && !a.lists.stale() {
 		return a.lists
 	}
+	again := a.lists != nil
 	f := &listsFetch{done: make(chan struct{})}
 	a.lists = f
 	if a.closed {
@@ -123,15 +124,18 @@ func (a *aptIndex) fetchLists() *listsFetch {
 	}
 	a.refreshing.Go(func() {
 		defer close(f.done)
-		f.err = updateLists(life)
+		f.err = updateLists(life, again)
 		f.ended = time.Now()
 	})
 	return f
 }
 
-// updateLists runs `apt-get update` when no index is on disk.
-func updateLists(ctx context.Context) error {
-	if aptListsOnDisk() {
+var errNoLists = errors.New("apt-get update fetched no package list, as without a network")
+
+// updateLists runs `apt-get update` when no index is on disk, and again after one that
+// failed, since that can have fetched a part.
+func updateLists(ctx context.Context, again bool) error {
+	if !again && aptListsOnDisk() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
@@ -141,23 +145,21 @@ func updateLists(ctx context.Context) error {
 		return err
 	}
 	cmd.Env = aptEnv()
-	return runTail(ctx, cmd, "apt-get update")
+	if err := runTail(ctx, cmd, "apt-get update"); err != nil {
+		return err
+	}
+	// apt-get ends with 0 also when it reached no server (apt 3.0.3, tried).
+	if !aptListsOnDisk() {
+		return errNoLists
+	}
+	return nil
 }
 
-// aptListsOnDisk reports whether aptListsDir holds a package index file.
-// The directory survives with only its `partial`/`auxfiles` subdirectories
-// after a cleanup, which is not an index.
+// aptListsOnDisk reports whether aptListsDir holds a package index. An update that
+// fetched nothing leaves the lock file and two folders there.
 func aptListsOnDisk() bool {
 	entries, err := os.ReadDir(aptListsDir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			return true
-		}
-	}
-	return false
+	return err == nil && slices.ContainsFunc(entries, func(e os.DirEntry) bool { return strings.Contains(e.Name(), "_Packages") })
 }
 
 func newAptIndex(log *slog.Logger) *aptIndex {
