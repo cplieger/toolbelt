@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -114,7 +115,8 @@ func (e *Engine) ReplaceManifest(content []byte, expected *[sha256.Size]byte) er
 // (non-nil, possibly empty) and is nil otherwise. It does nothing and reports false when the
 // file no longer holds that read. A valid file the engine did not write, or one an engine write
 // folded a hand edit into, is applied; an absent one becomes the seed, written back. Both report
-// true and enqueue a ReconcileMissing pass. Once Shutdown has begun it adopts nothing and returns
+// true and enqueue a ReconcileMissing pass. When ConfigDir is gone as well, nobody has asked for
+// the seed: it warns, does nothing and reports false. Once Shutdown has begun it adopts nothing and returns
 // ErrShuttingDown. A failed seed write returns its error and adopts
 // nothing, so the caller's next read retries it. An unreadable file is refused and its error
 // returned. A polling caller passes an absent or unreadable read only once two consecutive polls
@@ -125,6 +127,11 @@ func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err err
 		return false, err
 	}
 	defer done()
+	// Before sync, whose lock makes the folder again.
+	if _, serr := os.Stat(e.configDir); kind == SeenAbsent && errors.Is(serr, os.ErrNotExist) {
+		e.log.Warn("toolbelt: tools.json is gone with its whole folder, so the list from before stays in use", "path", manifestFile)
+		return false, nil
+	}
 	changed, err = e.store.sync(seen, kind)
 	if changed {
 		e.queueReconcile()

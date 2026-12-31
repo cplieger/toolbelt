@@ -30,7 +30,7 @@ The log says once that a good `tools.json` has a mistake now, with its place, an
 
 The applied manifest moves only when the engine writes the file or when you call `SyncManifest`:
 
-- `SyncManifest(seen, kind)` takes what your own read of the file found: its bytes, or nil when it found no regular file, and its kind (`SeenValid`, `SeenAbsent` or `SeenUnreadable`). When the file no longer holds that read, it does nothing. A valid edit is applied and a reconcile is queued. An absence is replaced by the configured seed, written back, and a reconcile is queued, which removes the tools the seed does not list. An unreadable file is refused, and its error matches `ErrManifestInvalid` or `filesafe.ErrNotRegular`.
+- `SyncManifest(seen, kind)` takes what your own read of the file found: its bytes, or nil when it found no regular file, and its kind (`SeenValid`, `SeenAbsent` or `SeenUnreadable`). When the file no longer holds that read, it does nothing. A valid edit is applied and a reconcile is queued. An absence is replaced by the configured seed, written back, and a reconcile is queued, which removes the tools the seed does not list. When the whole folder is gone, the call only warns and the list from before stays in use, since a disk can come back. An unreadable file is refused, and its error matches `ErrManifestInvalid` or `filesafe.ErrNotRegular`.
 - If you poll the file, pass an absent or unreadable read only once two consecutive polls saw it. A save caught in the middle is then never taken for a removal.
 - A consumer that never calls `SyncManifest` still applies valid hand edits at the next call, and keeps working on the applied manifest while the file is absent or broken.
 
@@ -58,7 +58,7 @@ Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/`
 
 When the version in use no longer runs and cannot be installed again, for example without a network, the engine takes the newest version it kept from before that passes its check. The row then names both: `installed_version` is the one that runs, and `version` the one that is wanted and tried again at the next start. This works for `aqua:` and `release:` tools, which have a folder for each version.
 
-When somebody deletes the tools folder while your app runs, the next job that works on tools makes it again. `ReconcileMissing` then installs every enabled tool anew. When the folder cannot be made, the job fails and says so.
+When somebody deletes the tools folder while your app runs, the next job makes it again. `ReconcileMissing` then installs every enabled tool that was in it. When the folder cannot be made, a job that needs it fails and says so.
 
 ## Sources
 
