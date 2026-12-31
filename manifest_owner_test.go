@@ -739,43 +739,54 @@ func TestWriteManifest_ValidatesAndWritesVerbatim(t *testing.T) {
 // Who deletes tools.json asks for the seed. A folder that went away is no such wish: a
 // disk can come back, and the tools that a person added would be gone.
 func TestSyncManifest_AFolderThatWentAwayIsNoWishForTheSeed(t *testing.T) {
-	root := t.TempDir()
-	config := filepath.Join(root, "config")
-	var log lockedBuffer
-	e, err := New(&Config{ConfigDir: config, ToolsDir: filepath.Join(root, "tools"), Logger: slog.New(slog.NewTextHandler(&log, nil))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer shutdownForTest(t, e)
-	tool := manualEntry("mine")
-	j, err := e.Add(t.Context(), &AddRequest{Name: "mine", Source: tool.Source, Version: tool.Version, Install: tool.Install})
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitJob(t, e, j.ID)
-	if err := os.RemoveAll(config); err != nil {
-		t.Fatal(err)
-	}
-	if changed, err := e.SyncManifest(nil, SeenAbsent); changed || err != nil {
-		t.Errorf("SyncManifest without the folder = %v, %v, want that it does nothing", changed, err)
-	}
-	if !strings.Contains(log.String(), "gone with its whole folder") {
-		t.Errorf("nothing in the log about it: %s", log.String())
-	}
-	if active, waiting, _ := e.Jobs(); active != nil || len(waiting) > 0 {
-		t.Errorf("a job was queued: %+v, %+v", active, waiting)
-	}
-	if _, err := os.Stat(config); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the folder was made anew for a seed: %v", err)
-	}
-	if inv, err := e.Inventory(); err != nil || len(inv.Tools) != 1 || !inv.Tools[0].Installed {
-		t.Errorf("Inventory = %+v, %v, want the tool as before", inv, err)
-	}
-	if _, err := e.Add(t.Context(), &AddRequest{Name: "next", Source: tool.Source, Version: "1", Install: "true", Disabled: true}); err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(filepath.Join(config, manifestFile))
-	if m, perr := ParseManifest(b); err != nil || perr != nil || len(m.Tools) != 2 {
-		t.Errorf("tools.json after the next change = %s, %v, %v, want both tools", b, err, perr)
+	for name, tc := range map[string]struct {
+		goes  func(config string) error
+		stays bool
+	}{
+		"the folder is deleted":        {os.RemoveAll, true},
+		"its disk goes away, so empty": {func(d string) error { return errors.Join(os.RemoveAll(d), os.Mkdir(d, 0o700)) }, true},
+		"the file alone is deleted":    {func(d string) error { return os.Remove(filepath.Join(d, manifestFile)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			config := filepath.Join(root, "config")
+			var log lockedBuffer
+			e, err := New(&Config{ConfigDir: config, ToolsDir: filepath.Join(root, "tools"), Logger: slog.New(slog.NewTextHandler(&log, nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer shutdownForTest(t, e)
+			addManual(t, e, "mine", nil)
+			kept := filepath.Join(root, "kept")
+			if err := os.CopyFS(kept, os.DirFS(config)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.goes(config); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := e.SyncManifest(nil, SeenAbsent); changed == tc.stays || err != nil {
+				t.Errorf("SyncManifest = %v, %v, want changed %v", changed, err, !tc.stays)
+			}
+			if told := strings.Contains(log.String(), "gone with all else in its folder"); told != tc.stays {
+				t.Errorf("the log tells of a folder that went away: %v, want %v", told, tc.stays)
+			}
+			reconcileJob(t, e)
+			inv, err := e.Inventory()
+			if err != nil || (len(inv.Tools) == 1 && inv.Tools[0].Installed) != tc.stays {
+				t.Errorf("Inventory = %+v, %v, want the tool there: %v", inv, err, tc.stays)
+			}
+			if !tc.stays {
+				return
+			}
+			// The disk is back, and what was on it counts as before.
+			if err := errors.Join(os.RemoveAll(config), os.Rename(kept, config)); err != nil {
+				t.Fatal(err)
+			}
+			addManual(t, e, "next", nil)
+			b, err := os.ReadFile(filepath.Join(config, manifestFile))
+			if m, perr := ParseManifest(b); err != nil || perr != nil || len(m.Tools) != 2 {
+				t.Errorf("tools.json after the next change = %s, %v, %v, want both tools", b, err, perr)
+			}
+		})
 	}
 }
