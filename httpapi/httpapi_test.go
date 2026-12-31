@@ -1380,6 +1380,38 @@ func TestAddRoute_RateLimitIsCoded(t *testing.T) {
 	}
 }
 
+// silentGitHub answers nothing until the caller gives up.
+type silentGitHub struct{ toolbelt.ForgeReader }
+
+func (silentGitHub) LatestRelease(ctx context.Context, _ forgeapi.RepoRef) (forgeapi.Release, error) {
+	<-ctx.Done()
+	return forgeapi.Release{}, ctx.Err()
+}
+
+// Whoever adds a tool whose maker does not answer has to read why, before a proxy in
+// front of the app cuts the call off.
+func TestAddRoute_AnswersBeforeAProxyGivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		e, err := toolbelt.New(&toolbelt.Config{ConfigDir: dir, ToolsDir: dir + "/tools", GitHub: silentGitHub{}, Logger: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shutdownForTest(t, e)
+		began := time.Now()
+		rec, _ := serve(t, Handler(e, "/api/tools"), http.MethodPost, "/api/tools", `{"name":"r","source":"release:github/o/r"}`)
+		if took := time.Since(began); took < 40*time.Second || took > 50*time.Second {
+			t.Errorf("answered after %s, want after about 45s", took)
+		}
+		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"tool_upstream_failed"`) || !strings.Contains(rec.Body.String(), "timed out") {
+			t.Errorf("POST /api/tools = %d %s, want 502 tool_upstream_failed that says it took too long", rec.Code, rec.Body.String())
+		}
+		if inv, err := e.Inventory(); err != nil || len(inv.Tools) != 0 {
+			t.Errorf("Inventory = %+v, %v, want nothing added", inv, err)
+		}
+	})
+}
+
 // TestWriteEngineError_RateLimitStatesRetryAfter pins the 503's Retry-After,
 // on a fake clock: the wait until a future reset_at, and none when the limit
 // names no time.
