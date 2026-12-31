@@ -551,7 +551,7 @@ func TestCopyWithStallGuardAbortsAStalledTransfer(t *testing.T) {
 			return 0, errors.New("context canceled")
 		})
 
-		err := copyWithStallGuard(cancel, io.Discard, src, time.Minute)
+		err := copyWithStallGuard(cancel, io.Discard, src)
 		if err == nil || !strings.Contains(err.Error(), "no progress") {
 			t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
 		}
@@ -567,7 +567,6 @@ func TestCopyWithStallGuardAbortsAStalledTransfer(t *testing.T) {
 // the bandwidth floor an absolute deadline already is.
 func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const window = time.Minute
 		const chunks = 20
 		reads := 0
 		src := readerFunc(func(p []byte) (int, error) {
@@ -575,13 +574,13 @@ func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 				return 0, io.EOF
 			}
 			reads++
-			time.Sleep(window * 9 / 10)
+			time.Sleep(stallWindow * 9 / 10)
 			p[0] = 'x'
 			return 1, nil
 		})
 
 		var got bytes.Buffer
-		if err := copyWithStallGuard(func() {}, &got, src, window); err != nil {
+		if err := copyWithStallGuard(func() {}, &got, src); err != nil {
 			t.Fatalf("copyWithStallGuard error = %v, want nil: every read delivered bytes inside the window", err)
 		}
 		if got.Len() != chunks {
@@ -596,7 +595,6 @@ func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 // without ever sending a byte — the exact hang the watchdog exists to bound.
 func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		const window = time.Minute
 		const emptyReads = 20
 		reads := 0
 		src := readerFunc(func(p []byte) (int, error) {
@@ -605,11 +603,11 @@ func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) 
 				return 1, io.EOF
 			}
 			reads++
-			time.Sleep(window / 10)
+			time.Sleep(stallWindow / 10)
 			return 0, nil
 		})
 
-		err := copyWithStallGuard(func() {}, io.Discard, src, window)
+		err := copyWithStallGuard(func() {}, io.Discard, src)
 		if err == nil || !strings.Contains(err.Error(), "no progress") {
 			t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
 		}

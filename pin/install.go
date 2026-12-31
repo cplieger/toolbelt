@@ -162,7 +162,7 @@ func httpFetch(ctx context.Context, u weburl.URL, dst io.Writer, proxy func(*htt
 	if resp.StatusCode != http.StatusOK {
 		return transferError(fmt.Sprintf("fetching the archive: HTTP %d", resp.StatusCode), &httpclient.StatusError{Code: resp.StatusCode})
 	}
-	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes), stallWindow)
+	return copyWithStallGuard(cancel, dst, io.LimitReader(resp.Body, maxArchiveBytes))
 }
 
 // lastTripTransport records the last round trip's error and whether a redirect
@@ -226,23 +226,23 @@ func failedFetch(err error) []any {
 }
 
 // copyWithStallGuard streams src into dst, cancelling the transfer when no bytes
-// arrive for window, and names a failure of dst as the archive file's, not
+// arrive for stallWindow, and names a failure of dst as the archive file's, not
 // the transfer's. It refuses an empty body: a zero-length "success" is a
 // partial download, and the digest check would otherwise report it as a mismatch
 // and hide the real cause.
-func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader, window time.Duration) error {
+func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader) error {
 	progress := make(chan struct{}, 1)
 	done := make(chan struct{})
 	stalled := make(chan struct{})
 	go func() {
-		timer := time.NewTimer(window)
+		timer := time.NewTimer(stallWindow)
 		defer timer.Stop()
 		for {
 			select {
 			case <-done:
 				return
 			case <-progress:
-				timer.Reset(window)
+				timer.Reset(stallWindow)
 			case <-timer.C:
 				close(stalled)
 				cancel()
@@ -266,7 +266,7 @@ func copyWithStallGuard(cancel context.CancelFunc, dst io.Writer, src io.Reader,
 
 	select {
 	case <-stalled:
-		return fmt.Errorf("archive transfer made no progress for %s and was aborted", window)
+		return fmt.Errorf("archive transfer made no progress for %s and was aborted", stallWindow)
 	default:
 	}
 	if out.err != nil {
