@@ -493,7 +493,7 @@ func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice
 func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error {
 	sel := c.sel
 	assertErr := m.applyAssertions(ctx, sel.bin)
-	if isStopped(ctx) && assertErr != nil {
+	if isStopped(ctx) && errors.Is(assertErr, context.Canceled) {
 		return assertErr
 	}
 	m.commit(sel, installErr, assertErr)
@@ -761,7 +761,7 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 		case err == nil:
 			continue
 		case isStopped(ctx):
-			return ctx.Err()
+			return cmp.Or(required, ctx.Err())
 		case !a.Required:
 			m.log.Warn("pin.setting.failed", "detail", "A setting of the app's own program could not be made, so a part of the app may not work as it should.",
 				"package", m.cfg.Name, "assertion", a.Name, "reason", err.Error())

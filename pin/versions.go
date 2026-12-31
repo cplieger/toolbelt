@@ -171,6 +171,9 @@ func (m *Manager) activatable(ctx context.Context, version string) activation {
 // its sentinel is false.
 func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Role {
 	a := m.activatable(ctx, version)
+	if a.err != nil && isStopped(ctx) {
+		return retain.Immune
+	}
 	switch a.stage {
 	case stageUninspectable:
 		m.warnUninspectable(version, a.err)
