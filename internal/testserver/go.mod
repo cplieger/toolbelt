@@ -9,7 +9,7 @@ require (
 
 require (
 	github.com/cplieger/forgeapi/v3 v3.0.0-dev.136 // indirect
-	github.com/cplieger/go/core v1.0.0-dev.16 // indirect
+	github.com/cplieger/go/core v1.0.0-dev.18 // indirect
 	github.com/cplieger/go/health/v2 v2.1.0-dev.22 // indirect
 	github.com/cplieger/go/httpcache/v2 v2.0.0-dev.3 // indirect
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.54 // indirect

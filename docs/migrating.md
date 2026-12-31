@@ -26,6 +26,7 @@ Steps:
 | `toolbelt: tools.json cannot be used, so the last good one counts until it is repaired` | `tools.list.edit_unusable` |
 | `toolbelt: tools.json can be used again` | `tools.list.usable` |
 | `toolbelt: tools.json cannot be used, so nothing is installed, changed or removed until it is repaired` | `tools.list.unusable` |
+| `toolbelt: tools.json is gone with all else in its folder, so the list from before stays in use` | `tools.list.folder_gone` |
 | `toolbelt: catalog unavailable` | `tools.catalog.unavailable` |
 | `toolbelt: catalog loaded` | `tools.catalog.loaded` |
 | `toolbelt: the catalog has entries this engine is too old to install; the rest is used` | `tools.catalog.entries_skipped` |

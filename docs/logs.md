@@ -59,6 +59,7 @@ A tool that fails can write a line of its own, such as `tools.version.refused`, 
 | `tools.link.not_durable` | WARN | The commands lead to the new folder, but after a crash they may lead to the old one again. |
 | `tools.link.not_moved` | WARN | A command still leads to the folder the tools were in before. |
 | `tools.list.edit_unusable` | ERROR | tools.json can no longer be used, and the last version of it that was good counts until it is repaired. |
+| `tools.list.folder_gone` | WARN | tools.json is gone with all else in its folder, so the list from before stays in use. |
 | `tools.list.not_durable` | WARN | tools.json is saved, but the disk did not confirm it. |
 | `tools.list.readable_by_others` | WARN | Another account can read tools.json, whose commands can hold a secret. |
 | `tools.list.unusable` | ERROR | tools.json cannot be used, and nothing is installed, changed or removed until it is repaired. |
