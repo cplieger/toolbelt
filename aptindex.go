@@ -204,22 +204,24 @@ func (a *aptIndex) has(pkg string) bool {
 	return ok
 }
 
-// stale reports whether the index needs a refresh: never loaded, or
-// older than the TTL.
+// stale reports whether the index needs a refresh: never loaded, older than the TTL, read
+// before the last update, or missing what a failed update is due to fetch again.
 func (a *aptIndex) stale() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL || a.behind()
+	return len(a.names) == 0 || time.Since(a.fetched) > aptIndexTTL || a.behind() ||
+		a.lists != nil && a.lists.over()
 }
 
-// behind reports names that were read before the last good update. The caller holds mu.
+// behind reports names that were read before the last update, which adds to the lists even
+// when one source fails. The caller holds mu.
 func (a *aptIndex) behind() bool {
 	if a.lists == nil {
 		return false
 	}
 	select {
 	case <-a.lists.done:
-		return a.lists.ran && a.lists.err == nil && a.lists.ended.After(a.fetched)
+		return a.lists.ran && a.lists.ended.After(a.fetched)
 	default:
 		return false
 	}

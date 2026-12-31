@@ -29,15 +29,13 @@ func newContainer(t *testing.T, gated bool) (*aptIndex, *aptStub, func() int) {
 		"apt-get": "trap 'echo stopped >> " + s.log + "; exit 130' INT TERM\necho \"apt-get $*\" >> " + s.log + "\n" + gate +
 			"touch " + aptListsDir + "/lock\nmissing=0; case \"$*\" in *APT::Update::Error-Mode=any*) missing=100;; esac\n" +
 			"[ -e " + d + "broken ] && exit 100\n[ -e " + d + "offline ] && exit $missing\n" +
-			"touch " + lists + "debian-security_Packages.lz4\n[ -e " + d + "part ] && exit $missing\ntouch " + lists + "debian_Packages.lz4\n",
+			"touch " + lists + "debian-security_Packages.lz4\n[ -e " + d + "part ] && exit $missing\ntouch " + lists + "debian_Packages.lz4\n[ -e " + d + "third ] && exit $missing\nexit 0\n",
 		"apt-cache": "[ -e " + lists + "debian-security_Packages.lz4 ] && printf 'Package: openssl\\n\\n'\n" +
 			"[ -e " + lists + "debian_Packages.lz4 ] || exit 0\n" +
 			"case \"$1\" in dumpavail) printf 'Package: jq\\n\\n';; policy) printf 'jq:\\n  Candidate: " + aptStubCandidate + "\\n';; esac\n",
 	}
 	for name, body := range scripts {
-		if err := os.WriteFile(d+name, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, d+name, "#!/bin/sh\n"+body)
 	}
 	a := newAptIndex(slog.New(slog.DiscardHandler))
 	t.Cleanup(func() {
@@ -109,6 +107,39 @@ func TestAptLists_APartIsUsedAndCompletedLater(t *testing.T) {
 	a.refreshing.Wait()
 	if err := a.knownName(t.Context(), "jq"); err != nil {
 		t.Errorf("knownName(jq) once the rest is there = %v", err)
+	}
+	if n := updates(); n != 2 {
+		t.Errorf("%d updates, want 2", n)
+	}
+}
+
+// A search that misses what the first update could not fetch brings it, also when another
+// source fails still.
+func TestAptLists_ASearchFetchesTheRest(t *testing.T) {
+	a, s, updates := newContainer(t, false)
+	s.set(t, "part")
+	s.set(t, "third")
+	if err := a.ensure(t.Context()); err != nil || a.stale() {
+		t.Fatalf("ensure with a part of the lists = %v, stale %v within a minute", err, a.stale())
+	}
+	s.clear(t, "part")
+	t.Run("due", func(t *testing.T) {
+		updateAgainAtOnce(t)
+		if !a.stale() {
+			t.Error("stale = false although another update is due")
+		}
+		if err := a.ensureLists(t.Context()); err != nil {
+			t.Errorf("ensureLists while the rest is fetched = %v", err)
+		}
+		a.wait()
+	})
+	if !a.stale() {
+		t.Error("stale = false although an update came after the names were read")
+	}
+	a.refresh(t.Context())
+	a.wait()
+	if !a.has("jq") || a.stale() {
+		t.Errorf("after the refresh jq %v, stale %v, want it known and nothing left to do", a.has("jq"), a.stale())
 	}
 	if n := updates(); n != 2 {
 		t.Errorf("%d updates, want 2", n)
