@@ -535,7 +535,7 @@ func (h callOnLog) Handle(_ context.Context, r slog.Record) error {
 // Shutdown begins, gets ErrShuttingDown at once: the index logs holding no
 // lock Shutdown takes. Not parallel: the ensure case stubs apt.
 func TestShutdown_ALogHandlerMayCallTheEngine(t *testing.T) {
-	const loaded, failed = "toolbelt: apt package index loaded", "toolbelt: apt package index refresh failed"
+	const loaded, failed = "tools.apt_index.loaded", "tools.apt_index.refresh_failed"
 	cases := map[string]struct {
 		message string
 		load    func(t *testing.T, a *aptIndex)

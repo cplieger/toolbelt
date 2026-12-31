@@ -18,7 +18,7 @@ import (
 // the logger only after the store lock is released. Not parallel: it replaces
 // publishFile.
 func TestStore_LogsOnlyOnceItsLockIsFree(t *testing.T) {
-	const notDurable = "toolbelt: manifest write not durable"
+	const notDurable = "tools.list.not_durable"
 	e := newTestEngine(t, nil)
 	swapBarriers(t, nil, nil, func(ctx context.Context, path string, data []byte, opts ...filesafe.WriteOption) (filesafe.Result, error) {
 		res, err := filesafe.WriteFile(ctx, path, data, opts...)
@@ -96,7 +96,7 @@ func TestStore_NamesAnUnknownWordOnce(t *testing.T) {
 		}
 		n := 0
 		for _, line := range logs.all() {
-			if strings.Contains(line, "a word the engine does not know") {
+			if strings.Contains(line, "tools.list.word_unknown") {
 				n++
 				if !strings.Contains(line, "at byte ") || strings.Contains(line, "pinned") || strings.Contains(line, "secret-tool") {
 					t.Errorf("line = %q, want the place and no content", line)

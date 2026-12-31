@@ -178,7 +178,7 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 		return nil
 	})
 	if err != nil {
-		e.log.Error("toolbelt: the version that stays in use was not written to tools.json", "tool", name, "version", p.Version, "error", err)
+		e.log.Error("tools.list.version_not_recorded", "detail", "The version to go back to could not be written to tools.json.", "tool", name, "version", p.Version, "reason", err)
 		return false
 	}
 	if err := e.store.setToolStatus(name, func(s *ToolStatus) {
@@ -187,7 +187,7 @@ func (e *Engine) refuse(name string, t *Tool, p ReplacedVersion) bool {
 			s.InstalledVersion, s.Python = p.Version, p.Python
 		}
 	}); err != nil {
-		e.log.Error("toolbelt: a refused version was not recorded", "tool", name, "error", err)
+		e.log.Error("tools.refusal.not_recorded", "detail", "That a version failed its check could not be saved, so a later update may try it again.", "tool", name, "reason", err)
 		return false
 	}
 	return written
@@ -214,7 +214,7 @@ func (e *Engine) installFailed(ctx context.Context, name string, t *Tool, st *To
 
 func (e *Engine) noteFailure(name string, cause error) error {
 	if serr := e.recordFailure(name, cause); serr != nil {
-		e.log.Error("toolbelt: install error not recorded", "tool", name, "error", serr)
+		e.log.Error("tools.failure.not_recorded", "detail", "Why a tool could not be installed could not be saved.", "what", "install", "tool", name, "reason", serr)
 	}
 	return cause
 }

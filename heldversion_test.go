@@ -207,7 +207,7 @@ func TestCatalogOverlays_AHeldVersionItsSourceDoesNotHave(t *testing.T) {
 	}
 	shutdownForTest(t, e)
 	mine, _ := e.cat().Lookup("mine")
-	if moved, _ := e.cat().Lookup("old-marker"); moved.Version != "" || !mine.Essential || !logs.has("WARN", "not holding it", "tool=old-marker") {
+	if moved, _ := e.cat().Lookup("old-marker"); moved.Version != "" || !mine.Essential || !logs.has("WARN", "tools.overlay.version_ignored", "tool=old-marker") {
 		t.Errorf("version %q, mine essential %v, logs %q; want no hold, the rest of the file and a line on it", moved.Version, mine.Essential, logs.all())
 	}
 }

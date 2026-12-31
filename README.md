@@ -104,6 +104,7 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 - [The catalog](docs/catalog.md) covers runtime refresh and the `toolcatalog` compiler.
 - [The REST handler](docs/http-api.md) lists the routes, the refusal codes and the cache policy.
 - [Security](docs/security-model.md) describes what the engine checks and what it trusts.
+- [Log lines](docs/logs.md) lists the name of each line of toolbelt's own, for an alert or a search.
 - [Installing a pinned release with pin](docs/pin.md) covers the `pin` package.
 - [Migrating](docs/migrating.md) lists the changes that need something from your code, with the steps to take.
 

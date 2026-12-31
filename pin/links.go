@@ -23,7 +23,7 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 	}
 	root, err := os.OpenRoot(m.cfg.Root)
 	if err != nil {
-		m.log.Warn("failed to open the root to publish the convenience symlinks",
+		m.log.Warn("pin.link.folder_unusable", "detail", "The folder of the app's own program could not be opened, so its link is not renewed, which the app itself does not need.",
 			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return
 	}
@@ -33,7 +33,7 @@ func (m *Manager) publishConvenienceLinks(sel selection) {
 		linkDirInfo = m.publishInLinkDir(root, sel)
 		if _, err := root.Stat(m.cfg.LinkDir); linkDirInfo == nil && !errors.Is(err, fs.ErrNotExist) {
 			if len(m.cfg.FormerLinkDirs) > 0 {
-				m.log.Warn("not retracting the convenience symlinks in the former link dirs: the link dir could not be opened or examined, so a former link dir that resolves to it cannot be told apart",
+				m.log.Warn("pin.old_link.cleanup_skipped", "detail", "No old link is removed, because the folder for links could not be read and an old folder may be the same one.",
 					"package", m.cfg.Name, "path", m.cfg.LinkDir)
 			}
 			return
@@ -55,14 +55,14 @@ func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
 		dir, err = root.OpenRoot(m.cfg.LinkDir)
 	}
 	if err != nil {
-		m.log.Warn("not publishing the convenience symlinks: the link dir could not be created or opened",
+		m.log.Warn("pin.link.folder_unusable", "detail", "The folder for links could not be made or opened, so the command is not linked, which the app itself does not need.",
 			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 		return nil
 	}
 	defer dir.Close()
 	info, err := dir.Stat(".")
 	if err != nil {
-		m.log.Warn("not publishing the convenience symlinks: the link dir could not be examined",
+		m.log.Warn("pin.link.folder_unusable", "detail", "The folder for links could not be read, so the command is not linked, which the app itself does not need.",
 			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 		return nil
 	}
@@ -73,7 +73,7 @@ func (m *Manager) publishInLinkDir(root *os.Root, sel selection) fs.FileInfo {
 		return info
 	}
 	if err := m.syncDir(filepath.Join(m.cfg.Root, m.cfg.LinkDir)); err != nil {
-		m.log.Warn("failed to sync the link dir after republishing the convenience symlinks",
+		m.log.Warn("pin.link.not_durable", "detail", "The command is linked, but the disk did not confirm it.",
 			"package", m.cfg.Name, "path", m.cfg.LinkDir, "reason", oserr.Reduce(err).Error())
 	}
 	return info
@@ -93,7 +93,7 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 		dir, err = root.OpenRoot(name)
 	}
 	if err != nil {
-		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be opened, so it may resolve to the link dir",
+		m.log.Warn("pin.old_link.kept", "detail", "The links in a folder used before are left alone, because it could not be opened.",
 			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return
 	}
@@ -101,11 +101,11 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 	info, err := dir.Stat(".")
 	switch {
 	case err != nil:
-		m.log.Warn("not retracting the convenience symlinks in a former link dir: it could not be examined, so it may resolve to the link dir",
+		m.log.Warn("pin.old_link.kept", "detail", "The links in a folder used before are left alone, because it could not be read.",
 			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return
 	case linkDir != nil && os.SameFile(info, linkDir):
-		m.log.Debug("not retracting the convenience symlinks in a former link dir that resolves to LinkDir",
+		m.log.Debug("pin.old_link.same_folder", "detail", "A folder for links used before is today's folder, so nothing is removed there.",
 			"package", m.cfg.Name, "path", name)
 		return
 	}
@@ -113,7 +113,7 @@ func (m *Manager) retractFormerLinks(root *os.Root, name string, linkDir fs.File
 		return
 	}
 	if err := m.syncDir(filepath.Join(m.cfg.Root, name)); err != nil {
-		m.log.Warn("failed to sync a former link dir after retracting its convenience symlinks",
+		m.log.Warn("pin.old_link.not_durable", "detail", "Old links are removed, but the disk did not confirm it.",
 			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 	}
 }
@@ -135,17 +135,17 @@ func (m *Manager) publishLink(dir *os.Root, name, target string) bool {
 	// created, never the text a symlink is given, and the text has to stay the
 	// absolute version-directory path an operator's shell will resolve.
 	if err := dir.Symlink(target, staged); err != nil {
-		m.log.Warn("failed to stage a convenience symlink",
+		m.log.Warn("pin.link.failed", "detail", "The link of the command was not renewed, so it may be missing or lead to the version before.",
 			"package", m.cfg.Name, "path", filepath.Join(m.cfg.LinkDir, staged), "reason", oserr.Reduce(err).Error())
 		return false
 	}
 	if err := m.rename(dir, staged, name); err != nil {
 		_ = dir.Remove(staged)
-		m.log.Warn("failed to publish a convenience symlink; the link keeps its previous target or stays absent, the primary path is unaffected",
+		m.log.Warn("pin.link.failed", "detail", "The link of the command was not renewed, so it may be missing or lead to the version before.",
 			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
-	m.log.Debug("published a convenience symlink",
+	m.log.Debug("pin.link.created", "detail", "The command is linked.",
 		"package", m.cfg.Name, "path", link, "target", m.rootRel(target))
 	return true
 }
@@ -159,16 +159,16 @@ func (m *Manager) slotWritable(dir *os.Root, entry, artifact string, removeOwn b
 	free, own, err := m.linkSlot(dir, entry, artifact)
 	switch {
 	case err != nil:
-		m.log.Warn("not publishing a convenience symlink: an entry at its name could not be examined",
+		m.log.Warn("pin.link.failed", "detail", "The link of the command was not renewed, because what stands at its name could not be read.",
 			"package", m.cfg.Name, "path", path, "reason", oserr.Reduce(err).Error())
 		return false
 	case !free && !own && (entry != artifact || !m.leftByMove(dir, entry)):
-		m.log.Warn("not publishing a convenience symlink: another owner of the link dir holds an entry at its name",
+		m.log.Warn("pin.link.name_taken", "detail", "The command is not linked, because something else has its name.",
 			"package", m.cfg.Name, "path", path)
 		return false
 	case own && removeOwn:
 		if err := dir.Remove(entry); err != nil {
-			m.log.Warn("not publishing a convenience symlink: its stale staged link could not be removed",
+			m.log.Warn("pin.link.failed", "detail", "The link of the command was not renewed, because a left-over link could not be deleted.",
 				"package", m.cfg.Name, "path", path, "reason", oserr.Reduce(err).Error())
 			return false
 		}
@@ -185,7 +185,7 @@ func (m *Manager) slotWritable(dir *os.Root, entry, artifact string, removeOwn b
 func (m *Manager) retractOwnLinks(dir *os.Root, name string, keepPrimary bool) bool {
 	entries, err := listDir(dir)
 	if err != nil {
-		m.log.Warn("failed to list a link dir to retract stale convenience symlinks",
+		m.log.Warn("pin.old_link.kept", "detail", "The old links in a folder are left alone, because it could not be read.",
 			"package", m.cfg.Name, "path", name, "reason", oserr.Reduce(err).Error())
 		return false
 	}
@@ -238,7 +238,7 @@ func (m *Manager) retractLink(dir *os.Root, name, entry, artifact string) bool {
 	link := filepath.Join(name, entry)
 	_, own, err := m.linkSlot(dir, entry, artifact)
 	if err != nil {
-		m.log.Warn("not retracting a convenience symlink: it could not be examined; it may dangle",
+		m.log.Warn("pin.old_link.kept", "detail", "An old link is left alone, because it could not be read, and may lead nowhere.",
 			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
@@ -246,11 +246,11 @@ func (m *Manager) retractLink(dir *os.Root, name, entry, artifact string) bool {
 		return false
 	}
 	if err := dir.Remove(entry); err != nil {
-		m.log.Warn("failed to retract a convenience symlink; it may dangle",
+		m.log.Warn("pin.old_link.not_removed", "detail", "An old link could not be deleted and may lead nowhere.",
 			"package", m.cfg.Name, "path", link, "reason", oserr.Reduce(err).Error())
 		return false
 	}
-	m.log.Debug("retracted a convenience symlink",
+	m.log.Debug("pin.old_link.removed", "detail", "An old link is removed.",
 		"package", m.cfg.Name, "path", link)
 	return true
 }

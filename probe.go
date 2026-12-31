@@ -564,13 +564,13 @@ func npmKeeps(name, target string) bool {
 func (e *Engine) logVerdict(name string, v probeVerdict) {
 	switch {
 	case !v.OK:
-		e.log.Warn("toolbelt: install probe failed; tool will be reinstalled",
+		e.log.Warn("tools.check.failed", "detail", "An installed tool failed its check, so it counts as not installed and is to be installed again.",
 			"tool", name, "reason", cmp.Or(v.LogReason, v.Reason))
 	case v.Mode == probeModePresence:
-		e.log.Warn("toolbelt: install NOT verified by execution, presence only",
+		e.log.Warn("tools.check.presence_only", "detail", "A tool is there, but whether it works could not be tried.",
 			"tool", name, "reason", cmp.Or(v.LogReason, v.Reason))
 	default:
-		e.log.Debug("toolbelt: install probe passed", "tool", name, "mode", v.Mode)
+		e.log.Debug("tools.check.passed", "detail", "A tool passed its check.", "tool", name, "mode", v.Mode)
 	}
 }
 
@@ -706,7 +706,7 @@ func (e *Engine) checkStaged(ctx context.Context, name string, t *Tool, dir stri
 	if v.OK {
 		return nil
 	}
-	e.log.Warn("toolbelt: install check failed; version not installed",
+	e.log.Warn("tools.version.refused", "detail", "A version failed its check and is not installed.",
 		"tool", name, "version", t.Version, "reason", cmp.Or(v.LogReason, v.Reason))
 	return installCheckError(fmt.Sprintf("%s failed its install check and was not installed: %s", t.Version, v.Reason), &v)
 }

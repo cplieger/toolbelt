@@ -34,9 +34,9 @@ Declare the setting that stops the program updating itself, or the cheapest comm
 
 ## Who else can write to the folder
 
-pin does not decide who may write to its folder. If another account can write to the versions directory or to a directory above it, pin installs and runs the program all the same, and warns once: `another account can write to this directory, so it can replace a program this server runs`. The line names the account, such as `group 568`, and where its right is: `the directory itself`, `a directory above it`, `a link on its path` or, when a link leads there, `a directory on its path`. pin asks again at the start of each `Ensure` and `Rescan` and repeats the line only when the answer changed.
+pin does not decide who may write to its folder. If another account can write to the versions directory or to a directory above it, pin installs and runs the program all the same, and warns once: `tools.folder.writable_by_others`. The line names the account, such as `group 568`, and where its right is: `the directory itself`, `a directory above it`, `a link on its path` or, when a link leads there, `a directory on its path`. pin asks again at the start of each `Ensure` and `Rescan` and repeats the line only when the answer changed.
 
-The question covers each directory's owner, its mode and its access-control list. Root and the account the process runs as are not named. When pin cannot find out, such as for a list it cannot read, it warns with `who else can write to this directory could not be found out` and the reason, and goes on.
+The question covers each directory's owner, its mode and its access-control list. Root and the account the process runs as are not named. When pin cannot find out, such as for a list it cannot read, it warns with `tools.folder.writers_unknown` and the reason, and goes on.
 
 An account that can write there can replace the program your server runs, whatever pin checks. To refuse such a folder instead, create it, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) before `New` and before each `Ensure`.
 
@@ -76,7 +76,7 @@ The format comes from the extension of the URL `New` resolves, one of `.zip`, `.
 
 The archive is unpacked as the engine unpacks one, with the path, link and permission rules [Security](security-model.md#unpacking-archives) describes. Pin's own limits are smaller than the engine's. One archive may unpack at most 3 GiB and 20,000 files, links and directories. Only the binary named `Name` under `ArtifactDir` is installed.
 
-A host that resolves to a private address, as split-horizon DNS can answer, or a port other than 443, is refused before any request is sent, with an error such as `fetching the archive from prod.example.com failed. The address is not public, and only public ones are allowed`. A failure behind a redirect says so and names no host. A redirect whose `Location` names `localhost`, a host name with no dot, or an address that is not public, such as `https://127.0.0.1/`, is refused before any request goes there. The log line `install failed` has the word for the cause as well, such as `cause=non_public_ip`.
+A host that resolves to a private address, as split-horizon DNS can answer, or a port other than 443, is refused before any request is sent, with an error such as `fetching the archive from prod.example.com failed. The address is not public, and only public ones are allowed`. A failure behind a redirect says so and names no host. A redirect whose `Location` names `localhost`, a host name with no dot, or an address that is not public, such as `https://127.0.0.1/`, is refused before any request goes there. The log line `pin.install.failed` has the word for the cause as well, such as `cause=non_public_ip`.
 
 The archive download dials direct unless `Config.Proxy` names a proxy. It takes the `http.Transport.Proxy` shape that `httpclient.ProxyFunc` returns, so pass the function your app builds from `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`. The download asks it once per new connection with only `scheme://host:port/`, so a function of your own must decide on that alone.
 

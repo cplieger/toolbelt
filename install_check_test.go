@@ -118,7 +118,7 @@ func TestUpdate_AVersionThatFailsItsInstallCheckLeavesTheWorkingOne(t *testing.T
 			if got := runTool(e, "tool"); got != "tool 1.0.0" {
 				t.Errorf("bin/tool answers %q, want the version that worked", got)
 			}
-			if want := `version not installed" tool=tool version=v2.0.0 reason="` + tc.wantLog; !strings.Contains(logged.String(), want) {
+			if want := `msg=tools.version.refused detail="A version failed its check and is not installed." tool=tool version=v2.0.0 reason="` + tc.wantLog; !strings.Contains(logged.String(), want) {
 				t.Errorf("log = %q, want a line with %q", logged.String(), want)
 			}
 			st := mustState(t, e.store).Tools["tool"]

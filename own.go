@@ -346,7 +346,7 @@ func (in *installer) linkOwn(name string, v *ownVersion) {
 	}
 	for _, f := range in.unlinked(name, v) {
 		if err := in.publishLink(f.name, filepath.Join(v.tree, f.rel)); err != nil {
-			in.logger().Warn("toolbelt: a command of an own tool is not in bin/", "tool", name, "command", f.name, "error", err)
+			in.logger().Warn("tools.link.not_created", "detail", "The command of a program that this app needs could not be linked in bin/, and the app itself does not need the link.", "tool", name, "command", f.name, "reason", err)
 		}
 	}
 }

@@ -22,13 +22,13 @@ func Warn(log *slog.Logger, dir, name, last string) string {
 	switch {
 	case err != nil:
 		if found := "unknown: " + err.Error(); found != last {
-			log.Warn("who else can write to this directory could not be found out; an account that can may replace a program this server runs",
+			log.Warn("tools.folder.writers_unknown", "detail", "Who else can write to this folder could not be found out, and an account that can may replace a program this server runs.",
 				"dir", name, "reason", err.Error())
 			return found
 		}
 	case who != "":
 		if found := who + " " + where; found != last {
-			log.Warn("another account can write to this directory, so it can replace a program this server runs",
+			log.Warn("tools.folder.writable_by_others", "detail", "Another account can write to this folder, so it can replace a program this server runs.",
 				"dir", name, "account", who, "through", where)
 			return found
 		}

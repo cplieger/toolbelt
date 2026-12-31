@@ -988,7 +988,7 @@ func TestNewUsesTheConfiguredLogger(t *testing.T) {
 		if err := m.Ensure(t.Context()); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
-		if got := own.messages(slog.LevelInfo); !slices.Contains(got, "version active") {
+		if got := own.messages(slog.LevelInfo); !slices.Contains(got, "pin.version.active") {
 			t.Errorf("the configured logger saw %v, want the install's lines", got)
 		}
 		if got := def.messages(slog.LevelInfo); len(got) != 0 {
@@ -1002,7 +1002,7 @@ func TestNewUsesTheConfiguredLogger(t *testing.T) {
 		if err := m.Ensure(t.Context()); err != nil {
 			t.Fatalf("Ensure: %v", err)
 		}
-		if got := later.messages(slog.LevelInfo); !slices.Contains(got, "version active") {
+		if got := later.messages(slog.LevelInfo); !slices.Contains(got, "pin.version.active") {
 			t.Errorf("the default installed after New saw %v, want the install's lines", got)
 		}
 		if got := atNew.messages(slog.LevelInfo); len(got) != 0 {

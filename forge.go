@@ -277,7 +277,7 @@ func (f *forge) next(ctx context.Context, path string, err error, moved *forgeap
 // follow logs the move to home, so the catalog entry can be updated, and
 // refuses it when ctx ended meanwhile: the warning runs the app's log handler.
 func (f *forge) follow(ctx context.Context, path string, home forgeapi.RepoRef) error {
-	f.log.Warn("toolbelt: a forge repository moved; read at its new home, so update the catalog entry",
+	f.log.Warn("tools.repository.moved", "detail", "The repository of a tool has moved and is looked up at its new place, so the entry that names the old one is out of date.",
 		"forge", f.family.String(), "repository", path, "moved_to", home.Selector)
 	if end := ctx.Err(); end != nil {
 		return endedRead(f.name+" read", end)

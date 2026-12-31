@@ -64,8 +64,8 @@ func (l *Lock) taken(lease *filesafe.Lease, err error) (release func()) {
 		return func() { _ = lease.Close() } // nothing was written through it
 	}
 	if !l.warned.Swap(true) {
-		l.log.Warn("this file cannot be locked, so two servers that share its folder do not wait for each other",
-			"file", filepath.Base(l.path), "error", oserr.Reduce(err))
+		l.log.Warn("tools.lock.unavailable", "detail", "This file cannot be locked, so two servers that share its folder do not wait for each other.",
+			"file", filepath.Base(l.path), "reason", oserr.Reduce(err))
 	}
 	return func() {}
 }

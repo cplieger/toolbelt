@@ -314,7 +314,7 @@ func TestNew_SaysWhenOthersCanReadItsFiles(t *testing.T) {
 	dir := seededConfigDir(t)
 	stubProbe(t, filesafe.ProbeResult{Reach: &filesafe.Reach{Kind: filesafe.ReachFile, Principals: filesafe.PrincipalEveryone}})
 	log, err := newLogged(t, dir, filepath.Join(dir, "tools"))
-	if err != nil || strings.Count(log.String(), "another account can read tools.json") != 1 {
+	if err != nil || strings.Count(log.String(), "tools.list.readable_by_others") != 1 {
 		t.Errorf("New = %v, logging %q; want one line on who can read", err, log)
 	}
 }

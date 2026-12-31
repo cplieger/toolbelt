@@ -289,7 +289,7 @@ func TestAdd_ManualProbeMissingFails(t *testing.T) {
 	// The reason WAS recorded, so the engine must not also report that it
 	// could not record it: an operator greps the logs for the failure and
 	// the two statements contradict each other.
-	if logs.has("not recorded") {
+	if logs.has("not_recorded") {
 		t.Errorf("the recorded failure was reported as unrecordable: %v", logs.all())
 	}
 }
@@ -333,7 +333,7 @@ func TestInstall_UnrunnableBinaryFailsTheInstall(t *testing.T) {
 	}
 	// The verdict WAS recorded on the row above, so the engine must not
 	// also report that it could not record it.
-	if logs.has("not recorded") {
+	if logs.has("not_recorded") {
 		t.Errorf("the recorded verdict was reported as unrecordable: %v", logs.all())
 	}
 }
@@ -793,7 +793,7 @@ func TestInstall_DoomedDependentIsBlockedNotBlamed(t *testing.T) {
 	}
 	// Every blocked reason above landed on its row, so the engine must not
 	// also report that it could not record one.
-	if logs.has("not recorded") {
+	if logs.has("not_recorded") {
 		t.Errorf("a recorded blocked reason was reported as unrecordable: %v", logs.all())
 	}
 }
@@ -2683,7 +2683,7 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 				if st.InstalledVersion != "" {
 					t.Errorf("state records an install that was refused: %+v", st)
 				}
-				if !logs.has("ERROR", "REFUSING install", "tool=tool") {
+				if !logs.has("ERROR", "tools.artifact.refused", "tool=tool") {
 					t.Error("refusal not logged at ERROR on the engine logger")
 				}
 				return
@@ -2694,7 +2694,7 @@ func TestInstallAqua_ChecksumOutcomes(t *testing.T) {
 			if st.Checksum != tc.wantState {
 				t.Errorf("state checksum = %q, want %q", st.Checksum, tc.wantState)
 			}
-			if got := logs.has("WARN", "UNVERIFIED", "tool=tool"); got != tc.wantWarn {
+			if got := logs.has("WARN", "tools.artifact.unverified", "tool=tool"); got != tc.wantWarn {
 				t.Errorf("unverified warning logged = %v, want %v", got, tc.wantWarn)
 			}
 		})
@@ -3308,7 +3308,7 @@ func TestReconcileFull_UpdatePassRefusedByAFullQueue(t *testing.T) {
 	if err != nil || !enqueued || jv == nil {
 		t.Fatalf("full reconcile with a full queue: job=%v enqueued=%v err=%v", jv, enqueued, err)
 	}
-	if !logs.has("update pass not enqueued") {
+	if !logs.has("tools.update.not_queued") {
 		t.Errorf("the dropped update pass was not logged: %v", logs.all())
 	}
 	rec, upd, err := e.ReconcileAndUpdate()

@@ -83,7 +83,7 @@ func WriteManifest(configDir string, content []byte) error {
 		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
 	}
 	if !durable {
-		slog.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
+		slog.Warn("tools.list.not_durable", "detail", "tools.json is saved, but the disk did not confirm it.", "path", manifestFile, "reason", errNotDurable)
 	}
 	return nil
 }
@@ -134,7 +134,7 @@ func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err err
 
 func (e *Engine) queueReconcile() {
 	if _, _, err := e.Reconcile(ReconcileMissing); err != nil {
-		e.log.Warn("toolbelt: reconcile after a manifest change not enqueued", "reason", slogx.Reason(err))
+		e.log.Warn("tools.reconcile.not_queued", "detail", "tools.json has changed, but the job that follows it could not start.", "reason", slogx.Reason(err))
 	}
 }
 

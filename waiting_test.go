@@ -747,7 +747,7 @@ func TestFirstVersion_SaysThatNobodyKnowsItsAge(t *testing.T) {
 	if err != nil || got != "v1.1.0" {
 		t.Fatalf("firstVersion = %q, %v; want v1.1.0", got, err)
 	}
-	if !logs.has("does not say since when it is out") {
+	if !logs.has("tools.version.age_unknown") {
 		t.Errorf("logs = %q, want the unknown age told", logs.all())
 	}
 }

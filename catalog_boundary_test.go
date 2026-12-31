@@ -103,7 +103,7 @@ func TestCacheReloadRefusesAnInvalidCatalog(t *testing.T) {
 	if e.CatalogInfo().Source != CatalogSourceBaked {
 		t.Errorf("source = %s, want baked", e.CatalogInfo().Source)
 	}
-	if !logs.has("WARN", "refresh cache unreadable", "entries.filler-001.source") {
+	if !logs.has("WARN", "tools.catalog_cache.unusable", "entries.filler-001.source") {
 		t.Errorf("no warning naming the field: %v", logs.all())
 	}
 	for _, line := range logs.all() {
@@ -167,7 +167,7 @@ func TestOverlayReplacementIsValidatedBeforeTheResolver(t *testing.T) {
 			if e.CatalogInfo().Source != CatalogSourceCached {
 				t.Errorf("source = %q, want the cache used without the overlay", e.CatalogInfo().Source)
 			}
-			if !logs.has("ERROR", "a catalog overlay was left out", "overlay=overlay.json", "error=") || strings.Count(strings.Join(logs.all(), "\n"), "left out") != 1 {
+			if !logs.has("ERROR", "tools.overlay.left_out", "overlay=overlay.json", "reason=") || strings.Count(strings.Join(logs.all(), "\n"), "tools.overlay.left_out") != 1 {
 				t.Errorf("logs = %q, want one line naming the file and why", logs.all())
 			}
 			for _, line := range logs.all() {

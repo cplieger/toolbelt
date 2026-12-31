@@ -756,7 +756,7 @@ func movedRepo(family forgeapi.Family, sel string) *forgeapi.Move {
 func movedWarnings(rec *capture.Recorder) int {
 	n := 0
 	for _, r := range rec.Records() {
-		if r.Level == slog.LevelWarn && strings.Contains(r.Message, "a forge repository moved") {
+		if r.Level == slog.LevelWarn && strings.Contains(r.Message, "tools.repository.moved") {
 			n++
 		}
 	}

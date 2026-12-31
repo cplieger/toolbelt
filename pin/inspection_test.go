@@ -254,7 +254,7 @@ func TestAnUnexaminableLinkDirRetractsNoFormerLink(t *testing.T) {
 		t.Errorf("the owned former link was retracted although the link dir could not be examined: %v", err)
 	}
 	warned := slices.ContainsFunc(logs.messages(slog.LevelWarn), func(msg string) bool {
-		return strings.HasPrefix(msg, "not retracting the convenience symlinks in the former link dirs")
+		return msg == "pin.old_link.cleanup_skipped"
 	})
 	if !warned {
 		t.Errorf("warnings = %q, want one saying the former link dirs are not retracted", logs.messages(slog.LevelWarn))

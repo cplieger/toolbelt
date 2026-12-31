@@ -71,7 +71,7 @@ func clampRefresh(r *CatalogRefresh, log *slog.Logger) *CatalogRefresh {
 	if c.Interval > 0 {
 		c.Interval = min(max(c.Interval, MinCatalogRefresh), MaxCatalogRefresh)
 		if c.Interval != r.Interval {
-			log.Warn("toolbelt: the time between two catalog refreshes is outside its range, so the nearest one allowed is used",
+			log.Warn("tools.catalog.interval_moved", "detail", "The time between two updates of the list of tools is outside its range, so the nearest one allowed is used.",
 				"given", r.Interval, "used", c.Interval)
 		}
 	}
@@ -156,19 +156,19 @@ func (e *Engine) cachedCatalog(baked *Catalog) (prepared *Catalog, digest [sha25
 	case errors.Is(err, os.ErrNotExist):
 		return nil, digest
 	case err != nil:
-		e.log.Warn("toolbelt: refresh cache unreadable, falling back to baked catalog", "error", err)
+		e.log.Warn("tools.catalog_cache.unusable", "detail", "The saved list of tools cannot be read, so the one that comes with this app is used.", "reason", err)
 		return nil, digest
 	case bakedIsNewer(baked.Generated, cached.Generated):
-		e.log.Info("toolbelt: baked catalog newer than refresh cache, using baked",
+		e.log.Info("tools.catalog_cache.outdated", "detail", "The list of tools that comes with this app is newer than the saved one, and is used.",
 			"baked_generated", catalogStamp(baked.Generated), "cached_generated", catalogStamp(cached.Generated))
 		return nil, digest
 	}
 	prepared, digest, err = e.prepareCatalog(cached, raw)
 	if err != nil {
-		e.log.Warn("toolbelt: refresh cache unusable, falling back to baked catalog", "error", err)
+		e.log.Warn("tools.catalog_cache.unusable", "detail", "The saved list of tools cannot be used, so the one that comes with this app is used.", "reason", err)
 		return nil, digest
 	}
-	e.log.Info("toolbelt: catalog loaded from refresh cache",
+	e.log.Info("tools.catalog_cache.loaded", "detail", "The saved list of tools is loaded.",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits)
 	prepared.tellSkipped(e.log)
 	return prepared, digest
@@ -242,7 +242,7 @@ func (e *Engine) overlaidCopy(c *Catalog, dropEssential bool) (cp *Catalog, whol
 	for _, path := range e.catalogOverlays {
 		if err := e.applyOverlayFile(cp, path); err != nil {
 			whole = false
-			e.log.Error("toolbelt: a catalog overlay was left out", "overlay", filepath.Base(path), "error", err)
+			e.log.Error("tools.overlay.left_out", "detail", "A file of this app that adds to the list of tools could not be used and is left out.", "overlay", filepath.Base(path), "reason", err)
 		}
 	}
 	cp.aliases = buildAliasIndex(cp.Entries)
@@ -286,14 +286,14 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 		entry, installable := cp.Entries[name]
 		_, unavailable := cp.Unavailable[name]
 		if !installable && !unavailable {
-			e.log.Warn("toolbelt: overlay patches unknown tool, skipping", "overlay", filepath.Base(path), "tool", name)
+			e.log.Warn("tools.overlay.tool_unknown", "detail", "A file of this app describes a tool that the list does not have, and the entry is left out.", "overlay", filepath.Base(path), "tool", name)
 			delete(ov.Entries, name)
 			continue
 		}
 		// The published list may have moved the tool to a source with versions of
 		// another form, which is no mistake of the file.
 		if patch := ov.Entries[name]; installable && patch.Version != "" && !validVersion(entry.Source, patch.Version) {
-			e.log.Warn("toolbelt: overlay holds a tool at a version its source does not have, not holding it", "overlay", filepath.Base(path), "tool", name)
+			e.log.Warn("tools.overlay.version_ignored", "detail", "A file of this app holds a tool at a version of a form that its source does not use, so the tool is not held.", "overlay", filepath.Base(path), "tool", name)
 			patch.Version = ""
 			ov.Entries[name] = patch
 		}
@@ -401,7 +401,7 @@ func (e *Engine) runCatalogRefresh(ctx context.Context, output func(string)) (er
 	})
 	output(fmt.Sprintf("catalog refreshed from %d entries, refs %v, commits %v, to %d entries, refs %v, commits %v",
 		len(cur.Entries), cur.Refs, cur.Commits, len(prepared.Entries), prepared.Refs, prepared.Commits))
-	e.log.Info("toolbelt: catalog refreshed",
+	e.log.Info("tools.catalog.refreshed", "detail", "The list of tools is updated.",
 		"entries", len(prepared.Entries), "refs", prepared.Refs, "commits", prepared.Commits, "generated", catalogStamp(prepared.Generated))
 	prepared.tellSkipped(e.log)
 	return nil
@@ -414,10 +414,10 @@ func (e *Engine) persistCatalog(ctx context.Context, body []byte, output func(st
 	durable, err := atomicWrite(ctx, e.cachedCatalogPath(), body)
 	switch {
 	case err != nil:
-		e.log.Warn("toolbelt: refresh cache not persisted", "path", cachedCatalogName, "error", err)
+		e.log.Warn("tools.catalog_cache.not_saved", "detail", "The new list of tools is used, but it could not be saved for the next start.", "path", cachedCatalogName, "reason", err)
 		output("warning: refresh cache not persisted: " + err.Error())
 	case !durable:
-		e.log.Warn("toolbelt: refresh cache not durable", "path", cachedCatalogName, "error", errNotDurable)
+		e.log.Warn("tools.catalog_cache.not_durable", "detail", "The new list of tools is saved, but the disk did not confirm it.", "path", cachedCatalogName, "reason", errNotDurable)
 	}
 }
 
@@ -477,7 +477,7 @@ func (e *Engine) startCatalogSchedule() {
 	e.active.Go(func() {
 		scheduler.RunLoop(e.life, func(context.Context) {
 			if _, err := e.RefreshCatalog(); err != nil {
-				e.log.Warn("toolbelt: scheduled catalog refresh not enqueued", "error", err)
+				e.log.Warn("tools.catalog.refresh_not_queued", "detail", "The regular update of the list of tools could not start.", "reason", err)
 			}
 		}, scheduler.LoopOptions{
 			Cadence: scheduler.Scheduled(e.refresh.Interval),

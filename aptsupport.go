@@ -73,6 +73,6 @@ func aptUnavailable() error {
 // logAptSupport states once, at engine start, why apt packages are off.
 func logAptSupport(log *slog.Logger) {
 	if r := AptUnavailableReason(); r != "" {
-		log.Info("toolbelt: apt packages are unavailable", "reason", r)
+		log.Info("tools.apt.unavailable", "detail", "Debian packages cannot be installed here.", "reason", r)
 	}
 }

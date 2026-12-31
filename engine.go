@@ -413,7 +413,7 @@ func (e *Engine) filterInstalled(hits []CatalogEntry) []CatalogEntry {
 	}
 	m, err := e.store.LoadManifest()
 	if err != nil {
-		e.log.Warn("toolbelt: search: manifest unreadable, results unfiltered", "reason", slogx.Reason(err))
+		e.log.Warn("tools.search.not_filtered", "detail", "tools.json cannot be read, so a search also shows tools that are already in it.", "reason", slogx.Reason(err))
 		return hits
 	}
 	out := hits[:0]
@@ -1169,7 +1169,7 @@ func (e *Engine) Reconcile(mode ReconcileMode) (jv *Job, enqueued bool, err erro
 		return nil, false, err
 	}
 	if err != nil {
-		e.log.Warn("toolbelt: reconcile update pass not enqueued", "error", err)
+		e.log.Warn("tools.update.not_queued", "detail", "The update of the tools could not start.", "reason", err)
 	}
 	return jv, true, nil
 }
@@ -1567,7 +1567,7 @@ func (e *Engine) recordUnplanned(m *Manifest, unplanned []planFailure, output fu
 				continue
 			}
 			if serr := e.recordFailure(n, u.err); serr != nil {
-				e.log.Error("toolbelt: planning error not recorded", "tool", n, "error", serr)
+				e.log.Error("tools.failure.not_recorded", "detail", "Why a tool cannot be installed could not be saved.", "what", "plan", "tool", n, "reason", serr)
 			}
 		}
 	}
@@ -1626,7 +1626,7 @@ func (b installBlockers) cause(m *Manifest, n string, backends map[string]string
 func (e *Engine) recordBlocked(name string, cause blocker, output func(string)) {
 	output(fmt.Sprintf("%s: skipped, %s failed", name, cause.root))
 	if serr := e.recordFailure(name, &dependencyError{name: cause.root, err: cause.err}); serr != nil {
-		e.log.Error("toolbelt: blocked reason not recorded", "tool", name, "error", serr)
+		e.log.Error("tools.failure.not_recorded", "detail", "Why a tool was left out after another one failed could not be saved.", "what", "dependency", "tool", name, "reason", serr)
 	}
 }
 
@@ -2051,7 +2051,7 @@ func (e *Engine) followInstalledVersion(name string, t *Tool, installed string, 
 	if err != nil {
 		err = fmt.Errorf("record %s's installed version %s: %w", name, installed, err)
 		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: manifest version failure not recorded", "tool", name, "error", serr)
+			e.log.Error("tools.failure.not_recorded", "detail", "Why a tool's version could not be written to tools.json could not be saved.", "what", "version", "tool", name, "reason", serr)
 		}
 		return err
 	}
@@ -2071,7 +2071,7 @@ func (e *Engine) settleAptHold(ctx context.Context, name string, installErr erro
 	output(fmt.Sprintf("ERROR %s: %s", name, errtext.Plain(herr)))
 	err := errors.Join(installErr, herr)
 	if serr := e.recordFailure(name, err); serr != nil {
-		e.log.Error("toolbelt: apt hold failure not recorded", "tool", name, "error", serr)
+		e.log.Error("tools.failure.not_recorded", "detail", "Why a Debian package could not be held at its version could not be saved.", "what", "hold", "tool", name, "reason", serr)
 	}
 	return err
 }
@@ -2100,7 +2100,7 @@ func (e *Engine) resolveInstallTarget(ctx context.Context, name string, output f
 		return nil, nil
 	} else if err != nil {
 		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: resolve error not recorded", "tool", name, "error", serr)
+			e.log.Error("tools.failure.not_recorded", "detail", "Why a tool's version was not found could not be saved.", "what", "lookup", "tool", name, "reason", serr)
 		}
 		return nil, err
 	}
@@ -2210,7 +2210,7 @@ func (e *Engine) verifyInstalled(ctx context.Context, name string, t *Tool, befo
 		err := installCheckError(fmt.Sprintf("installed %s but its install check failed: %s%s", st.InstalledVersion, v.Reason, scriptsHint(st.SkippedScripts)), &v)
 		output(fmt.Sprintf("ERROR %s: %s", name, errtext.Plain(err)))
 		if serr := e.recordFailure(name, err); serr != nil {
-			e.log.Error("toolbelt: verification failure not recorded", "tool", name, "error", serr)
+			e.log.Error("tools.failure.not_recorded", "detail", "Why a tool failed its check could not be saved.", "what", "check", "tool", name, "reason", serr)
 		}
 		return err
 	}

@@ -380,7 +380,7 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		// An install replaces the pin's directory, which needs a verdict on it: one
 		// that could not be inspected is kept, and why is the answer.
 		installErr = c.pinErr
-		m.log.Warn("not reinstalling the pinned version: its directory could not be inspected, and an install replaces it",
+		m.log.Warn("pin.install.skipped", "detail", "The wanted version is not installed again, because the one on the disk could not be checked.",
 			"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", installErr.Error())
 	case dl == nil:
 		file, fileErr := m.archiveFile()
@@ -413,7 +413,7 @@ func (m *Manager) makeTree() error {
 func (m *Manager) lockTree(ctx context.Context) (unlock func(), err error) {
 	return m.tree.Acquire(ctx, func() {
 		// The slot's holder is heard once it is done (acquireOp).
-		m.log.Info("waited for another server that worked on this package in the same folder", "package", m.cfg.Name)
+		m.log.Info("pin.lock.waited", "detail", "Another server worked in the same folder, so this one had to wait.", "package", m.cfg.Name)
 	})
 }
 
@@ -449,8 +449,8 @@ func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) 
 // installFailed warns that an install attempt failed and the complete versions
 // stay, and returns err.
 func (m *Manager) installFailed(err error) error {
-	m.log.Warn("install failed; keeping any previously complete version",
-		append([]any{"package", m.cfg.Name, "pinned", m.cfg.Version}, failedFetch(err)...)...)
+	m.log.Warn("pin.install.failed",
+		append([]any{"detail", "The app's own program could not be installed, and any version from before is left as it is.", "package", m.cfg.Name, "pinned", m.cfg.Version}, failedFetch(err)...)...)
 	return err
 }
 
@@ -508,7 +508,7 @@ func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error
 func (m *Manager) markActivated(version string) {
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
-		m.log.Warn("failed to open the installation root to record the activation",
+		m.log.Warn("pin.version.time_not_recorded", "detail", "The folder with the versions of the app's own program could not be opened, so when this one was last used is not saved.",
 			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return
 	}
@@ -519,7 +519,7 @@ func (m *Manager) markActivated(version string) {
 		if errors.Is(err, fs.ErrPermission) {
 			level = slog.LevelDebug
 		}
-		m.log.Log(context.Background(), level, "failed to record the activation time; retention may keep an older predecessor",
+		m.log.Log(context.Background(), level, "pin.version.time_not_recorded", "detail", "When this version was last used could not be saved, so an older one may be kept in place of the last.",
 			"package", m.cfg.Name, "version", version, "reason", oserr.Reduce(err).Error())
 	}
 }
@@ -543,7 +543,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 		}
 		m.setPhase(phaseRetrying)
 		wait := httpclient.JitteredBackoff(backoff(attempt))
-		m.log.Warn("retrying the install after a failure",
+		m.log.Warn("pin.install.retry_scheduled", "detail", "The app's own program is not ready yet, and this is to be tried again after a wait.",
 			"package", m.cfg.Name, "attempt", attempt, "of", m.cfg.MaxAttempts,
 			"retry_in", wait.String(), "reason", lastErr.Error())
 		if err := m.sleep(ctx, wait); err != nil {
@@ -553,7 +553,7 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	}
 	m.settlePhase()
 	if ready, _ := m.Ready(); !ready && lastErr != nil {
-		m.log.Error("no usable version is installed and the bounded install retries are exhausted; the installation can still be repaired in place and picked up by a rescan",
+		m.log.Error("pin.install.given_up", "detail", "The app's own program could not be made ready and is not tried again before the next start, but a version that is put there by hand can be used after a new scan.",
 			"package", m.cfg.Name, "pinned", m.cfg.Version,
 			"attempts", m.cfg.MaxAttempts, "root", m.rootRel(m.versionsDir), "reason", lastErr.Error())
 	}
@@ -740,11 +740,11 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 		case err == nil:
 			continue
 		case !a.Required:
-			m.log.Warn("a best-effort assertion failed; a dependent feature may misbehave",
+			m.log.Warn("pin.setting.failed", "detail", "A setting of the app's own program could not be made, so a part of the app may not work as it should.",
 				"package", m.cfg.Name, "assertion", a.Name, "reason", err.Error())
 		default:
 			err = fmt.Errorf("required assertion %s: %w", a.Name, err)
-			m.log.Error("failed to assert a required assertion; withholding readiness because a guarantee the install depends on does not hold",
+			m.log.Error("pin.setting.refused", "detail", "A setting that the app needs could not be made, so its own program does not count as ready.",
 				"package", m.cfg.Name, "assertion", a.Name, "path", m.rootRel(bin), "reason", err.Error())
 			if required == nil {
 				required = err
@@ -788,10 +788,10 @@ func (m *Manager) commit(sel selection, installErr, assertErr error) {
 	m.mu.Unlock()
 
 	if installErr != nil {
-		m.log.Warn("serving a previously installed version; the pinned version could not be installed or inspected",
+		m.log.Warn("pin.version.other_used", "detail", "A version from an earlier installation takes its place, because the wanted one could not be installed or checked.",
 			"package", m.cfg.Name, "active", sel.version, "pinned", m.cfg.Version, "path", m.rootRel(sel.bin), "reason", installErr.Error())
 	} else {
-		m.log.Info("version active", "package", m.cfg.Name, "version", sel.version, "path", m.rootRel(sel.bin))
+		m.log.Info("pin.version.active", "detail", "This version was chosen as the one to run.", "package", m.cfg.Name, "version", sel.version, "path", m.rootRel(sel.bin))
 	}
 	m.saveState(&snapshot)
 }
@@ -816,7 +816,7 @@ func (m *Manager) recordUnavailable(cause error) error {
 	snapshot := m.state
 	m.mu.Unlock()
 
-	m.log.Error("no usable version is installed; readiness stays withheld until one is",
+	m.log.Error("pin.version.missing", "detail", "The app has no version of its own program that it can use, so it is not ready until it has one.",
 		"package", m.cfg.Name, "pinned", m.cfg.Version, "reason", err.Error())
 	m.saveState(&snapshot)
 	return err
@@ -875,12 +875,12 @@ func (m *Manager) settleLocked() {
 func (m *Manager) saveState(s *stateRecord) {
 	blob, err := json.Marshal(s)
 	if err != nil {
-		m.log.Warn("failed to encode the state record", "package", m.cfg.Name, "reason", err.Error())
+		m.log.Warn("pin.state.not_saved", "detail", "The state could not be saved, which is needed for finding faults only.", "package", m.cfg.Name, "reason", err.Error())
 		return
 	}
 
 	if err := m.writeState(append(blob, '\n')); err != nil {
-		m.log.Warn("failed to persist the state record; it is diagnostic only, so readiness is unaffected",
+		m.log.Warn("pin.state.not_saved", "detail", "The state could not be saved, which is needed for finding faults only.",
 			"package", m.cfg.Name, "path", m.rootRel(filepath.Join(m.versionsDir, stateFile)), "reason", err.Error())
 	}
 }

@@ -218,7 +218,7 @@ func TestSigned_AHeldVersionIsPassedOver(t *testing.T) {
 	addFixtureTool(t, s.Engine, "tool", "v1.0.0", false)
 	s.files["v2.0.0"] = "#!/bin/sh\necho tool 2"
 	update(t, s.Engine)
-	if !logs.has("WARN", "waits for a person", "tool=tool", "version=v2.0.0", "signed_before=v1.0.0", `POST {prefix}/update {"names":["tool"]}`) {
+	if !logs.has("WARN", "tools.version.waits_for_person", "tool=tool", "version=v2.0.0", "signed_before=v1.0.0", `POST {prefix}/update {"names":["tool"]}`) {
 		t.Error("no line of the log says how to take the version that waits")
 	}
 	final := update(t, s.Engine)

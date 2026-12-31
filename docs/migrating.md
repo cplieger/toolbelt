@@ -2,6 +2,144 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## Each log line has a fixed name
+
+The message of a log line was a sentence. Now it is a name, such as `tools.job.failed`, and a sentence for a person stands in the field `detail`. [Log lines](logs.md) lists them all.
+
+Two fields have another name:
+
+- `job` is `job_id`.
+- `error` is `reason`, as most lines had it already.
+
+Steps:
+
+1. If an alert, a search or a test looks for one of the sentences on the left, look for the name instead.
+2. If it reads `job` or `error`, read the new field.
+
+| Before | Now |
+| --- | --- |
+| `toolbelt: apt package index loaded` | `tools.apt_index.loaded` |
+| `toolbelt: apt package index unavailable, falling back to the conservative name check` | `tools.apt_index.unavailable` |
+| `toolbelt: apt package index refresh failed` | `tools.apt_index.refresh_failed` |
+| `toolbelt: apt-get update failed, parsing whatever index is on disk` | `tools.apt_index.update_failed` |
+| `toolbelt: apt packages are unavailable` | `tools.apt.unavailable` |
+| `toolbelt: tools.json cannot be used, so the last good one counts until it is repaired` | `tools.list.edit_unusable` |
+| `toolbelt: tools.json can be used again` | `tools.list.usable` |
+| `toolbelt: tools.json cannot be used, so nothing is installed, changed or removed until it is repaired` | `tools.list.unusable` |
+| `toolbelt: catalog unavailable` | `tools.catalog.unavailable` |
+| `toolbelt: catalog loaded` | `tools.catalog.loaded` |
+| `toolbelt: the catalog has entries this engine is too old to install; the rest is used` | `tools.catalog.entries_skipped` |
+| `toolbelt: the time between two catalog refreshes is outside its range, so the nearest one allowed is used` | `tools.catalog.interval_moved` |
+| `toolbelt: refresh cache unreadable, falling back to baked catalog` | `tools.catalog_cache.unusable` |
+| `toolbelt: baked catalog newer than refresh cache, using baked` | `tools.catalog_cache.outdated` |
+| `toolbelt: refresh cache unusable, falling back to baked catalog` | `tools.catalog_cache.unusable` |
+| `toolbelt: catalog loaded from refresh cache` | `tools.catalog_cache.loaded` |
+| `toolbelt: a catalog overlay was left out` | `tools.overlay.left_out` |
+| `toolbelt: overlay patches unknown tool, skipping` | `tools.overlay.tool_unknown` |
+| `toolbelt: overlay holds a tool at a version its source does not have, not holding it` | `tools.overlay.version_ignored` |
+| `toolbelt: catalog refreshed` | `tools.catalog.refreshed` |
+| `toolbelt: refresh cache not persisted` | `tools.catalog_cache.not_saved` |
+| `toolbelt: refresh cache not durable` | `tools.catalog_cache.not_durable` |
+| `toolbelt: scheduled catalog refresh not enqueued` | `tools.catalog.refresh_not_queued` |
+| `toolbelt: search: manifest unreadable, results unfiltered` | `tools.search.not_filtered` |
+| `toolbelt: reconcile update pass not enqueued` | `tools.update.not_queued` |
+| `toolbelt: planning error not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: blocked reason not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: manifest version failure not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: apt hold failure not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: resolve error not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: verification failure not recorded` | `tools.failure.not_recorded` |
+| `toolbelt: a forge repository moved; read at its new home, so update the catalog entry` | `tools.repository.moved` |
+| `toolbelt: a download that was cut short stays on disk` | `tools.download.not_removed` |
+| `toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source` | `tools.artifact.unverified` |
+| `toolbelt: REFUSING install: declared checksum not verified` | `tools.artifact.refused` |
+| `toolbelt: could not record the install time of a version directory` | `tools.version.time_not_recorded` |
+| `this file cannot be locked, so two servers that share its folder do not wait for each other` | `tools.lock.unavailable` |
+| `who else can write to this directory could not be found out; an account that can may replace a program this server runs` | `tools.folder.writers_unknown` |
+| `another account can write to this directory, so it can replace a program this server runs` | `tools.folder.writable_by_others` |
+| `toolbelt: job cancelled` | `tools.job.cancelled` |
+| `toolbelt: job timed out` | `tools.job.timed_out` |
+| `toolbelt: job failed` | `tools.job.failed` |
+| `toolbelt: a kept version does not work either` | `tools.kept_version.unusable` |
+| `toolbelt: the language servers are not asked` | `tools.server_check.not_queued` |
+| `toolbelt: a language server could not be asked` | `tools.server_check.failed` |
+| `toolbelt: a language server did not answer in time, which says nothing about it` | `tools.server_check.timed_out` |
+| `toolbelt: an installed language server cannot serve; its row and the job's output say why` | `tools.server.unusable` |
+| `toolbelt: the temporary folder of a language server's check stayed` | `tools.server_check.folder_not_removed` |
+| `toolbelt: tools.json holds a word the engine does not know, which it passes over` | `tools.list.word_unknown` |
+| `toolbelt: manifest write not durable` | `tools.list.not_durable` |
+| `toolbelt: config dir accepted a probe write but its teardown failed` | `tools.folder.test_file_not_removed` |
+| `toolbelt: reconcile after a manifest change not enqueued` | `tools.reconcile.not_queued` |
+| `toolbelt: a command of an own tool is not in bin/` | `tools.link.not_created` |
+| `toolbelt: install probe failed; tool will be reinstalled` | `tools.check.failed` |
+| `toolbelt: install NOT verified by execution, presence only` | `tools.check.presence_only` |
+| `toolbelt: install probe passed` | `tools.check.passed` |
+| `toolbelt: install check failed; version not installed` | `tools.version.refused` |
+| `toolbelt: a link in bin/ still leads to the folder the tools were in before` | `tools.link.not_moved` |
+| `toolbelt: the links in bin/ may lead to the old folder again after a crash` | `tools.link.not_durable` |
+| `toolbelt: ToolsDir was moved, and the links in bin/ lead to it again` | `tools.link.moved` |
+| `toolbelt: REFUSING to start: a managed root is no directory or leads outside the tools folder` | `tools.folder.refused` |
+| `toolbelt: GitHub could not be asked who built a download` | `tools.signature.unknown` |
+| `toolbelt: the version that stays in use was not written to tools.json` | `tools.list.version_not_recorded` |
+| `toolbelt: a refused version was not recorded` | `tools.refusal.not_recorded` |
+| `toolbelt: install error not recorded` | `tools.failure.not_recorded` |
+| `another account can read tools.json, whose commands can hold a secret` | `tools.list.readable_by_others` |
+| `toolbelt: installing a version although its source does not say since when it is out` | `tools.version.age_unknown` |
+| `installing` | `pin.install.started` |
+| `installed` | `pin.install.done` |
+| `archive SHA-256 verified against the pinned digest` | `pin.archive.verified` |
+| `moved a directory away from the pinned version's name: it is no complete version and holds more than an interrupted removal leaves` | `pin.folder.moved_aside` |
+| `failed to sweep stale temps beside the state record` | `pin.state.sweep_failed` |
+| `could not inspect or reclaim some stale temps beside the state record` | `pin.state.sweep_failed` |
+| `failed to open the root to publish the convenience symlinks` | `pin.link.folder_unusable` |
+| `not retracting the convenience symlinks in the former link dirs: the link dir could not be opened or examined, so a former link dir that resolves to it cannot be told apart` | `pin.old_link.cleanup_skipped` |
+| `not publishing the convenience symlinks: the link dir could not be created or opened` | `pin.link.folder_unusable` |
+| `not publishing the convenience symlinks: the link dir could not be examined` | `pin.link.folder_unusable` |
+| `failed to sync the link dir after republishing the convenience symlinks` | `pin.link.not_durable` |
+| `not retracting the convenience symlinks in a former link dir: it could not be opened, so it may resolve to the link dir` | `pin.old_link.kept` |
+| `not retracting the convenience symlinks in a former link dir: it could not be examined, so it may resolve to the link dir` | `pin.old_link.kept` |
+| `not retracting the convenience symlinks in a former link dir that resolves to LinkDir` | `pin.old_link.same_folder` |
+| `failed to sync a former link dir after retracting its convenience symlinks` | `pin.old_link.not_durable` |
+| `failed to stage a convenience symlink` | `pin.link.failed` |
+| `failed to publish a convenience symlink; the link keeps its previous target or stays absent, the primary path is unaffected` | `pin.link.failed` |
+| `published a convenience symlink` | `pin.link.created` |
+| `not publishing a convenience symlink: an entry at its name could not be examined` | `pin.link.failed` |
+| `not publishing a convenience symlink: another owner of the link dir holds an entry at its name` | `pin.link.name_taken` |
+| `not publishing a convenience symlink: its stale staged link could not be removed` | `pin.link.failed` |
+| `failed to list a link dir to retract stale convenience symlinks` | `pin.old_link.kept` |
+| `not retracting a convenience symlink: it could not be examined; it may dangle` | `pin.old_link.kept` |
+| `failed to retract a convenience symlink; it may dangle` | `pin.old_link.not_removed` |
+| `retracted a convenience symlink` | `pin.old_link.removed` |
+| `not reinstalling the pinned version: its directory could not be inspected, and an install replaces it` | `pin.install.skipped` |
+| `waited for another server that worked on this package in the same folder` | `pin.lock.waited` |
+| `install failed; keeping any previously complete version` | `pin.install.failed` |
+| `failed to open the installation root to record the activation` | `pin.version.time_not_recorded` |
+| `failed to record the activation time; retention may keep an older predecessor` | `pin.version.time_not_recorded` |
+| `retrying the install after a failure` | `pin.install.retry_scheduled` |
+| `no usable version is installed and the bounded install retries are exhausted; the installation can still be repaired in place and picked up by a rescan` | `pin.install.given_up` |
+| `a best-effort assertion failed; a dependent feature may misbehave` | `pin.setting.failed` |
+| `failed to assert a required assertion; withholding readiness because a guarantee the install depends on does not hold` | `pin.setting.refused` |
+| `serving a previously installed version; the pinned version could not be installed or inspected` | `pin.version.other_used` |
+| `version active` | `pin.version.active` |
+| `no usable version is installed; readiness stays withheld until one is` | `pin.version.missing` |
+| `failed to encode the state record` | `pin.state.not_saved` |
+| `failed to persist the state record; it is diagnostic only, so readiness is unaffected` | `pin.state.not_saved` |
+| `not counting a version directory towards retention: it would not survive selection's version probe` | `pin.version.not_counted` |
+| `pruning a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with` | `pin.version.mismatched` |
+| `not activating, replacing or deleting a version directory: it could not be inspected` | `pin.version.not_checked` |
+| `excluding a version directory: its artifact did not answer the version probe` | `pin.version.no_answer` |
+| `removing a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with` | `pin.version.mismatched` |
+| `skipping the retention prune: the installation root could not be listed` | `pin.cleanup.skipped` |
+| `pruned superseded versions` | `pin.cleanup.done` |
+| `failed to sync the installation root after pruning` | `pin.cleanup.not_durable` |
+| `not removing a directory that is no complete version: it holds more than an interrupted removal leaves` | `pin.folder.kept` |
+| `removed incomplete install directories` | `pin.cleanup.unfinished_removed` |
+| `failed to open the installation root for pruning` | `pin.cleanup.skipped` |
+| `failed to remove an install directory` | `pin.cleanup.failed` |
+| `toolbelt: a new version waits for a person: it` and more words | `tools.version.waits_for_person` |
+| `toolbelt: a callback of the app panicked` | `tools.callback.panicked` |
+| the text of `Config.Notice`, in `pin` | `pin.install.notice`, with the text in the field `notice` |
+
 ## Two servers can share the folders
 
 Two engines on one `ConfigDir` or `ToolsDir` could each undo what the other did. The start of one deleted what the other was downloading, and a tool added in one could be gone after a save in the other. Now each locks what it does there, and the other waits. [Two servers on one folder](how-it-works.md#two-servers-on-one-folder) has the rules. `pin` does the same in its folder.

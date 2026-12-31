@@ -394,7 +394,7 @@ func (s *store) warnUnknownWord(data []byte) {
 	}
 	s.looked = sum
 	if _, err := parseManifest(data, true); err != nil {
-		s.log.Warn("toolbelt: tools.json holds a word the engine does not know, which it passes over", "path", manifestFile, "error", err)
+		s.log.Warn("tools.list.word_unknown", "detail", "tools.json has a word that is not known here, which is passed over and lost when the file is next saved.", "path", manifestFile, "reason", err)
 	}
 }
 
@@ -548,7 +548,7 @@ func (s *store) commitManifestLocked(data []byte) error {
 		// per operation), so a non-durable manifest commit is reported
 		// rather than failed — unlike the state file below, which gates
 		// pruning and must never claim more than it can stand behind.
-		s.log.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
+		s.log.Warn("tools.list.not_durable", "detail", "tools.json is saved, but the disk did not confirm it.", "path", manifestFile, "reason", errNotDurable)
 	}
 	return nil
 }
@@ -597,7 +597,7 @@ func verifyConfigWritable(log *slog.Logger, configDir string) (reach *filesafe.R
 		return res.Reach, nil
 	}
 	if res.Writable() {
-		log.Warn("toolbelt: config dir accepted a probe write but its teardown failed",
+		log.Warn("tools.folder.test_file_not_removed", "detail", "The folder of tools.json can be written to, but the test file in it could not be taken away again.",
 			"stage", res.Phase.String(), "name", res.Name, "leaked", res.Leaked, "reason", slogx.Reason(res.Err))
 		return res.Reach, nil
 	}

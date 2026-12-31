@@ -29,7 +29,7 @@ func TestAMissingLinkDirIsCreatedOnlyInsideRoot(t *testing.T) {
 	if got := dirNames(t, outside); len(got) != 0 {
 		t.Errorf("the directory outside Root holds %q, want nothing created there", got)
 	}
-	if !warnedWith(logs, "not publishing the convenience symlinks: the link dir", "links/bin") {
+	if !warnedWith(logs, "pin.link.folder_unusable", "links/bin") {
 		t.Errorf("warnings = %q, want one naming links/bin", logs.messages(slog.LevelWarn))
 	}
 }
@@ -49,7 +49,7 @@ func TestAFormerLinkDirThatCannotBeResolvedIsWarnedAbout(t *testing.T) {
 	if err := env.manager(withFormer).Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if !warnedWith(logs, "not retracting the convenience symlinks in a former link dir", formerLinkDir) {
+	if !warnedWith(logs, "pin.old_link.kept", formerLinkDir) {
 		t.Errorf("warnings = %q, want one naming %s", logs.messages(slog.LevelWarn), formerLinkDir)
 	}
 	if got := logs.mentioning(dir); len(got) != 0 {

@@ -26,7 +26,7 @@ func TestNew_WithoutALoggerFollowsTheDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitJob(t, e, job.ID)
-	wantLogged(t, &later, "toolbelt: job failed")
+	wantLogged(t, &later, "tools.job.failed")
 }
 
 // wantLogged waits for text in b: a job's last lines can come after its end.

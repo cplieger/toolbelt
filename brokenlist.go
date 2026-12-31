@@ -40,10 +40,10 @@ func (s *store) tellChangeLocked(r *manifestRead) {
 	}
 	s.broken = broken
 	if broken {
-		s.log.Error("toolbelt: tools.json cannot be used, so the last good one counts until it is repaired", "path", manifestFile, "error", r.err)
+		s.log.Error("tools.list.edit_unusable", "detail", "tools.json can no longer be used, and the last version of it that was good counts until it is repaired.", "path", manifestFile, "reason", r.err)
 		return
 	}
-	s.log.Info("toolbelt: tools.json can be used again", "path", manifestFile)
+	s.log.Info("tools.list.usable", "detail", "tools.json can be used again.", "path", manifestFile)
 }
 
 // watchBrokenList waits for a tools.json the engine can use in place of the one
@@ -53,7 +53,7 @@ func (e *Engine) watchBrokenList(cause error) {
 	if cause == nil {
 		return
 	}
-	e.log.Error("toolbelt: tools.json cannot be used, so nothing is installed, changed or removed until it is repaired", "path", manifestFile, "error", cause)
+	e.log.Error("tools.list.unusable", "detail", "tools.json cannot be used, and nothing is installed, changed or removed until it is repaired.", "path", manifestFile, "reason", cause)
 	e.active.Go(func() {
 		tick := time.NewTicker(brokenListPoll)
 		defer tick.Stop()
@@ -64,7 +64,7 @@ func (e *Engine) watchBrokenList(cause error) {
 			case <-tick.C:
 			}
 			if e.store.recheck() {
-				e.log.Info("toolbelt: tools.json can be used again", "path", manifestFile)
+				e.log.Info("tools.list.usable", "detail", "tools.json can be used again.", "path", manifestFile)
 				e.queueReconcile()
 				return
 			}

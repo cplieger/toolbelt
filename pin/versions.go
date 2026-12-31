@@ -176,11 +176,11 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 		m.warnUninspectable(version, a.err)
 		return retain.Immune
 	case stageProbeFailed:
-		m.log.Warn("not counting a version directory towards retention: it would not survive selection's version probe",
+		m.log.Warn("pin.version.not_counted", "detail", "A version from before does not answer, so it does not count as the one to fall back on.",
 			"package", m.cfg.Name, "version", version, "reason", a.err.Error())
 		return retain.Immune
 	case stageVersionMismatch:
-		m.log.Error("pruning a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
+		m.log.Error("pin.version.mismatched", "detail", "A program answers with another version than the one installed in its folder, so it was replaced since, and the folder is to be deleted.",
 			"package", m.cfg.Name, "version", version, "reported", a.reported, "path", m.rootRel(a.bin))
 		return retain.Prunable
 	case stageActivatable:
@@ -192,7 +192,7 @@ func (m *Manager) predecessorRole(ctx context.Context, version string) retain.Ro
 // warnUninspectable is the one line for a version directory an operation could
 // not inspect, which it neither activates, replaces nor deletes.
 func (m *Manager) warnUninspectable(version string, err error) {
-	m.log.Warn("not activating, replacing or deleting a version directory: it could not be inspected",
+	m.log.Warn("pin.version.not_checked", "detail", "A version could not be checked, so it is not used and its folder is left as it is.",
 		"package", m.cfg.Name, "version", version, "reason", err.Error())
 }
 
@@ -375,10 +375,10 @@ func (m *Manager) exclude(version string, a *activation, unknown map[string]erro
 		unknown[version] = a.err
 		m.warnUninspectable(version, a.err)
 	case stageProbeFailed:
-		m.log.Warn("excluding a version directory: its artifact did not answer the version probe",
+		m.log.Warn("pin.version.no_answer", "detail", "A version does not answer when it is started, so it is not used.",
 			"package", m.cfg.Name, "version", version, "path", m.rootRel(a.bin), "reason", a.err.Error())
 	case stageVersionMismatch:
-		m.log.Error("removing a version directory: its artifact reports a different version than the directory and sentinel claim, so the install was replaced or tampered with",
+		m.log.Error("pin.version.mismatched", "detail", "A program answers with another version than the one installed in its folder, so it was replaced since, and the folder is to be deleted.",
 			"package", m.cfg.Name, "version", version, "reported", a.reported,
 			"path", m.rootRel(a.bin))
 		m.removeUnderRoot([]string{version})
@@ -414,7 +414,7 @@ func preferPin(entries []retain.Entry, pin string) []string {
 func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown map[string]error) {
 	inv, err := m.completeVersions()
 	if err != nil {
-		m.log.Warn("skipping the retention prune: the installation root could not be listed",
+		m.log.Warn("pin.cleanup.skipped", "detail", "Versions that are no longer needed are not deleted, because the folder they are in could not be read.",
 			"package", m.cfg.Name, "reason", err.Error())
 		return
 	}
@@ -437,10 +437,10 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 	if removed == 0 {
 		return
 	}
-	m.log.Info("pruned superseded versions",
+	m.log.Info("pin.cleanup.done", "detail", "Versions that are no longer needed are deleted.",
 		"package", m.cfg.Name, "removed", removed, "active", active, "retain", retainPredecessors)
 	if err := m.syncDir(m.versionsDir); err != nil {
-		m.log.Warn("failed to sync the installation root after pruning",
+		m.log.Warn("pin.cleanup.not_durable", "detail", "Versions that are no longer needed are deleted, but the disk did not confirm it.",
 			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 	}
 }
@@ -453,11 +453,11 @@ func (m *Manager) pruneSuperseded(ctx context.Context, active string, unknown ma
 // this manager exists: a pass of Ensure holds opSem and creates its stage later.
 func (m *Manager) prunePartials(inv *inventory) {
 	for _, name := range inv.foreign {
-		m.log.Warn("not removing a directory that is no complete version: it holds more than an interrupted removal leaves",
+		m.log.Warn("pin.folder.kept", "detail", "A folder that is no complete version is left alone, since it may be somebody's own.",
 			"package", m.cfg.Name, "dir", m.rootRel(m.versionDir(name)))
 	}
 	if removed := m.removeUnderRoot(inv.partial); removed > 0 {
-		m.log.Info("removed incomplete install directories",
+		m.log.Info("pin.cleanup.unfinished_removed", "detail", "What unfinished installations left is deleted.",
 			"package", m.cfg.Name, "removed", removed)
 	}
 }
@@ -471,7 +471,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	}
 	root, err := os.OpenRoot(m.versionsDir)
 	if err != nil {
-		m.log.Warn("failed to open the installation root for pruning",
+		m.log.Warn("pin.cleanup.skipped", "detail", "Folders that are no longer needed are not deleted, because the one they are in could not be opened.",
 			"package", m.cfg.Name, "reason", oserr.Reduce(err).Error())
 		return 0
 	}
@@ -479,7 +479,7 @@ func (m *Manager) removeUnderRoot(names []string) int {
 	removed := 0
 	for _, name := range names {
 		if err := m.removeVersion(root, name); err != nil {
-			m.log.Warn("failed to remove an install directory",
+			m.log.Warn("pin.cleanup.failed", "detail", "A folder that is no longer needed could not be deleted.",
 				"package", m.cfg.Name, "entry", name, "reason", oserr.Reduce(err).Error())
 			continue
 		}

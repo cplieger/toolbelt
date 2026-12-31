@@ -910,7 +910,7 @@ func TestCatalogScheduleTicks(t *testing.T) {
 	// A tick that queued its refresh must not also report that it could
 	// not queue one: this line is the operator's only signal that the
 	// background schedule has stopped working.
-	if logs.has("WARN", "refresh not enqueued") {
+	if logs.has("WARN", "tools.catalog.refresh_not_queued") {
 		t.Errorf("a successful tick reported a failure to enqueue: %v", logs.all())
 	}
 }
@@ -1188,7 +1188,7 @@ func TestOverlayPatchWithInvalidKeyIsNotEchoed(t *testing.T) {
 		CatalogOverlays: []string{ovPath},
 		Logger:          slog.New(logs),
 	})
-	if !logs.has("ERROR", "a catalog overlay was left out", "not a valid tool name") {
+	if !logs.has("ERROR", "tools.overlay.left_out", "not a valid tool name") {
 		t.Fatalf("no line on the file: %v", logs.all())
 	}
 	for _, line := range logs.all() {

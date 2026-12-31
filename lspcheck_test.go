@@ -223,7 +223,7 @@ func TestCheckServers_AfterEachKindOfJob(t *testing.T) {
 			if got := rowOf(t, e).ServerError; got != "SECRET" || asked() != before+1 {
 				t.Errorf("server_error %q after %d more questions, want the server's words after one", got, asked()-before)
 			}
-			if !strings.Contains(logged.String(), "cannot serve") || strings.Contains(logged.String(), "SECRET") {
+			if !strings.Contains(logged.String(), "tools.server.unusable") || strings.Contains(logged.String(), "SECRET") {
 				t.Errorf("log = %q, want the server named without its words", logged.String())
 			}
 		})
