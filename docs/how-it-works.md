@@ -58,6 +58,8 @@ Installs land in versioned directories under `opt/<name>/<version>/`, and `bin/`
 
 When the version in use no longer runs and cannot be installed again, for example without a network, the engine takes the newest version it kept from before that passes its check. The row then names both: `installed_version` is the one that runs, and `version` the one that is wanted and tried again at the next start. This works for `aqua:` and `release:` tools, which have a folder for each version.
 
+When somebody deletes the tools folder while your app runs, the next job that works on tools makes it again. `ReconcileMissing` then installs every enabled tool anew. When the folder cannot be made, the job fails and says so.
+
 ## Sources
 
 A source names where a tool comes from.
