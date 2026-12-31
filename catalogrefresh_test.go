@@ -1201,7 +1201,7 @@ func TestEngineClientPolicyComposition(t *testing.T) {
 		if n := body.closes.Load(); n != 1 {
 			t.Errorf("the request body was closed %d times, want once", n)
 		}
-		if got := logs.String(); strings.Count(got, "ssrf request blocked") != 1 || !strings.Contains(got, "reason=scheme") || strings.Contains(got, "SECRET") {
+		if got := logs.String(); strings.Count(got, "ssrf.request.blocked") != 1 || !strings.Contains(got, "reason=scheme") || strings.Contains(got, "SECRET") {
 			t.Errorf("engine logger got %q, want one ssrf request line with reason=scheme and nothing of the request's credentials", got)
 		}
 	})

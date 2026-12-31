@@ -43,7 +43,7 @@ func TestConfigProxy_ReachesTheEngineClient(t *testing.T) {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
 	deliverEveryView(e)
-	if got := logs.String(); !strings.Contains(got, "ssrf proxy failed") || strings.Contains(got, "S3cretPW") {
+	if got := logs.String(); !strings.Contains(got, "ssrf.proxy.failed") || strings.Contains(got, "S3cretPW") {
 		t.Errorf("Config.Logger got %q, want ssrf's proxy line and no proxy password", got)
 	}
 	mu.Lock()
@@ -64,7 +64,7 @@ func TestEngineClient_RedirectRefusalLogsToTheEngineLogger(t *testing.T) {
 	if err := client.CheckRedirect(hop, []*http.Request{first}); err == nil {
 		t.Fatal("CheckRedirect admitted an http:// hop")
 	}
-	if !strings.Contains(logs.String(), "ssrf redirect blocked") {
+	if !strings.Contains(logs.String(), "ssrf.redirect.blocked") {
 		t.Errorf("engine logger got %q, want ssrf's redirect line", logs.String())
 	}
 }

@@ -29,7 +29,7 @@ func markedURL(file string) string {
 	return "https://u:userMarker@tools.example/pathMarker/" + file + "?keyMarker=valueMarker"
 }
 
-// slowResponse passes httpclient v2's fixed 10s "slow upstream response"
+// slowResponse passes httpclient v2's fixed 10s "httpclient.response.slow"
 // threshold (logSlowUpstream in loop.go), which has no option or test hook.
 const slowResponse = 11 * time.Second
 
@@ -102,8 +102,8 @@ func assertNoRequestMarker(t *testing.T, logs *logCapture, wantLines [][]string,
 func TestCatalogRefreshRendersOnlyTheOrigin(t *testing.T) {
 	body := catalogJSON(t, bigCatalog("fresh", "2030-01-01T00:00:00Z"))
 	retried := [][]string{
-		{"http request failed, will retry", "operation=catalog refresh", markedOrigin},
-		{"http retries exhausted", "operation=catalog refresh", markedOrigin},
+		{"httpclient.request.retrying", "operation=catalog refresh", markedOrigin},
+		{"httpclient.request.exhausted", "operation=catalog refresh", markedOrigin},
 	}
 	cases := map[string]struct {
 		wantErr   string
@@ -113,7 +113,7 @@ func TestCatalogRefreshRendersOnlyTheOrigin(t *testing.T) {
 		"not found":                    {answer: answerNotFound, wantErr: "fetch catalog: HTTP 404"},
 		"server error until exhausted": {answer: answerServerError, wantErr: "fetch catalog: HTTP 500", wantLines: retried},
 		"slow response": {answer: answerSlowly, wantLines: [][]string{
-			{"slow upstream response", "operation=catalog refresh", markedOrigin},
+			{"httpclient.response.slow", "operation=catalog refresh", markedOrigin},
 		}},
 	}
 	for name, tc := range cases {
@@ -157,8 +157,8 @@ func TestArtifactDownloadRendersOnlyTheOrigin(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	sums := []byte(hex.EncodeToString(sum[:]) + "  tool.raw\n")
 	checksumRetried := [][]string{
-		{"http request failed, will retry", "operation=checksum download", markedOrigin},
-		{"http retries exhausted", "operation=checksum download", markedOrigin},
+		{"httpclient.request.retrying", "operation=checksum download", markedOrigin},
+		{"httpclient.request.exhausted", "operation=checksum download", markedOrigin},
 	}
 	cases := map[string]struct {
 		wantErr            string
@@ -167,13 +167,13 @@ func TestArtifactDownloadRendersOnlyTheOrigin(t *testing.T) {
 	}{
 		"artifact not found": {artifact: answerNotFound, wantErr: "download: HTTP 404"},
 		"artifact server error until exhausted": {artifact: answerServerError, wantErr: "download: HTTP 500", wantLines: [][]string{
-			{"httpclient: request failed, retrying", "operation=artifact download"},
-			{"httpclient: retries exhausted", "operation=artifact download"},
+			{"httpclient.request.retrying", "operation=artifact download"},
+			{"httpclient.request.exhausted", "operation=artifact download"},
 		}},
 		"checksum not found":                    {checksum: answerNotFound, wantErr: "fetch checksum: HTTP 404"},
 		"checksum server error until exhausted": {checksum: answerServerError, wantErr: "fetch checksum: HTTP 500", wantLines: checksumRetried},
 		"checksum slow response": {checksum: answerSlowly, wantLines: [][]string{
-			{"slow upstream response", "operation=checksum download", markedOrigin},
+			{"httpclient.response.slow", "operation=checksum download", markedOrigin},
 		}},
 	}
 	for name, tc := range cases {
@@ -235,8 +235,8 @@ func TestArtifactTransportFailureDropsTheURLError(t *testing.T) {
 			t.Errorf("download error unwraps to *url.Error %q", ue.URL)
 		}
 		assertNoRequestMarker(t, logs, [][]string{
-			{"httpclient: request failed, retrying", "operation=artifact download", "cause=refused", "status=0"},
-			{"httpclient: retries exhausted", "operation=artifact download", "cause=refused", "status=0"},
+			{"httpclient.request.retrying", "operation=artifact download", "cause=refused", "status=0"},
+			{"httpclient.request.exhausted", "operation=artifact download", "cause=refused", "status=0"},
 		}, map[string]string{"download error": err.Error()})
 	})
 }
@@ -278,10 +278,10 @@ func TestRequestLinesGoToTheEngineLogger(t *testing.T) {
 				defaults := captureDefaultLog(t)
 				engine := &logCapture{}
 				tc.run(t, slog.New(engine))
-				if !engine.has("retries exhausted", "operation="+tc.operation) {
+				if !engine.has("httpclient.request.exhausted", "operation="+tc.operation) {
 					t.Errorf("engine logger has no exhaustion line:\n%s", strings.Join(engine.all(), "\n"))
 				}
-				if defaults.has("retries exhausted") {
+				if defaults.has("httpclient.request.exhausted") {
 					t.Errorf("default logger has the exhaustion line:\n%s", strings.Join(defaults.all(), "\n"))
 				}
 			})
