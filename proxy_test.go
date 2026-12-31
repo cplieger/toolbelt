@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -9,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
+	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
 )
 
@@ -140,6 +143,26 @@ func TestEngineClient_RedirectHopsAreJudged(t *testing.T) {
 				if strings.EqualFold(name, "Referer") {
 					t.Errorf("asset hop header %s = %q, want no Referer header", name, values)
 				}
+			}
+		})
+	}
+}
+
+// A sentence stands in the log only where the cause is known, since the job's entry says
+// more than "the cause is not known".
+func TestLoggedCall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err             error
+		cause, sentence string
+	}{
+		"a page that is not there": {err: requestError("download", &httpclient.StatusError{Code: http.StatusNotFound}), sentence: "The server does not have what was asked for"},
+		"nobody answers":           {err: fmt.Errorf("x: %w", requestError("download", syscall.ECONNREFUSED)), cause: "refused", sentence: "Nothing answers at the server's address and port"},
+		"an answer names nothing":  {err: noVersion("crate", "x")},
+		"no call at all":           {err: errors.New("/srv/tools is full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if cause, sentence := loggedCall(tc.err); cause != tc.cause || sentence != tc.sentence {
+				t.Errorf("loggedCall(%v) = %q, %q, want %q, %q", tc.err, cause, sentence, tc.cause, tc.sentence)
 			}
 		})
 	}

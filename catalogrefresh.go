@@ -363,10 +363,10 @@ func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
 	return nil
 }
 
-// CheckCatalogURL reports whether SetRefresh takes rawURL, for a settings page that
-// refuses an address before it saves it: nil for HTTPS on 443 with a public host, else
-// ErrConfig. It asks nobody and changes nothing. The cause is only in the text, since it
-// can hold the whole address.
+// CheckCatalogURL is SetRefresh's check of its URL, for a settings page that refuses one
+// before it saves it: nil for HTTPS on 443 with a public host, else ErrConfig, whose text
+// holds nothing of a path or a password. It looks up no name, so a fetch can still refuse
+// what the host's name leads to.
 func CheckCatalogURL(rawURL string) error {
 	if err := ssrf.ValidateURL(rawURL); err != nil {
 		return fmt.Errorf("%w: the catalog's address: %s", ErrConfig, err.Error())

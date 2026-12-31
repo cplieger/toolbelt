@@ -1448,26 +1448,27 @@ func (e *outputError) LogValue() slog.Value {
 
 // loggedReason is err as the value of a "reason" log attribute: the
 // outputError in its chain, so the logger receives its LogValue and not the
-// child's output, httpclient's sentence for a failed request, and otherwise only the
-// operating system's reason, since err can name paths. It is "" where the log may not
-// say it. None is read under an engine verdict.
+// child's output, and otherwise only the operating system's reason, since
+// err can name paths. Neither is read under an engine verdict.
 func loggedReason(err error) any {
 	if oe, ok := verdict.AsType[*outputError](err); ok {
 		return oe
 	}
-	if e, ok := verdict.AsType[*weburl.Error](err); ok {
-		return errtext.Why(e)
-	}
 	return verdict.Reason(err)
 }
 
-// loggedCause is the word for the failed request of the engine's own in err,
-// "" for none. As in loggedReason, nothing under an engine verdict is read.
-func loggedCause(err error) string {
-	if e, ok := verdict.AsType[*weburl.Error](err); ok {
-		return httpclient.CauseWord(e)
+// loggedCall says why the engine's own request in err failed, by httpclient's word for
+// it and its sentence, "" where that is not known. As in loggedReason, nothing under an
+// engine verdict is read.
+func loggedCall(err error) (cause, sentence string) {
+	e, ok := verdict.AsType[*weburl.Error](err)
+	if !ok {
+		return "", ""
 	}
-	return ""
+	if sentence = httpclient.Describe(e); sentence == httpclient.CauseUnknown.Describe() {
+		sentence = ""
+	}
+	return httpclient.CauseWord(e), strings.TrimSuffix(sentence, ".")
 }
 
 // binDiff snapshots dir before fn and returns entries added by fn.
