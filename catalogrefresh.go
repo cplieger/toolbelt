@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -15,6 +16,8 @@ import (
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/scheduler/v3"
+	"github.com/cplieger/go/ssrf/v2"
+	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
 // CatalogRefresh configures the runtime catalog refresh: the engine fetches
@@ -76,6 +79,21 @@ func clampRefresh(r *CatalogRefresh, log *slog.Logger) *CatalogRefresh {
 		}
 	}
 	return &c
+}
+
+// refreshSource is a CatalogRefresh whose URL is never shown whole. It is replaced and
+// never changed.
+type refreshSource struct {
+	url     weburl.URL
+	require []string
+	every   time.Duration
+}
+
+func newRefreshSource(r *CatalogRefresh) *refreshSource {
+	if r == nil {
+		return nil
+	}
+	return &refreshSource{url: weburl.New(r.URL), require: r.Require, every: r.Interval}
 }
 
 // Catalog sources reported by CatalogInfo.
@@ -206,8 +224,8 @@ func (e *Engine) prepareCatalog(c *Catalog, raw []byte) (prepared *Catalog, acce
 		return nil, accepted, err
 	}
 	prepared, whole := e.overlaidCopy(c, true)
-	if e.refresh != nil {
-		if errs := verifyRequired(prepared, e.refresh.Require); len(errs) > 0 {
+	if r := e.refresh.Load(); r != nil {
+		if errs := verifyRequired(prepared, r.require); len(errs) > 0 {
 			return nil, accepted, fmt.Errorf("required tools unresolved: %w", errors.Join(errs...))
 		}
 	}
@@ -306,14 +324,59 @@ func (e *Engine) dropUnknownPatches(cp *Catalog, ov overlayDoc, path string) {
 // returned job is observable like any other (jobs API, callbacks);
 // Wait on it to gate on completion.
 func (e *Engine) RefreshCatalog() (*Job, error) {
-	if e.refresh == nil {
+	if e.refresh.Load() == nil {
 		return nil, ErrRefreshNotConfigured
 	}
 	return e.queue.Enqueue(JobKindCatalogRefresh, nil)
 }
 
-// ErrRefreshNotConfigured marks RefreshCatalog on an engine constructed
-// without Config.Refresh.
+// SetRefresh gives a running engine another URL and Interval of its
+// [CatalogRefresh], by the rules of these fields; Require stays. The next fetch asks
+// the new address, so call RefreshCatalog not to wait for the schedule. A fetch under
+// way ends as it began, and a new interval counts from now.
+//
+// It returns ErrRefreshNotConfigured on an engine constructed without Config.Refresh,
+// ErrShuttingDown once Shutdown has begun, and ErrConfig, changing nothing, for a URL
+// that is not HTTPS on 443 with a public host. What the host's name leads to is judged
+// at the fetch.
+func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
+	done, err := e.admit()
+	if err != nil {
+		return err
+	}
+	defer done()
+	if e.refresh.Load() == nil {
+		return ErrRefreshNotConfigured
+	}
+	if err := fetchable(rawURL); err != nil {
+		return err
+	}
+	next := newRefreshSource(clampRefresh(&CatalogRefresh{URL: rawURL, Interval: interval}, e.log))
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	old := e.refresh.Load()
+	next.require = old.require
+	e.refresh.Store(next)
+	if next.every != old.every {
+		e.startCatalogSchedule()
+	}
+	return nil
+}
+
+// fetchable refuses an address that the engine's client can never fetch. The cause is
+// left out, since it can hold the whole address.
+func fetchable(rawURL string) error {
+	if err := ssrf.ValidateURL(rawURL); err != nil {
+		return fmt.Errorf("%w: the catalog's address: %s", ErrConfig, err.Error())
+	}
+	if u, err := url.Parse(rawURL); err != nil || u.Port() != "" && u.Port() != "443" {
+		return fmt.Errorf("%w: the catalog's address: only port 443 is allowed", ErrConfig)
+	}
+	return nil
+}
+
+// ErrRefreshNotConfigured marks RefreshCatalog and SetRefresh on an engine
+// constructed without Config.Refresh.
 var ErrRefreshNotConfigured = errors.New("toolbelt: catalog refresh not configured")
 
 // CatalogInfo reports the live catalog's provenance and freshness: what
@@ -329,10 +392,9 @@ func (e *Engine) CatalogInfo() CatalogInfo {
 		Entries:     Count(len(c.Entries)),
 		Unavailable: Count(len(c.Unavailable)),
 		Skipped:     Count(len(c.tooNew())),
-		Scheduled:   e.refresh != nil && e.refresh.Interval > 0,
 	}
-	if e.refresh != nil {
-		info.URL = e.refreshURL.Raw()
+	if r := e.refresh.Load(); r != nil {
+		info.URL, info.Scheduled = r.url.Raw(), r.every > 0
 	}
 	e.catState.set(func(s *catalogState) {
 		info.Source = s.source
@@ -430,7 +492,7 @@ func (e *Engine) fetchPublished(ctx context.Context) ([]byte, *Catalog, error) {
 	// monopolize the queue. Two minutes is generous for a ~1 MB document.
 	fetchCtx, cancel := context.WithTimeout(ctx, catalogFetchBudget)
 	defer cancel()
-	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refreshURL.Raw(),
+	body, err := httpclient.GetBytes(fetchCtx, e.client, e.refresh.Load().url.Raw(),
 		httpclient.WithMaxAttempts(3), httpclient.WithMaxBodyBytes(maxCatalogBytes),
 		httpclient.WithLabel("catalog refresh"), httpclient.WithLogger(e.log))
 	if err != nil {
@@ -470,17 +532,26 @@ func catalogStamp(s string) string {
 // boot-critical jobs on the single-flight queue (web-terminal-kiro
 // gates session creation on its boot reconcile) — the reason that
 // contract exists. The loop only ENQUEUES; Shutdown stops and waits for it.
+//
+// It takes the place of the schedule that runs. The caller holds refreshMu, or is New.
 func (e *Engine) startCatalogSchedule() {
-	if e.refresh == nil || e.refresh.Interval <= 0 {
+	if e.endSchedule != nil {
+		e.endSchedule()
+		e.endSchedule = nil
+	}
+	r := e.refresh.Load()
+	if r == nil || r.every <= 0 {
 		return
 	}
+	ctx, end := context.WithCancel(e.life)
+	e.endSchedule = end
 	e.active.Go(func() {
-		scheduler.RunLoop(e.life, func(context.Context) {
+		scheduler.RunLoop(ctx, func(context.Context) {
 			if _, err := e.RefreshCatalog(); err != nil {
 				e.log.Warn("tools.catalog.refresh_not_queued", "detail", "The regular update of the list of tools could not start.", "reason", err)
 			}
 		}, scheduler.LoopOptions{
-			Cadence: scheduler.Scheduled(e.refresh.Interval),
+			Cadence: scheduler.Scheduled(r.every),
 			Last:    time.Now(),
 			Jitter:  0.1,
 		})

@@ -118,7 +118,7 @@ type handler struct {
 
 func (*handler) Enabled(context.Context, slog.Level) bool { return true }
 
-func (h *handler) Handle(ctx context.Context, r slog.Record) error { //nolint:gocritic // hugeParam: slog.Handler's own signature
+func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 	g := h.gate
 	to := g.to
 	if to == nil {

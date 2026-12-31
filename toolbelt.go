@@ -43,7 +43,6 @@ import (
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/serverlock"
-	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
 
@@ -175,9 +174,12 @@ type Engine struct {
 	// literal-name oracle the install gate consults. Lazily refreshed by
 	// the first search that asks for apt results, never at boot (see
 	// aptIndex).
-	aptIdx          *aptIndex
-	refresh         *CatalogRefresh
-	refreshURL      weburl.URL
+	aptIdx *aptIndex
+	// refresh is nil without Config.Refresh. SetRefresh swaps it under refreshMu, which
+	// guards endSchedule too, the end of the schedule that runs, nil for none.
+	refresh         atomic.Pointer[refreshSource]
+	endSchedule     context.CancelFunc
+	refreshMu       sync.Mutex
 	client          *http.Client
 	queue           *jobQueue
 	inst            *installer
@@ -252,14 +254,6 @@ func engineClientOver(leaf http.RoundTripper, policy ssrf.URLPolicy) *http.Clien
 		// OUTSIDE client.Do, so this caps one attempt, not the sequence.
 		Timeout: 15 * time.Minute,
 	}
-}
-
-// refreshURL is the configured refresh source, empty without one.
-func refreshURL(r *CatalogRefresh) weburl.URL {
-	if r == nil {
-		return weburl.URL{}
-	}
-	return weburl.New(r.URL)
 }
 
 // validRoot refuses a relative dir, since filesafe writes by full paths only. It
@@ -363,8 +357,6 @@ func New(cfg *Config) (*Engine, error) {
 	}
 	e := &Engine{
 		store:           st,
-		refresh:         clampRefresh(cfg.Refresh, log),
-		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
 		log:             log,
@@ -374,6 +366,7 @@ func New(cfg *Config) (*Engine, error) {
 		keepVersions:    cfg.KeepVersions,
 		work:            work,
 	}
+	e.refresh.Store(newRefreshSource(clampRefresh(cfg.Refresh, log)))
 	e.initLife()
 	e.initCatalog(cfg)
 	e.queue = newJobQueue(cfg.OnJobChanged, cfg.OnJobOutput, log, e.executeJob)
