@@ -23,20 +23,18 @@ import (
 // fetches it. No Section filter: one dropped python3 and libc6-dev, so
 // ranking plus a result cap keeps the list usable (rankAptNames).
 type aptIndex struct {
-	log   *slog.Logger
+	log *slog.Logger
+	// life is how long a fetch of the lists may run: the engine's, nil for no end.
+	life  context.Context
 	names map[string]string // package name -> short description
-	// updateErr is the outcome of the one refresh updateOnce guards.
-	updateErr error
-	fetched   time.Time
+	// lists is the last fetch of the package lists, nil before the first.
+	lists   *listsFetch
+	fetched time.Time
 
 	// No log call runs under mu: a handler may call into the engine, whose
 	// Shutdown takes mu while it holds the engine's admission lock.
 	mu         sync.RWMutex
 	refreshing sync.WaitGroup
-	// updateOnce guards the one `apt-get update` this process runs. Both
-	// the search corpus and the install path need an index on disk, and
-	// both images ship without one.
-	updateOnce sync.Once
 	loading    bool
 	closed     bool
 	// diskRead records the one read of the list already on disk that a host
@@ -55,16 +53,40 @@ const aptIndexTTL = 24 * time.Hour
 // should delay a search result, not fail it.
 const aptUpdateBudget = 3 * time.Minute
 
-// aptListsDir is where apt stores the package indexes it downloads.
-const aptListsDir = "/var/lib/apt/lists"
+// aptUpdateAgain is how long a failed update counts, since a search asks for one with
+// each key that is pressed. A var so a test need not wait for it.
+var aptUpdateAgain = time.Minute
 
-// ensureLists runs `apt-get update` at most once per process, only when
-// no index is on disk. Required, not an optimisation: both consumer
-// images delete /var/lib/apt/lists at build time, and `apt-get install`
-// does not refresh it itself, so the first install in a fresh container
+// aptListsDir is where apt stores the package indexes it downloads. A var for tests.
+var aptListsDir = "/var/lib/apt/lists"
+
+// listsFetch is one `apt-get update`. err and ended are set once done is closed.
+type listsFetch struct {
+	done  chan struct{}
+	err   error
+	ended time.Time
+}
+
+// stale reports a fetch that failed long enough ago for another one.
+func (f *listsFetch) stale() bool {
+	select {
+	case <-f.done:
+		return f.err != nil && time.Since(f.ended) >= aptUpdateAgain
+	default:
+		return false
+	}
+}
+
+// ensureLists waits, for as long as ctx lets it, until an `apt-get update` of this process
+// has come to its end, and starts one when none runs or worked. Required, not an
+// optimisation: both consumer images delete /var/lib/apt/lists at build time, and
+// `apt-get install` does not refresh it itself, so the first install in a fresh container
 // would fail "Unable to locate package" for one that plainly exists.
-// Does not re-run on a merely stale index — that fails as a clear
+// Does not re-run on a merely stale index: that fails as a clear
 // install error instead of costing a network round trip per converge.
+//
+// The update belongs to nobody who waits for it: one of them who gives up must not end it
+// for the others, and its failure must not last until the app is started again.
 func (a *aptIndex) ensureLists(ctx context.Context) error {
 	if a == nil {
 		return nil
@@ -72,21 +94,54 @@ func (a *aptIndex) ensureLists(ctx context.Context) error {
 	if err := aptUnavailable(); err != nil {
 		return err
 	}
-	a.updateOnce.Do(func() {
-		if aptListsOnDisk() {
-			return
-		}
-		uctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
-		defer cancel()
-		cmd, err := systemCommand(uctx, "apt-get", "-qq", "update")
-		if err != nil {
-			a.updateErr = err
-			return
-		}
-		cmd.Env = aptEnv()
-		a.updateErr = runTail(uctx, cmd, "apt-get update")
+	f := a.fetchLists()
+	select {
+	case <-f.done:
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// fetchLists is the fetch to wait for: the one that runs or worked, else a new one.
+func (a *aptIndex) fetchLists() *listsFetch {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lists != nil && !a.lists.stale() {
+		return a.lists
+	}
+	f := &listsFetch{done: make(chan struct{})}
+	a.lists = f
+	if a.closed {
+		f.err = ErrShuttingDown
+		close(f.done)
+		return f
+	}
+	life := a.life
+	if life == nil {
+		life = context.Background()
+	}
+	a.refreshing.Go(func() {
+		defer close(f.done)
+		f.err = updateLists(life)
+		f.ended = time.Now()
 	})
-	return a.updateErr
+	return f
+}
+
+// updateLists runs `apt-get update` when no index is on disk.
+func updateLists(ctx context.Context) error {
+	if aptListsOnDisk() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
+	defer cancel()
+	cmd, err := systemCommand(ctx, "apt-get", "-qq", "update")
+	if err != nil {
+		return err
+	}
+	cmd.Env = aptEnv()
+	return runTail(ctx, cmd, "apt-get update")
 }
 
 // aptListsOnDisk reports whether aptListsDir holds a package index file.

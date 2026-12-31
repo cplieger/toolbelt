@@ -411,7 +411,11 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 	if err := aptUnavailable(); err != nil {
 		return "", err
 	}
-	return aptPolicyCandidate(ctx, v.aptIdx, pkg)
+	version, err := aptPolicyCandidate(ctx, v.aptIdx, pkg)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", weburl.Fixed("the list of Debian packages was not ready in time", ErrUpstream)
+	}
+	return version, err
 }
 
 // latestAqua resolves a package's latest version: the runtime's own
