@@ -39,9 +39,10 @@ type OwnTool struct {
 // Installed is an own tool that works (Engine.Installed).
 type Installed struct {
 	Version string
-	// Path is the program's absolute path in the folder of its version. The
-	// engine deletes no such folder until its next New, and replaces one only when
-	// the program in it does not work any more.
+	// Path is the program's absolute path in the folder of its version. No such
+	// folder is deleted until the next New, of this server or of another one that
+	// shares the folder, and one is replaced only when the program in it does not
+	// work any more.
 	Path string
 }
 
@@ -106,8 +107,8 @@ func (t *OwnTool) digest() string {
 
 // prune removes what cut-short installs left, and every version but the wanted
 // one and the one used last besides it. While the wanted one is still to come, no
-// version goes. It runs in New alone: no program has been started from any of
-// these folders yet.
+// version goes. It runs in New alone: this server has started no program from any
+// of these folders yet.
 func (o *ownTools) prune() {
 	for name, t := range o.tools {
 		keep := 1

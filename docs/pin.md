@@ -22,7 +22,7 @@ The `pin` package installs one upstream release at a version and SHA-256 you pin
 
 `Rescan` repeats steps 1, 3 and 5 without downloading, so a version an operator restored by hand is picked up without a restart. On a first start it creates the versions directory too.
 
-`Ensure` and `Rescan` take turns on the versions directory, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one finds it usable in its second pass and installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager. A handler must not hold a lock its own `Handle` takes while it calls the manager, since the call's own lines can reach it before the call returns.
+A second server on the same `Root` takes turns with yours: each operation locks the file `.lock` in the versions directory, and the other server waits. `Ensure` and `Rescan` of one manager take turns too, and the readers, `Ready`, `Version`, `Path`, `PathEntry` and `PathEnv`, never wait for them. Two `Ensure` calls at once may each download the archive and ask `Config.Proxy` at the same time. When the first installs the pin, the later one finds it usable in its second pass and installs nothing. The log lines of a turn reach `Config.Logger` once it ends, and `Config.Proxy` is asked only during a download, so a log handler or a proxy function may call the manager. A handler must not hold a lock its own `Handle` takes while it calls the manager, since the call's own lines can reach it before the call returns.
 
 ## Assertions
 
@@ -52,7 +52,7 @@ A directory whose `.complete` file, binary or listing cannot be read is kept and
 
 `Version` returns the active version, `Path` the binary's absolute path, `PathEntry` its directory and `PathEnv` a `PATH` overlay that leads with it. Run `Path`, never the convenience link.
 
-Retention keeps the active version and the most recently activated other version that would still be selected, so a bad pin falls back to the version that ran before it. A failed install removes no version that could still serve, and a directory `pin` could not inspect is never removed. Every activation sets its directory's modification time, which is the order retention reads.
+Retention keeps the active version and the most recently activated other version that would still be selected, so a bad pin falls back to the version that ran before it. A failed install removes no version that could still serve, and a directory `pin` could not inspect is never removed. A second server on the same `Root` counts too: once it has activated two newer versions, the one your server still runs is removed. Every activation sets its directory's modification time, which is the order retention reads.
 
 The versions directory also holds `.state.json`, a record for an operator of the active version, the pin, the last error and whether the assertions passed. It is written after each operation and never read back. An `Ensure` whose caller gives up during the download leaves it as it was. Neither it nor its temps live directly in `Root`.
 
@@ -88,6 +88,5 @@ The log lines give an install failure the same text as their `reason`, such as `
 
 ## Unsupported by design
 
-- Two processes on one `Root`. `pin` takes no lock, and a start of the second removes what the first is unpacking. An app that runs the engine too starts it first, and leaves `pin` alone when `New` answers `ErrInUse`.
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.
 - Running an installer script from the archive.

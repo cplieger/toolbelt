@@ -109,8 +109,8 @@ func TestEnsureDigestMismatchPlacesNothing(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "archive SHA-256 mismatch") {
 		t.Fatalf("Ensure error = %v, want the digest mismatch", err)
 	}
-	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{stateFile}) {
-		t.Errorf("installation root holds %q, want no candidate and no staging tree on a digest mismatch, only the state record", got)
+	if got := dirNames(t, env.versionsRoot()); !slices.Equal(got, []string{lockFile, stateFile}) {
+		t.Errorf("installation root holds %q, want no candidate and no staging tree on a digest mismatch, only the lock and the state record", got)
 	}
 	if ready, why := m.Ready(); ready || why != ReasonUnavailable {
 		t.Errorf("Ready() = (%v, %v), want (false, %v)", ready, why, ReasonUnavailable)

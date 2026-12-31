@@ -31,6 +31,7 @@ import (
 
 	"github.com/cplieger/go/core/filesafe"
 	"github.com/cplieger/go/core/systembin"
+	"github.com/cplieger/toolbelt/v3/internal/serverlock"
 )
 
 // newTestEngine builds an Engine wired to a temp config/tools dir, a
@@ -65,6 +66,7 @@ func newTestEngineClient(t *testing.T, cat *Catalog, client *http.Client, seed *
 		log:       slog.Default(),
 		configDir: dir,
 		toolsDir:  toolsDir,
+		work:      serverlock.New(slog.Default(), filepath.Join(toolsDir, workLockFile)),
 	}
 	e.initLife()
 	e.catalog.Store(cat)
