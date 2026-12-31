@@ -639,7 +639,7 @@ func (e *Engine) firstVersion(ctx context.Context, name string, t *Tool) (string
 		return "", fmt.Errorf("resolve latest version: %w", err)
 	}
 	if d.undated {
-		e.log.Warn("toolbelt: installing a version although its source does not say since when it is out", "tool", name, "version", d.take)
+		e.log.Warn("tools.version.age_unknown", "detail", "A version is chosen for a first installation although its source does not say since when it is out.", "tool", name, "version", d.take)
 	}
 	return d.take, nil
 }

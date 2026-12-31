@@ -256,7 +256,7 @@ func sweepDownloads(toolsDir string, log *slog.Logger) {
 		dir := filepath.Join(toolsDir, d.Name())
 		_ = os.Remove(filepath.Join(dir, downloadFile))
 		if err := os.Remove(dir); err != nil {
-			log.Warn("toolbelt: a download that was cut short stays on disk", "dir", d.Name(), "error", oserr.Reduce(err))
+			log.Warn("tools.download.not_removed", "detail", "The folder of a download that was cut short could not be deleted.", "dir", d.Name(), "reason", oserr.Reduce(err))
 		}
 	}
 }
@@ -440,10 +440,10 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 		}
 		log := in.logger()
 		if err != nil {
-			log = log.With("error", err)
+			log = log.With("reason", err)
 			in.logf("GitHub could not be asked for the checksum: %s", errtext.Plain(err))
 		}
-		log.Warn("toolbelt: installing UNVERIFIED artifact: the definition declares no checksum source",
+		log.Warn("tools.artifact.unverified", "detail", "No checksum was found for a download, so its installation goes on without that check.",
 			"tool", name, "version", version)
 		in.logf("No checksum source is declared for %s %s, so it is installed without verification",
 			name, version)
@@ -454,7 +454,7 @@ func (in *installer) verifyArtifact(ctx context.Context, name, version string, a
 // refuseUnverified logs the refusal where an operator will see it and
 // returns the error that fails the install.
 func (in *installer) refuseUnverified(name, version string, cause error) error {
-	in.logger().Error("toolbelt: REFUSING install: declared checksum not verified",
+	in.logger().Error("tools.artifact.refused", "detail", "A tool is not installed, because its download does not have the checksum it should have, or that checksum could not be had.",
 		"tool", name, "version", version, "reason", slogx.Reason(cause))
 	in.logf("REFUSING to install %s %s: declared checksum not verified: %v", name, version, cause)
 	return fmt.Errorf("refusing to install %s %s unverified: %w", name, version, cause)
@@ -639,7 +639,7 @@ func (in *installer) publishStaged(name, version, staging, versDir string) error
 	// Not fatal: a mis-ranked predecessor costs only which superseded tree is kept.
 	now := time.Now()
 	if err := os.Chtimes(versDir, now, now); err != nil {
-		in.logger().Warn("toolbelt: could not record the install time of a version directory",
+		in.logger().Warn("tools.version.time_not_recorded", "detail", "The time of an installation could not be saved.",
 			"tool", name, "version", version, "reason", slogx.Reason(err))
 	}
 	_ = os.RemoveAll(backup)

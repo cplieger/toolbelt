@@ -570,7 +570,7 @@ func TestMutateManifest_ReportsWriteFailures(t *testing.T) {
 			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Errorf("MutateManifest = %v, want an error containing %q", err, tc.wantErr)
 			}
-			if got := logs.has("WARN", "manifest write not durable"); got != tc.wantWarn {
+			if got := logs.has("WARN", "tools.list.not_durable"); got != tc.wantWarn {
 				t.Errorf("durability warning logged = %v, want %v (lines %v)", got, tc.wantWarn, logs.all())
 			}
 			if tc.wantErr == "" {

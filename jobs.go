@@ -393,15 +393,15 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 	if !v.StartedAt.IsZero() {
 		switch {
 		case v.State == admit.Cancelled:
-			q.log.Info("toolbelt: job cancelled", "job", jv.ID, "kind", jv.Kind, "cause", jv.CancelCause.String())
+			q.log.Info("tools.job.cancelled", "detail", "A job was stopped.", "job_id", jv.ID, "kind", jv.Kind, "cause", jv.CancelCause.String())
 		case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
-			q.log.Warn("toolbelt: job timed out", "job", jv.ID, "kind", jv.Kind)
+			q.log.Warn("tools.job.timed_out", "detail", "A job took too long and was ended.", "job_id", jv.ID, "kind", jv.Kind)
 		case v.State == admit.Failed:
-			attrs := []any{"job", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err)}
+			attrs := []any{"detail", "A job failed, and its entry in the list of jobs says why.", "job_id", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err)}
 			if cause := loggedCause(v.Err); cause != "" {
 				attrs = append(attrs, "cause", cause)
 			}
-			q.log.Warn("toolbelt: job failed", attrs...)
+			q.log.Warn("tools.job.failed", attrs...)
 		}
 	}
 	if q.onChanged != nil {
@@ -416,8 +416,8 @@ func (q *jobQueue) callApp(name string, call func()) {
 		if v := recover(); v != nil {
 			// The app's log handler can panic as well.
 			defer func() { _ = recover() }()
-			q.log.LogAttrs(context.Background(), slog.LevelError, "toolbelt: a callback of the app panicked",
-				append([]slog.Attr{slog.String("callback", name)}, slogx.PanicAttrs(v)...)...)
+			q.log.LogAttrs(context.Background(), slog.LevelError, "tools.callback.panicked",
+				append([]slog.Attr{slog.String("detail", "A function of the app failed while the tools called it, and the tools go on."), slog.String("callback", name)}, slogx.PanicAttrs(v)...)...)
 		}
 	}()
 	call()

@@ -83,7 +83,7 @@ func (e *Engine) queueServerCheck() {
 		_, err = e.queue.Enqueue(JobKindCheckServers, nil)
 	}
 	if err != nil && !errors.Is(err, ErrShuttingDown) {
-		e.log.Warn("toolbelt: the language servers are not asked", "error", err)
+		e.log.Warn("tools.server_check.not_queued", "detail", "The check of the language servers could not start.", "reason", err)
 	}
 }
 
@@ -136,7 +136,7 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) error {
 			return nil
 		}
 		if err != nil {
-			e.log.Warn("toolbelt: a language server could not be asked", "tool", name, "error", err)
+			e.log.Warn("tools.server_check.failed", "detail", "A language server could not be checked.", "tool", name, "reason", err)
 			e.servers.forget(name)
 			continue
 		}
@@ -155,10 +155,10 @@ func (e *Engine) checkServers(ctx context.Context, output func(string)) error {
 func (e *Engine) tellServer(name, why string, answered bool, output func(string)) {
 	switch {
 	case !answered:
-		e.log.Warn("toolbelt: a language server did not answer in time, which says nothing about it", "tool", name, "waited", lspAnswerWait)
+		e.log.Warn("tools.server_check.timed_out", "detail", "A language server did not answer in time, which does not mean that it is broken.", "tool", name, "waited", lspAnswerWait)
 	case why != "":
 		output(fmt.Sprintf("warning: %s is installed but cannot serve as a language server: %s", name, why))
-		e.log.Warn("toolbelt: an installed language server cannot serve; its row and the job's output say why", "tool", name)
+		e.log.Warn("tools.server.unusable", "detail", "An installed language server does not work, and its row among the installed tools and the output of the job say why.", "tool", name)
 	}
 }
 
@@ -208,7 +208,7 @@ func (e *Engine) askServer(ctx context.Context, command []string) (why string, a
 	}
 	defer func() {
 		if rerr := os.RemoveAll(dir); rerr != nil {
-			e.log.Warn("toolbelt: the temporary folder of a language server's check stayed", "error", oserr.Reduce(rerr))
+			e.log.Warn("tools.server_check.folder_not_removed", "detail", "The temporary folder of a check could not be deleted.", "reason", oserr.Reduce(rerr))
 		}
 	}()
 	// The request is in the pipe before the start, and the write end stays open:

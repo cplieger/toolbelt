@@ -18,7 +18,7 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 )
 
-const privateFileWarning = "filesafe: private file is not shown owner-only"
+const privateFileWarning = "filesafe.file.reachable"
 
 func warnings(logs *logRecorder) int {
 	n := 0

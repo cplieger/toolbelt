@@ -65,7 +65,7 @@ func verifyRoots(log *slog.Logger, configDir, toolsDir string) error {
 	if len(found) == 0 {
 		return nil
 	}
-	log.Error("toolbelt: REFUSING to start: a managed root is no directory or leads outside the tools folder",
+	log.Error("tools.folder.refused", "detail", "The tools cannot start, because one of their folders is no folder, leads out of the tools folder or could not be looked at.",
 		"finding_count", len(found), "findings", strings.Join(findingLines(found), "; "))
 	return &RootIntegrityError{Findings: found}
 }

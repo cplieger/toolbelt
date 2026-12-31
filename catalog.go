@@ -339,10 +339,10 @@ func loadCatalog(path string, log *slog.Logger) *Catalog {
 	}
 	c, err := loadCatalogFile(path)
 	if err != nil {
-		log.Warn("toolbelt: catalog unavailable", "path", filepath.Base(path), "error", err)
+		log.Warn("tools.catalog.unavailable", "detail", "The list of tools that comes with this app cannot be read.", "path", filepath.Base(path), "reason", err)
 		return empty
 	}
-	log.Info("toolbelt: catalog loaded", "entries", len(c.Entries))
+	log.Info("tools.catalog.loaded", "detail", "The list of tools is loaded.", "entries", len(c.Entries))
 	c.tellSkipped(log)
 	return c
 }
@@ -359,7 +359,7 @@ func (c *Catalog) tooNew() []string {
 // tellSkipped logs the entries this engine is too old for.
 func (c *Catalog) tellSkipped(log *slog.Logger) {
 	if names := c.tooNew(); len(names) > 0 {
-		log.Warn("toolbelt: the catalog has entries this engine is too old to install; the rest is used", "count", len(names), "first", names[0])
+		log.Warn("tools.catalog.entries_skipped", "detail", "The list of tools has entries that need a newer version of this app, and the rest is used.", "count", len(names), "first", names[0])
 	}
 }
 

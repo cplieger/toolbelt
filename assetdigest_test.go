@@ -48,10 +48,10 @@ func TestVerifyArtifact_ByGitHubsDigest(t *testing.T) {
 	}{
 		"it is the file":            {address: file, digest: sha256Of("bytes"), want: checksumVerified, asked: 1},
 		"it is another file":        {address: file, digest: sha256Of("other"), wantErr: "GitHub states SHA-256 " + sha256Of("other")[7:], asked: 1},
-		"GitHub has none":           {address: file, want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
-		"one of another kind":       {address: file, digest: "sha512:abcd", want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
-		"GitHub does not answer":    {address: file, fails: true, want: checksumUnverified, logged: "UNVERIFIED", asked: 1},
-		"a file of somebody else's": {address: "https://dl.example.com/x", digest: sha256Of("bytes"), want: checksumUnverified, logged: "UNVERIFIED"},
+		"GitHub has none":           {address: file, want: checksumUnverified, logged: "tools.artifact.unverified", asked: 1},
+		"one of another kind":       {address: file, digest: "sha512:abcd", want: checksumUnverified, logged: "tools.artifact.unverified", asked: 1},
+		"GitHub does not answer":    {address: file, fails: true, want: checksumUnverified, logged: "tools.artifact.unverified", asked: 1},
+		"a file of somebody else's": {address: "https://dl.example.com/x", digest: sha256Of("bytes"), want: checksumUnverified, logged: "tools.artifact.unverified"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			asked := 0
@@ -80,7 +80,7 @@ func TestVerifyArtifact_ByGitHubsDigest(t *testing.T) {
 			if asked != tc.asked {
 				t.Errorf("GitHub was asked %d times, want %d", asked, tc.asked)
 			}
-			if logs.has("WARN", "UNVERIFIED", "tool=tool") != (tc.logged != "") {
+			if logs.has("WARN", "tools.artifact.unverified", "tool=tool") != (tc.logged != "") {
 				t.Errorf("the warning is there: %v, want %v", tc.logged == "", tc.logged != "")
 			}
 		})

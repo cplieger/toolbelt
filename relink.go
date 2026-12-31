@@ -36,7 +36,7 @@ func (in *installer) relink(own []string) {
 			continue
 		}
 		if err := swapLink(link, here); err != nil {
-			in.log.Warn("toolbelt: a link in bin/ still leads to the folder the tools were in before", "bin", entry.Name(), "error", err)
+			in.log.Warn("tools.link.not_moved", "detail", "A command still leads to the folder the tools were in before.", "bin", entry.Name(), "reason", err)
 			continue
 		}
 		done++
@@ -45,9 +45,9 @@ func (in *installer) relink(own []string) {
 		return
 	}
 	if err := fsyncDir(in.binDir()); err != nil {
-		in.log.Warn("toolbelt: the links in bin/ may lead to the old folder again after a crash", "error", oserr.Reduce(err))
+		in.log.Warn("tools.link.not_durable", "detail", "The commands lead to the new folder, but after a crash they may lead to the old one again.", "reason", oserr.Reduce(err))
 	}
-	in.log.Info("toolbelt: ToolsDir was moved, and the links in bin/ lead to it again", "links", done)
+	in.log.Info("tools.link.moved", "detail", "The tools folder was moved, and as many commands as links says lead to it again.", "links", done)
 }
 
 // linkedTrees are the trees that links in bin/ lead into.

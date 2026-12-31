@@ -88,7 +88,7 @@ func TestLoadCatalog_LogsNoServerPath(t *testing.T) {
 	dir := t.TempDir()
 	logs := &logCapture{}
 	loadCatalog(filepath.Join(dir, "missing-catalog.json"), slog.New(logs))
-	if !logs.has("WARN", "catalog unavailable", "path=missing-catalog.json", "no such file or directory") {
+	if !logs.has("WARN", "tools.catalog.unavailable", "path=missing-catalog.json", "no such file or directory") {
 		t.Errorf("logs = %q, want the base name and the OS reason", logs.all())
 	}
 	for _, line := range logs.all() {

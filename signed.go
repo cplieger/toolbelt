@@ -60,7 +60,7 @@ func (e *Engine) signedBy(ctx context.Context, name string, t *Tool, st *ToolSta
 	case err != nil && held:
 		return 0, fmt.Errorf("GitHub could not be asked who built %s, and the publisher's own build signed %s: %w", t.Version, st.Signed, err)
 	case err != nil:
-		e.log.Warn("toolbelt: GitHub could not be asked who built a download", "version", t.Version, "repo", file.repo, "error", err)
+		e.log.Warn("tools.signature.unknown", "detail", "GitHub could not be asked who built a download.", "version", t.Version, "repo", file.repo, "reason", err)
 		return 0, nil
 	}
 	by, misfit := anyFits(statements, hex.EncodeToString(sum[:]))
@@ -89,7 +89,7 @@ func (e *Engine) unsigned(name string, t *Tool, st *ToolStatus, held bool, by in
 // heldBack is the error of a version that waits for a person, and its line in the
 // log.
 func (e *Engine) heldBack(name string, t *Tool, st *ToolStatus, why string) error {
-	e.log.Warn("toolbelt: a new version waits for a person: it "+why, "tool", name, "version", t.Version, "signed_before", st.Signed,
+	e.log.Warn("tools.version.waits_for_person", "detail", "A new version is left out until somebody asks for this tool by its name, because it "+why+".", "tool", name, "version", t.Version, "signed_before", st.Signed,
 		"to_take_it", fmt.Sprintf(`POST {prefix}/update {"names":[%q]}`, name))
 	return checkError{fmt.Errorf("%s %s, and the publisher's own build signed %s. An update of this tool by its name takes it all the same", t.Version, why, st.Signed)}
 }

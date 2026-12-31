@@ -94,7 +94,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				return Tool{Source: SourceManual, VersionArgs: []string{"--version"}},
 					ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeVersion, wantWarning: "probe failed",
+			want: false, wantMode: probeModeVersion, wantWarning: "tools.check.failed",
 			wantReason: `reported "tool 9.9.9"`,
 		},
 		{
@@ -104,7 +104,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				return Tool{Source: SourceManual, VersionArgs: []string{"--version"}},
 					ToolStatus{InstalledVersion: "v1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeVersion, wantWarning: "probe failed",
+			want: false, wantMode: probeModeVersion, wantWarning: "tools.check.failed",
 			wantReason: `reported "tool v1.2.30"`,
 		},
 		{
@@ -133,7 +133,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				}
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
 			wantReason: "cannot execute",
 		},
 		{
@@ -148,7 +148,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 					`echo "tool: error while loading shared libraries: libatomic.so.1" >&2; exit 127`)
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
 			wantReason: "libatomic.so.1",
 		},
 		{
@@ -177,7 +177,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeStub(t, e, "tool", `echo "exec: tool-v1.2.3: not found" >&2; exit 127`)
 				return Tool{Source: SourceManual, VersionArgs: []string{"-v"}}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
 			wantReason: "tool-v1.2.3: not found",
 		},
 		{
@@ -186,7 +186,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeStub(t, e, "tool", `echo "unknown flag: --version" >&2; exit 139`)
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
 			wantReason: "unknown flag",
 		},
 		{
@@ -198,7 +198,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				}
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: true, wantMode: probeModePresence, wantWarning: "NOT verified by execution",
+			want: true, wantMode: probeModePresence, wantWarning: "tools.check.presence_only",
 		},
 		{
 			name: "dangling link into a pruned version tree",
@@ -557,7 +557,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 				writeStub(t, e, "tool", "sleep 120")
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
-			want: false, wantMode: probeModeExec, wantWarning: "probe failed",
+			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
 			wantReason: "did not answer",
 		},
 	}

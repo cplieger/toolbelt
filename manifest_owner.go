@@ -84,7 +84,7 @@ func WriteManifest(configDir string, content []byte) error {
 		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
 	}
 	if !durable {
-		slog.Warn("toolbelt: manifest write not durable", "path", manifestFile, "error", errNotDurable)
+		slog.Warn("tools.list.not_durable", "detail", "tools.json is saved, but the disk did not confirm it.", "path", manifestFile, "reason", errNotDurable)
 	}
 	return nil
 }
@@ -129,7 +129,7 @@ func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err err
 	}
 	defer done()
 	if kind == SeenAbsent && e.store.folderGone() {
-		e.log.Warn("toolbelt: tools.json is gone with all else in its folder, so the list from before stays in use", "path", manifestFile)
+		e.log.Warn("tools.list.folder_gone", "detail", "tools.json is gone with all else in its folder, so the list from before stays in use.", "path", manifestFile)
 		return false, nil
 	}
 	changed, err = e.store.sync(seen, kind)
@@ -141,7 +141,7 @@ func (e *Engine) SyncManifest(seen []byte, kind SeenKind) (changed bool, err err
 
 func (e *Engine) queueReconcile() {
 	if _, _, err := e.Reconcile(ReconcileMissing); err != nil {
-		e.log.Warn("toolbelt: reconcile after a manifest change not enqueued", "reason", slogx.Reason(err))
+		e.log.Warn("tools.reconcile.not_queued", "detail", "tools.json has changed, but the job that follows it could not start.", "reason", slogx.Reason(err))
 	}
 }
 

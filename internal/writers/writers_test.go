@@ -34,11 +34,11 @@ func TestWarn(t *testing.T) {
 		want []string
 	}{
 		"only this account": {private, nil},
-		"everyone":          {open, []string{"another account can write", "account=everyone", `through="the directory itself"`, "dir=tools"}},
-		"everyone, sticky":  {sticky, []string{"another account can write", "account=everyone"}},
-		"its group":         {group, []string{"another account can write", `account="group `, `through="the directory itself"`}},
-		"above it":          {below, []string{"another account can write", `through="a directory above it"`}},
-		"nothing there":     {filepath.Join(base, "gone"), []string{"could not be found out", ": no such file or directory\""}},
+		"everyone":          {open, []string{"tools.folder.writable_by_others", "account=everyone", `through="the directory itself"`, "dir=tools"}},
+		"everyone, sticky":  {sticky, []string{"tools.folder.writable_by_others", "account=everyone"}},
+		"its group":         {group, []string{"tools.folder.writable_by_others", `account="group `, `through="the directory itself"`}},
+		"above it":          {below, []string{"tools.folder.writable_by_others", `through="a directory above it"`}},
+		"nothing there":     {filepath.Join(base, "gone"), []string{"tools.folder.writers_unknown", ": no such file or directory\""}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer

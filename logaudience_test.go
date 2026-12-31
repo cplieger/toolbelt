@@ -275,7 +275,7 @@ func TestAptInstallCheckFailureLogsNoCommandOutput(t *testing.T) {
 				t.Fatalf("verifyInstalled = %v, want dpkg-query's answer in the error text", err)
 			}
 			logger, logs := capture.New()
-			logger.Warn("toolbelt: job failed", "reason", loggedReason(err))
+			logger.Warn("tools.job.failed", "reason", loggedReason(err))
 			logged := logged(logs)
 			if strings.Contains(logged, tc.mark) || !strings.Contains(logged, tc.logged) {
 				t.Errorf("logger got %q, want %q only", logged, tc.logged)

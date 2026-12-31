@@ -334,9 +334,9 @@ type stageTree struct {
 // creates the unlinked file [Manager.downloadArchive] fetches the archive into
 // outside the slot.
 func (m *Manager) archiveFile() (*os.File, error) {
-	m.log.Info("installing", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
+	m.log.Info("pin.install.started", "detail", "The app's own program is being installed.", "package", m.cfg.Name, "version", m.cfg.Version, "arch", m.cfg.goarch)
 	if m.cfg.Notice != "" {
-		m.log.Info(m.cfg.Notice, "package", m.cfg.Name, "version", m.cfg.Version)
+		m.log.Info("pin.install.notice", "detail", "The app has a notice about the program that is being installed.", "notice", m.cfg.Notice, "package", m.cfg.Name, "version", m.cfg.Version)
 	}
 	return m.anonymousFile()
 }
@@ -377,7 +377,7 @@ func (m *Manager) install(ctx context.Context, dl *download) error {
 	if err := m.publish(stage); err != nil {
 		return err
 	}
-	m.log.Info("installed", "package", m.cfg.Name, "version", m.cfg.Version,
+	m.log.Info("pin.install.done", "detail", "The app's own program is installed.", "package", m.cfg.Name, "version", m.cfg.Version,
 		"dir", m.rootRel(m.versionDir(m.cfg.Version)))
 	return nil
 }
@@ -445,7 +445,7 @@ func (m *Manager) downloadArchive(ctx context.Context, d *download) {
 			m.cfg.goarch, m.digest, got))
 		return
 	}
-	m.log.Info("archive SHA-256 verified against the pinned digest",
+	m.log.Info("pin.archive.verified", "detail", "The download has the checksum this app expects.",
 		"package", m.cfg.Name, "arch", m.cfg.goarch, "sha256", got)
 	d.archive = &verifiedArchive{file: d.file, size: size}
 }
@@ -662,7 +662,7 @@ func (m *Manager) clearPin(root *os.Root) error {
 	if err := m.rename(root, version, kept); err != nil {
 		return err
 	}
-	m.log.Warn("moved a directory away from the pinned version's name: it is no complete version and holds more than an interrupted removal leaves",
+	m.log.Warn("pin.folder.moved_aside", "detail", "A folder that is no complete version stood in the place of the wanted one and was moved aside unchanged.",
 		"package", m.cfg.Name, "from", m.rootRel(m.versionDir(version)), "to", m.rootRel(m.versionDir(kept)))
 	return nil
 }
@@ -682,10 +682,10 @@ func (m *Manager) writeState(data []byte) error {
 	swept, err := m.sweep(context.Background(), root, staleTempAge, logTo)
 	switch {
 	case err != nil:
-		m.log.Warn("failed to sweep stale temps beside the state record",
+		m.log.Warn("pin.state.sweep_failed", "detail", "Left-over files beside the saved state could not all be deleted.",
 			"package", m.cfg.Name, "failed", swept.Failed, "reason", oserr.Reduce(err).Error())
 	case swept.Failed > 0:
-		m.log.Warn("could not inspect or reclaim some stale temps beside the state record",
+		m.log.Warn("pin.state.sweep_failed", "detail", "Left-over files beside the saved state could not all be deleted.",
 			"package", m.cfg.Name, "failed", swept.Failed)
 	}
 	// filesafe would warn at each write that others reach the file, which

@@ -237,7 +237,7 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 	a.names = names
 	a.fetched = time.Now()
 	a.mu.Unlock()
-	a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
+	a.log.Info("tools.apt_index.loaded", "detail", "The list of Debian packages is loaded.", "packages", len(names))
 	return nil
 }
 
@@ -253,7 +253,7 @@ func (a *aptIndex) knownName(ctx context.Context, pkg string) error {
 	}
 	if a != nil {
 		if err := a.ensure(ctx); err != nil {
-			a.log.Warn("toolbelt: apt package index unavailable, falling back to the conservative name check", "reason", loggedReason(err))
+			a.log.Warn("tools.apt_index.unavailable", "detail", "The list of Debian packages could not be renewed, so a package's name is checked against the one from before or, without one, by its form alone.", "reason", loggedReason(err))
 		}
 	}
 	if a == nil || !a.ready() {
@@ -318,9 +318,9 @@ func (a *aptIndex) finishRefresh(names map[string]string, err error, updated boo
 	a.mu.Unlock()
 	switch {
 	case err == nil:
-		a.log.Info("toolbelt: apt package index loaded", "packages", len(names))
+		a.log.Info("tools.apt_index.loaded", "detail", "The list of Debian packages is loaded.", "packages", len(names))
 	case !closed && updated:
-		a.log.Warn("toolbelt: apt package index refresh failed", "reason", loggedReason(err))
+		a.log.Warn("tools.apt_index.refresh_failed", "detail", "The list of Debian packages could not be loaded, so a search uses the one from before, if there is one.", "reason", loggedReason(err))
 	}
 }
 
@@ -350,7 +350,7 @@ func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
 	if err := a.ensureLists(ctx); err != nil && !errors.Is(err, ErrAptUnavailable) {
 		// Not fatal to the parse: an index from a previous run may still
 		// be on disk, and a stale one yields false negatives only.
-		a.log.Warn("toolbelt: apt-get update failed, parsing whatever index is on disk", "reason", loggedReason(err))
+		a.log.Warn("tools.apt_index.update_failed", "detail", "apt-get update failed, so the list of packages on the disk is read as it is.", "reason", loggedReason(err))
 	}
 	cmd, err := systemCommand(ctx, "apt-cache", "dumpavail")
 	if err != nil {

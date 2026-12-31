@@ -429,7 +429,7 @@ func TestUpdateJob_AReaderSentinelDoesNotClassTheJob(t *testing.T) {
 	if final.State != JobFailed || final.ErrorCode != "" || strings.HasPrefix(final.Error, "timed out") {
 		t.Errorf("job = %s, error_code %q, error %q; want failed with no error code, not timed out", final.State, final.ErrorCode, final.Error)
 	}
-	if strings.Contains(logged(rec), "job timed out") || !strings.Contains(logged(rec), "job failed") {
+	if strings.Contains(logged(rec), "tools.job.timed_out") || !strings.Contains(logged(rec), "tools.job.failed") {
 		t.Errorf("job log = %s, want a failure, not a timeout", logged(rec))
 	}
 }

@@ -96,9 +96,9 @@ func TestALogHandlerMayCallRescan(t *testing.T) {
 		name, message string
 		byRescan      bool
 	}{
-		{"Ensure's first pass", "installing", false},
-		{"Ensure's second pass", "installed", false},
-		{"a Rescan", "version active", true},
+		{"Ensure's first pass", "pin.install.started", false},
+		{"Ensure's second pass", "pin.install.done", false},
+		{"a Rescan", "pin.version.active", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newFakeEnv(t)
@@ -198,7 +198,7 @@ func TestEnsureInstallsNoDownloadThePinNoLongerNeeds(t *testing.T) {
 	}
 	installs := 0
 	for _, msg := range logs.messages(slog.LevelInfo) {
-		if msg == "installed" {
+		if msg == "pin.install.done" {
 			installs++
 		}
 	}
@@ -206,7 +206,7 @@ func TestEnsureInstallsNoDownloadThePinNoLongerNeeds(t *testing.T) {
 		t.Errorf("fetches = %d, installs = %d, Version() = %q, want two downloads, one install, the pin served",
 			env.fetchCount(), installs, m.Version())
 	}
-	if got := logs.messages(slog.LevelWarn); slices.Contains(got, "install failed; keeping any previously complete version") {
+	if got := logs.messages(slog.LevelWarn); slices.Contains(got, "pin.install.failed") {
 		t.Errorf("warnings = %q, want no failed install", got)
 	}
 }

@@ -68,7 +68,7 @@ func (e *Engine) fallBack(ctx context.Context, name string, t *Tool, st *ToolSta
 			err = e.commitInstall(name, &old, &res)
 		}
 		if err != nil {
-			e.log.Warn("toolbelt: a kept version does not work either", "tool", name, "version", version, "error", err)
+			e.log.Warn("tools.kept_version.unusable", "detail", "A version that was kept from before could not be put to use either.", "tool", name, "version", version, "reason", err)
 			continue
 		}
 		e.inst.retireLinks(name, st.Bins, bins)

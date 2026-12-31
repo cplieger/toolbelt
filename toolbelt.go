@@ -401,7 +401,7 @@ func warnOfOthers(log *slog.Logger, cfg *Config, reach *filesafe.Reach) {
 	// write to ToolsDir to all in it, so the first line of a tree says it all.
 	others := writers.Warn(log, cfg.ConfigDir, "ConfigDir", "") != ""
 	if !others && reach != nil {
-		log.Warn("another account can read tools.json, whose commands can hold a secret", "dir", "ConfigDir", "reach", reach.String())
+		log.Warn("tools.list.readable_by_others", "detail", "Another account can read tools.json, whose commands can hold a secret.", "dir", "ConfigDir", "reach", reach.String())
 	}
 	if !others || !pathinside.Root(cfg.ConfigDir).Contains(cfg.ToolsDir) {
 		for _, dir := range append([]string{cfg.ToolsDir}, managedDirs(cfg.ToolsDir)...) {

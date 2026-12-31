@@ -174,8 +174,8 @@ func TestCatalogRefreshSanitizesRefsAndGenerated(t *testing.T) {
 			t.Errorf("job output line %q carries a control byte", l)
 		}
 	}
-	if !strings.Contains(all, "REFMARKER") || !strings.Contains(logs.String(), "catalog loaded from refresh cache") ||
-		!strings.Contains(logs.String(), "baked catalog newer") {
+	if !strings.Contains(all, "REFMARKER") || !strings.Contains(logs.String(), "tools.catalog_cache.loaded") ||
+		!strings.Contains(logs.String(), "tools.catalog_cache.outdated") {
 		t.Errorf("want the sanitized refs kept and both boot lines logged:\n%s", all)
 	}
 }

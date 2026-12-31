@@ -201,7 +201,7 @@ func TestServerLock_AFolderWithoutLocksIsUsedWithOneWarning(t *testing.T) {
 			t.Errorf("job = %s %q, want done", v.State, v.Error)
 		}
 	}
-	const want = "this file cannot be locked"
+	const want = "tools.lock.unavailable"
 	if got := log.String(); strings.Count(got, want) != 1 || !strings.Contains(got, "file="+workLockFile) || strings.Contains(got, dir) {
 		t.Errorf("log = %q, want one line with %q and no path", got, want)
 	}

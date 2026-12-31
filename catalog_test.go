@@ -403,7 +403,7 @@ func TestCatalogOverlays_EachFileCountsAlone(t *testing.T) {
 		}
 	}
 	for _, file := range []string{"broken.json", "hidden.json", "missing.json"} {
-		if !logs.has("ERROR", "a catalog overlay was left out", "overlay="+file) {
+		if !logs.has("ERROR", "tools.overlay.left_out", "overlay="+file) {
 			t.Errorf("logs = %q, want a line on %s", logs.all(), file)
 		}
 	}

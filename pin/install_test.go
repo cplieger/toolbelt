@@ -715,8 +715,8 @@ func TestTheProfileNoticeIsLoggedOncePerInstall(t *testing.T) {
 	if err := env.manager().Ensure(t.Context()); err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if got := logs.messages(slog.LevelInfo); !slices.Contains(got, notice) {
-		t.Errorf("Info messages = %v, want one that is the profile's own notice %q", got, notice)
+	if got := logs.at(slog.LevelInfo, "notice"); len(got) != 1 || got[0].msg != "pin.install.notice" || got[0].attrs["notice"] != notice {
+		t.Errorf("records with a notice = %v, want one with the profile's own %q", got, notice)
 	}
 
 	// And a profile declaring none does not log an empty line in its place.

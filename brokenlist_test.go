@@ -98,7 +98,7 @@ func TestNew_ABrokenListChangesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.binDir(), "a")); err != nil {
 		t.Errorf("the installed tool: %v, want it left alone", err)
 	}
-	if !strings.Contains(logged.String(), "level=ERROR") || !strings.Contains(logged.String(), "nothing is installed, changed or removed until it is repaired") {
+	if !strings.Contains(logged.String(), "level=ERROR") || !strings.Contains(logged.String(), "tools.list.unusable") {
 		t.Errorf("log = %q, want one error for the list", logged.String())
 	}
 }
@@ -181,7 +181,7 @@ func TestManifest_AMistakeWhileTheAppRunsIsTold(t *testing.T) {
 		}
 		read()
 		read()
-		if got := strings.Count(logged.String(), "the last good one counts until it is repaired"); got != i+1 {
+		if got := strings.Count(logged.String(), "tools.list.edit_unusable"); got != i+1 {
 			t.Errorf("round %d: the mistake was told %d times, want once each", i, got)
 		}
 		if err := os.WriteFile(file, good, 0o600); err != nil {
@@ -189,7 +189,7 @@ func TestManifest_AMistakeWhileTheAppRunsIsTold(t *testing.T) {
 		}
 		read()
 		read()
-		if got := strings.Count(logged.String(), "tools.json can be used again"); got != i+1 {
+		if got := strings.Count(logged.String(), "tools.list.usable"); got != i+1 {
 			t.Errorf("round %d: the repair was told %d times, want once each", i, got)
 		}
 	}

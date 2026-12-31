@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const writersWarning = "another account can write to this directory"
+const writersWarning = "tools.folder.writable_by_others"
 
 func countWarnings(logs *logRecorder, prefix string) int {
 	n := 0
@@ -189,7 +189,7 @@ func TestWhatAPersonPutAtThePinsNameIsMovedAside(t *testing.T) {
 			if err != nil || len(kept) != 1 {
 				t.Errorf("moved aside = %q (%v), want one with %q in it", kept, err, file)
 			}
-			if got := countWarnings(logs, "moved a directory away"); got != 1 {
+			if got := countWarnings(logs, "pin.folder.moved_aside"); got != 1 {
 				t.Errorf("warnings of the move = %d, want 1", got)
 			}
 		})

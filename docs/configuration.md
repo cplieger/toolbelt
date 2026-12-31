@@ -32,15 +32,15 @@ An overlay file is a JSON object with `entries`, keyed by tool name. A word it d
 
 `New` creates `ConfigDir`, `ToolsDir` and the directories it needs below `ToolsDir`: `bin/`, `opt/`, `npm/`, `npm/bin`, `npm/lib`, `npm/lib/node_modules`, `python/`, `python/bin`, `python/tools` and `python/interpreters`. The account your server runs as needs the right to create, rename and delete in both. `New` returns an error when it cannot write to `ConfigDir`. It does not try a `ToolsDir` whose directories exist already, so a missing right there fails the next install.
 
-The engine asks the filesystem to keep its own files, `tools.json` and `tools-state.json`, readable by the server's account alone. If the filesystem does not do that, `New` warns once: `another account can read tools.json, whose commands can hold a secret`. When your server changes the account it runs as, give both folders to the new one.
+The engine asks the filesystem to keep its own files, `tools.json` and `tools-state.json`, readable by the server's account alone. If the filesystem does not do that, `New` warns once: `tools.list.readable_by_others`. When your server changes the account it runs as, give both folders to the new one.
 
-The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, to a directory above one or to one of the directories named here, `New` starts all the same and logs one warning: `another account can write to this directory, so it can replace a program this server runs`. The line names the directory, such as `ToolsDir` or `bin`, the account, such as `group 568`, and where its right is: `the directory itself`, `a directory above it`, `a link on its path` or, when a link leads there, `a directory on its path`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
+The engine does not decide who else may write there. If another account can write to `ConfigDir` or `ToolsDir`, to a directory above one or to one of the directories named here, `New` starts all the same and logs one warning: `tools.folder.writable_by_others`. The line names the directory, such as `ToolsDir` or `bin`, the account, such as `group 568`, and where its right is: `the directory itself`, `a directory above it`, `a link on its path` or, when a link leads there, `a directory on its path`. When `ToolsDir` is below `ConfigDir`, one line about `ConfigDir` stands for both. Root and the account the server runs as are not named.
 
 You can move `ToolsDir` while your server is stopped. At the next `New`, the links in `bin/` lead to the new place, and nothing is downloaded again. A tool from PyPI names the whole path in its own files, so the next reconcile installs it anew. If your server puts `ToolsDir/bin` on `PATH`, change that as well. Move the folder and do not copy it: while a link still leads to a file in the old one, the engine leaves it alone and refuses to update that tool.
 
-When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) about each before `New`.
+When the engine cannot find out who can write there, it warns with `tools.folder.writers_unknown` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) about each before `New`.
 
-[Two servers can share the folders](how-it-works.md#two-servers-on-one-folder), since each locks a file there while it changes something. When a file cannot be locked, the engine warns once with `this file cannot be locked, so two servers that share its folder do not wait for each other`, says why, and works without the lock. That happens on a filesystem without locks, and when the file belongs to an account your server ran as before.
+[Two servers can share the folders](how-it-works.md#two-servers-on-one-folder), since each locks a file there while it changes something. When a file cannot be locked, the engine warns once with `tools.lock.unavailable`, says why, and works without the lock. That happens on a filesystem without locks, and when the file belongs to an account your server ran as before.
 
 A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. When it does not, as on a mount with `noexec`, the install of a downloaded tool fails and says so.
 
@@ -77,7 +77,7 @@ An entry's name, its key in `tools.json`, is one path segment of 1 to 80 ASCII l
 
 Beside `tools`, `min_release_age_days` in `tools.json` makes new versions wait that many days, 0 to 365, before an update of all tools or a first installation takes them. Without it nothing waits. [Which version an update takes](how-it-works.md#which-version-an-update-takes) has the rules.
 
-A `_comment` array at the top of `tools.json` survives the engine's rewrites. Any other word the engine does not know, such as a misspelled one, is passed over and lost at its next write. The engine log names its place once for each edit: `tools.json holds a word the engine does not know, which it passes over`.
+A `_comment` array at the top of `tools.json` survives the engine's rewrites. Any other word the engine does not know, such as a misspelled one, is passed over and lost at its next write. The engine log names its place once for each edit: `tools.list.word_unknown`.
 
 ## The default seed
 

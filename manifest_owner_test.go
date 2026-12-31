@@ -774,7 +774,7 @@ func TestSyncManifest_AFolderThatWentAwayIsNoWishForTheSeed(t *testing.T) {
 			if changed, err := e.SyncManifest(nil, SeenAbsent); changed == tc.stays || err != nil {
 				t.Errorf("SyncManifest = %v, %v, want changed %v", changed, err, !tc.stays)
 			}
-			if told := strings.Contains(log.String(), "gone with all else in its folder"); told != (tc.stays && !tc.saves) {
+			if told := strings.Contains(log.String(), "tools.list.folder_gone"); told != (tc.stays && !tc.saves) {
 				t.Errorf("the log tells of a folder that went away: %v", told)
 			}
 			reconcileJob(t, e)
