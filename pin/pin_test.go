@@ -523,6 +523,56 @@ func TestServingAPredecessorSaysThePinIsNotInstalled(t *testing.T) {
 	}
 }
 
+// Whoever stops the app during its first download has done nothing wrong, and an alert on
+// ERROR lines must not ring for it. A limit of time that the app set is a failure.
+func TestEnsureWithRetry_AStopIsNoErrorInTheLog(t *testing.T) {
+	for name, tc := range map[string]struct {
+		during string
+		limit  bool
+		want   slog.Level
+	}{
+		"in the download":           {"download", false, slog.LevelInfo},
+		"in the wait for a retry":   {"wait", false, slog.LevelInfo},
+		"the app's time is over":    {"download", true, slog.LevelError},
+		"before it could even look": {"start", false, slog.LevelInfo},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			env := newFakeEnv(t)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			if tc.limit {
+				ctx, stop = context.WithTimeout(t.Context(), 0)
+				defer stop()
+			}
+			env.archiveLacksArtifacts = tc.during == "wait"
+			m := env.manager(func(c *Config) { c.MaxAttempts = 2 })
+			switch tc.during {
+			case "download":
+				env.onFetch = func(io.Writer) error { stop(); return ctx.Err() }
+			case "wait":
+				m.sleep = func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() }
+			case "start":
+				stop()
+			}
+			if err := m.EnsureWithRetry(ctx); !errors.Is(err, ctx.Err()) || err == nil {
+				t.Errorf("EnsureWithRetry = %v, want that its context ended", err)
+			}
+			if got := logs.at(slog.LevelError, "attempts"); (len(got) == 1) != (tc.want == slog.LevelError) {
+				t.Errorf("lines of an install that was given up = %v, want one only for a failure", got)
+			}
+			if got := logs.messages(slog.LevelInfo); slices.Contains(got, "pin.install.stopped") != (tc.want == slog.LevelInfo) {
+				t.Errorf("INFO lines = %v, want one of the stop only when somebody stopped it", got)
+			}
+			if tc.during != "wait" && !tc.limit {
+				if got := append(logs.messages(slog.LevelError), logs.messages(slog.LevelWarn)...); len(got) > 0 {
+					t.Errorf("a stop alone wrote %v", got)
+				}
+			}
+		})
+	}
+}
+
 // TestExhaustedRetriesWithNothingUsableIsAnError pins the terminal report. Every
 // individual attempt has already been logged as a failure by then; what this line adds
 // is that the bounded retries are OVER and nothing is installed, which is the moment an

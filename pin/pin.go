@@ -528,7 +528,8 @@ func (m *Manager) markActivated(version string) {
 // backoff: each wait falls between half and all of the doubling step. A single
 // one-shot attempt would leave a failed first start withholding readiness forever
 // with no further effort. It never exits the process, and it returns the last
-// error after the attempts are exhausted.
+// error after the attempts are exhausted. A ctx that is cancelled is a stop somebody
+// asked for: it ends the attempts too, and is no failure in the log.
 func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	var lastErr error
 	for attempt := 1; attempt <= m.cfg.MaxAttempts; attempt++ {
@@ -552,7 +553,13 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 		}
 	}
 	m.settlePhase()
-	if ready, _ := m.Ready(); !ready && lastErr != nil {
+	ready, _ := m.Ready()
+	switch {
+	case ready:
+	case errors.Is(ctx.Err(), context.Canceled):
+		m.log.Info("pin.install.stopped", "detail", "The app was stopped before its own program was ready, and the next start tries it again.",
+			"package", m.cfg.Name, "pinned", m.cfg.Version)
+	default:
 		m.log.Error("pin.install.given_up", "detail", "The app's own program could not be made ready and is not tried again before the next start, but a version that is put there by hand can be used after a new scan.",
 			"package", m.cfg.Name, "pinned", m.cfg.Version,
 			"attempts", m.cfg.MaxAttempts, "root", m.rootRel(m.versionsDir), "reason", lastErr.Error())
