@@ -254,7 +254,7 @@ func (s *store) replace(content []byte, expected *[sha256.Size]byte, c *Catalog)
 
 // folderGone reports that ConfigDir holds no file of the engine's: it was deleted, it is
 // empty since its disk went away, or it is another one. Who deletes tools.json alone
-// leaves the lock file, which every save makes. Ask before a lock, which makes it too.
+// leaves the lock file of the last save. Ask before a lock, which makes that file.
 func (s *store) folderGone() bool {
 	for _, name := range []string{manifestFile, stateFile, listLockFile} {
 		if _, err := os.Lstat(filepath.Join(filepath.Dir(s.manifestPath), name)); !errors.Is(err, os.ErrNotExist) {

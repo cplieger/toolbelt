@@ -742,10 +742,12 @@ func TestSyncManifest_AFolderThatWentAwayIsNoWishForTheSeed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		goes  func(config string) error
 		stays bool
+		saves bool // a job writes down its result before the app looks
 	}{
-		"the folder is deleted":        {os.RemoveAll, true},
-		"its disk goes away, so empty": {func(d string) error { return errors.Join(os.RemoveAll(d), os.Mkdir(d, 0o700)) }, true},
-		"the file alone is deleted":    {func(d string) error { return os.Remove(filepath.Join(d, manifestFile)) }, false},
+		"the folder is deleted":        {os.RemoveAll, true, false},
+		"while a job runs":             {os.RemoveAll, true, true},
+		"its disk goes away, so empty": {func(d string) error { return errors.Join(os.RemoveAll(d), os.Mkdir(d, 0o700)) }, true, false},
+		"the file alone is deleted":    {func(d string) error { return os.Remove(filepath.Join(d, manifestFile)) }, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -764,11 +766,16 @@ func TestSyncManifest_AFolderThatWentAwayIsNoWishForTheSeed(t *testing.T) {
 			if err := tc.goes(config); err != nil {
 				t.Fatal(err)
 			}
+			if tc.saves {
+				if err := e.store.MutateState(func(*State) {}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if changed, err := e.SyncManifest(nil, SeenAbsent); changed == tc.stays || err != nil {
 				t.Errorf("SyncManifest = %v, %v, want changed %v", changed, err, !tc.stays)
 			}
-			if told := strings.Contains(log.String(), "gone with all else in its folder"); told != tc.stays {
-				t.Errorf("the log tells of a folder that went away: %v, want %v", told, tc.stays)
+			if told := strings.Contains(log.String(), "gone with all else in its folder"); told != (tc.stays && !tc.saves) {
+				t.Errorf("the log tells of a folder that went away: %v", told)
 			}
 			reconcileJob(t, e)
 			inv, err := e.Inventory()
