@@ -523,51 +523,86 @@ func TestServingAPredecessorSaysThePinIsNotInstalled(t *testing.T) {
 	}
 }
 
-// Whoever stops the app during its first download has done nothing wrong, and an alert on
-// ERROR lines must not ring for it. A limit of time that the app set is a failure.
+// Whoever stops the app while its program is installed has done nothing wrong, and an
+// alert on WARN or ERROR lines must not ring for it. A limit of time that the app set, and
+// what failed before the stop, are failures.
 func TestEnsureWithRetry_AStopIsNoErrorInTheLog(t *testing.T) {
+	killed := errors.New("signal: killed")
 	for name, tc := range map[string]struct {
-		during string
-		limit  bool
-		want   slog.Level
+		download func(stop func()) error // in place of the download
+		run      func(calls int, args []string, stop func()) error
+		broken   bool // the archive lacks the program, so the first attempt fails
+		limit    bool
+		want     []string // of the lines at WARN and ERROR
 	}{
-		"in the download":           {"download", false, slog.LevelInfo},
-		"in the wait for a retry":   {"wait", false, slog.LevelInfo},
-		"the app's time is over":    {"download", true, slog.LevelError},
-		"before it could even look": {"start", false, slog.LevelInfo},
+		"in the download":              {download: func(stop func()) error { stop(); return killed }},
+		"in the check of the download": {run: func(_ int, _ []string, stop func()) error { stop(); return killed }},
+		"in a setting it needs": {run: func(_ int, args []string, stop func()) error {
+			if args[0] != "needed" {
+				return nil
+			}
+			stop()
+			return killed
+		}},
+		"in a setting after the install": {run: func(_ int, args []string, stop func()) error {
+			if args[0] != "wished" {
+				return nil
+			}
+			stop()
+			return killed
+		}},
+		"in the wait for a retry": {broken: true, want: []string{"pin.install.failed", "pin.install.retry_scheduled", "pin.version.missing"}},
+		"the app's time is over": {
+			limit: true, download: func(func()) error { return killed },
+			want: []string{"pin.install.given_up"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logs := captureLogs(t)
 			env := newFakeEnv(t)
+			env.archiveLacksArtifacts = tc.broken
+			m := env.manager(func(c *Config) {
+				c.MaxAttempts = 2
+				c.Assertions = []Assertion{{Name: "one", Args: []string{"needed"}, Required: true}, {Name: "two", Args: []string{"wished"}}}
+			})
 			ctx, stop := context.WithCancel(t.Context())
-			defer stop()
 			if tc.limit {
-				ctx, stop = context.WithTimeout(t.Context(), 0)
-				defer stop()
+				ctx, stop = context.WithTimeout(t.Context(), 20*time.Millisecond)
+				env.onFetch = func(io.Writer) error { <-ctx.Done(); return killed }
 			}
-			env.archiveLacksArtifacts = tc.during == "wait"
-			m := env.manager(func(c *Config) { c.MaxAttempts = 2 })
-			switch tc.during {
-			case "download":
-				env.onFetch = func(io.Writer) error { stop(); return ctx.Err() }
-			case "wait":
-				m.sleep = func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() }
-			case "start":
-				stop()
+			defer stop()
+			if tc.download != nil && !tc.limit {
+				env.onFetch = func(io.Writer) error { return tc.download(stop) }
 			}
-			if err := m.EnsureWithRetry(ctx); !errors.Is(err, ctx.Err()) || err == nil {
+			if run, calls := m.run, 0; tc.run != nil {
+				m.run = func(ctx context.Context, c *command) ([]byte, error) {
+					calls++
+					if err := tc.run(calls, c.Args, stop); err != nil {
+						return nil, err
+					}
+					return run(ctx, c)
+				}
+			}
+			m.sleep = func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() }
+			if err := m.EnsureWithRetry(ctx); err == nil || !errors.Is(err, ctx.Err()) {
 				t.Errorf("EnsureWithRetry = %v, want that its context ended", err)
 			}
-			if got := logs.at(slog.LevelError, "attempts"); (len(got) == 1) != (tc.want == slog.LevelError) {
-				t.Errorf("lines of an install that was given up = %v, want one only for a failure", got)
+			got := slices.Concat(logs.messages(slog.LevelWarn), logs.messages(slog.LevelError))
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("lines at WARN and ERROR = %v, want %v", got, tc.want)
 			}
-			if got := logs.messages(slog.LevelInfo); slices.Contains(got, "pin.install.stopped") != (tc.want == slog.LevelInfo) {
-				t.Errorf("INFO lines = %v, want one of the stop only when somebody stopped it", got)
-			}
-			if tc.during != "wait" && !tc.limit {
-				if got := append(logs.messages(slog.LevelError), logs.messages(slog.LevelWarn)...); len(got) > 0 {
-					t.Errorf("a stop alone wrote %v", got)
+			told := 0
+			for _, line := range logs.messages(slog.LevelInfo) {
+				if line == "pin.install.stopped" {
+					told++
 				}
+			}
+			if want := map[bool]int{true: 0, false: 1}[tc.limit]; told != want {
+				t.Errorf("%d lines of a stop, want %d", told, want)
+			}
+			if ready, _ := m.Ready(); ready {
+				t.Error("ready after a stop")
 			}
 		})
 	}

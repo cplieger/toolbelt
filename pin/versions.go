@@ -358,6 +358,9 @@ func (m *Manager) selectFrom(ctx context.Context, inv *inventory, scanErr error)
 			c.sel, c.ok = a.sel, true
 			break
 		}
+		if isStopped(ctx) {
+			break
+		}
 		m.exclude(version, &a, c.unknown)
 	}
 	if err, ok := c.unknown[m.cfg.Version]; ok {

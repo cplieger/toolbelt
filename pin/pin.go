@@ -391,11 +391,19 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 	default:
 		installErr = m.installDownload(ctx, dl, &c)
 	}
+	if isStopped(ctx) && (!c.ok || installErr != nil) {
+		return nil, ctx.Err()
+	}
 	if !c.ok {
 		return nil, m.recordUnavailable(cmp.Or(installErr, c.inspectErr()))
 	}
 	return nil, m.finish(ctx, &c, installErr)
 }
+
+// isStopped reports that the caller has cancelled ctx, as an app does that is told to
+// stop. A step that fails after that was cut short, which says nothing about the program,
+// so it is neither logged nor recorded. A deadline is no stop: the work took too long.
+func isStopped(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
 
 // makeTree makes the versions directory when it is missing, which is how every
 // operation starts, and warns when another account can write to it. What such
@@ -437,6 +445,9 @@ func (m *Manager) passSelection(ctx context.Context, dl *download) choice {
 // pin's inspection failure, or that it was not selected.
 func (m *Manager) installDownload(ctx context.Context, dl *download, c *choice) error {
 	if err := m.install(ctx, dl); err != nil {
+		if isStopped(ctx) {
+			return ctx.Err()
+		}
 		return m.installFailed(err)
 	}
 	*c = m.reselect(ctx, c.unknown)
@@ -482,6 +493,9 @@ func (m *Manager) reselect(ctx context.Context, unknown map[string]error) choice
 func (m *Manager) finish(ctx context.Context, c *choice, installErr error) error {
 	sel := c.sel
 	assertErr := m.applyAssertions(ctx, sel.bin)
+	if isStopped(ctx) && assertErr != nil {
+		return assertErr
+	}
 	m.commit(sel, installErr, assertErr)
 	m.markActivated(sel.version)
 	m.publishConvenienceLinks(sel)
@@ -528,8 +542,8 @@ func (m *Manager) markActivated(version string) {
 // backoff: each wait falls between half and all of the doubling step. A single
 // one-shot attempt would leave a failed first start withholding readiness forever
 // with no further effort. It never exits the process, and it returns the last
-// error after the attempts are exhausted. A ctx that is cancelled is a stop somebody
-// asked for: it ends the attempts too, and is no failure in the log.
+// error after the attempts are exhausted. Cancelling ctx ends them too, which is no
+// failure in the log (isStopped).
 func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	var lastErr error
 	for attempt := 1; attempt <= m.cfg.MaxAttempts; attempt++ {
@@ -556,8 +570,8 @@ func (m *Manager) EnsureWithRetry(ctx context.Context) error {
 	ready, _ := m.Ready()
 	switch {
 	case ready:
-	case errors.Is(ctx.Err(), context.Canceled):
-		m.log.Info("pin.install.stopped", "detail", "The app was stopped before its own program was ready, and the next start tries it again.",
+	case isStopped(ctx):
+		m.log.Info("pin.install.stopped", "detail", "The app was stopped before its own program was ready. An app that installs it at its start tries it again then.",
 			"package", m.cfg.Name, "pinned", m.cfg.Version)
 	default:
 		m.log.Error("pin.install.given_up", "detail", "The app's own program could not be made ready and is not tried again before the next start, but a version that is put there by hand can be used after a new scan.",
@@ -746,6 +760,8 @@ func (m *Manager) applyAssertions(ctx context.Context, bin string) error {
 		switch {
 		case err == nil:
 			continue
+		case isStopped(ctx):
+			return ctx.Err()
 		case !a.Required:
 			m.log.Warn("pin.setting.failed", "detail", "A setting of the app's own program could not be made, so a part of the app may not work as it should.",
 				"package", m.cfg.Name, "assertion", a.Name, "reason", err.Error())

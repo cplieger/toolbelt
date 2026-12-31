@@ -107,7 +107,7 @@ These lines come from [`pin`](pin.md).
 | `pin.install.retry_scheduled` | WARN | The app's own program is not ready yet, and this is to be tried again after a wait. |
 | `pin.install.skipped` | WARN | The wanted version is not installed again, because the one on the disk could not be checked. |
 | `pin.install.started` | INFO | The app's own program is being installed. |
-| `pin.install.stopped` | INFO | The app was stopped before its own program was ready, and the next start tries it again. |
+| `pin.install.stopped` | INFO | The app was stopped before its own program was ready. An app that installs it at its start tries it again then. |
 | `pin.link.created` | DEBUG | The command is linked. |
 | `pin.link.failed` | WARN | The link of the command was not renewed, so it may be missing or lead to the version before. Or: The link of the command was not renewed, because what stands at its name could not be read. Or: The link of the command was not renewed, because a left-over link could not be deleted. |
 | `pin.link.folder_unusable` | WARN | The folder of the app's own program could not be opened, so its link is not renewed, which the app itself does not need. Or: The folder for links could not be made or opened, so the command is not linked, which the app itself does not need. Or: The folder for links could not be read, so the command is not linked, which the app itself does not need. |
