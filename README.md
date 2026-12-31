@@ -94,7 +94,7 @@ The full reference is on [pkg.go.dev](https://pkg.go.dev/github.com/cplieger/too
 
 - Removing a Debian package. Removing an `apt:` entry leaves the package installed, because other packages may need it.
 - A script that finds its helper files next to its own path without resolving the link, such as adr-tools. An artifact, npm or pip command in `bin/` is a symbolic link, so such a script fails its install check.
-- Two processes sharing one data directory. Run one engine per directory and send other processes through your server. A second engine does not start.
+- A process that changes the data directory without an engine. Send a CLI or an agent through your server.
 - Authentication in the REST handler. Mount it behind your own middleware, which decides who may call it. The handler itself refuses a write that a page of another site sends.
 
 ## Documentation

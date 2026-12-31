@@ -40,7 +40,7 @@ You can move `ToolsDir` while your server is stopped. At the next `New`, the lin
 
 When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) about each before `New`.
 
-While an engine runs, it holds a lock on the file `toolbelt.lock` in each of the two folders, and [a second engine is refused](how-it-works.md#one-engine-per-data-directory). When it cannot take the lock, `New` warns with `this folder cannot be locked, so a second server that uses it would not be refused`, says why, and starts. That happens on a filesystem without locks, and when the file belongs to an account your server ran as before.
+[Two servers can share the folders](how-it-works.md#two-servers-on-one-folder), since each locks a file there while it changes something. When a file cannot be locked, the engine warns once with `this file cannot be locked, so two servers that share its folder do not wait for each other`, says why, and works without the lock. That happens on a filesystem without locks, and when the file belongs to an account your server ran as before.
 
 A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. When it does not, as on a mount with `noexec`, the install of a downloaded tool fails and says so.
 

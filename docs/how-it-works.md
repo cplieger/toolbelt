@@ -154,7 +154,7 @@ These tools live in `own/<name>/<version>/`, apart from the tools of a person. N
 - A new version has to match its digest, print its version when it is run, and end without an error, before it is used. Until then the one before stays in use, and `Installed` names that one. Compare its version with yours, and tell the person when they differ.
 - A version already on disk that works is used without a download. When yours stops working and cannot be downloaded again, the one before it is used.
 - After a failure, wait before you call `EnsureInstalled` again. Each call can download the whole file.
-- No version's folder is deleted while your app runs. Only one whose program does not work any more is replaced. Once your version is there, the next `New` keeps it and the one used last, and deletes the others.
+- No version's folder is deleted while your app runs. Only one whose program does not work any more is replaced. Once your version is there, the next `New` keeps it and the one used last, and deletes the others. A second server on the same folder does so at its own start.
 - `bin/` leads to the version in use, for a person's shell. If a person installs another tool with the same command, theirs gets the name. Your app starts the program from the path that `Installed` gives, so this changes nothing for it.
 
 ## Engine calls
@@ -212,10 +212,19 @@ An `apt:` entry is manifest intent like any other and installs a Debian package.
 
 `Inventory` lists the Debian packages on the host that no entry owns, leaving out the ones apt installed automatically and Debian's required and important packages.
 
-## One engine per data directory
+## Two servers on one folder
 
-Run one engine per data directory. While it runs, it locks a file named `toolbelt.lock` in `ConfigDir` and in `ToolsDir`. A second `New` on either folder, in the same process or another, leaves its lists and its tools as they are and returns an error that matches `ErrInUse`. `errors.As` gives an `*InUseError`, whose `Folder` is `ConfigDir` or `ToolsDir`, so your app can name its own setting. `Shutdown` frees both once everything has stopped, and the end of the process does too. The files stay and hold nothing. Do not delete them while a server runs, since the next engine would then lock a new file and start.
+Two servers can use the same `ConfigDir` and `ToolsDir`, for example two containers with one volume. Each of them locks what it does for as long as it takes, and the other waits:
 
-On a network share, an engine on another machine is refused only if the mount sends locks to the server. [filesafe](https://github.com/cplieger/go/blob/dev/core/filesafe/docs/leases.md#nfs-smb-and-other-hosts) lists the mounts that do not.
+- A job that installs, updates or removes a tool locks the file `toolbelt.lock` in `ToolsDir`. A job of the other server waits, says so in its output, and can be cancelled meanwhile. The wait counts towards the 30 minutes of a job.
+- `Reconcile` and `EnsureInstalled` wait only when they find something to do, so a server that starts with every tool in place does not wait for the other one's long job.
+- A change of `tools.json` or `tools-state.json` locks the file `tools.json.lock` in `ConfigDir` for a moment. The file is read again under the lock, so neither server loses what the other one saved. It does not wait for a job. After 10 seconds without the lock, the call fails and changes nothing.
+- `New` waits only to write the first `tools.json`, and then for a moment. While the other server works, it leaves cut-short downloads and old versions alone.
 
-Any other process, such as a CLI or an agent, goes through your server, since the lock keeps out engines alone.
+The locks keep a job from meeting another job. They do not know which version of your app's own programs a server runs. A server that stays on an old version of your app can lose that program's folder once the other server has had two newer versions, so update both.
+
+Each server shows its own jobs only. What the other one installed is there the next time you ask for the inventory. Both have to see `ToolsDir` under the same path, since the links in `bin/` name it.
+
+The two lock files stay and hold nothing. Do not delete them while a server runs, since the servers would then lock different files. On a network share, a server on another machine waits only if the mount sends locks to the share's server. [filesafe](https://github.com/cplieger/go/blob/dev/core/filesafe/docs/leases.md#nfs-smb-and-other-hosts) lists the mounts that do not.
+
+Any other process, such as a CLI or an agent, goes through your server, since it does not take these locks.

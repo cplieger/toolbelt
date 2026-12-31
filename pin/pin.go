@@ -25,6 +25,7 @@ import (
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
 	"github.com/cplieger/toolbelt/v3/internal/retain"
+	"github.com/cplieger/toolbelt/v3/internal/serverlock"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -47,6 +48,8 @@ const (
 	// staleTempAge is the age past which a state-record temp in the versions
 	// directory is a crash orphan; one write holds its temp for milliseconds.
 	staleTempAge = time.Hour
+	// lockFile is held by an operation, against another server's.
+	lockFile = ".lock"
 	// stagePrefix prefixes every in-progress staging tree under the
 	// installation root. Dot-prefixed so no version scan and no bare-name PATH
 	// lookup can reach it.
@@ -198,6 +201,8 @@ type Manager struct {
 	// channel rather than a mutex because the wait must be cancellable: a
 	// parked HTTP handler driving Rescan must be able to give up.
 	opSem chan struct{}
+	// tree is held by the holder of opSem, against another server (lockTree).
+	tree *serverlock.Lock
 	// turns counts the holders of opSem, which guards it.
 	turns int
 	// writers is the last finding makeTree warned of; opSem guards it.
@@ -261,7 +266,9 @@ func New(cfg *Config) (*Manager, error) {
 		c.MaxAttempts = defaultMaxAttempts
 	}
 	log, gate := heldlog.New(c.Logger)
+	versionsDir := filepath.Join(c.Root, c.Name+versionsSuffix)
 	return &Manager{
+		tree:  serverlock.New(log, filepath.Join(versionsDir, lockFile)),
 		opSem: make(chan struct{}, 1),
 		gate:  gate,
 		fetch: func(ctx context.Context, u weburl.URL, dst io.Writer) error {
@@ -286,7 +293,7 @@ func New(cfg *Config) (*Manager, error) {
 		digest:       digest,
 		archiveURL:   weburl.New(resolved),
 		primary:      c.Name,
-		versionsDir:  filepath.Join(c.Root, c.Name+versionsSuffix),
+		versionsDir:  versionsDir,
 		phase:        phaseIdle,
 		state:        stateRecord{Pinned: c.Version},
 	}, nil
@@ -357,9 +364,14 @@ func (m *Manager) ensurePass(ctx context.Context, dl *download) (*download, erro
 		return nil, ctx.Err()
 	}
 
-	if err := m.makeTree(); err != nil {
+	if err = m.makeTree(); err != nil {
 		return nil, m.recordUnavailable(err)
 	}
+	unlock, err := m.lockTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	c := m.passSelection(ctx, dl)
 	var installErr error
 	switch {
@@ -394,6 +406,15 @@ func (m *Manager) makeTree() error {
 	}
 	m.writers = writers.Warn(m.log, m.versionsDir, m.rootRel(m.versionsDir), m.writers)
 	return nil
+}
+
+// lockTree keeps other servers out of the versions directory until unlock is
+// called. Its only error is ctx's.
+func (m *Manager) lockTree(ctx context.Context) (unlock func(), err error) {
+	return m.tree.Acquire(ctx, func() {
+		// The slot's holder is heard once it is done (acquireOp).
+		m.log.Info("waited for another server that worked on this package in the same folder", "package", m.cfg.Name)
+	})
 }
 
 // passSelection is what a pass of Ensure acts on. The first scans, sweeps the
@@ -567,13 +588,17 @@ func (m *Manager) Rescan(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer release()
-	ctx = context.WithoutCancel(ctx)
-
 	if err = m.makeTree(); err != nil {
 		err = m.recordUnavailable(err)
 		m.settleRescan()
 		return false, err
 	}
+	unlock, err := m.lockTree(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	ctx = context.WithoutCancel(ctx)
 	c := m.selectActive(ctx)
 	if !c.ok {
 		err = m.recordUnavailable(c.inspectErr())

@@ -22,6 +22,7 @@ import (
 	"github.com/cplieger/go/core/slogx"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
 	"github.com/cplieger/toolbelt/v3/internal/oserr"
+	"github.com/cplieger/toolbelt/v3/internal/serverlock"
 	"github.com/cplieger/toolbelt/v3/internal/storefault"
 )
 
@@ -232,7 +233,11 @@ type store struct {
 	gate *heldlog.Gate
 	// open, when set under mu, replaces the manifest's open, so a test can
 	// fail a read of a regular file as a broken mount does.
-	open         func(path string) (*os.File, error)
+	open func(path string) (*os.File, error)
+	// lists is held by a save, against another server's (lockToSave).
+	lists *serverlock.Lock
+	// saving is held around lists, which this process's own saves would else poll for.
+	saving       sync.Mutex
 	manifestPath string
 	statePath    string
 	// applied is the read the store last wrote or adopted; its zero kind
@@ -255,6 +260,7 @@ func newStore(configDir string, seed *Manifest, log *slog.Logger) *store {
 		seed:         seed,
 		log:          log,
 		gate:         gate,
+		lists:        serverlock.New(log, filepath.Join(configDir, listLockFile)),
 		manifestPath: filepath.Join(configDir, manifestFile),
 		statePath:    filepath.Join(configDir, stateFile),
 	}
@@ -277,18 +283,36 @@ func (s *store) lock() (unlock func()) {
 // person wrote, and is adopted as such, so that an absence after it never reads
 // as the seed. Called once at engine start.
 func (s *store) initFiles() error {
+	kind, err := s.adoptFirst()
+	if kind != SeenAbsent {
+		return err // without a lock on it, so that a start waits for nobody
+	}
+	unlock, err := s.lockToSave()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if r := s.readManifestLocked(); r.kind != SeenAbsent {
+		return s.adoptLocked(&r) // another server's seed
+	}
+	return s.writeSeedLocked()
+}
+
+func (s *store) adoptFirst() (SeenKind, error) {
 	defer s.lock()()
 	r := s.readManifestLocked()
-	switch r.kind {
-	case SeenAbsent:
-		return s.writeSeedLocked()
-	case SeenUnreadable:
-		s.applied = r
-		return r.err
-	default:
-		s.applied = r
-		return nil
+	if r.kind == SeenAbsent {
+		return r.kind, nil
 	}
+	return r.kind, s.adoptLocked(&r)
+}
+
+func (s *store) adoptLocked(r *manifestRead) error {
+	s.applied = *r
+	if r.kind == SeenUnreadable {
+		return r.err
+	}
+	return nil
 }
 
 // writeSeedLocked is the only write of the seed.
@@ -612,7 +636,11 @@ func baseError(err error) error {
 // and persists the result atomically, all under the store lock. fn
 // returning an error aborts without writing.
 func (s *store) MutateManifest(fn func(*Manifest) error) error {
-	defer s.lock()()
+	unlock, err := s.lockToSave()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	r := s.readManifestLocked()
 	m, err := s.base(&r, true)
 	if err != nil {
@@ -706,7 +734,11 @@ func decodeState(data []byte) (State, error) {
 // ERROR the caller must fail on, not a warning. Failing here leaves the
 // previous state file intact (filesafe publishes by rename).
 func (s *store) MutateState(fn func(*State)) error {
-	defer s.lock()()
+	unlock, err := s.lockToSave()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := s.readStateLocked()
 	if err != nil {
 		return err

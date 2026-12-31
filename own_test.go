@@ -23,7 +23,6 @@ type ownSource struct {
 	client *http.Client
 	root   string
 	down   bool
-	engine *Engine
 }
 
 func newOwnSource(t *testing.T, files map[string]string) *ownSource {
@@ -56,20 +55,15 @@ func (s *ownSource) tool(version string) OwnTool {
 
 func (s *ownSource) toolsDir() string { return filepath.Join(s.root, "tools") }
 
-// start is the app's next start, after the end of the one before. It wants kiro as
-// own says.
+// start is the app's next start, which wants kiro as own says.
 func (s *ownSource) start(t *testing.T, own OwnTool) *Engine {
 	t.Helper()
-	if s.engine != nil {
-		shutdownForTest(t, s.engine)
-	}
 	e, err := New(&Config{ConfigDir: s.root, ToolsDir: s.toolsDir(), Own: map[string]OwnTool{"kiro": own}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { shutdownForTest(t, e) })
 	e.client, e.inst.client, e.own.inst.client = s.client, s.client, s.client
-	s.engine = e
 	return e
 }
 

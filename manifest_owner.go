@@ -63,8 +63,7 @@ const (
 // member Manifest does not define, and writes it verbatim to configDir's
 // tools.json with the engine's file mode, atomically.
 // It is for a consumer with no engine running on configDir (use
-// Engine.ReplaceManifest otherwise), so never after a New that answered
-// ErrInUse, and it asks for no lock. It checks no catalog, so it cannot refuse
+// Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not
 // be fsynced is no error but a warning on slog.Default.
 func WriteManifest(configDir string, content []byte) error {
@@ -74,6 +73,11 @@ func WriteManifest(configDir string, content []byte) error {
 	if _, err := parseManifest(content, true); err != nil {
 		return err
 	}
+	unlock, err := newStore(configDir, nil, slog.Default()).lockToSave()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	durable, err := atomicWrite(context.Background(), filepath.Join(configDir, manifestFile), content)
 	if err != nil {
 		return fmt.Errorf("toolbelt: write %s: %w", manifestFile, err)
@@ -218,7 +222,11 @@ func (s *store) replace(content []byte, expected *[sha256.Size]byte, c *Catalog)
 	if err != nil {
 		return err
 	}
-	defer s.lock()()
+	unlock, err := s.lockToSave()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	r := s.readManifestLocked()
 	if err := r.expect(expected); err != nil {
 		return err
@@ -238,7 +246,11 @@ func (s *store) replace(content []byte, expected *[sha256.Size]byte, c *Catalog)
 }
 
 func (s *store) sync(seen []byte, kind SeenKind) (changed bool, err error) {
-	defer s.lock()()
+	unlock, err := s.lockToSave()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	r := s.readManifestLocked()
 	if !r.same(&manifestRead{kind: kind, data: seen}) {
 		return false, nil

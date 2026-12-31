@@ -18,8 +18,8 @@ import (
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
-// carries the dependent names, *EssentialError the essential tool,
-// *RootIntegrityError the offending roots and *InUseError the folder (errors.As).
+// carries the dependent names, *EssentialError the essential tool and
+// *RootIntegrityError the offending roots (errors.As).
 var (
 	// ErrConfig marks a New refused for a value the app itself got wrong.
 	ErrConfig = errors.New("toolbelt: invalid config")
@@ -47,9 +47,6 @@ var (
 	// directory, cannot be inspected or, beneath ToolsDir, leads outside it.
 	// *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("toolbelt: managed root failed the integrity check")
-	// ErrInUse marks a New refused because an engine that runs, in this process
-	// or another, uses the same ConfigDir or ToolsDir. *InUseError says which.
-	ErrInUse = errors.New("toolbelt: another server uses this folder")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
 	// reconcile or check-servers job already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.
@@ -1287,23 +1284,20 @@ func (e *Engine) ensureVerdict(ctx context.Context, name string) (row *Tool, rea
 	return &t, !t.Disabled && e.closureConverged(ctx, m, &st, name), nil
 }
 
+// ensureJob starts what name still lacks by row, nil for none. Another call or
+// another server can have added or enabled it since row was read.
 func (e *Engine) ensureJob(ctx context.Context, name string, row *Tool) (*Job, error) {
-	if row != nil && row.Disabled {
-		f := false
-		jv, err := e.Patch(name, PatchRequest{Disabled: &f})
-		if err != nil {
-			return nil, err
+	switch {
+	case row == nil:
+		if j, err := e.Add(ctx, &AddRequest{Name: name}); !errors.Is(err, ErrExists) {
+			return j, err
 		}
-		if jv != nil {
-			return jv, nil
+	case row.Disabled:
+		if j, err := e.Patch(name, PatchRequest{Disabled: new(false)}); j != nil || err != nil {
+			return j, err
 		}
-		// Already installed at enable time: no job was needed.
-		return nil, errors.New("enable produced no install job")
 	}
-	if row != nil {
-		return e.Install(name)
-	}
-	return e.Add(ctx, &AddRequest{Name: name})
+	return e.Install(name)
 }
 
 func orDefault(s, def string) string {
@@ -1335,6 +1329,19 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		defer e.queueServerCheck()
 	}
 	switch j.kind {
+	case JobKindInstall, JobKindUninstall, JobKindDisable, JobKindUpdate, JobKindOwn, JobKindCheckServers:
+		// JobKindReconcile waits only when it finds something to do.
+		release, err := e.lockWork(ctx, output)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	switch j.kind {
+	case JobKindUninstall, JobKindDisable:
+		defer e.bringBack(ctx, j.names)
+	}
+	switch j.kind {
 	case JobKindInstall:
 		return e.runInstall(ctx, j, j.names, output)
 	case JobKindUninstall:
@@ -1356,6 +1363,24 @@ func (e *Engine) executeJob(ctx context.Context, j *job, output func(string)) er
 		return e.runCatalogRefresh(ctx, output)
 	default:
 		return fmt.Errorf("unknown job kind %q", j.kind)
+	}
+}
+
+// bringBack has the names installed again that a job has just removed and the list
+// wants by now, unless a job of this server is to install them. Another server can
+// have added or enabled one, and found it still there, before this job's turn came.
+func (e *Engine) bringBack(ctx context.Context, names []string) {
+	m, err := e.store.LoadManifest()
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	_, waiting, _ := e.Jobs()
+	for _, n := range names {
+		t, ok := m.Tools[n]
+		if ok && !t.Disabled && !slices.ContainsFunc(waiting, func(j *Job) bool { return slices.Contains(j.Names, n) }) {
+			e.queueReconcile()
+			return
+		}
 	}
 }
 
@@ -2492,25 +2517,19 @@ func (e *Engine) candidateUninstallable(ctx context.Context, n string, t *Tool, 
 // unreadable state or manifest file, which installs would write over.
 // Zero network when converged.
 func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) error {
-	m, err := e.store.LoadManifest()
+	p, release, err := e.lockedReconcileWork(ctx, output)
 	if err != nil {
 		return err
 	}
-	st, err := e.store.State()
-	if err != nil {
-		return err
+	defer release()
+	if p.invalid > 0 {
+		output(fmt.Sprintf("leaving %d tools-state.json entries alone: their keys are not valid tool names", p.invalid))
 	}
-	missing, extras, orphans, invalid := e.reconcilePlan(ctx, m, &st)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if invalid > 0 {
-		output(fmt.Sprintf("leaving %d tools-state.json entries alone: their keys are not valid tool names", invalid))
-	}
-	if len(missing) == 0 && len(extras) == 0 && len(orphans) == 0 {
+	if p.none() {
 		output("everything converged")
 		return nil
 	}
+	missing, extras, orphans := p.missing, p.extras, p.orphans
 	if len(extras) > 0 {
 		output(fmt.Sprintf("uninstalling disabled tools: %s", strings.Join(extras, ", ")))
 	}
@@ -2526,6 +2545,50 @@ func (e *Engine) runReconcile(ctx context.Context, j *job, output func(string)) 
 		errs = append(errs, e.runInstall(ctx, j, missing, output))
 	}
 	return errors.Join(errs...)
+}
+
+// reconcileSets is what a reconcile finds to do, by tool name.
+type reconcileSets struct {
+	missing, extras, orphans []string
+	// invalid counts the state rows whose key is no tool name.
+	invalid int
+}
+
+func (p *reconcileSets) none() bool { return len(p.missing)+len(p.extras)+len(p.orphans) == 0 }
+
+// reconcileWork is reconcilePlan on both lists as they are now.
+func (e *Engine) reconcileWork(ctx context.Context) (p reconcileSets, err error) {
+	m, err := e.store.LoadManifest()
+	if err != nil {
+		return p, err
+	}
+	st, err := e.store.State()
+	if err != nil {
+		return p, err
+	}
+	p.missing, p.extras, p.orphans, p.invalid = e.reconcilePlan(ctx, m, &st)
+	return p, ctx.Err()
+}
+
+// lockedReconcileWork is reconcileWork with other servers kept out until release is
+// called. An app's start waits for this job, so it waits for another server only
+// where there is something to do.
+func (e *Engine) lockedReconcileWork(ctx context.Context, output func(string)) (p reconcileSets, release func(), err error) {
+	release, free := e.work.Try()
+	if !free {
+		if p, err = e.reconcileWork(ctx); err != nil || p.none() {
+			return p, func() {}, err
+		}
+		if release, err = e.lockWork(ctx, output); err != nil {
+			return p, nil, err
+		}
+	}
+	// After a wait too: the other server may have done it.
+	if p, err = e.reconcileWork(ctx); err != nil {
+		release()
+		return p, nil, err
+	}
+	return p, release, nil
 }
 
 // reconcilePlan classifies the manifest and state rows into the

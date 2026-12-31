@@ -29,6 +29,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,6 +42,7 @@ import (
 	"github.com/cplieger/go/core/pathinside"
 	"github.com/cplieger/go/ssrf/v2"
 	"github.com/cplieger/toolbelt/v3/internal/heldlog"
+	"github.com/cplieger/toolbelt/v3/internal/serverlock"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
 	"github.com/cplieger/toolbelt/v3/internal/writers"
 )
@@ -156,8 +158,8 @@ type Config struct {
 // Engine is the tools subsystem: the single owner of the manifest and
 // install tree, the job queue, and the catalog. Construct with New.
 //
-// A second Engine on one of its folders is refused (ErrInUse). Every other
-// process (a CLI, an agent) must go through the consumer's server.
+// Another server's Engine can use the same folders: each waits for what the other
+// does there. Every other process (a CLI, an agent) must go through a server.
 type Engine struct {
 	// aptSeen lists installed apt packages with no manifest row: what the
 	// image asked for and what a user or an agent installed in the shell.
@@ -203,7 +205,8 @@ type Engine struct {
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
 	own          ownTools
-	locks        folderLocks
+	// work is held by a job that changes ToolsDir, against another server's.
+	work *serverlock.Lock
 	// named are the tools the running job names. What they depend on is not among
 	// them. Only the job worker reads and writes it.
 	named []string
@@ -272,20 +275,12 @@ func validRoot(name, dir string) error {
 	return nil
 }
 
-// folder is one of the two an app gives, with the name an error or a log line has
-// for it.
-type folder struct{ name, dir string }
-
-func (cfg *Config) folders() [2]folder {
-	return [...]folder{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}}
-}
-
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
 		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
-	for _, f := range cfg.folders() {
+	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
 		if err := validRoot(f.name, f.dir); err != nil {
 			return err
 		}
@@ -326,9 +321,8 @@ func (cfg *Config) logger() *slog.Logger {
 // repaired: ManifestProblem says what is wrong.
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
-// construction with ErrRootIntegrity, and a folder that another running engine
-// uses with ErrInUse. New logs one warning for ConfigDir and one for the tools
-// tree when another account can write there, and goes on.
+// construction with ErrRootIntegrity. New logs one warning for ConfigDir and
+// one for the tools tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -340,24 +334,12 @@ func New(cfg *Config) (*Engine, error) {
 	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
-	locks, err := lockFolders(log, cfg.folders())
-	if err != nil {
-		return nil, err
-	}
-	e, err := start(cfg, log)
-	if err != nil {
-		locks.release()
-		return nil, err
-	}
-	e.locks = locks
-	return e, nil
-}
-
-// start is New once the folders are fit and locked.
-func start(cfg *Config, log *slog.Logger) (*Engine, error) {
+	work := serverlock.New(log, filepath.Join(cfg.ToolsDir, workLockFile))
 	// Before the first write of a list: on a full disk, this can be what makes room
-	// for it.
-	sweepDownloads(cfg.ToolsDir, log)
+	// for it. A folder that is not there yet has nothing to sweep.
+	if _, err := os.Stat(cfg.ToolsDir); err == nil {
+		work.CleanUp(func() { sweepDownloads(cfg.ToolsDir, log) })
+	}
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
 	listErr := st.initFiles()
 	if listErr != nil && !st.awaitsRepair(listErr) {
@@ -390,6 +372,7 @@ func start(cfg *Config, log *slog.Logger) (*Engine, error) {
 		toolsDir:        cfg.ToolsDir,
 		system:          cfg.System,
 		keepVersions:    cfg.KeepVersions,
+		work:            work,
 	}
 	e.initLife()
 	e.initCatalog(cfg)
@@ -409,9 +392,10 @@ func start(cfg *Config, log *slog.Logger) (*Engine, error) {
 		aptIdx:   e.aptIdx,
 		passEnv:  slices.Clone(cfg.InstallerEnv),
 	}
-	e.inst.relink(slices.Collect(maps.Keys(cfg.Own)))
 	e.own.hold(cfg.Own, *e.inst)
-	e.own.prune()
+	// Without the lock: it changes only a link that leads nowhere, or to the same file.
+	e.inst.relink(slices.Collect(maps.Keys(cfg.Own)))
+	work.CleanUp(e.own.prune)
 	e.startCatalogSchedule()
 	e.watchBrokenList(listErr)
 	return e, nil
@@ -456,7 +440,6 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			e.queue.wait()
 			e.aptIdx.wait()
 			e.active.Wait()
-			e.locks.release()
 			close(e.shutDown)
 		}()
 	})
