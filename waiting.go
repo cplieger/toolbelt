@@ -199,7 +199,9 @@ func chooseBySight(newest, row string, by ordering, age time.Duration, seen offe
 	if row == "" {
 		return decision{take: newest, undated: true}
 	}
-	between := by.higher(newest, seen.version) && by.higher(seen.version, row)
+	// Above the row, unless the row is above newest: a tag that the maker calls no
+	// version, or one taken back.
+	between := by.higher(newest, seen.version) && (by.higher(seen.version, row) || by.higher(row, newest))
 	if seen.version == "" || seen.version != newest && !between {
 		seen = offer{version: newest, out: now}
 	}
@@ -363,19 +365,39 @@ func (v *versionResolver) stillListed(ctx context.Context, q *offerQuery, versio
 	case ref == golangGo:
 		versions, err = v.feedVersions(ctx, weburl.New(runtimeVersionFeeds[ref]+allGoVersions), q.aq, q.allowPre)
 	case kind == SourceAqua:
-		var owner, repo string
-		if owner, repo, err = aquaRepo(ref, q.aq); err == nil {
-			versions, err = v.taggedVersions(ctx, owner, repo, q.aq, q.allowPre)
-		}
+		return v.stillTagged(ctx, ref, q, version)
 	}
 	return slices.Contains(versions, version), err
 }
 
-// fromTags reports whether latestAqua reads ref's versions from a list that
-// gives no time: a repository's tags, or a feed of its own.
+// stillTagged is stillListed for a repository.
+func (v *versionResolver) stillTagged(ctx context.Context, ref string, q *offerQuery, version string) (bool, error) {
+	owner, repo, err := aquaRepo(ref, q.aq)
+	if err != nil {
+		return false, err
+	}
+	gone := false
+	if tagIsEnough(q.aq) {
+		// A release's tag need not look like a version, which the tags are read by.
+		_, _, rerr := v.forges.github.releaseByTag(ctx, owner+"/"+repo, version)
+		if rerr == nil {
+			return true, nil
+		}
+		failed, ok := rerr.(*forgeReadError)
+		gone = ok && failed.missing
+	}
+	versions, err := v.taggedVersions(ctx, owner, repo, q.aq, q.allowPre)
+	if gone && errors.Is(err, errListPastCap) {
+		return false, nil // the next version waits in its place, and not for ever
+	}
+	return slices.Contains(versions, version), err
+}
+
+// fromTags reports whether ref's versions can come from a list that gives no time:
+// a repository's tags, or a feed of its own.
 func fromTags(ref string, aq *AquaPackage) bool {
 	_, feed := runtimeVersionFeeds[ref]
-	return feed || aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive)
+	return feed || tagIsEnough(aq) || aq != nil && aq.VersionSource == "github_tag"
 }
 
 // forgeOffers lists a repository's releases.

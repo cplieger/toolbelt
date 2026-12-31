@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -219,24 +220,189 @@ func TestLatestAqua_TagVersioningNeverReadsTheReleaseEndpoint(t *testing.T) {
 	}
 }
 
-// TestLatestAqua_ArchiveTypeReadsTheTags: a github_archive artifact is a
-// tag's archive, so its version comes from the tag list, not releases.
-func TestLatestAqua_ArchiveTypeReadsTheTags(t *testing.T) {
-	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/tags") {
-			fmt.Fprint(w, `[{"name":"v3.0.0"},{"name":"v2.4.0"}]`)
-			return
+// An artifact outside the releases still has the version its maker calls the newest.
+// The tags count only in a repository without a release: haskell/ghcup-hs has the tag
+// tui-1 beside its release v0.2.6.2, racket/racket old-v372 beside v9.4.
+func TestLatestAqua_AnArtifactThatNeedsNoRelease(t *testing.T) {
+	const tags = `[{"name":"tui-1"},{"name":"v0.2.6.2"},{"name":"v0.2.6.1"}]`
+	for name, tc := range map[string]struct{ latest, releases, tags, filter, want, wantErr string }{
+		"its release":                    {latest: `{"tag_name":"v0.2.6.2"}`, tags: tags, want: "v0.2.6.2"},
+		"below its highest tag":          {latest: `{"tag_name":"v2.4.0"}`, tags: `[{"name":"v2.5.1"},{"name":"v2.4.0"}]`, want: "v2.4.0"},
+		"no release":                     {releases: `[]`, tags: `[{"name":"v3.0.0"},{"name":"v2.4.0"}]`, want: "v3.0.0"},
+		"prereleases alone":              {releases: `[{"tag_name":"v4.0.0-rc.1","prerelease":true}]`, tags: `[{"name":"v4.0.0-rc.1"},{"name":"v3.0.0"}]`, want: "v3.0.0"},
+		"a release of another product":   {latest: `{"tag_name":"lib-v8.0.6"}`, releases: `[{"tag_name":"lib-v8.0.6"},{"tag_name":"v12.2.3"}]`, filter: `Version startsWith "v"`, want: "v12.2.3"},
+		"releases of others alone":       {latest: `{"tag_name":"lib-v8.0.6"}`, releases: `[{"tag_name":"lib-v8.0.6"}]`, tags: `[{"name":"lib-v8.0.6"},{"name":"v12.2.3"}]`, filter: `Version startsWith "v"`, want: "v12.2.3"},
+		"a release that cannot be asked": {latest: "broken", tags: tags, wantErr: "GitHub"},
+	} {
+		for _, typ := range []string{aquaTypeHTTP, aquaTypeGitHubContent, aquaTypeGitHubArchive} {
+			t.Run(name+", "+typ, func(t *testing.T) {
+				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/tags"):
+						fmt.Fprint(w, tc.tags)
+					case strings.HasSuffix(r.URL.Path, "/releases/latest") && tc.latest != "":
+						fmt.Fprint(w, tc.latest)
+					case strings.HasSuffix(r.URL.Path, "/releases") && tc.releases != "":
+						fmt.Fprint(w, tc.releases)
+					default:
+						http.NotFound(w, r)
+					}
+				}))
+				got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "aqua:owner/repo"}, &AquaPackage{Type: typ, VersionFilter: tc.filter})
+				if tc.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != "" {
+						t.Errorf("Latest = %q, %v, want an error with %q and no tag", got, err, tc.wantErr)
+					}
+					return
+				}
+				if err != nil || got != tc.want {
+					t.Errorf("Latest = %q, %v, want %q", got, err, tc.want)
+				}
+			})
 		}
-		http.NotFound(w, r)
-	}))
-	v := newTestVersionResolver(srv.Client())
-
-	got, err := v.Latest(t.Context(), &Tool{Source: "aqua:tfutils/tfenv"}, &AquaPackage{Type: aquaTypeGitHubArchive})
-	if err != nil {
-		t.Fatalf("Latest: %v", err)
 	}
-	if got != "v3.0.0" {
-		t.Errorf("Latest(aqua:tfutils/tfenv, github_archive) = %q, want v3.0.0", got)
+}
+
+// tailscale/tailscale v1.106.7 is for macOS alone, and its definition says so.
+func TestLatestAqua_ANewestReleaseForAnotherSystem(t *testing.T) {
+	const releases = `[{"tag_name":"v1.106.7"},{"tag_name":"v1.107.0-pre","prerelease":true},{"tag_name":"v1.104.9"},{"tag_name":"v1.106.6"}]`
+	aq := func(constraint string) *AquaPackage {
+		return &AquaPackage{Type: aquaTypeHTTP, VersionConstr: "false", VersionOverrides: []AquaVersionOverride{
+			{VersionConstr: constraint, SupportedEnvs: []string{"darwin"}}, {VersionConstr: "true"},
+		}}
+	}
+	for name, tc := range map[string]struct {
+		aq       *AquaPackage
+		releases string
+		want     string
+	}{
+		"the one before":     {aq(`Version == "v1.106.7"`), releases, "v1.106.6"},
+		"none is for here":   {aq("true"), releases, "v1.106.7"},
+		"no list to look at": {aq(`Version == "v1.106.7"`), "broken", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/releases/latest") {
+					fmt.Fprint(w, `{"tag_name":"v1.106.7"}`)
+					return
+				}
+				fmt.Fprint(w, tc.releases)
+			}))
+			got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "aqua:owner/repo"}, tc.aq)
+			if (err != nil) != (tc.want == "") || got != tc.want {
+				t.Errorf("Latest = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// GitHub's latest release can be another product's: haskell/cabal publishes
+// Cabal-v3.10.3.0 beside cabal-install-v3.10.3.0, tauri-apps/tauri tauri-driver
+// beside tauri-cli.
+func TestLatestAqua_AnotherProductIsTheLatest(t *testing.T) {
+	page := func(rows ...string) string { return "[" + strings.Join(rows, ",") + "]" }
+	other, mine := `{"tag_name":"driver-v9.0.0"}`, `{"tag_name":"cli-v2.4.0"}`
+	filler := slices.Repeat([]string{other}, listPageSize)
+	for name, tc := range map[string]struct {
+		pages  []string
+		prefix string
+		want   string
+	}{
+		"among the newest":      {pages: []string{page(other, mine, `{"tag_name":"cli-v2.3.0"}`)}, prefix: "cli-", want: "cli-v2.4.0"},
+		"behind an older line":  {pages: []string{page(append(slices.Clone(filler[1:]), `{"tag_name":"cli-v1.9.9"}`)...), page(mine)}, prefix: "cli-", want: "cli-v2.4.0"},
+		"behind a prerelease":   {pages: []string{page(other, `{"tag_name":"cli-v3.0.0-alpha.2"}`, `{"tag_name":"cli-v3.0.0","prerelease":true}`, mine)}, prefix: "cli-", want: "cli-v2.4.0"},
+		"only as a tag, so old": {pages: []string{page(other)}, prefix: "cli-", want: "cli-v2.0.0"},
+	} {
+		for _, typ := range []string{aquaTypeHTTP, aquaTypeGitHubRelease} {
+			t.Run(name+", "+typ, func(t *testing.T) {
+				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch n, _ := strconv.Atoi(cmp.Or(r.URL.Query().Get("page"), "1")); {
+					case strings.HasSuffix(r.URL.Path, "/tags"):
+						fmt.Fprint(w, `[{"name":"driver-v9.0.0"},{"name":"cli-v2.0.0"}]`)
+					case strings.HasSuffix(r.URL.Path, "/latest"):
+						fmt.Fprint(w, other)
+					case n <= len(tc.pages):
+						fmt.Fprint(w, tc.pages[n-1])
+					default:
+						fmt.Fprint(w, "[]")
+					}
+				}))
+				got, err := newTestVersionResolver(srv.Client()).Latest(t.Context(), &Tool{Source: "aqua:owner/repo"}, &AquaPackage{Type: typ, VersionPrefix: tc.prefix, Asset: "x"})
+				if err != nil || got != tc.want {
+					t.Errorf("Latest = %q, %v, want %q", got, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// With prereleases, GitHub's mark counts as for every other tool, and a tag alone is
+// enough, as it is for a release. werf/werf marks v3.17.2, which reads as finished.
+func TestLatestAqua_APrereleaseOfAnArtifactThatNeedsNoRelease(t *testing.T) {
+	const alone = `[{"tag_name":"v2.4.0"}]`
+	for name, tc := range map[string]struct{ releases, tags, want string }{
+		"a tag above the release": {alone, `[{"name":"v3.0.0-rc.1"},{"name":"v2.4.0"},{"name":"old-v372"}]`, "v3.0.0-rc.1"},
+		"a tag below the release": {alone, `[{"name":"v2.4.0-rc.1"},{"name":"v2.4.0"}]`, "v2.4.0"},
+		"a tag of other words":    {alone, `[{"name":"old-v372-rc.1"},{"name":"v2.4.0"}]`, "v2.4.0"},
+		"a finished tag alone":    {alone, `[{"name":"v2.5.1"},{"name":"v2.4.0"}]`, "v2.4.0"},
+		"prereleases alone":       {`[{"tag_name":"nightly","prerelease":true}]`, `[{"name":"v3.0.0-rc.1"},{"name":"nightly"}]`, "v3.0.0-rc.1"},
+		"published last":          {`[{"tag_name":"v3.0.0-dev.a203","prerelease":true,"published_at":"2026-12-30T00:00:00Z"},{"tag_name":"v3.0.0-dev.f91c","prerelease":true,"published_at":"2026-12-29T00:00:00Z"},{"tag_name":"v2.4.0"}]`, `[{"name":"v3.0.0-dev.f91c"},{"name":"v3.0.0-dev.a203"},{"name":"v2.4.0"}]`, "v3.0.0-dev.a203"},
+		"a tag of a day":          {alone, `[{"name":"v3-beta"},{"name":"20240501-beta"},{"name":"v2.4.0"}]`, "v2.4.0"},
+		"marked by its maker":     {`[{"tag_name":"v3.17.2","prerelease":true},{"tag_name":"v2.4.0"}]`, `[{"name":"v3.17.2"},{"name":"v2.4.0"}]`, "v3.17.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/tags"):
+					fmt.Fprint(w, tc.tags)
+				case strings.HasSuffix(r.URL.Path, "/releases"):
+					fmt.Fprint(w, tc.releases)
+				case name == "prereleases alone":
+					http.NotFound(w, r)
+				default:
+					fmt.Fprint(w, `{"tag_name":"v2.4.0"}`)
+				}
+			}))
+			got, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &AquaPackage{Type: aquaTypeGitHubArchive}, true)
+			if err != nil || got != tc.want {
+				t.Errorf("latestAqua with prereleases = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The repository's latest release is another product's, and this one has only been
+// published early.
+func TestLatestAqua_APrereleaseBesideAnotherProductsRelease(t *testing.T) {
+	const own = "cli-v1.0.0-rc.1"
+	for name, tc := range map[string]struct {
+		aq  AquaPackage
+		pre bool
+	}{
+		"a release":                       {AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "owner", RepoName: "repo", Asset: "cli", Format: "raw", VersionFilter: `Version startsWith "cli-"`}, true},
+		"a filter that leaves it out":     {AquaPackage{Type: aquaTypeHTTP, VersionFilter: `Version matches "^cli-v\\d+\\.\\d+\\.\\d+$"`}, true},
+		"nobody asked for prereleases":    {AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "owner", RepoName: "repo", Asset: "cli", Format: "raw", VersionFilter: `Version startsWith "cli-"`}, false},
+		"nobody asked, and no release is": {AquaPackage{Type: aquaTypeHTTP, VersionFilter: `Version startsWith "cli-"`}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/tags"):
+					fmt.Fprint(w, `[{"name":"driver-v9.0.0"},{"name":"`+own+`"}]`)
+				case strings.HasSuffix(r.URL.Path, "/releases"):
+					fmt.Fprint(w, `[{"tag_name":"driver-v9.0.0"},{"tag_name":"`+own+`","prerelease":true,"assets":[{"name":"cli"}]}]`)
+				default:
+					fmt.Fprint(w, `{"tag_name":"driver-v9.0.0"}`)
+				}
+			}))
+			got, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &tc.aq, tc.pre)
+			if tc.pre && (err != nil || got != own) {
+				t.Errorf("latestAqua with prereleases = %q, %v, want %q", got, err, own)
+			}
+			if !tc.pre && !errors.Is(err, errOnlyPrereleases) {
+				t.Errorf("latestAqua = %q, %v, want the refusal that only prereleases are left", got, err)
+			}
+		})
 	}
 }
 
@@ -273,6 +439,10 @@ func TestLatestAqua_LatestReleaseFailingTheFilterFallsBackToTags(t *testing.T) {
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/tags") {
 			fmt.Fprint(w, `[{"name":"v2.0.0"},{"name":"latest"}]`)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/releases") {
+			fmt.Fprint(w, `[{"tag_name":"latest"}]`)
 			return
 		}
 		fmt.Fprint(w, `{"tag_name":"latest"}`)
