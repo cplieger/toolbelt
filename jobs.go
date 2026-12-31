@@ -1,6 +1,7 @@
 package toolbelt
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -397,15 +398,12 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
 			q.log.Warn("tools.job.timed_out", "detail", "A job took too long and was ended.", "job_id", jv.ID, "kind", jv.Kind)
 		case v.State == admit.Failed:
-			attrs := []any{"detail", "A job failed, and its entry in the list of jobs says why.", "job_id", jv.ID, "kind", jv.Kind}
 			reason := loggedReason(v.Err)
 			cause, sentence := loggedCall(v.Err)
 			if reason == "" {
-				reason = sentence
+				reason = cmp.Or(sentence, "not shown in the log, the job's entry has it")
 			}
-			if reason != "" {
-				attrs = append(attrs, "reason", reason)
-			}
+			attrs := []any{"detail", "A job failed, and its entry in the list of jobs says why.", "job_id", jv.ID, "kind", jv.Kind, "reason", reason}
 			if cause != "" {
 				attrs = append(attrs, "cause", cause)
 			}

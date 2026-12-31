@@ -1102,7 +1102,7 @@ func TestCheckCatalogURL_TakesThePublishedAddress(t *testing.T) {
 
 // What went wrong here is no failed call, and its text can hold a path. An empty field
 // would look as if nobody knew why.
-func TestJobFailed_AReasonTheLogMayNotSayIsLeftOut(t *testing.T) {
+func TestJobFailed_SaysWhereAReasonStandsThatTheLogMayNotHave(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"entries": {}}`)
 	}))
@@ -1114,9 +1114,7 @@ func TestJobFailed_AReasonTheLogMayNotSayIsLeftOut(t *testing.T) {
 	if j := refreshAndWait(t, e); j.State != JobFailed || j.Error == "" {
 		t.Fatalf("refresh to a list with no tools = %s, %q, want failed with its reason", j.State, j.Error)
 	}
-	if got := log.String(); !strings.Contains(got, "tools.job.failed") || strings.Contains(got, "reason=") {
-		t.Errorf("log = %s, want the failed job without a reason", got)
-	}
+	wantLogged(t, &log, `kind=catalog-refresh reason="not shown in the log, the job's entry has it"`)
 }
 
 func TestCatalogSwapIsRaceSafe(t *testing.T) {
