@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/cplieger/go/core/filesafe"
@@ -530,32 +531,34 @@ func TestHTTPFetchStreamsABodyThrough(t *testing.T) {
 // absolute deadline on a large download is a bandwidth floor rather than a hang
 // guard, so the transfer is bounded by LACK OF PROGRESS instead.
 func TestCopyWithStallGuardAbortsAStalledTransfer(t *testing.T) {
-	release := make(chan struct{})
-	cancelled := false
-	cancel := func() {
-		if !cancelled {
-			cancelled = true
-			close(release)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		cancelled := false
+		cancel := func() {
+			if !cancelled {
+				cancelled = true
+				close(release)
+			}
 		}
-	}
-	first := true
-	src := readerFunc(func(p []byte) (int, error) {
-		if first {
-			first = false
-			p[0] = 'x'
-			return 1, nil
-		}
-		<-release // unblocks only when the watchdog cancels
-		return 0, errors.New("context canceled")
-	})
+		first := true
+		src := readerFunc(func(p []byte) (int, error) {
+			if first {
+				first = false
+				p[0] = 'x'
+				return 1, nil
+			}
+			<-release // unblocks only when the watchdog cancels
+			return 0, errors.New("context canceled")
+		})
 
-	err := copyWithStallGuard(cancel, io.Discard, src, 20*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "no progress") {
-		t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
-	}
-	if !cancelled {
-		t.Error("the watchdog did not cancel the request context")
-	}
+		err := copyWithStallGuard(cancel, io.Discard, src, time.Minute)
+		if err == nil || !strings.Contains(err.Error(), "no progress") {
+			t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
+		}
+		if !cancelled {
+			t.Error("the watchdog did not cancel the request context")
+		}
+	})
 }
 
 // TestCopyWithStallGuardKeepsASlowButProgressingTransfer pins the other side of the
@@ -563,30 +566,28 @@ func TestCopyWithStallGuardAbortsAStalledTransfer(t *testing.T) {
 // the window overall must run to completion: aborting it would turn the guard back into
 // the bandwidth floor an absolute deadline already is.
 func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
-	// Each read leaves nine tenths of the window spare, so a loaded runner
-	// waking the reading goroutine late cannot fake a stall.
-	const window = 400 * time.Millisecond
-	const chunks = 20
-	reads := 0
-	src := readerFunc(func(p []byte) (int, error) {
-		if reads == chunks {
-			return 0, io.EOF
-		}
-		reads++
-		// A slow upstream: each chunk arrives well inside the window, while the
-		// transfer as a whole takes two windows.
-		time.Sleep(window / 10)
-		p[0] = 'x'
-		return 1, nil
-	})
+	synctest.Test(t, func(t *testing.T) {
+		const window = time.Minute
+		const chunks = 20
+		reads := 0
+		src := readerFunc(func(p []byte) (int, error) {
+			if reads == chunks {
+				return 0, io.EOF
+			}
+			reads++
+			time.Sleep(window * 9 / 10)
+			p[0] = 'x'
+			return 1, nil
+		})
 
-	var got bytes.Buffer
-	if err := copyWithStallGuard(func() {}, &got, src, window); err != nil {
-		t.Fatalf("copyWithStallGuard error = %v, want nil: every read delivered bytes inside the window", err)
-	}
-	if got.Len() != chunks {
-		t.Errorf("copied %d bytes, want %d", got.Len(), chunks)
-	}
+		var got bytes.Buffer
+		if err := copyWithStallGuard(func() {}, &got, src, window); err != nil {
+			t.Fatalf("copyWithStallGuard error = %v, want nil: every read delivered bytes inside the window", err)
+		}
+		if got.Len() != chunks {
+			t.Errorf("copied %d bytes, want %d", got.Len(), chunks)
+		}
+	})
 }
 
 // TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress pins what counts as
@@ -594,25 +595,25 @@ func TestCopyWithStallGuardKeepsASlowButProgressingTransfer(t *testing.T) {
 // happened", so counting it would let an upstream hold a transfer open indefinitely
 // without ever sending a byte — the exact hang the watchdog exists to bound.
 func TestCopyWithStallGuardTreatsAReadYieldingNothingAsNoProgress(t *testing.T) {
-	// The empty reads outlast the window twice over, so a watchdog woken late
-	// still aborts before the copy ends.
-	const window = 400 * time.Millisecond
-	const emptyReads = 20
-	reads := 0
-	src := readerFunc(func(p []byte) (int, error) {
-		if reads == emptyReads {
-			p[0] = 'x'
-			return 1, io.EOF
-		}
-		reads++
-		time.Sleep(window / 10)
-		return 0, nil
-	})
+	synctest.Test(t, func(t *testing.T) {
+		const window = time.Minute
+		const emptyReads = 20
+		reads := 0
+		src := readerFunc(func(p []byte) (int, error) {
+			if reads == emptyReads {
+				p[0] = 'x'
+				return 1, io.EOF
+			}
+			reads++
+			time.Sleep(window / 10)
+			return 0, nil
+		})
 
-	err := copyWithStallGuard(func() {}, io.Discard, src, window)
-	if err == nil || !strings.Contains(err.Error(), "no progress") {
-		t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
-	}
+		err := copyWithStallGuard(func() {}, io.Discard, src, window)
+		if err == nil || !strings.Contains(err.Error(), "no progress") {
+			t.Fatalf("copyWithStallGuard error = %v, want a no-progress abort", err)
+		}
+	})
 }
 
 // TestSyncBarriersReportAMissingPathAsSuch pins the classification of the one failure
