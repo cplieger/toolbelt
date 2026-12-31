@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -357,10 +358,10 @@ func carriesAsset(r *forgeapi.Release, aq *AquaPackage) bool {
 }
 
 // assetOf is the file aq's definition builds for r, "" for a definition that
-// downloads no release file, which is not judged.
+// downloads no release file, of which only aq's word on r counts.
 func assetOf(r *forgeapi.Release, aq *AquaPackage) (name string, ok bool) {
 	if aq.Type != aquaTypeGitHubRelease {
-		return "", true
+		return "", aq.forHere(r.TagName)
 	}
 	spec, err := aq.ResolveSpec(r.TagName)
 	if err != nil {
@@ -415,9 +416,9 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 
 // latestAqua resolves a package's latest version: the runtime's own
 // release index when it publishes one; the tag list (filtered by
-// version_filter/version_prefix) for github_tag versioning and for the
-// http, github_content and github_archive types, whose artifact needs a
-// tag and no release; else the GitHub releases/latest endpoint.
+// version_filter/version_prefix) for github_tag versioning; else the
+// release GitHub marks as the latest. A repository without one is asked for its
+// tags where the artifact needs no release (latestPublished).
 func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPackage, allowPre bool) (string, error) {
 	if feed, ok := runtimeVersionFeeds[ref]; ok {
 		if allowPre && ref == golangGo {
@@ -430,19 +431,129 @@ func (v *versionResolver) latestAqua(ctx context.Context, ref string, aq *AquaPa
 	if err != nil {
 		return "", err
 	}
-	if aq != nil && (aq.VersionSource == "github_tag" || aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive) {
+	if aq != nil && aq.VersionSource == "github_tag" {
 		return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
 	}
-	tag, err := v.latestGitHubRelease(ctx, owner+"/"+repo)
-	if err == nil && aq != nil && !evalVersionFilter(aq.VersionFilter, tag, aq.VersionPrefix) {
-		// Latest release fails the filter (e.g. a "latest"-named tag);
-		// fall back to scanning the tag list.
-		tag, err = v.latestGitHubTag(ctx, owner, repo, aq, false)
+	return v.latestPublished(ctx, owner, repo, aq, allowPre)
+}
+
+// latestPublished is latestAqua for a repository whose maker marks a release as the
+// latest. That one comes first even where a tag is enough, since a tag can name
+// anything.
+func (v *versionResolver) latestPublished(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) (string, error) {
+	at := owner + "/" + repo
+	var tag string
+	var err error
+	if tagIsEnough(aq) {
+		var rel forgeapi.Release
+		rel, err = v.forges.github.latestRelease(ctx, at)
+		if failed, ok := err.(*forgeReadError); ok && failed.missing {
+			return v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
+		}
+		tag = rel.TagName
+	} else {
+		tag, err = v.latestGitHubRelease(ctx, at)
 	}
-	if !allowPre {
-		return tag, err
+	switch {
+	case allowPre && verdict.Is(err, errOnlyPrereleases):
+	case err != nil:
+		return "", err
+	case aq != nil && aq.refuses(tag):
+		if tag, err = v.inPlaceOf(ctx, owner, repo, tag, aq, allowPre); err != nil {
+			return "", err
+		}
 	}
-	return v.orPrerelease(ctx, owner+"/"+repo, tag, aq, err)
+	switch {
+	case allowPre:
+		return v.prereleaseBeside(ctx, owner, repo, tag, aq)
+	case tag == "":
+		return "", fmt.Errorf("%s: %w", at, errOnlyPrereleases)
+	}
+	return tag, nil
+}
+
+// inPlaceOf is what counts as the latest release where aq refuses latest: another
+// release, a tag where latest is no version of aq's at all, or latest itself, whose
+// install then says what is wrong. It is "" where only prereleases are left.
+func (v *versionResolver) inPlaceOf(ctx context.Context, owner, repo, latest string, aq *AquaPackage, allowPre bool) (string, error) {
+	other, err := v.newestInstallable(ctx, owner+"/"+repo, latest, aq)
+	switch {
+	case err != nil:
+		return "", err
+	case other != "":
+		return other, nil
+	case tagPasses(latest, aq.VersionPrefix, aq.VersionFilter):
+		return latest, nil
+	}
+	tag, err := v.latestGitHubTag(ctx, owner, repo, aq, false)
+	if verdict.Is(err, errOnlyPrereleases) || allowPre && verdict.Is(err, errNoTagPasses) {
+		return "", nil
+	}
+	return tag, err
+}
+
+// prereleaseBeside is prereleaseAbove, and where a tag is enough also a tag alone, if
+// its numbers are higher.
+func (v *versionResolver) prereleaseBeside(ctx context.Context, owner, repo, release string, aq *AquaPackage) (string, error) {
+	best, err := v.prereleaseAbove(ctx, owner+"/"+repo, release, aq)
+	if !tagIsEnough(aq) || err != nil && !verdict.Is(err, errNoNumbered) {
+		return best, err
+	}
+	tags, terr := v.taggedVersions(ctx, owner, repo, aq, true)
+	if terr != nil && !errors.Is(terr, errListPastCap) && !verdict.Is(terr, errNoTagPasses) {
+		return "", terr
+	}
+	of := parseTagVersion(best, aq.VersionPrefix)
+	tags = slices.DeleteFunc(tags, func(tag string) bool {
+		if best != "" && tagWords(tag) != tagWords(best) || !numberedTag.MatchString(tag) || !isPrereleaseTag(tag, aq.VersionPrefix) {
+			return true
+		}
+		return of != nil && !parseTagVersion(tag, aq.VersionPrefix).Core().GreaterThan(of.Core()) || !aq.forHere(tag)
+	})
+	if len(tags) == 0 {
+		return best, err
+	}
+	return maxVersionTag(tags, aq.VersionPrefix), nil
+}
+
+// tagIsEnough reports whether aq's artifact can be there for a tag that has no
+// release: it lies on the maker's own site, or in the repository itself.
+func tagIsEnough(aq *AquaPackage) bool {
+	return aq != nil && (aq.Type == aquaTypeHTTP || aq.Type == aquaTypeGitHubContent || aq.Type == aquaTypeGitHubArchive)
+}
+
+// refuses reports whether p has nothing to install for version on this machine: the
+// tag is another product's, or the maker published it for another system alone.
+func (p *AquaPackage) refuses(version string) bool {
+	return !tagPasses(version, p.VersionPrefix, p.VersionFilter) || !p.forHere(version)
+}
+
+func (p *AquaPackage) forHere(version string) bool {
+	d, err := p.flatten(version)
+	return err == nil && d.fenced(version, runtime.GOARCH) == nil
+}
+
+// newestInstallable is the highest of the newest releases that aq does not refuse,
+// in place of latest, which it does; "" for none.
+func (v *versionResolver) newestInstallable(ctx context.Context, repo, latest string, aq *AquaPackage) (string, error) {
+	if !slices.ContainsFunc(aq.variants(), func(d *flatDef) bool { return d.fenced(latest, runtime.GOARCH) == nil }) {
+		return "", nil // it is for this machine at no version
+	}
+	// Without a prefix or a filter, only the words before the number tell the products
+	// of one repository apart.
+	byWords := aq.VersionPrefix == "" && tagPasses(latest, "", aq.VersionFilter)
+	var tags []string
+	err := v.forges.github.newestReleases(ctx, repo, prereleasePages, func(rels []forgeapi.Release) bool {
+		for i := range rels {
+			r := &rels[i]
+			if r.Draft || r.Prerelease || isPrereleaseTag(r.TagName, aq.VersionPrefix) || aq.refuses(r.TagName) || byWords && tagWords(r.TagName) != tagWords(latest) {
+				continue
+			}
+			tags = append(tags, r.TagName)
+		}
+		return false // a repair of an older line can stand before it
+	})
+	return latestTag(tags, aq.VersionPrefix, false), err
 }
 
 // errAquaRef is an aqua ref whose first two parts are not GitHub names.
@@ -568,6 +679,8 @@ func (v *versionResolver) latestGitHubTag(ctx context.Context, owner, repo strin
 	return "", fmt.Errorf("tags of the package's repository: %w", errOnlyPrereleases)
 }
 
+var errNoTagPasses = errors.New("no tag of the package's repository passes the version filter")
+
 // taggedVersions is every tag that passes the package's version_filter and
 // version_prefix.
 func (v *versionResolver) taggedVersions(ctx context.Context, owner, repo string, aq *AquaPackage, allowPre bool) ([]string, error) {
@@ -581,7 +694,7 @@ func (v *versionResolver) taggedVersions(ctx context.Context, owner, repo string
 	}
 	candidates := passing(names, aq, allowPre)
 	if len(candidates) == 0 {
-		return nil, errors.New("no tag of the package's repository passes the version filter")
+		return nil, errNoTagPasses
 	}
 	return candidates, nil
 }

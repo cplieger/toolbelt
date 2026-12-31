@@ -148,6 +148,10 @@ func TestChoose_BySight(t *testing.T) {
 	if d := chooseBySight("v2.0.0", "v1.5.0", ordering{}, 3*day, offer{version: "v1.4.0", out: start}, start.Add(30*day)); d.take != "v1.5.0" || d.seen.version != "v2.0.0" {
 		t.Errorf("a stale sight: %+v, want the wait to begin anew", d)
 	}
+	// A row above every version of the maker, which a wrong tag left there.
+	if d := chooseBySight("1.151.1", "translation/20172701.01", ordering{}, 3*day, offer{version: "1.151.0", out: start}, start.Add(4*day)); d.take != "1.151.0" || d.waiting != "1.151.1" {
+		t.Errorf("a row above the newest: %+v, want what has waited its time taken", d)
+	}
 	if d := chooseBySight("v2.0.0", "", ordering{}, 3*day, offer{}, start); d.take != "v2.0.0" || !d.undated {
 		t.Errorf("a first install: %+v, want the newest, marked", d)
 	}
@@ -773,5 +777,25 @@ func TestRegistryReads_NameTheClient(t *testing.T) {
 		if got, err := v.Latest(t.Context(), &Tool{Source: source}, nil); err != nil || got != "1.0.0" {
 			t.Errorf("%s: Latest = %q, %v; want 1.0.0", source, got, err)
 		}
+	}
+}
+
+// A version whose release its maker took back, in a repository with more tags than are
+// read, is not listed any more. Else each update would fail on it, for good.
+func TestStillTagged_ATakenBackReleaseOfARepositoryWithTooManyTags(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/tags") {
+			fmt.Fprint(w, fullPage("name", "v1.0.0"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	v := newTestVersionResolver(srv.Client())
+	there, err := v.stillTagged(t.Context(), "owner/repo", &offerQuery{aq: &AquaPackage{Type: aquaTypeHTTP}}, "v2.0.0")
+	if there || err != nil {
+		t.Errorf("stillTagged of a version taken back = %v, %v, want false", there, err)
+	}
+	if _, err = v.stillTagged(t.Context(), "owner/repo", &offerQuery{aq: &AquaPackage{Type: aquaTypeGitHubRelease, VersionSource: "github_tag"}}, "v2.0.0"); !errors.Is(err, errListPastCap) {
+		t.Errorf("stillTagged of a tag alone = %v, want that the list could not be read whole", err)
 	}
 }
