@@ -523,6 +523,147 @@ func TestServingAPredecessorSaysThePinIsNotInstalled(t *testing.T) {
 	}
 }
 
+// Whoever stops the app while its program is installed has done nothing wrong, and an
+// alert on WARN or ERROR lines must not ring for it. A limit of time that the app set, and
+// what failed before the stop, are failures.
+func TestEnsureWithRetry_AStopIsNoErrorInTheLog(t *testing.T) {
+	killed := errors.New("signal: killed")
+	for name, tc := range map[string]struct {
+		download func(stop func()) error // in place of the download
+		run      func(calls int, args []string, stop func()) error
+		broken   bool // the archive lacks the program, so the first attempt fails
+		limit    bool
+		want     []string // of the lines at WARN and ERROR
+	}{
+		"in the download":              {download: func(stop func()) error { stop(); return killed }},
+		"in the check of the download": {run: func(_ int, _ []string, stop func()) error { stop(); return killed }},
+		"in a setting it needs": {run: func(_ int, args []string, stop func()) error {
+			if args[0] != "needed" {
+				return nil
+			}
+			stop()
+			return killed
+		}},
+		"in a setting after the install": {run: func(_ int, args []string, stop func()) error {
+			if args[0] != "wished" {
+				return nil
+			}
+			stop()
+			return killed
+		}},
+		"in the wait for a retry": {broken: true, want: []string{"pin.install.failed", "pin.install.retry_scheduled", "pin.version.missing"}},
+		"the app's time is over": {
+			limit: true, download: func(func()) error { return killed },
+			want: []string{"pin.install.given_up"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logs := captureLogs(t)
+			env := newFakeEnv(t)
+			env.archiveLacksArtifacts = tc.broken
+			m := env.manager(func(c *Config) {
+				c.MaxAttempts = 2
+				c.Assertions = []Assertion{{Name: "one", Args: []string{"needed"}, Required: true}, {Name: "two", Args: []string{"wished"}}}
+			})
+			ctx, stop := context.WithCancel(t.Context())
+			if tc.limit {
+				ctx, stop = context.WithTimeout(t.Context(), 20*time.Millisecond)
+				env.onFetch = func(io.Writer) error { <-ctx.Done(); return killed }
+			}
+			defer stop()
+			if tc.download != nil && !tc.limit {
+				env.onFetch = func(io.Writer) error { return tc.download(stop) }
+			}
+			if run, calls := m.run, 0; tc.run != nil {
+				m.run = func(ctx context.Context, c *command) ([]byte, error) {
+					calls++
+					if err := tc.run(calls, c.Args, stop); err != nil {
+						return nil, err
+					}
+					return run(ctx, c)
+				}
+			}
+			m.sleep = func(ctx context.Context, _ time.Duration) error { stop(); return ctx.Err() }
+			if err := m.EnsureWithRetry(ctx); err == nil || !errors.Is(err, ctx.Err()) {
+				t.Errorf("EnsureWithRetry = %v, want that its context ended", err)
+			}
+			got := slices.Concat(logs.messages(slog.LevelWarn), logs.messages(slog.LevelError))
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("lines at WARN and ERROR = %v, want %v", got, tc.want)
+			}
+			told := 0
+			for _, line := range logs.messages(slog.LevelInfo) {
+				if line == "pin.install.stopped" {
+					told++
+				}
+			}
+			if want := map[bool]int{true: 0, false: 1}[tc.limit]; told != want {
+				t.Errorf("%d lines of a stop, want %d", told, want)
+			}
+			if ready, _ := m.Ready(); ready {
+				t.Error("ready after a stop")
+			}
+		})
+	}
+}
+
+func TestEnsure_AStopWhileAnOlderVersionIsChecked(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	older := env.placeVersion("2.13.0")
+	m := env.manager()
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	run, installed := m.run, false
+	m.run = func(ctx context.Context, c *command) ([]byte, error) {
+		installed = installed || strings.HasPrefix(c.Path, m.versionDir(m.cfg.Version))
+		if installed && strings.HasPrefix(c.Path, older) {
+			stop()
+			return nil, errors.New("signal: killed")
+		}
+		return run(ctx, c)
+	}
+	if err := m.Ensure(ctx); err != nil || ctx.Err() == nil {
+		t.Fatalf("Ensure = %v, stopped %v, want the version installed and then the stop", err, ctx.Err() != nil)
+	}
+	if got := slices.Concat(logs.messages(slog.LevelWarn), logs.messages(slog.LevelError)); len(got) > 0 {
+		t.Errorf("a stop alone wrote %v", got)
+	}
+	if _, err := os.Stat(older); err != nil {
+		t.Errorf("the older version, whose check was cut short: %v", err)
+	}
+}
+
+// A setting that failed by itself counts, also when a stop cuts the next one short.
+func TestEnsure_AFailureBeforeTheStopIsKept(t *testing.T) {
+	logs := captureLogs(t)
+	env := newFakeEnv(t)
+	m := env.manager(func(c *Config) {
+		c.Assertions = []Assertion{{Name: "one", Args: []string{"needed"}, Required: true}, {Name: "two", Args: []string{"wished"}}}
+	})
+	if err := m.Ensure(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	env.onAssert = func(_ string, args []string) error {
+		if args[0] == "wished" {
+			stop()
+		}
+		return errors.New("exit status 1")
+	}
+	if err := m.Ensure(ctx); err == nil || errors.Is(err, context.Canceled) {
+		t.Errorf("Ensure = %v, want why the setting failed", err)
+	}
+	if ready, _ := m.Ready(); ready {
+		t.Error("ready although a setting it needs failed")
+	}
+	if got := slices.Concat(logs.messages(slog.LevelWarn), logs.messages(slog.LevelError)); !slices.Equal(got, []string{"pin.setting.refused"}) {
+		t.Errorf("lines at WARN and ERROR = %v, want the failure alone", got)
+	}
+}
+
 // TestExhaustedRetriesWithNothingUsableIsAnError pins the terminal report. Every
 // individual attempt has already been logged as a failure by then; what this line adds
 // is that the bounded retries are OVER and nothing is installed, which is the moment an
