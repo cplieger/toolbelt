@@ -18,8 +18,8 @@ import (
 )
 
 // Sentinel errors. Compare with errors.Is; *DependentsError additionally
-// carries the dependent names, *EssentialError the essential tool and
-// *RootIntegrityError the offending roots (errors.As).
+// carries the dependent names, *EssentialError the essential tool,
+// *RootIntegrityError the offending roots and *InUseError the folder (errors.As).
 var (
 	// ErrConfig marks a New refused for a value the app itself got wrong.
 	ErrConfig = errors.New("toolbelt: invalid config")
@@ -47,6 +47,9 @@ var (
 	// directory, cannot be inspected or, beneath ToolsDir, leads outside it.
 	// *RootIntegrityError names each one.
 	ErrRootIntegrity = errors.New("toolbelt: managed root failed the integrity check")
+	// ErrInUse marks a New refused because an engine that runs, in this process
+	// or another, uses the same ConfigDir or ToolsDir. *InUseError says which.
+	ErrInUse = errors.New("toolbelt: another server uses this folder")
 	// ErrQueueFull marks a job refused because 8 jobs other than a queued
 	// reconcile or check-servers job already wait. Transient: the request may be retried, and a
 	// refused Add, Patch or Remove has not written the manifest.

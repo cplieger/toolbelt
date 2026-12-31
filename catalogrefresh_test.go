@@ -1139,7 +1139,11 @@ func TestClampRefresh(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			in := &CatalogRefresh{URL: "https://example.test/c.json", Interval: tc.in}
-			got := clampRefresh(in)
+			var log lockedBuffer
+			got := clampRefresh(in, slog.New(slog.NewTextHandler(&log, nil)))
+			if told := strings.Contains(log.String(), "level=WARN"); told != (tc.want != tc.in) {
+				t.Errorf("clampRefresh(%v) logged %q, want a warning only for one it moved", tc.in, log.String())
+			}
 			if got.Interval != tc.want {
 				t.Errorf("clampRefresh(%v).Interval = %v, want %v", tc.in, got.Interval, tc.want)
 			}
@@ -1151,8 +1155,8 @@ func TestClampRefresh(t *testing.T) {
 			}
 		})
 	}
-	if clampRefresh(nil) != nil {
-		t.Error("clampRefresh(nil) is not nil")
+	if clampRefresh(nil, slog.New(slog.DiscardHandler)) != nil {
+		t.Error("clampRefresh(nil, slog.New(slog.DiscardHandler)) is not nil")
 	}
 	t.Run("New applies the clamp", func(t *testing.T) {
 		dir := t.TempDir()

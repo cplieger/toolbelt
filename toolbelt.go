@@ -156,9 +156,8 @@ type Config struct {
 // Engine is the tools subsystem: the single owner of the manifest and
 // install tree, the job queue, and the catalog. Construct with New.
 //
-// The manifest store's single-writer guarantee is an in-process lock:
-// every other process (a CLI, an agent) must go through the consumer's
-// server rather than linking toolbelt against the same data dirs.
+// A second Engine on one of its folders is refused (ErrInUse). Every other
+// process (a CLI, an agent) must go through the consumer's server.
 type Engine struct {
 	// aptSeen lists installed apt packages with no manifest row: what the
 	// image asked for and what a user or an agent installed in the shell.
@@ -204,6 +203,7 @@ type Engine struct {
 	lifeMu       sync.Mutex
 	shutdownOnce sync.Once
 	own          ownTools
+	locks        folderLocks
 	// named are the tools the running job names. What they depend on is not among
 	// them. Only the job worker reads and writes it.
 	named []string
@@ -272,12 +272,20 @@ func validRoot(name, dir string) error {
 	return nil
 }
 
+// folder is one of the two an app gives, with the name an error or a log line has
+// for it.
+type folder struct{ name, dir string }
+
+func (cfg *Config) folders() [2]folder {
+	return [...]folder{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}}
+}
+
 // validate checks the fields New refuses before it touches the disk.
 func (cfg *Config) validate() error {
 	if cfg.ConfigDir == "" || cfg.ToolsDir == "" {
 		return fmt.Errorf("%w: ConfigDir and ToolsDir are required", ErrConfig)
 	}
-	for _, f := range []struct{ name, dir string }{{"ConfigDir", cfg.ConfigDir}, {"ToolsDir", cfg.ToolsDir}} {
+	for _, f := range cfg.folders() {
 		if err := validRoot(f.name, f.dir); err != nil {
 			return err
 		}
@@ -318,8 +326,9 @@ func (cfg *Config) logger() *slog.Logger {
 // repaired: ManifestProblem says what is wrong.
 //
 // A managed directory that is no directory or leads outside ToolsDir refuses
-// construction with ErrRootIntegrity. New logs one warning for ConfigDir and
-// one for the tools tree when another account can write there, and goes on.
+// construction with ErrRootIntegrity, and a folder that another running engine
+// uses with ErrInUse. New logs one warning for ConfigDir and one for the tools
+// tree when another account can write there, and goes on.
 func New(cfg *Config) (*Engine, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -331,7 +340,23 @@ func New(cfg *Config) (*Engine, error) {
 	if err := verifyRoots(log, cfg.ConfigDir, cfg.ToolsDir); err != nil {
 		return nil, fmt.Errorf("toolbelt: %w", err)
 	}
-	// Before the first write: on a full disk, this can be what makes room for it.
+	locks, err := lockFolders(log, cfg.folders())
+	if err != nil {
+		return nil, err
+	}
+	e, err := start(cfg, log)
+	if err != nil {
+		locks.release()
+		return nil, err
+	}
+	e.locks = locks
+	return e, nil
+}
+
+// start is New once the folders are fit and locked.
+func start(cfg *Config, log *slog.Logger) (*Engine, error) {
+	// Before the first write of a list: on a full disk, this can be what makes room
+	// for it.
 	sweepDownloads(cfg.ToolsDir, log)
 	st := newStore(cfg.ConfigDir, cfg.Seed, log)
 	listErr := st.initFiles()
@@ -356,7 +381,7 @@ func New(cfg *Config) (*Engine, error) {
 	}
 	e := &Engine{
 		store:           st,
-		refresh:         clampRefresh(cfg.Refresh),
+		refresh:         clampRefresh(cfg.Refresh, log),
 		refreshURL:      refreshURL(cfg.Refresh),
 		catalogOverlays: cfg.CatalogOverlays,
 		client:          client,
@@ -431,6 +456,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 			e.queue.wait()
 			e.aptIdx.wait()
 			e.active.Wait()
+			e.locks.release()
 			close(e.shutDown)
 		}()
 	})

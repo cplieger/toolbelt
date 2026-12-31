@@ -214,4 +214,8 @@ An `apt:` entry is manifest intent like any other and installs a Debian package.
 
 ## One engine per data directory
 
-The manifest's single-writer guarantee is a lock inside one process. Run one engine per data directory. Any other process, such as a CLI or an agent, goes through your server.
+Run one engine per data directory. While it runs, it locks a file named `toolbelt.lock` in `ConfigDir` and in `ToolsDir`. A second `New` on either folder, in the same process or another, leaves its lists and its tools as they are and returns an error that matches `ErrInUse`. `errors.As` gives an `*InUseError`, whose `Folder` is `ConfigDir` or `ToolsDir`, so your app can name its own setting. `Shutdown` frees both once everything has stopped, and the end of the process does too. The files stay and hold nothing. Do not delete them while a server runs, since the next engine would then lock a new file and start.
+
+On a network share, an engine on another machine is refused only if the mount sends locks to the server. [filesafe](https://github.com/cplieger/go/blob/dev/core/filesafe/docs/leases.md#nfs-smb-and-other-hosts) lists the mounts that do not.
+
+Any other process, such as a CLI or an agent, goes through your server, since the lock keeps out engines alone.

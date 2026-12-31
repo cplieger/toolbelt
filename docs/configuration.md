@@ -11,7 +11,7 @@ This page lists every `Config` field, the helpers that fill `Config.Refresh`, an
 | `ConfigDir` | The directory that holds `tools.json` and `tools-state.json`. Required |
 | `ToolsDir` | The install tree: `bin/` (the one directory to put on `PATH`), `opt/<name>/<version>/`, `npm/`, `python/`, and `own/` for `Own`. Required |
 | `CatalogPath` | The catalog baked into your image. With `Refresh` set, the engine may start from its refresh cache instead, by the start rule in [Runtime refresh](catalog.md#runtime-refresh) |
-| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only, and `New` keeps a positive one between `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d) and the names checked before each swap. Nil keeps the baked catalog |
+| `Refresh` | Runtime catalog refresh: the catalog URL, the schedule interval (0 = on demand only, and `New` moves a positive one outside `MinCatalogRefresh`, 1h, and `MaxCatalogRefresh`, 30d, to the nearer of the two and logs a warning, so refuse such a number where a person types it) and the names checked before each swap. Nil keeps the baked catalog |
 | `CatalogOverlays` | Your overlay files, applied again to every catalog the engine loads, so the patches survive a refresh |
 | `Own` | The tools your app itself cannot do without, by name, each at a version and with a digest your app fixes. See [The app's own tools](how-it-works.md#the-apps-own-tools) |
 | `Seed` | The manifest written when none exists: by `New` on a fresh volume, and by `SyncManifest` when it adopts a removed `tools.json`. Nil writes an empty manifest |
@@ -39,6 +39,8 @@ The engine does not decide who else may write there. If another account can writ
 You can move `ToolsDir` while your server is stopped. At the next `New`, the links in `bin/` lead to the new place, and nothing is downloaded again. A tool from PyPI names the whole path in its own files, so the next reconcile installs it anew. If your server puts `ToolsDir/bin` on `PATH`, change that as well. Move the folder and do not copy it: while a link still leads to a file in the old one, the engine leaves it alone and refuses to update that tool.
 
 When the engine cannot find out who can write there, it warns with `who else can write to this directory could not be found out` and the reason, and starts. To refuse such a folder instead, create both folders, then ask `filesafe.Trust.CheckCustody` from [filesafe](https://github.com/cplieger/go/tree/dev/core/filesafe) about each before `New`.
+
+While an engine runs, it holds a lock on the file `toolbelt.lock` in each of the two folders, and [a second engine is refused](how-it-works.md#one-engine-per-data-directory). When it cannot take the lock, `New` warns with `this folder cannot be locked, so a second server that uses it would not be refused`, says why, and starts. That happens on a filesystem without locks, and when the file belongs to an account your server ran as before.
 
 A filesystem that keeps its own permissions, such as a network share, works as long as it lets the server run a file. When it does not, as on a mount with `noexec`, the install of a downloaded tool fails and says so.
 

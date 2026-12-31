@@ -2,6 +2,18 @@
 
 This page lists each change that needs something from your code or your operators, with the steps to take, newest first. To see the steps between two pins, read the sections added between their tags: `git diff v3.16.0-dev.110..v3.16.0-dev.119 -- docs/migrating.md`, with your old and new tags.
 
+## A second engine on the same folder is refused
+
+Two engines on one `ConfigDir` or `ToolsDir` wrote the same lists and installed into the same tree, and each could undo what the other did. The documentation asked for one engine per folder, and nothing checked it. Now `New` locks a file named `toolbelt.lock` in both folders, and a second `New` returns an error that matches the new `ErrInUse`.
+
+Steps:
+
+1. If your app starts without tools when `New` fails, decide whether it shall also start when the error matches `ErrInUse`. The `Folder` of the `*InUseError` is `ConfigDir` or `ToolsDir`, so your message can name your own setting.
+2. If your code or a test calls `New` twice on one folder, call `Shutdown` on the first engine before.
+3. If your app locks one of these folders itself, lock the folder or a file of another name.
+
+`New` also logs a warning now when it moves `Refresh.Interval` into its range. Before, it did so without a word.
+
 ## A tool on a prerelease goes on to newer ones again
 
 Since `v3.16.0-dev.212`, an update moved a tool on a prerelease to the newest release, unless its entry had `"prereleases": true`. Now such a tool goes on to newer prereleases without the field, on every source that has them. A tool on a release gets releases, as before.
