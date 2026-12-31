@@ -63,7 +63,8 @@ const (
 // member Manifest does not define, and writes it verbatim to configDir's
 // tools.json with the engine's file mode, atomically.
 // It is for a consumer with no engine running on configDir (use
-// Engine.ReplaceManifest otherwise) and checks no catalog, so it cannot refuse
+// Engine.ReplaceManifest otherwise), so never after a New that answered
+// ErrInUse, and it asks for no lock. It checks no catalog, so it cannot refuse
 // a document that drops an essential row. A write that landed but could not
 // be fsynced is no error but a warning on slog.Default.
 func WriteManifest(configDir string, content []byte) error {

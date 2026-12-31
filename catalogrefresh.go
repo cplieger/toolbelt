@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -60,15 +61,19 @@ const (
 )
 
 // clampRefresh returns a copy of r with a positive Interval held to
-// [MinCatalogRefresh, MaxCatalogRefresh]; zero or negative stays as given,
-// which disables the schedule.
-func clampRefresh(r *CatalogRefresh) *CatalogRefresh {
+// [MinCatalogRefresh, MaxCatalogRefresh], and warns when it moved one; zero or
+// negative stays as given, which disables the schedule.
+func clampRefresh(r *CatalogRefresh, log *slog.Logger) *CatalogRefresh {
 	if r == nil {
 		return nil
 	}
 	c := *r
 	if c.Interval > 0 {
 		c.Interval = min(max(c.Interval, MinCatalogRefresh), MaxCatalogRefresh)
+		if c.Interval != r.Interval {
+			log.Warn("toolbelt: the time between two catalog refreshes is outside its range, so the nearest one allowed is used",
+				"given", r.Interval, "used", c.Interval)
+		}
 	}
 	return &c
 }

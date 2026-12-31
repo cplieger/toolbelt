@@ -88,5 +88,6 @@ The log lines give an install failure the same text as their `reason`, such as `
 
 ## Unsupported by design
 
+- Two processes on one `Root`. `pin` takes no lock, and a start of the second removes what the first is unpacking. An app that runs the engine too starts it first, and leaves `pin` alone when `New` answers `ErrInUse`.
 - An archive whose release needs several binaries. `pin` installs the primary binary alone.
 - Running an installer script from the archive.
