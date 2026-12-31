@@ -1448,11 +1448,15 @@ func (e *outputError) LogValue() slog.Value {
 
 // loggedReason is err as the value of a "reason" log attribute: the
 // outputError in its chain, so the logger receives its LogValue and not the
-// child's output, and otherwise only the operating system's reason, since
-// err can name paths. Neither is read under an engine verdict.
+// child's output, httpclient's sentence for a failed request, and otherwise only the
+// operating system's reason, since err can name paths. It is "" where the log may not
+// say it. None is read under an engine verdict.
 func loggedReason(err error) any {
 	if oe, ok := verdict.AsType[*outputError](err); ok {
 		return oe
+	}
+	if e, ok := verdict.AsType[*weburl.Error](err); ok {
+		return errtext.Why(e)
 	}
 	return verdict.Reason(err)
 }

@@ -174,7 +174,7 @@ func TestConfigProxy_AFailedProxyIsNamedByItsReason(t *testing.T) {
 	if final := waitJob(t, e, jv.ID); final.State != JobFailed || final.Error != want {
 		t.Errorf("refresh = %s %q, want failed with %q", final.State, final.Error, want)
 	}
-	wantLogged(t, &log, `kind=catalog-refresh reason="" cause=proxy_refused`)
+	wantLogged(t, &log, `kind=catalog-refresh reason="The proxy refused to connect to the server" cause=proxy_refused`)
 }
 
 // TestRequestError_OtherSchemeIsARefusal pins how a fetch to a scheme other

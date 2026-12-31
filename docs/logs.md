@@ -11,7 +11,7 @@ These fields stand in more than one line:
 | `tool` | The name of the tool in `tools.json` |
 | `version` | The version the line is about |
 | `job_id` | The job, as `GET {prefix}/jobs` names it |
-| `reason` | Why it failed. It never holds an address, a full path or what an installer printed |
+| `reason` | Why it failed. It never holds an address, a full path or what an installer printed. `tools.job.failed` leaves it out where the log may not say it |
 | `cause` | In `tools.job.failed` and `pin.install.failed`, one word for why a download or a lookup failed, such as `refused` or `dns`. In `tools.job.cancelled`, who stopped the job |
 | `what` | In `tools.failure.not_recorded`, the step that failed: `plan`, `dependency`, `version`, `hold`, `lookup`, `check` or `install` |
 | `package` | The name of the program that `pin` installs |

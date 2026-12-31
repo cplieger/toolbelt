@@ -397,7 +397,10 @@ func (q *jobQueue) moved(v admit.View[*job]) {
 		case v.State == admit.Failed && verdict.Is(v.Err, admit.ErrTimeout):
 			q.log.Warn("tools.job.timed_out", "detail", "A job took too long and was ended.", "job_id", jv.ID, "kind", jv.Kind)
 		case v.State == admit.Failed:
-			attrs := []any{"detail", "A job failed, and its entry in the list of jobs says why.", "job_id", jv.ID, "kind", jv.Kind, "reason", loggedReason(v.Err)}
+			attrs := []any{"detail", "A job failed, and its entry in the list of jobs says why.", "job_id", jv.ID, "kind", jv.Kind}
+			if reason := loggedReason(v.Err); reason != "" {
+				attrs = append(attrs, "reason", reason)
+			}
 			if cause := loggedCause(v.Err); cause != "" {
 				attrs = append(attrs, "cause", cause)
 			}
