@@ -19,7 +19,7 @@ import (
 	"github.com/cplieger/go/core/slogx/capture"
 )
 
-const privateFileWarning = "filesafe: private file is not shown owner-only"
+const privateFileWarning = "filesafe.file.reachable"
 
 // recordWrites replaces publishFile with a real write that also replays the
 // write's options on a group-readable file, which makes filesafe warn on the
@@ -94,6 +94,10 @@ func TestEngineFileWritesDoNotRepeatWhoCanWrite(t *testing.T) {
 		if !paths[path] {
 			t.Errorf("%s was never written", filepath.Base(path))
 		}
+	}
+	control := &logCapture{}
+	if _, err := filesafe.WriteFile(t.Context(), filepath.Join(t.TempDir(), "shown"), []byte("x"), filesafe.WithMode(0o640), filesafe.WithLogger(slog.New(control))); err != nil || !control.has(privateFileWarning) {
+		t.Fatalf("filesafe does not warn with %q any more: %v, %v", privateFileWarning, control.all(), err)
 	}
 	if logs.has(privateFileWarning) {
 		t.Errorf("logs = %q, want no line of filesafe's about a file's reach", logs.all())
