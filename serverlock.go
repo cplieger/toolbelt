@@ -33,7 +33,9 @@ func (e *Engine) lockWork(ctx context.Context, output func(string)) (release fun
 }
 
 // lockToSave is lock for a read, change and write of a list, with other servers
-// kept out.
+// kept out. When ConfigDir went away (folderGone), it writes the list in use there
+// first. Else the folder would hold all but tools.json after the save, as if somebody
+// had deleted that file alone to begin with the seed.
 func (s *store) lockToSave() (unlock func(), err error) {
 	// It begins before the turn of this process's own saves, which wait as long.
 	ctx, cancel := context.WithTimeout(context.Background(), listLockWait)
@@ -46,6 +48,7 @@ func (s *store) lockToSave() (unlock func(), err error) {
 		s.saving.Unlock()
 		s.gate.Release()
 	}
+	gone := s.folderGone()
 	// For the lock file: the write makes it too, and names what is wrong.
 	_ = os.MkdirAll(filepath.Dir(s.manifestPath), managedDirMode)
 	release, err := s.lists.Acquire(ctx, func() {})
@@ -54,9 +57,16 @@ func (s *store) lockToSave() (unlock func(), err error) {
 		return nil, storefault.Wrap(fmt.Errorf("another server has been saving %s for %s", manifestFile, listLockWait))
 	}
 	s.mu.Lock()
-	return func() {
+	unlock = func() {
 		s.mu.Unlock()
 		release()
 		free()
-	}, nil
+	}
+	if gone && s.applied.kind == SeenValid && s.readFileLocked().kind == SeenAbsent {
+		if err := s.commitManifestLocked(s.applied.data); err != nil {
+			unlock()
+			return nil, err
+		}
+	}
+	return unlock, nil
 }
