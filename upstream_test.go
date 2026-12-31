@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/go/ssrf/v2"
@@ -186,4 +188,35 @@ func connectAnswering(t *testing.T, status string) *url.URL {
 		}
 	}()
 	return &url.URL{Scheme: "http", Host: ln.Addr().String()}
+}
+
+// silentTransport takes each request and never answers it.
+type silentTransport struct{}
+
+func (silentTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	<-r.Context().Done()
+	return nil, r.Context().Err()
+}
+
+// An add gives its lookup less time than a lookup has by itself (httpapi). That the time
+// is over is the fault of the side that did not answer, whichever that is.
+func TestLatest_ASideThatDoesNotAnswerInTimeIsAtFault(t *testing.T) {
+	for _, source := range []string{
+		"npm:x", "pip:x", "cargo:x", "go:example.com/x", "release:github/o/r", "release:gitlab/o/r", "aqua:o/r", "aqua:nodejs/node", "aqua:golang/go",
+	} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+				defer cancel()
+				began := time.Now()
+				v, err := newTestVersionResolver(&http.Client{Transport: silentTransport{}}).Latest(ctx, &Tool{Source: source}, &AquaPackage{Type: aquaTypeGitHubRelease})
+				if !errors.Is(err, ErrUpstream) {
+					t.Errorf("Latest = %q, %v, want ErrUpstream", v, err)
+				}
+				if took := time.Since(began); took > 46*time.Second {
+					t.Errorf("Latest took %s, want no longer than its caller waits", took)
+				}
+			})
+		})
+	}
 }
