@@ -332,12 +332,13 @@ func (e *Engine) RefreshCatalog() (*Job, error) {
 
 // SetRefresh gives a running engine another URL and Interval of its
 // [CatalogRefresh], by the rules of these fields; Require stays. The next fetch asks
-// the new address, so call RefreshCatalog to have its catalog at once. A fetch under
+// the new address, so call RefreshCatalog not to wait for the schedule. A fetch under
 // way ends as it began, and a new interval counts from now.
 //
 // It returns ErrRefreshNotConfigured on an engine constructed without Config.Refresh,
-// and ErrConfig, changing nothing, for a URL that is not HTTPS on 443 with a public
-// host. What the host's name leads to is judged at the fetch.
+// ErrShuttingDown once Shutdown has begun, and ErrConfig, changing nothing, for a URL
+// that is not HTTPS on 443 with a public host. What the host's name leads to is judged
+// at the fetch.
 func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
 	done, err := e.admit()
 	if err != nil {

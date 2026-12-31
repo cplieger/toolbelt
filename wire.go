@@ -308,7 +308,7 @@ type CatalogInfo struct {
 	// FetchedAt is the last successful refresh (Unix milliseconds; 0
 	// before the first).
 	FetchedAt UnixMillis `json:"fetched_at,omitempty"`
-	// Scheduled reports whether Refresh.Interval is positive, which runs
-	// the engine-owned background schedule until Shutdown.
+	// Scheduled reports whether the interval of the refresh is positive, which
+	// runs the engine-owned background schedule until Shutdown.
 	Scheduled bool `json:"scheduled"`
 }

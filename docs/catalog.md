@@ -20,7 +20,7 @@ The engine publishes an artifact, npm or pip command as a symbolic link in `bin/
 
 ## Runtime refresh
 
-The catalog changes on its own schedule, separate from your image. With `Config.Refresh` set, `RefreshCatalog` and the REST handler's refresh route queue a fetch of the published catalog. A positive `Refresh.Interval` also queues one on a schedule. `SetRefresh` gives a running engine another URL and another interval, for an app with a settings page. The next fetch asks the new URL.
+The catalog changes on its own schedule, separate from your image. With `Config.Refresh` set, `RefreshCatalog` and the REST handler's refresh route queue a fetch of the published catalog. A positive `Refresh.Interval` also queues one on a schedule. `SetRefresh` gives a running engine another URL and another interval, for an app with a settings page. The next fetch asks the new URL. Until then, `CatalogInfo` still has the last error of the old one. A URL that is not HTTPS on port 443 with a public host is refused.
 
 The engine never fetches at construction. Call `RefreshCatalog` once your boot work is queued, so the refresh does not run ahead of it.
 
