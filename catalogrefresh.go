@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -335,26 +336,40 @@ func (e *Engine) RefreshCatalog() (*Job, error) {
 // way ends as it began, and a new interval counts from now.
 //
 // It returns ErrRefreshNotConfigured on an engine constructed without Config.Refresh,
-// and ErrConfig, changing nothing, for a URL that is not HTTPS with a public host.
+// and ErrConfig, changing nothing, for a URL that is not HTTPS on 443 with a public
+// host. What the host's name leads to is judged at the fetch.
 func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
 	done, err := e.admit()
 	if err != nil {
 		return err
 	}
 	defer done()
+	if e.refresh.Load() == nil {
+		return ErrRefreshNotConfigured
+	}
+	if err := fetchable(rawURL); err != nil {
+		return err
+	}
+	next := newRefreshSource(clampRefresh(&CatalogRefresh{URL: rawURL, Interval: interval}, e.log))
 	e.refreshMu.Lock()
 	defer e.refreshMu.Unlock()
 	old := e.refresh.Load()
-	if old == nil {
-		return ErrRefreshNotConfigured
-	}
-	if err := ssrf.ValidateURL(rawURL); err != nil {
-		return fmt.Errorf("%w: the catalog's address: %w", ErrConfig, err)
-	}
-	next := newRefreshSource(clampRefresh(&CatalogRefresh{URL: rawURL, Require: old.require, Interval: interval}, e.log))
+	next.require = old.require
 	e.refresh.Store(next)
 	if next.every != old.every {
 		e.startCatalogSchedule()
+	}
+	return nil
+}
+
+// fetchable refuses an address that the engine's client can never fetch. The cause is
+// left out, since it can hold the whole address.
+func fetchable(rawURL string) error {
+	if err := ssrf.ValidateURL(rawURL); err != nil {
+		return fmt.Errorf("%w: the catalog's address: %s", ErrConfig, err.Error())
+	}
+	if u, err := url.Parse(rawURL); err != nil || u.Port() != "" && u.Port() != "443" {
+		return fmt.Errorf("%w: the catalog's address: only port 443 is allowed", ErrConfig)
 	}
 	return nil
 }

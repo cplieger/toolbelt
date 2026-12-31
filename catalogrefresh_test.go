@@ -965,7 +965,11 @@ func TestSetRefresh_TheNextFetchAsksTheNewAddress(t *testing.T) {
 	var asked []string
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.Host+r.URL.Path)
-		_, _ = w.Write(catalogJSON(t, bigCatalog("new-marker", "gen-new")))
+		marker := "new-marker"
+		if r.URL.Path == "/lacks.json" {
+			marker = "other-marker"
+		}
+		_, _ = w.Write(catalogJSON(t, bigCatalog(marker, "gen-new")))
 	}))
 	dir := t.TempDir()
 	e := newRefreshEngine(t, &Config{
@@ -988,6 +992,12 @@ func TestSetRefresh_TheNextFetchAsksTheNewAddress(t *testing.T) {
 	}
 	if s := fmt.Sprintf("%+v", e.refresh.Load()); strings.Contains(s, "sentinel") {
 		t.Errorf("the source shows its secret: %s", s)
+	}
+	if err := e.SetRefresh("https://new.example.com/lacks.json", 0); err != nil {
+		t.Fatal(err)
+	}
+	if j := refreshAndWait(t, e); j.State != JobFailed || !strings.Contains(j.Error, "new-marker") {
+		t.Errorf("refresh from a list without the required tool = %s, %q, want it refused by the names of New", j.State, j.Error)
 	}
 }
 
@@ -1053,10 +1063,16 @@ func TestSetRefresh_Refuses(t *testing.T) {
 	e := newRefreshEngine(t, &Config{ConfigDir: dir, Refresh: &CatalogRefresh{URL: at}})
 	for name, bad := range map[string]string{
 		"nothing": "", "no HTTPS": "http://example.com/c.json", "at home": "https://192.168.1.4/c.json", "no address": "example.com",
+		"another port": "https://example.com:8443/c.json", "no address at all": "https://user:sentinel@exa mple.com/%zz",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := e.SetRefresh(bad, time.Hour); !errors.Is(err, ErrConfig) {
 				t.Errorf("SetRefresh(%q) = %v, want ErrConfig", bad, err)
+			} else if strings.Contains(err.Error(), "sentinel") {
+				t.Errorf("the refusal shows a secret: %v", err)
+			}
+			if u := new(url.Error); errors.As(e.SetRefresh(bad, time.Hour), &u) {
+				t.Errorf("the refusal carries the whole address: %v", u)
 			}
 			if info := e.CatalogInfo(); info.URL != at || info.Scheduled {
 				t.Errorf("a refused address changed something: %+v", info)
