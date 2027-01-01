@@ -773,9 +773,10 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 }
 
 // searchInstallTree resolves a GUESSED path: returns guess unchanged when
-// a regular file is there, else finds the executable named base inside
-// root, else falls back to the artifact's only executable — a FALLBACK
-// so a matching guess is never re-litigated. Ranking is a total order
+// a regular file is there, else finds the regular file named base inside
+// root, else an executable named base and the host's platform
+// (namedForHost), else falls back to the artifact's only executable, so a
+// matching guess is never re-litigated. Ranking is a total order
 // (shallowest first, then a bin/ parent, then lexicographic) so a
 // re-run cannot pick a different file; paths naming another OS, then
 // another architecture, are dropped first, each only when something is
@@ -791,6 +792,10 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		return "", err
 	}
 	cands := named
+	if len(cands) == 0 {
+		cands = slices.DeleteFunc(slices.Clone(executable), func(p string) bool { return !namedForHost(filepath.Base(p), base) })
+		cands = rejectPathsNaming(root, cands, slices.Concat(releaseForeignOS, releaseForeignArch[runtime.GOARCH]))
+	}
 	if len(cands) == 0 {
 		// Nothing carries the name. An archive holding exactly ONE
 		// executable has no ambiguity to resolve, and it is a common shape
@@ -819,6 +824,20 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		return cmp.Compare(a, b)
 	})
 	return cands[0], nil
+}
+
+// hostSuffix is what follows a program's name in a file named with the platform it is built
+// for: this host's system or processor, with or without a vendor and a C library.
+var hostSuffix = func() *regexp.Regexp {
+	host := strings.Join(append([]string{"linux"}, releaseArchTokens[runtime.GOARCH]...), "|")
+	return regexp.MustCompile(`^[-_.](` + host + `)([-_.](` + host + `|unknown|pc|gnu|musl|static))*$`)
+}()
+
+// namedForHost reports a file called base and then the host's platform and nothing else,
+// such as ols-x86_64-unknown-linux-gnu: ols-linux-config is another program.
+func namedForHost(file, base string) bool {
+	rest, ok := strings.CutPrefix(file, base)
+	return ok && hostSuffix.MatchString(strings.ToLower(rest))
 }
 
 // walkInstallTree returns the regular files under root named base, and

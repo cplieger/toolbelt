@@ -721,6 +721,7 @@ func TestReleaseSpec_DiscoveredChecksumIsNotDeclared(t *testing.T) {
 // different file on a re-run is worse than one that fails, because the
 // second is reported and the first is not.
 func TestSearchInstallTree(t *testing.T) {
+	hostArch := map[string]string{goarchAMD64: "x86_64", goarchARM64: "aarch64"}[runtime.GOARCH]
 	cases := []struct {
 		name    string
 		files   []string
@@ -809,6 +810,26 @@ func TestSearchInstallTree(t *testing.T) {
 			name:  "the artifact's only executable is taken",
 			files: []string{"swiftformat_linux"}, plain: []string{"README.md"},
 			guess: "swiftformat", base: "swiftformat", want: "swiftformat_linux",
+		},
+		// The Odin language server's zip: two programs, each named with the
+		// platform it is built for.
+		{
+			name:  "a program named with the host's platform is taken",
+			files: []string{"ols-" + hostArch + "-unknown-linux-gnu", "odinfmt-" + hostArch + "-unknown-linux-gnu"},
+			guess: "ols", base: "ols", want: "ols-" + hostArch + "-unknown-linux-gnu",
+		},
+		{
+			name:  "a longer name is another program",
+			files: []string{"tool-config-linux-" + hostArch, "tool-linux-" + hostArch, "tool-linux-" + hostArch + "-config"},
+			guess: "tool", base: "tool", want: "tool-linux-" + hostArch,
+		},
+		{
+			name: "no program of that name for this host abstains",
+			files: []string{
+				"other", "tool-linux-config", "tool-linuxes", "toolbox-linux", "tool-static",
+				"tool-linux-ppc64", "tool-" + hostArch + "-pc-windows-msvc.exe", "darwin/tool-" + hostArch,
+			},
+			guess: "tool", base: "tool", wantErr: true,
 		},
 		// Two and it abstains: guessing which of several binaries the
 		// caller meant is how the wrong tool ends up on PATH.
