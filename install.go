@@ -688,7 +688,8 @@ func (r fileRef) fail(op string, err error) error {
 
 // resolveDeclaredFiles locates each declared binary inside tree and proves it
 // sits inside it, changing nothing. When spec.SearchFiles is set the declared
-// paths are guesses and a miss falls back to finding the file in the tree.
+// paths are guesses and a miss falls back to finding the file in the tree, and
+// where that finds none of them, to namedForHost.
 func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]declaredBin, error) {
 	// Each file is compared resolved, and the way to tree may lead over a link.
 	tree, err := filepath.EvalSymlinks(tree)
@@ -731,12 +732,50 @@ func (in *installer) resolveDeclaredFiles(tree string, spec *InstallSpec) ([]dec
 		}
 		bins = append(bins, declaredBin{name: f.Name, rel: rel, file: ref})
 	}
+	if len(bins) > 0 {
+		return bins, nil
+	}
+	return in.namedForHost(tree, spec.Files)
+}
+
+// hostSuffix is what follows a program's name in a file named with the platform it is built
+// for: this host's system or processor, with or without a vendor and a C library.
+var hostSuffix = func() *regexp.Regexp {
+	host := strings.Join(append([]string{"linux"}, releaseArchTokens[runtime.GOARCH]...), "|")
+	return regexp.MustCompile(`^[-_.](` + host + `)([-_.](` + host + `|unknown|pc|gnu|musl|static))*$`)
+}()
+
+// namedForHost finds declared executables that upstream names with their platform, such as
+// ols-x86_64-unknown-linux-gnu. A name that several files fit is left out: tool-linux beside
+// tool-linux-arm64 can be for another processor.
+func (in *installer) namedForHost(tree string, files []AquaFile) ([]declaredBin, error) {
+	_, executable, err := walkInstallTree(tree, "")
+	if err != nil {
+		return nil, err
+	}
+	executable = rejectPathsNaming(tree, executable, slices.Concat(releaseForeignOS, releaseForeignArch[runtime.GOARCH]))
+	var bins []declaredBin
+	for i, f := range files {
+		base := path.Base(cmp.Or(f.Src, f.Name))
+		fits := slices.DeleteFunc(slices.Clone(executable), func(p string) bool {
+			rest, ok := strings.CutPrefix(filepath.Base(p), base)
+			return !ok || !hostSuffix.MatchString(strings.ToLower(rest))
+		})
+		if len(fits) != 1 {
+			continue
+		}
+		rel, err := filepath.Rel(tree, fits[0])
+		if err != nil {
+			return nil, fileRef(i).fail("could not be located", nil)
+		}
+		in.logf("found %s under a name with its platform", f.Name)
+		bins = append(bins, declaredBin{name: f.Name, rel: rel, file: fileRef(i)})
+	}
 	if len(bins) == 0 {
-		// Reachable only through the search path, where a miss is
-		// tolerated per name. An install that published nothing is a
-		// failed install however many names it skipped, or the tool
-		// would read as present with no way to run it.
-		return nil, fmt.Errorf("the artifact contains none of the %d declared executables", len(spec.Files))
+		// An install that published nothing is a failed install however
+		// many names it skipped, or the tool would read as present with no
+		// way to run it.
+		return nil, fmt.Errorf("the artifact contains none of the %d declared executables", len(files))
 	}
 	return bins, nil
 }
@@ -773,10 +812,9 @@ func resolveInsideInstall(installRoot pathinside.Root, target string) (resolved,
 }
 
 // searchInstallTree resolves a GUESSED path: returns guess unchanged when
-// a regular file is there, else finds the regular file named base inside
-// root, else an executable named base and the host's platform
-// (namedForHost), else falls back to the artifact's only executable, so a
-// matching guess is never re-litigated. Ranking is a total order
+// a regular file is there, else finds the executable named base inside
+// root, else falls back to the artifact's only executable — a FALLBACK
+// so a matching guess is never re-litigated. Ranking is a total order
 // (shallowest first, then a bin/ parent, then lexicographic) so a
 // re-run cannot pick a different file; paths naming another OS, then
 // another architecture, are dropped first, each only when something is
@@ -792,10 +830,6 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		return "", err
 	}
 	cands := named
-	if len(cands) == 0 {
-		cands = slices.DeleteFunc(slices.Clone(executable), func(p string) bool { return !namedForHost(filepath.Base(p), base) })
-		cands = rejectPathsNaming(root, cands, slices.Concat(releaseForeignOS, releaseForeignArch[runtime.GOARCH]))
-	}
 	if len(cands) == 0 {
 		// Nothing carries the name. An archive holding exactly ONE
 		// executable has no ambiguity to resolve, and it is a common shape
@@ -824,20 +858,6 @@ func searchInstallTree(root, guess, base string) (string, error) {
 		return cmp.Compare(a, b)
 	})
 	return cands[0], nil
-}
-
-// hostSuffix is what follows a program's name in a file named with the platform it is built
-// for: this host's system or processor, with or without a vendor and a C library.
-var hostSuffix = func() *regexp.Regexp {
-	host := strings.Join(append([]string{"linux"}, releaseArchTokens[runtime.GOARCH]...), "|")
-	return regexp.MustCompile(`^[-_.](` + host + `)([-_.](` + host + `|unknown|pc|gnu|musl|static))*$`)
-}()
-
-// namedForHost reports a file called base and then the host's platform and nothing else,
-// such as ols-x86_64-unknown-linux-gnu: ols-linux-config is another program.
-func namedForHost(file, base string) bool {
-	rest, ok := strings.CutPrefix(file, base)
-	return ok && hostSuffix.MatchString(strings.ToLower(rest))
 }
 
 // walkInstallTree returns the regular files under root named base, and
