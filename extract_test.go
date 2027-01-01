@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -703,6 +705,70 @@ func TestResolveDeclaredFiles_SearchSkipsAbsentNames(t *testing.T) {
 			t.Errorf("resolveDeclaredFiles(declared but nested, search off) = %v, want an error", bins)
 		}
 	})
+}
+
+// An archive can name each program with the platform it is built for, as the Odin language
+// server's does.
+func TestResolveDeclaredFiles_NamedWithTheirPlatform(t *testing.T) {
+	host := map[string]string{goarchAMD64: "x86_64", goarchARM64: "aarch64"}[runtime.GOARCH]
+	foreign := map[string]string{goarchAMD64: "aarch64", goarchARM64: "x86_64"}[runtime.GOARCH]
+	for _, tc := range []struct {
+		name     string
+		files    []string
+		declared []string
+		want     map[string]string
+	}{
+		{
+			name:     "each program is found",
+			files:    []string{"ols-" + host + "-unknown-linux-gnu", "odinfmt-" + host + "-unknown-linux-gnu"},
+			declared: []string{"odinfmt", "ols"},
+			want:     map[string]string{"ols": "ols-" + host + "-unknown-linux-gnu", "odinfmt": "odinfmt-" + host + "-unknown-linux-gnu"},
+		},
+		{
+			name:     "a longer name is another program",
+			files:    []string{"tool-config-linux-" + host, "tool-linux-" + host, "tool-linux-" + host + "-config"},
+			declared: []string{"tool"},
+			want:     map[string]string{"tool": "tool-linux-" + host},
+		},
+		{
+			name: "none is for this host",
+			files: []string{
+				"tool-linux-config", "tool-linuxes", "toolbox-linux", "tool-static", "tool-linux-ppc64",
+				"tool-" + host + "-pc-windows-msvc.exe", "darwin/tool-" + host, foreign + "/tool-linux",
+			},
+			declared: []string{"tool"},
+		},
+		{
+			name:     "two fit, and one can be for another processor",
+			files:    []string{"tool-linux", "tool-linux-" + host},
+			declared: []string{"tool"},
+		},
+		{
+			name:     "beside a program of its plain name the others stay out",
+			files:    []string{"odinfmt", "ols-" + host + "-unknown-linux-gnu"},
+			declared: []string{"odinfmt", "ols"},
+			want:     map[string]string{"odinfmt": "odinfmt"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, tree := searchFixture(t, tc.files, nil)
+			spec := &InstallSpec{SearchFiles: true}
+			for _, name := range tc.declared {
+				spec.Files = append(spec.Files, AquaFile{Name: name})
+			}
+			bins, err := in.resolveDeclaredFiles(tree, spec)
+			if (err != nil) != (tc.want == nil) {
+				t.Fatalf("resolveDeclaredFiles(%v) = %v, %v, want %v", tc.files, bins, err, tc.want)
+			}
+			got := map[string]string{}
+			for _, b := range bins {
+				got[b.name] = b.rel
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("resolveDeclaredFiles(%v) = %v, want %v", tc.files, got, tc.want)
+			}
+		})
+	}
 }
 
 // searchFixture builds an installer over a temp tools dir and writes a
