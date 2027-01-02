@@ -2,6 +2,7 @@ package toolbelt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/cplieger/forgeapi/v3"
+	"github.com/cplieger/go/core/textsafe"
 	"github.com/cplieger/go/httpclient/v2"
 	"github.com/cplieger/toolbelt/v3/internal/verdict"
 	"github.com/cplieger/toolbelt/v3/internal/weburl"
@@ -172,7 +174,7 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 	by := orderOf(t.Source, aq)
 	switch {
 	case !onPrerelease(t, aq) && !firstVersion(t), err != nil && !alone:
-	case latest == "" || by.higher(t.Version, latest):
+	case latest == "" || by.higher(t.Version, cmp.Or(passed.version, latest)):
 		pre = true
 		latest, passed, err = v.resolve(ctx, t, pre, aq)
 	case alone:
@@ -184,12 +186,13 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 	if !validVersion(t.Source, latest) {
 		return decision{pre: pre}, fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
-	if passed.version != "" && passed.version != t.Version && by.higher(t.Version, latest) {
-		latest = t.Version // no step back for it
-	}
 	if by.higher(latest, passed.version) {
 		passed = passedOver{} // a prerelease after it
 	}
+	if passed.version != "" && passed.version != t.Version && t.Version != "" && !by.higher(latest, t.Version) {
+		latest = t.Version // no step back for it
+	}
+	passed.version, passed.file = textsafe.SanitizeSingleLine(passed.version), textsafe.SanitizeSingleLine(passed.file)
 	return decision{take: latest, pre: pre, passed: passed}, nil
 }
 
@@ -370,22 +373,19 @@ func carriesAsset(r *forgeapi.Release, aq *AquaPackage) bool {
 	return ok
 }
 
-// assetOf is the file aq's definition builds for r, "" for a definition that
-// downloads no release file, of which only aq's word on r counts.
+// assetOf is the file of r that aq's definition downloads, "" for a definition that
+// takes r's version from elsewhere, of which only aq's word on r counts. The address
+// decides, since an override can name another place than the definition's type.
 func assetOf(r *forgeapi.Release, aq *AquaPackage) (name string, ok bool) {
-	if aq.Type != aquaTypeGitHubRelease {
-		return "", aq.forHere(r.TagName)
-	}
 	spec, err := aq.ResolveSpec(r.TagName)
 	if err != nil {
-		return "", false
+		return "", aq.Type != aquaTypeGitHubRelease && aq.forHere(r.TagName)
 	}
-	u, err := url.Parse(spec.URL)
-	if err != nil {
-		return "", false
+	file, ok := githubFileAt(spec.URL)
+	if !ok || file.tag != r.TagName || !strings.EqualFold(file.repo, aq.RepoOwner+"/"+aq.RepoName) {
+		return "", aq.forHere(r.TagName)
 	}
-	name = path.Base(u.Path)
-	return name, slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == name })
+	return file.name, slices.ContainsFunc(r.Assets, func(a forgeapi.Asset) bool { return a.Name == file.name })
 }
 
 // lacksFile reports whether r came out without the file aq's definition builds for it.
@@ -567,11 +567,14 @@ func (v *versionResolver) newestInstallable(ctx context.Context, repo string, la
 	// Without a prefix or a filter, only the words before the number tell the products
 	// of one repository apart.
 	byWords := aq.VersionPrefix == "" && tagPasses(latest.TagName, "", aq.VersionFilter)
-	var limit *goversion.Version // a version above what its maker calls the newest is none
-	if tagPasses(latest.TagName, aq.VersionPrefix, aq.VersionFilter) {
+	// Where latest only lacks the file, nothing above it counts, and a maker may write
+	// finished versions as 4.7.2-stable.
+	lacking := !aq.refuses(latest.TagName)
+	var limit *goversion.Version
+	if lacking {
 		limit = parseTagVersion(latest.TagName, aq.VersionPrefix)
 	}
-	odd := isPrereleaseTag(latest.TagName, aq.VersionPrefix) // its maker writes finished versions so
+	odd := lacking && isPrereleaseTag(latest.TagName, aq.VersionPrefix)
 	var tags, whole []string
 	missing := map[string]string{}
 	add := func(r *forgeapi.Release) {
@@ -589,7 +592,7 @@ func (v *versionResolver) newestInstallable(ctx context.Context, repo string, la
 	err := v.forges.github.newestReleases(ctx, repo, prereleasePages, func(rels []forgeapi.Release) bool {
 		for i := range rels {
 			r := &rels[i]
-			if r.Draft || r.Prerelease || !odd && isPrereleaseTag(r.TagName, aq.VersionPrefix) || byWords && tagWords(r.TagName) != tagWords(latest.TagName) {
+			if r.TagName == latest.TagName || r.Draft || r.Prerelease || !odd && isPrereleaseTag(r.TagName, aq.VersionPrefix) || byWords && tagWords(r.TagName) != tagWords(latest.TagName) {
 				continue
 			}
 			if ver := parseTagVersion(r.TagName, aq.VersionPrefix); limit == nil || ver == nil || !ver.GreaterThan(limit) {
@@ -602,6 +605,9 @@ func (v *versionResolver) newestInstallable(ctx context.Context, repo string, la
 		return "", passedOver{}, err
 	}
 	top, pick := latestTag(tags, aq.VersionPrefix, odd), latestTag(whole, aq.VersionPrefix, odd)
+	if lacking {
+		top = latest.TagName
+	}
 	if pick == "" || pick == top {
 		return top, passedOver{}, nil
 	}

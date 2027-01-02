@@ -154,8 +154,8 @@ type ToolInfo struct {
 	// until WaitingUntil. An update that names this tool takes its newest version.
 	WaitingVersion string     `json:"waiting_version,omitempty"`
 	WaitingUntil   UnixMillis `json:"waiting_until,omitempty"`
-	// IncompleteVersion is a newer release that has no file for this machine, so an
-	// update passes it over.
+	// IncompleteVersion is the maker's newest release when it has no file for this
+	// machine, so that an update passes it over.
 	IncompleteVersion string `json:"incomplete_version,omitempty"`
 	LastError         string `json:"last_error,omitempty"`
 	// ServerError says, in one line, why an installed language server cannot

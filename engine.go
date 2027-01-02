@@ -244,14 +244,14 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	v.Prereleases = d.takesPrereleases(t, aq)
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
+		if !t.Pin && !t.Disabled {
+			v.IncompleteVersion = d.passed.version
+		}
 		if d.age < age {
 			// The wait is longer now than when it was asked.
 			d = decision{}
 		}
 		latest = d.take
-		if !t.Pin && !t.Disabled {
-			v.IncompleteVersion = d.passed.version
-		}
 		if d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
 			// The number of days may have changed since.
 			if until := d.since.Add(age); time.Now().Before(until) {

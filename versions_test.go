@@ -277,6 +277,7 @@ func TestLatestAqua_ANewestReleaseForAnotherSystem(t *testing.T) {
 		want     string
 	}{
 		"the one before":     {aq(`Version == "v1.106.7"`), releases, "v1.106.6"},
+		"one above it":       {aq(`Version == "v1.106.7"`), `[{"tag_name":"v2.0.0"},{"tag_name":"v1.106.6"}]`, "v2.0.0"},
 		"none is for here":   {aq("true"), releases, "v1.106.7"},
 		"no list to look at": {aq(`Version == "v1.106.7"`), "broken", ""},
 	} {
