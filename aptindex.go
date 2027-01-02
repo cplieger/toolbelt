@@ -320,7 +320,7 @@ func (a *aptIndex) ensure(ctx context.Context) error {
 		return nil
 	}
 	began := time.Now()
-	names, err := a.load(ctx)
+	names, err := loadAptNames(ctx)
 	if err != nil {
 		return err
 	}
@@ -390,7 +390,7 @@ func (a *aptIndex) refresh(ctx context.Context) {
 	a.refreshing.Go(func() {
 		_ = a.ensureLists(ctx) // which says in the log what went wrong
 		began := time.Now()
-		names, err := a.load(ctx)
+		names, err := loadAptNames(ctx)
 		a.finishRefresh(names, err, update, began)
 	})
 }
@@ -433,8 +433,8 @@ func (a *aptIndex) wait() {
 	}
 }
 
-// load parses the available-package list. Ask ensureLists first.
-func (a *aptIndex) load(ctx context.Context) (map[string]string, error) {
+// loadAptNames parses the available-package list. Ask ensureLists first.
+func loadAptNames(ctx context.Context) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, aptUpdateBudget)
 	defer cancel()
 	cmd, err := systemCommand(ctx, "apt-cache", "dumpavail")
