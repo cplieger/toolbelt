@@ -9,11 +9,11 @@ require (
 
 require (
 	github.com/cplieger/forgeapi/v3 v3.0.0-dev.140 // indirect
-	github.com/cplieger/go/core v1.0.0-dev.27 // indirect
+	github.com/cplieger/go/core v1.0.0-dev.28 // indirect
 	github.com/cplieger/go/health/v2 v2.1.0-dev.32 // indirect
 	github.com/cplieger/go/httpcache/v2 v2.0.0-dev.3 // indirect
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.59 // indirect
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.102 // indirect
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.103 // indirect
 	github.com/cplieger/go/httpwire v1.0.0-dev.149 // indirect
 	github.com/cplieger/go/keyenc v1.4.0-dev.4 // indirect
 	github.com/cplieger/go/proxyrule v1.0.0-dev.6 // indirect
