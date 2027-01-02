@@ -611,9 +611,7 @@ func pmBinWith(t *testing.T, in *installer, names ...string) string {
 		t.Fatal(err)
 	}
 	for _, n := range names {
-		if err := os.WriteFile(filepath.Join(pmBin, n), []byte("x"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, filepath.Join(pmBin, n), "x")
 	}
 	return pmBin
 }
@@ -710,9 +708,7 @@ func TestUninstall_ReportsWhatItRemoved(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(target), managedDirMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, target, "#!/bin/sh\n")
 	if err := in.linkBin("tool", target); err != nil {
 		t.Fatal(err)
 	}
@@ -1286,9 +1282,7 @@ func TestRunPM_PrefersTheManagedBackendOverTheServerPATH(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "ran")
 	stub := func(dir, who string) {
 		script := "#!/bin/sh\necho " + who + " >> " + log + "\n"
-		if err := os.WriteFile(filepath.Join(dir, "uv"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeExecutable(t, filepath.Join(dir, "uv"), script)
 	}
 	stub(ambient, "ambient")
 	t.Setenv("PATH", ambient+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1321,9 +1315,7 @@ func fakeUV(t *testing.T) string {
 		"echo \"$*\" >> " + argv + "\n" +
 		"printf '#!/bin/sh\\necho x 1.0.0\\n' > \"$UV_TOOL_BIN_DIR/x\"\n" +
 		"chmod +x \"$UV_TOOL_BIN_DIR/x\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "uv"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(dir, "uv"), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return argv
 }
@@ -1384,9 +1376,7 @@ func TestInstallNpm_CreatesTheModuleTreeFirst(t *testing.T) {
 	seen := filepath.Join(dir, "seen")
 	script := "#!/bin/sh\n" +
 		"if [ -d \"$NPM_CONFIG_PREFIX/lib/node_modules\" ]; then echo present > " + seen + "; else echo absent > " + seen + "; fi\n"
-	if err := os.WriteFile(filepath.Join(dir, "npm"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(dir, "npm"), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	in := &installer{toolsDir: t.TempDir(), output: func(string) {}}
 
@@ -1574,9 +1564,7 @@ func TestPublishStaged_leavesAVersionNamedLikeItsBackup(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(kept), managedDirMode); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(kept, []byte("v1.0.old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, kept, "v1.0.old")
 	for range 2 {
 		staging := residue(versDir, stagingSuffix)
 		if err := os.MkdirAll(staging, managedDirMode); err != nil {

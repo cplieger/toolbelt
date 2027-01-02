@@ -239,9 +239,7 @@ func TestShutdown_CancelsAProbeInFlight(t *testing.T) {
 				s := stubApt(t)
 				fakeRoot(t)
 				e = newTestEngine(t, nil)
-				if err := os.WriteFile(filepath.Join(s.dir, "dpkg-query"), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-					t.Fatalf("Setup: %v", err)
-				}
+				writeExecutable(t, filepath.Join(s.dir, "dpkg-query"), "#!/bin/sh\n"+body+"\n")
 			}
 			if err := e.store.MutateManifest(func(m *Manifest) error { m.Tools["tool"] = tool; return nil }); err != nil {
 				t.Fatalf("Setup: %v", err)
@@ -549,9 +547,7 @@ func TestShutdown_ALogHandlerMayCallTheEngine(t *testing.T) {
 		"ensure": {loaded, func(t *testing.T, a *aptIndex) {
 			s := stubApt(t)
 			dump := "#!/bin/sh\nprintf 'Package: jq\\nDescription: JSON processor\\n\\n'\n"
-			if err := os.WriteFile(filepath.Join(s.dir, "apt-cache"), []byte(dump), 0o755); err != nil {
-				t.Fatalf("Setup: %v", err)
-			}
+			writeExecutable(t, filepath.Join(s.dir, "apt-cache"), dump)
 			fakeAptHost(t, 0)
 			if err := a.ensure(t.Context()); err != nil {
 				t.Fatalf("ensure: %v", err)
