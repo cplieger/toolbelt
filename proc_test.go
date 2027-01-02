@@ -806,7 +806,7 @@ func TestRunOwned_Unsignallable(t *testing.T) {
 
 func unsignallableChecks(t *testing.T, groups string) {
 	const grace = 300 * time.Millisecond
-	record := `echo $$ >>` + groups + `; `
+	record := `echo $$ >>'` + groups + `'; `
 	const asOther = `setpriv --reuid=65534 --regid=65534 --clear-groups`
 	run := func(t *testing.T, ctx context.Context, cmd *exec.Cmd) error {
 		t.Helper()
@@ -832,17 +832,23 @@ func unsignallableChecks(t *testing.T, groups string) {
 		defer cancel()
 		before, _ := os.ReadFile(groups)
 		// Before the leader has the other uid, it may be signalled.
+		ready := make(chan bool, 1)
 		go func() {
 			defer cancel()
 			for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 				now, _ := os.ReadFile(groups)
-				pid := strings.TrimSpace(string(now[len(before):]))
+				pid := strings.TrimSpace(strings.TrimPrefix(string(now), string(before)))
 				if status, err := os.ReadFile("/proc/" + pid + "/status"); pid != "" && err == nil && strings.Contains(string(status), "\nUid:\t65534") {
+					ready <- true
 					return
 				}
 			}
+			ready <- false
 		}()
 		err := run(t, ctx, shCmd(ctx, `exec 2>/dev/null; `+record+`exec `+asOther+` sleep 600`))
+		if !<-ready {
+			t.Fatal("the leader did not get the other uid within 4s")
+		}
 		if !errors.Is(err, syscall.EPERM) || !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want EPERM for the leader and context.Canceled", err)
 		}
