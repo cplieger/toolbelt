@@ -806,7 +806,8 @@ func TestRunOwned_Unsignallable(t *testing.T) {
 
 func unsignallableChecks(t *testing.T, groups string) {
 	const grace = 300 * time.Millisecond
-	asOther := `echo $$ >>` + groups + `; setpriv --reuid=65534 --regid=65534 --clear-groups`
+	record := `echo $$ >>'` + groups + `'; `
+	const asOther = `setpriv --reuid=65534 --regid=65534 --clear-groups`
 	run := func(t *testing.T, ctx context.Context, cmd *exec.Cmd) error {
 		t.Helper()
 		done := make(chan error, 1)
@@ -820,7 +821,7 @@ func unsignallableChecks(t *testing.T, groups string) {
 		}
 	}
 	t.Run("member", func(t *testing.T) {
-		cmd := shCmd(t.Context(), asOther+` sleep 600 >/dev/null 2>&1 &
+		cmd := shCmd(t.Context(), record+asOther+` sleep 600 >/dev/null 2>&1 &
 			while ! grep -q '^Uid:[[:space:]]*65534' /proc/$!/status; do sleep 0.01; done`)
 		if err := run(t, t.Context(), cmd); !errors.Is(err, syscall.EPERM) {
 			t.Errorf("err = %v, want EPERM for the member", err)
@@ -829,8 +830,25 @@ func unsignallableChecks(t *testing.T, groups string) {
 	t.Run("leader", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		time.AfterFunc(200*time.Millisecond, cancel)
-		err := run(t, ctx, shCmd(ctx, `exec 2>/dev/null; `+asOther+` sleep 600`))
+		before, _ := os.ReadFile(groups)
+		// Before the leader has the other uid, it may be signalled.
+		ready := make(chan bool, 1)
+		go func() {
+			defer cancel()
+			for end := time.Now().Add(4 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+				now, _ := os.ReadFile(groups)
+				pid := strings.TrimSpace(strings.TrimPrefix(string(now), string(before)))
+				if status, err := os.ReadFile("/proc/" + pid + "/status"); pid != "" && err == nil && strings.Contains(string(status), "\nUid:\t65534") {
+					ready <- true
+					return
+				}
+			}
+			ready <- false
+		}()
+		err := run(t, ctx, shCmd(ctx, `exec 2>/dev/null; `+record+`exec `+asOther+` sleep 600`))
+		if !<-ready {
+			t.Fatal("the leader did not get the other uid within 4s")
+		}
 		if !errors.Is(err, syscall.EPERM) || !errors.Is(err, context.Canceled) {
 			t.Errorf("err = %v, want EPERM for the leader and context.Canceled", err)
 		}

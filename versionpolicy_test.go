@@ -30,9 +30,8 @@ func TestValidVersion(t *testing.T) {
 		{"apt colon without an epoch", "apt:foo", "1.0:2-1", false},
 		{"apt shell metacharacter", "apt:foo", "1.0; rm -rf /", false},
 
-		// A tag lands in a path component and a bash variable, so its
-		// alphabet stays the narrow one; an aqua tag reaches a path only
-		// through versionDirName.
+		// A forge's tag reaches a path only through versionDirName, so it may
+		// have a slash; a registry's version has none.
 		{"aqua tag", "aqua:cli/cli", "v2.96.0", true},
 		{"release tag with a plus", "release:github/adoptium/temurin21-binaries", "jdk-21.0.5+11", true},
 		{"go pseudo-version", "go:golang.org/x/tools/gopls", "v0.0.0-20260101120000-abcdef123456", true},
@@ -47,7 +46,10 @@ func TestValidVersion(t *testing.T) {
 		{"an aqua tag rejects an empty segment", "aqua:o/r", "a//b", false},
 		{"an aqua tag rejects a dot segment", "aqua:o/r", "a/./b", false},
 		{"an aqua tag rejects a trailing slash", "aqua:o/r", "a/", false},
-		{"a release tag rejects a slash", "release:github/o/r", "kustomize/v5.8.3", false},
+		{"a release tag carries a path", "release:github/unisonweb/unison", "release/2.0.2", true},
+		{"a release tag rejects dot-dot", "release:github/o/r", "release/../2.0.2", false},
+		{"a release tag rejects a leading dash", "release:github/o/r", "-rf", false},
+		{"a registry version rejects a slash", "npm:x", "release/2.0.2", false},
 		{"manual tag", SourceManual, "2025-01-06", true},
 		{"manual rejects a substitution", SourceManual, "$(evil)", false},
 
@@ -251,7 +253,7 @@ func checkGrammarFor(t *testing.T, constName string) {
 // TestStore_VersionOnTheReadPath covers the half Add and Patch cannot
 // reach. tools.json is hand-editable and re-read per operation, so a
 // version that never went through either was the only one nothing
-// checked — and under grammarTag it becomes a path component. Both
+// checked — and under grammarForgeTag it becomes a path component. Both
 // directions are pinned, because a read-path check that over-tightens
 // bricks the boot it was added to protect.
 func TestStore_VersionOnTheReadPath(t *testing.T) {
