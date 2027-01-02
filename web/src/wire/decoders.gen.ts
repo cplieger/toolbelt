@@ -325,6 +325,10 @@ export const decodeToolInfo: Decoder<ToolInfo> = (v) => {
     if ($v !== undefined && $v !== null) out.waiting_until = checkRange(reqNum(o, "waiting_until", "$.tool_info"), 0, 9007199254740991, "$.tool_info.waiting_until");
   }
   {
+    const $v = own(o, "incomplete_version");
+    if ($v !== undefined && $v !== null) out.incomplete_version = reqStr(o, "incomplete_version", "$.tool_info");
+  }
+  {
     const $v = own(o, "last_error");
     if ($v !== undefined && $v !== null) out.last_error = reqStr(o, "last_error", "$.tool_info");
   }

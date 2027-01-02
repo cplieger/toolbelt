@@ -24,7 +24,8 @@ func releaseFixture(t *testing.T, files map[string]string, versionArgs ...string
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := filepath.Base(r.URL.Path)
 		if base == "latest" {
-			fmt.Fprintf(w, `{"tag_name":%q}`, slices.Max(slices.Collect(maps.Keys(files))))
+			newest := slices.Max(slices.Collect(maps.Keys(files)))
+			fmt.Fprintf(w, `{"tag_name":%q,"assets":[{"name":"tool_%s.raw"}]}`, newest, strings.TrimPrefix(newest, "v"))
 			return
 		}
 		file, ok := files["v"+strings.TrimSuffix(strings.TrimPrefix(base, "tool_"), ".raw")]
@@ -182,7 +183,7 @@ func TestUpdate_AStagedCommandFindsTheCommandsOfItsOwnVersion(t *testing.T) {
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		base := filepath.Base(r.URL.Path)
 		if base == "latest" {
-			fmt.Fprint(w, `{"tag_name":"v2.0.0"}`)
+			fmt.Fprint(w, `{"tag_name":"v2.0.0","assets":[{"name":"tool_2.0.0.tar.gz"}]}`)
 			return
 		}
 		version := strings.TrimSuffix(strings.TrimPrefix(base, "tool_"), ".tar.gz")

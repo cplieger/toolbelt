@@ -363,7 +363,7 @@ func TestLatestAqua_APrereleaseOfAnArtifactThatNeedsNoRelease(t *testing.T) {
 					fmt.Fprint(w, `{"tag_name":"v2.4.0"}`)
 				}
 			}))
-			got, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &AquaPackage{Type: aquaTypeGitHubArchive}, true)
+			got, _, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &AquaPackage{Type: aquaTypeGitHubArchive}, true)
 			if err != nil || got != tc.want {
 				t.Errorf("latestAqua with prereleases = %q, %v, want %q", got, err, tc.want)
 			}
@@ -395,7 +395,7 @@ func TestLatestAqua_APrereleaseBesideAnotherProductsRelease(t *testing.T) {
 					fmt.Fprint(w, `{"tag_name":"driver-v9.0.0"}`)
 				}
 			}))
-			got, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &tc.aq, tc.pre)
+			got, _, err := newTestVersionResolver(srv.Client()).latestAqua(t.Context(), "owner/repo", &tc.aq, tc.pre)
 			if tc.pre && (err != nil || got != own) {
 				t.Errorf("latestAqua with prereleases = %q, %v, want %q", got, err, own)
 			}

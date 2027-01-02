@@ -48,6 +48,7 @@ type decision struct {
 	take  string
 	// waiting is the version the wait of age holds back.
 	waiting string
+	passed  passedOver
 	age     time.Duration
 	// seen is the version to remember until the next update: it waits, and by
 	// then its source may no longer say since when.
@@ -111,19 +112,27 @@ type offerQuery struct {
 // newest version if it has been out that long, else the highest one below it
 // that has. seen is what the last call for this row answered in decision.seen.
 func (v *versionResolver) Choose(ctx context.Context, t *Tool, aq *AquaPackage, age time.Duration, seen offer) (decision, error) {
-	newest, pre, err := v.latest(ctx, t, aq)
+	latest, err := v.latest(ctx, t, aq)
 	if err != nil {
 		return decision{}, err
 	}
-	d := decision{take: newest}
-	if age > 0 && newest != t.Version && !strings.HasPrefix(t.Source, SourceApt+":") {
-		if d, err = v.hold(ctx, t, aq, newest, pre, age, seen); err != nil {
+	d := latest
+	if age > 0 && latest.take != t.Version && !strings.HasPrefix(t.Source, SourceApt+":") {
+		if d, err = v.hold(ctx, t, aq, latest.take, latest.pre, age, seen); err != nil {
 			return decision{}, err
 		}
 	}
-	d.age, d.pre = age, pre
+	d.age, d.pre, d.passed = age, latest.pre, latest.passed
+	if over := d.passed; over.version != "" {
+		v.log.Warn("tools.version.file_missing", "detail", "The newest release has no file for this machine, so an older version counts as the newest.", "source", t.Source, "release", over.version, "file", over.file, "version", latest.take)
+	}
 	v.mu.Lock()
 	v.cache[toolLatestKey(t, aq)] = d
+	if t.Version == "" {
+		installed := *t // the row as its first installation leaves it
+		installed.Version = d.take
+		v.cache[toolLatestKey(&installed, aq)] = d
+	}
 	v.mu.Unlock()
 	return d, nil
 }
@@ -620,8 +629,11 @@ func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool, age tim
 	})
 }
 
-// tell writes what waits for age into a job's output.
+// tell writes what was passed over and what waits for age into a job's output.
 func (d *decision) tell(name string, age time.Duration, output func(string)) {
+	if d.passed.version != "" {
+		output(fmt.Sprintf("%s: %s has no file %s, so an older version counts as the newest", name, d.passed.version, d.passed.file))
+	}
 	if d.waiting != "" {
 		output(fmt.Sprintf("%s: %s waits until %s", name, d.waiting, clock(d.since.Add(age))))
 	}

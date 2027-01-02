@@ -249,6 +249,9 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 			d = decision{}
 		}
 		latest = d.take
+		if !t.Pin && !t.Disabled {
+			v.IncompleteVersion = d.passed.version
+		}
 		if d.waiting != "" && d.waiting != t.Version && !t.Pin && !t.Disabled {
 			// The number of days may have changed since.
 			if until := d.since.Add(age); time.Now().Before(until) {

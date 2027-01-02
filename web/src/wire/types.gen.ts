@@ -312,6 +312,11 @@ export interface ToolInfo {
    */
   waiting_version?: string;
   waiting_until?: number;
+  /**
+   * IncompleteVersion is a newer release that has no file for this machine, so an
+   * update passes it over.
+   */
+  incomplete_version?: string;
   last_error?: string;
   /**
    * ServerError says, in one line, why an installed language server cannot
