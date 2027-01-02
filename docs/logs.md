@@ -82,7 +82,7 @@ A tool that fails can write a line of its own, such as `tools.version.refused`, 
 | `tools.signature.unknown` | WARN | GitHub could not be asked who built a download. |
 | `tools.update.not_queued` | WARN | The update of the tools could not start. |
 | `tools.version.age_unknown` | WARN | A version is chosen for a first installation although its source does not say since when it is out. |
-| `tools.version.file_missing` | WARN | The newest release has no file for this machine, so an older version counts as the newest. |
+| `tools.version.file_missing` | WARN | The newest release has no file for this machine, so it is passed over. |
 | `tools.version.refused` | WARN | A version failed its check and is not installed. |
 | `tools.version.time_not_recorded` | WARN | The time of an installation could not be saved. |
 | `tools.version.waits_for_person` | WARN | A new version is left out until somebody asks for this tool by its name, because it has no signature of the publisher's own build, as the one before had, or because another repository that has the name now signed it. `to_take_it` is the call that takes it. |

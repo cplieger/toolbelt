@@ -124,7 +124,7 @@ func (v *versionResolver) Choose(ctx context.Context, t *Tool, aq *AquaPackage, 
 	}
 	d.age, d.pre, d.passed = age, latest.pre, latest.passed
 	if over := d.passed; over.version != "" {
-		v.log.Warn("tools.version.file_missing", "detail", "The newest release has no file for this machine, so an older version counts as the newest.", "source", t.Source, "release", over.version, "file", over.file, "version", latest.take)
+		v.log.Warn("tools.version.file_missing", "detail", "The newest release has no file for this machine, so it is passed over.", "source", t.Source, "release", over.version, "file", over.file, "version", latest.take)
 	}
 	v.mu.Lock()
 	v.cache[toolLatestKey(t, aq)] = d
@@ -632,7 +632,7 @@ func (e *Engine) updateTarget(ctx context.Context, name string, t *Tool, age tim
 // tell writes what was passed over and what waits for age into a job's output.
 func (d *decision) tell(name string, age time.Duration, output func(string)) {
 	if d.passed.version != "" {
-		output(fmt.Sprintf("%s: %s has no file %s, so an older version counts as the newest", name, d.passed.version, d.passed.file))
+		output(fmt.Sprintf("%s: %s has no file %s, so it is passed over", name, d.passed.version, d.passed.file))
 	}
 	if d.waiting != "" {
 		output(fmt.Sprintf("%s: %s waits until %s", name, d.waiting, clock(d.since.Add(age))))
