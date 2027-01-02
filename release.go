@@ -501,7 +501,8 @@ type ReleaseHints struct {
 // is a mistake that already shipped: it sent the swiftformat install
 // looking for a file called `swiftformat` in an archive holding
 // `swiftformat_linux`. The sole-executable fallback in searchInstallTree
-// resolves that shape for every release, not just the 7 annotated ones.
+// and namedForHost resolve that shape for every release, not just the
+// annotated ones.
 
 // IsZero reports whether the hints carry nothing, so a catalog entry can
 // omit the object entirely rather than emitting an empty one.

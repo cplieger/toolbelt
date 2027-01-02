@@ -182,7 +182,11 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 // forgeapi's limit for one answer where a release has hundreds of files. It
 // ends after pages; drafts the reader may see are included.
 func (f *forge) newestReleases(ctx context.Context, path string, pages int, visit func([]forgeapi.Release) (enough bool)) error {
+	visited := false
 	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
+		if visited {
+			return struct{}{}, nil, errHalfRead
+		}
 		var after forgeapi.Cursor
 		for range pages {
 			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
@@ -194,6 +198,7 @@ func (f *forge) newestReleases(ctx context.Context, path string, pages int, visi
 			case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
 				return struct{}{}, nil, partialList(page.Partial.Reason)
 			}
+			visited = true
 			if visit(page.Items) || page.Next == "" || page.Next == after {
 				break
 			}
@@ -230,15 +235,41 @@ var errRepoMoved = errors.New("the repository moved and the read cannot follow i
 // onRepo runs read on the repository at path through f's reader. It returns
 // what the read that answered read, with that read's selector as home: path,
 // or the new home a move named.
+//
+// A refused sign-in gets one more read without one. An organization can refuse
+// a key for its single sign-on or the address it comes from, and still show its
+// public repositories to everybody.
 func onRepo[T any](ctx context.Context, f *forge, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (v T, home string, err error) {
+	r, err := f.reader(ctx)
+	if err != nil {
+		return v, "", err
+	}
+	v, home, err = readRepo(ctx, f, r, path, read)
+	failed, ok := verdict.AsType[*forgeReadError](err)
+	if !ok || !failed.signInRefused {
+		return v, home, err
+	}
+	var public T
+	anon, aerr := f.anonymous(ctx)
+	if aerr == nil {
+		public, home, aerr = readRepo(ctx, f, anon, path, read)
+	}
+	if aerr == nil || ctx.Err() != nil {
+		return public, home, aerr
+	}
+	// A caller goes on from a missing release to the tags, which can be public.
+	if hidden, ok := verdict.AsType[*forgeReadError](aerr); ok {
+		failed.missing = hidden.missing
+	}
+	return v, "", err
+}
+
+// readRepo is onRepo's read through r.
+func readRepo[T any](ctx context.Context, f *forge, r ForgeReader, path string, read func(context.Context, ForgeReader, forgeapi.RepoRef) (T, *forgeapi.Move, error)) (v T, home string, err error) {
 	var zero T
 	repo, err := forgeapi.RepoAt(f.family, path)
 	if err != nil {
 		return zero, "", f.failure(ctx, err)
-	}
-	r, err := f.reader(ctx)
-	if err != nil {
-		return zero, "", err
 	}
 	for followed := false; ; followed = true {
 		var moved *forgeapi.Move
@@ -351,6 +382,9 @@ type incompleteListError string
 
 func (e incompleteListError) Error() string { return string(e) }
 
+// errHalfRead keeps a second read of a list from giving visit its first rows again.
+const errHalfRead incompleteListError = "the version list was read in part before"
+
 // errListPastCap is a list still going after listPageCap pages.
 const errListPastCap incompleteListError = "the version list runs past the page cap"
 
@@ -411,7 +445,10 @@ func (f *forge) render(err error, fault readFault) error {
 		return &forgeReadError{msg: op + " failed", cause: err}
 	}
 	fe := fault.fe
-	failed := &forgeReadError{msg: op + ": " + fe.Error(), cause: err, missing: fe.Status == http.StatusNotFound}
+	failed := &forgeReadError{
+		msg: op + ": " + fe.Error(), cause: err, missing: fe.Status == http.StatusNotFound,
+		signInRefused: fe.Kind == forgeapi.KindForbidden && fe.Status == http.StatusForbidden && !fe.Anonymous && !fe.Source,
+	}
 	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {
 	case fe.Retryable, !fe.Source && (unread || fe.Code == forgeapi.CodeAnswerMismatch):
@@ -433,6 +470,8 @@ type forgeReadError struct {
 	msg   string
 	// missing is a forge's 404.
 	missing bool
+	// signInRefused is a forge's refusal of the sign-in it was read with.
+	signInRefused bool
 }
 
 var _ verdict.Decided = (*forgeReadError)(nil)

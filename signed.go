@@ -116,7 +116,10 @@ func (f *forge) attestations(ctx context.Context, path string, sum [sha256.Size]
 	if err != nil {
 		return nil, err
 	}
-	held, _, err := onRepo(ctx, f, path, func(ctx context.Context, _ ForgeReader, repo forgeapi.RepoRef) ([]attestations.Attestation, *forgeapi.Move, error) {
+	held, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]attestations.Attestation, *forgeapi.Move, error) {
+		if public, ok := r.(*forgeapi.Client); ok {
+			c = public // the engine's own, after the sign-in was refused, or c itself
+		}
 		page, lerr := attestations.List(ctx, c, repo, sum, attestations.PredicateProvenance)
 		if lerr == nil && page.Next != "" {
 			return nil, nil, errors.New("GitHub holds more than a hundred statements about this file")
