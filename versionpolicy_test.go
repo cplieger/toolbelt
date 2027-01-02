@@ -253,7 +253,7 @@ func checkGrammarFor(t *testing.T, constName string) {
 // TestStore_VersionOnTheReadPath covers the half Add and Patch cannot
 // reach. tools.json is hand-editable and re-read per operation, so a
 // version that never went through either was the only one nothing
-// checked — and under grammarTag it becomes a path component. Both
+// checked — and under grammarForgeTag it becomes a path component. Both
 // directions are pinned, because a read-path check that over-tightens
 // bricks the boot it was added to protect.
 func TestStore_VersionOnTheReadPath(t *testing.T) {

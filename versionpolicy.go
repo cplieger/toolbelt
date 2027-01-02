@@ -39,7 +39,7 @@ const (
 )
 
 // maxVersionLen bounds every grammar. The value lands in a manifest, a
-// state file and (under grammarTag and grammarForgeTag) a path component.
+// state file and (under grammarForgeTag) a path component.
 const maxVersionLen = 100
 
 // sourceVersionGrammar maps each source kind to its producer's grammar.
@@ -58,7 +58,7 @@ var sourceVersionGrammar = map[string]versionGrammar{
 }
 
 // versionPatterns holds one anchored pattern per grammar. Every pattern
-// requires a leading alphanumeric, which is what makes ".." and a
+// requires a leading alphanumeric or '@', which is what makes ".." and a
 // leading "-" unrepresentable: the first would escape the versioned
 // install directory and the second would reach a package manager's argv
 // as an option.
