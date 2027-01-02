@@ -19,16 +19,15 @@ const (
 	// The zero value names no alphabet, so a source kind missing from
 	// sourceVersionGrammar cannot inherit one.
 	_ versionGrammar = iota
-	// grammarTag is a forge tag or registry semver — the narrowest,
-	// because only these sources put the version in a path component, a
-	// URL segment and a bash $VERSION.
+	// grammarTag is a registry's semver or a manual entry's own version, the
+	// narrowest, because the latter reaches a bash $VERSION.
 	grammarTag
-	// grammarAquaTag is an aqua package's release tag: grammarTag plus '@'
-	// and '/'-separated segments, as monorepos tag a package
-	// (kustomize/v5.8.3, @biomejs/biome@2.6.10). It reaches a URL, where no
+	// grammarForgeTag is the tag of a release: grammarTag plus '@' and
+	// '/'-separated segments, as some makers tag theirs (kustomize/v5.8.3,
+	// @biomejs/biome@2.6.10, release/2.0.2). It reaches a URL, where no
 	// segment starting with '.' can be read as "." or "..", and a path
 	// component only through versionDirName.
-	grammarAquaTag
+	grammarForgeTag
 	// grammarDebian is Debian Policy 5.6.12. A pinned version reaches
 	// apt-get as one operand, pkg=version after --; the leading
 	// alphanumeric and the absence of space and '=' keep it from reading
@@ -40,7 +39,7 @@ const (
 )
 
 // maxVersionLen bounds every grammar. The value lands in a manifest, a
-// state file and (under grammarTag and grammarAquaTag) a path component.
+// state file and (under grammarForgeTag) a path component.
 const maxVersionLen = 100
 
 // sourceVersionGrammar maps each source kind to its producer's grammar.
@@ -48,8 +47,8 @@ const maxVersionLen = 100
 // without an entry, because the alternative is the zero grammar reaching
 // a caller that then has to guess.
 var sourceVersionGrammar = map[string]versionGrammar{
-	SourceAqua:    grammarAquaTag,
-	SourceRelease: grammarTag,
+	SourceAqua:    grammarForgeTag,
+	SourceRelease: grammarForgeTag,
 	SourceNpm:     grammarTag,
 	SourceCargo:   grammarTag,
 	SourceGo:      grammarTag,
@@ -59,13 +58,13 @@ var sourceVersionGrammar = map[string]versionGrammar{
 }
 
 // versionPatterns holds one anchored pattern per grammar. Every pattern
-// requires a leading alphanumeric, which is what makes ".." and a
+// requires a leading alphanumeric or '@', which is what makes ".." and a
 // leading "-" unrepresentable: the first would escape the versioned
 // install directory and the second would reach a package manager's argv
 // as an option.
 var versionPatterns = map[versionGrammar]*regexp.Regexp{
-	grammarTag:     regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`),
-	grammarAquaTag: regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9._+@-]*(?:/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)*$`),
+	grammarTag:      regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`),
+	grammarForgeTag: regexp.MustCompile(`^[A-Za-z0-9@][A-Za-z0-9._+@-]*(?:/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)*$`),
 	// Two alternatives, not one class: Debian admits a ':' only when an
 	// epoch introduces it.
 	grammarDebian: regexp.MustCompile(`^(?:[0-9]+:[A-Za-z0-9][A-Za-z0-9.+~:-]*|[A-Za-z0-9][A-Za-z0-9.+~-]*)$`),
@@ -117,7 +116,7 @@ func versionRejected(source string) error {
 		return errors.New("version is not a Debian version ([epoch:]upstream[-revision])")
 	case grammarPEP440:
 		return errors.New("version is not a PEP 440 version")
-	case grammarAquaTag:
+	case grammarForgeTag:
 		return errors.New("version is not a release tag, which allows only letters, digits, '.', '-', '_', '+', '@' and '/' between segments")
 	default:
 		return errors.New("version is not a release tag, which allows only letters, digits, '.', '-', '_' and '+'")
