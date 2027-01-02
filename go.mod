@@ -6,9 +6,9 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cplieger/forgeapi/v3 v3.0.0-dev.140
 	github.com/cplieger/go/apptest v1.0.0-dev.37
-	github.com/cplieger/go/core v1.0.0-dev.27
+	github.com/cplieger/go/core v1.0.0-dev.28
 	github.com/cplieger/go/httpclient/v2 v2.0.0-dev.59
-	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.102
+	github.com/cplieger/go/httpserver/v3 v3.0.0-dev.103
 	github.com/cplieger/go/keyenc v1.4.0-dev.4
 	github.com/cplieger/go/scheduler/v3 v3.0.0-dev.41
 	github.com/cplieger/go/ssrf/v2 v2.0.0-dev.33
