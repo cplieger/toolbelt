@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/cplieger/go/core/slogx/capture"
 )
@@ -81,7 +82,7 @@ func TestAptIndexLogsNoCommandOutput(t *testing.T) {
 	logger, logs := capture.New()
 	a := newAptIndex(logger)
 	cause := commandFailed("apt-get update", exitErr, "E: https://user:SECRETMARK@mirror.invalid/ failed")
-	a.finishRefresh(nil, fmt.Errorf("wrapped: %w", cause), true)
+	a.finishRefresh(nil, fmt.Errorf("wrapped: %w", cause), true, time.Now())
 
 	logged := logged(logs)
 	if strings.Contains(logged, "SECRETMARK") || strings.Contains(logged, "mirror.invalid") {

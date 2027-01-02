@@ -504,7 +504,7 @@ func TestAptIndexLoad_SkipsAnOverlongLine(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	names, err := newAptIndex(slog.New(slog.DiscardHandler)).load(ctx)
+	names, err := loadAptNames(ctx)
 	if err != nil {
 		t.Fatalf("load() error = %v, want the packages around the long lines", err)
 	}
