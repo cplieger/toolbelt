@@ -12,7 +12,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // recordedLastError reads last_error from the state file pin wrote.
@@ -203,7 +202,7 @@ func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 // reason, not as a failed read of the body, and names no path.
 func TestCopyWithStallGuardNamesAFailedDestination(t *testing.T) {
 	full := failingWriter{&fs.PathError{Op: "write", Path: "/srv/tools/app-versions/.download-1", Err: syscall.ENOSPC}}
-	err := copyWithStallGuard(func() {}, full, strings.NewReader("archive"), time.Minute)
+	err := copyWithStallGuard(func() {}, full, strings.NewReader("archive"))
 	if err == nil || err.Error() != "writing the archive file: no space left on device" || !errors.Is(err, syscall.ENOSPC) {
 		t.Errorf("copyWithStallGuard() = %v, want the archive file's ENOSPC", err)
 	}
@@ -211,7 +210,7 @@ func TestCopyWithStallGuardNamesAFailedDestination(t *testing.T) {
 		t.Errorf("errors.As reaches the write's *fs.PathError in %v", err)
 	}
 	short := shortWriter{}
-	if err := copyWithStallGuard(func() {}, short, strings.NewReader("archive"), time.Minute); err == nil || err.Error() != "writing the archive file: short write" || !errors.Is(err, io.ErrShortWrite) {
+	if err := copyWithStallGuard(func() {}, short, strings.NewReader("archive")); err == nil || err.Error() != "writing the archive file: short write" || !errors.Is(err, io.ErrShortWrite) {
 		t.Errorf("copyWithStallGuard() over a short write = %v, want the archive file's io.ErrShortWrite", err)
 	}
 }

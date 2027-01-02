@@ -348,7 +348,7 @@ func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
 	if e.refresh.Load() == nil {
 		return ErrRefreshNotConfigured
 	}
-	if err := fetchable(rawURL); err != nil {
+	if err := CheckCatalogURL(rawURL); err != nil {
 		return err
 	}
 	next := newRefreshSource(clampRefresh(&CatalogRefresh{URL: rawURL, Interval: interval}, e.log))
@@ -363,9 +363,11 @@ func (e *Engine) SetRefresh(rawURL string, interval time.Duration) error {
 	return nil
 }
 
-// fetchable refuses an address that the engine's client can never fetch. The cause is
-// left out, since it can hold the whole address.
-func fetchable(rawURL string) error {
+// CheckCatalogURL is SetRefresh's check of its URL, for a settings page that refuses one
+// before it saves it: nil for HTTPS on 443 with a public host, else ErrConfig, whose text
+// holds nothing of a path or a password. It looks up no name, so a fetch can still refuse
+// what the host's name leads to.
+func CheckCatalogURL(rawURL string) error {
 	if err := ssrf.ValidateURL(rawURL); err != nil {
 		return fmt.Errorf("%w: the catalog's address: %s", ErrConfig, err.Error())
 	}
