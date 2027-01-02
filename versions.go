@@ -187,18 +187,25 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 		return decision{pre: pre}, fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
 	d := decision{take: latest, pre: pre}
-	if passed.version != "" && !by.higher(latest, passed.version) { // else it is a prerelease after it
-		d.passed = passedOver{version: textsafe.SanitizeSingleLine(passed.version), file: textsafe.SanitizeSingleLine(passed.file)}
-		if row := t.Version; row != "" && row != passed.version && !by.higher(latest, row) {
-			d.take = row // no step back for it
-		}
-	}
+	d.passOver(passed, t.Version, by)
 	return d, nil
 }
 
 // passedOver is a newest release without the file that aq's definition downloads, in
 // whose place an older one is taken.
 type passedOver struct{ version, file string }
+
+// passOver notes passed, unless d takes a prerelease after it, and lets nobody go back
+// for it but a row that stands at passed itself.
+func (d *decision) passOver(passed passedOver, row string, by ordering) {
+	if passed.version == "" || by.higher(d.take, passed.version) {
+		return
+	}
+	d.passed = passedOver{version: textsafe.SanitizeSingleLine(passed.version), file: textsafe.SanitizeSingleLine(passed.file)}
+	if row != "" && row != passed.version && !by.higher(d.take, row) {
+		d.take = row
+	}
+}
 
 // resolve is the newest version of t's source, and what was passed over for it.
 func (v *versionResolver) resolve(ctx context.Context, t *Tool, allowPre bool, aq *AquaPackage) (latest string, passed passedOver, err error) {
