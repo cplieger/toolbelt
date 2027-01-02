@@ -186,14 +186,14 @@ func (v *versionResolver) latest(ctx context.Context, t *Tool, aq *AquaPackage) 
 	if !validVersion(t.Source, latest) {
 		return decision{pre: pre}, fmt.Errorf("upstream %s: %w", t.Source, versionRejected(t.Source))
 	}
-	if by.higher(latest, passed.version) {
-		passed = passedOver{} // a prerelease after it
+	d := decision{take: latest, pre: pre}
+	if passed.version != "" && !by.higher(latest, passed.version) { // else it is a prerelease after it
+		d.passed = passedOver{version: textsafe.SanitizeSingleLine(passed.version), file: textsafe.SanitizeSingleLine(passed.file)}
+		if row := t.Version; row != "" && row != passed.version && !by.higher(latest, row) {
+			d.take = row // no step back for it
+		}
 	}
-	if passed.version != "" && passed.version != t.Version && t.Version != "" && !by.higher(latest, t.Version) {
-		latest = t.Version // no step back for it
-	}
-	passed.version, passed.file = textsafe.SanitizeSingleLine(passed.version), textsafe.SanitizeSingleLine(passed.file)
-	return decision{take: latest, pre: pre, passed: passed}, nil
+	return d, nil
 }
 
 // passedOver is a newest release without the file that aq's definition downloads, in
@@ -469,8 +469,8 @@ func (v *versionResolver) latestPublished(ctx context.Context, owner, repo strin
 	if tagIsEnough(aq) {
 		rel, err = v.forges.github.latestRelease(ctx, at)
 		if failed, ok := err.(*forgeReadError); ok && failed.missing {
-			latest, err := v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
-			return latest, passed, err
+			tag, terr := v.latestGitHubTag(ctx, owner, repo, aq, allowPre)
+			return tag, passed, terr
 		}
 	} else {
 		rel, err = v.latestGitHubRelease(ctx, at)
@@ -564,39 +564,12 @@ func (v *versionResolver) newestInstallable(ctx context.Context, repo string, la
 	if !slices.ContainsFunc(aq.variants(), func(d *flatDef) bool { return d.fenced(latest.TagName, runtime.GOARCH) == nil }) {
 		return "", passedOver{}, nil // it is for this machine at no version
 	}
-	// Without a prefix or a filter, only the words before the number tell the products
-	// of one repository apart.
-	byWords := aq.VersionPrefix == "" && tagPasses(latest.TagName, "", aq.VersionFilter)
-	// Where latest only lacks the file, nothing above it counts, and a maker may write
-	// finished versions as 4.7.2-stable.
-	lacking := !aq.refuses(latest.TagName)
-	var limit *goversion.Version
-	if lacking {
-		limit = parseTagVersion(latest.TagName, aq.VersionPrefix)
-	}
-	odd := lacking && isPrereleaseTag(latest.TagName, aq.VersionPrefix)
-	var tags, whole []string
-	missing := map[string]string{}
-	add := func(r *forgeapi.Release) {
-		if aq.refuses(r.TagName) {
-			return
-		}
-		tags = append(tags, r.TagName)
-		if file, ok := assetOf(r, aq); ok {
-			whole = append(whole, r.TagName)
-		} else {
-			missing[r.TagName] = file
-		}
-	}
-	add(latest)
+	in := replacements{aq: aq, latest: latest.TagName, lacking: !aq.refuses(latest.TagName), missing: map[string]string{}}
+	in.add(latest)
 	err := v.forges.github.newestReleases(ctx, repo, prereleasePages, func(rels []forgeapi.Release) bool {
 		for i := range rels {
-			r := &rels[i]
-			if r.TagName == latest.TagName || r.Draft || r.Prerelease || !odd && isPrereleaseTag(r.TagName, aq.VersionPrefix) || byWords && tagWords(r.TagName) != tagWords(latest.TagName) {
-				continue
-			}
-			if ver := parseTagVersion(r.TagName, aq.VersionPrefix); limit == nil || ver == nil || !ver.GreaterThan(limit) {
-				add(r)
+			if in.counts(&rels[i]) {
+				in.add(&rels[i])
 			}
 		}
 		return false // a repair of an older line can stand before it
@@ -604,14 +577,64 @@ func (v *versionResolver) newestInstallable(ctx context.Context, repo string, la
 	if err != nil {
 		return "", passedOver{}, err
 	}
-	top, pick := latestTag(tags, aq.VersionPrefix, odd), latestTag(whole, aq.VersionPrefix, odd)
-	if lacking {
-		top = latest.TagName
+	tag, passed := in.choose()
+	return tag, passed, nil
+}
+
+// replacements are the releases that may stand in for latest.
+type replacements struct {
+	aq     *AquaPackage
+	latest string
+	// lacking is a latest that aq should find its file in, and does not.
+	lacking bool
+	// tags are aq's versions, whole those of them that have its file, missing the
+	// file the others lack.
+	tags, whole []string
+	missing     map[string]string
+}
+
+// odd reports whether the maker writes finished versions as 4.7.2-stable.
+func (in *replacements) odd() bool {
+	return in.lacking && isPrereleaseTag(in.latest, in.aq.VersionPrefix)
+}
+
+// counts reports whether r is a finished release of the same product, and not above
+// one that only lacks the file.
+func (in *replacements) counts(r *forgeapi.Release) bool {
+	prefix := in.aq.VersionPrefix
+	if r.TagName == in.latest || r.Draft || r.Prerelease || !in.odd() && isPrereleaseTag(r.TagName, prefix) {
+		return false
+	}
+	// Without a prefix or a filter, only the words before the number tell the products
+	// of one repository apart.
+	if prefix == "" && tagPasses(in.latest, "", in.aq.VersionFilter) && tagWords(r.TagName) != tagWords(in.latest) {
+		return false
+	}
+	limit, ver := parseTagVersion(in.latest, prefix), parseTagVersion(r.TagName, prefix)
+	return !in.lacking || limit == nil || ver == nil || !ver.GreaterThan(limit)
+}
+
+func (in *replacements) add(r *forgeapi.Release) {
+	if in.aq.refuses(r.TagName) {
+		return
+	}
+	in.tags = append(in.tags, r.TagName)
+	if file, ok := assetOf(r, in.aq); ok {
+		in.whole = append(in.whole, r.TagName)
+	} else {
+		in.missing[r.TagName] = file
+	}
+}
+
+func (in *replacements) choose() (string, passedOver) {
+	top, pick := latestTag(in.tags, in.aq.VersionPrefix, in.odd()), latestTag(in.whole, in.aq.VersionPrefix, in.odd())
+	if in.lacking {
+		top = in.latest
 	}
 	if pick == "" || pick == top {
-		return top, passedOver{}, nil
+		return top, passedOver{}
 	}
-	return pick, passedOver{version: top, file: missing[top]}, nil
+	return pick, passedOver{version: top, file: in.missing[top]}
 }
 
 // errAquaRef is an aqua ref whose first two parts are not GitHub names.

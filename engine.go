@@ -244,9 +244,7 @@ func (e *Engine) toolInfo(ctx context.Context, name string, t *Tool, s *ToolStat
 	v.Prereleases = d.takesPrereleases(t, aq)
 	latest := e.cat().heldVersion(name, t)
 	if latest == "" {
-		if !t.Pin && !t.Disabled {
-			v.IncompleteVersion = d.passed.version
-		}
+		v.IncompleteVersion = d.passed.version
 		if d.age < age {
 			// The wait is longer now than when it was asked.
 			d = decision{}

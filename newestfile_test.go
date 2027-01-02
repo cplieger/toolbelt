@@ -22,10 +22,14 @@ func TestChoose_ANewestReleaseWithoutTheFile(t *testing.T) {
 	mine := &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "t", Asset: file, VersionFilter: `Version startsWith "v"`}
 	// sqlc-dev/sqlc and anthropics/claude-code: the newest versions come from another
 	// place than the definition's type says.
-	elsewhere := &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "t", Asset: file, VersionConstr: "false",
-		VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Type: aquaTypeHTTP, URL: new("https://downloads.example.com/" + file)}}}
-	moved := &AquaPackage{Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "t", URL: "https://downloads.example.com/" + file, VersionConstr: "false",
-		VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Type: aquaTypeGitHubRelease, Asset: new(file)}}}
+	elsewhere := &AquaPackage{
+		Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "t", Asset: file, VersionConstr: "false",
+		VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Type: aquaTypeHTTP, URL: new("https://downloads.example.com/" + file)}},
+	}
+	moved := &AquaPackage{
+		Type: aquaTypeHTTP, RepoOwner: "o", RepoName: "t", URL: "https://downloads.example.com/" + file, VersionConstr: "false",
+		VersionOverrides: []AquaVersionOverride{{VersionConstr: "true", Type: aquaTypeGitHubRelease, Asset: new(file)}},
+	}
 	cli := &AquaPackage{Type: aquaTypeGitHubRelease, RepoOwner: "o", RepoName: "t", Asset: file, VersionPrefix: "cli-"}
 	list := func(rels ...string) string { return "[" + strings.Join(rels, ",") + "]" }
 	for name, tc := range map[string]struct {
@@ -98,12 +102,6 @@ func TestUpdate_TellsWhatItPassedOver(t *testing.T) {
 	}
 	if row := rowOf(t, e); row.IncompleteVersion != "v2.0.0" {
 		t.Errorf("incomplete %q with a wait set since, want v2.0.0 still named", row.IncompleteVersion)
-	}
-	if _, err := e.Patch("x", PatchRequest{Pin: new(true)}); err != nil {
-		t.Fatal(err)
-	}
-	if row := rowOf(t, e); row.IncompleteVersion != "" {
-		t.Errorf("a pinned row names %q, want nothing", row.IncompleteVersion)
 	}
 }
 
