@@ -511,9 +511,7 @@ func TestOwn_TheNameInBin(t *testing.T) {
 			link(t, filepath.Join(tools, "opt", "kiro", "9", "kiro"), filepath.Join(tools, "bin", "kiro"))
 		}, false},
 		"a file of the person": {func(t *testing.T, tools string) {
-			if err := os.WriteFile(filepath.Join(tools, "bin", "kiro"), []byte(mine), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			writeExecutable(t, filepath.Join(tools, "bin", "kiro"), mine)
 		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -548,9 +546,7 @@ func link(t *testing.T, target, at string) {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(target, []byte("#!/bin/sh\necho mine\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, target, "#!/bin/sh\necho mine\n")
 	if err := os.Symlink(target, at); err != nil {
 		t.Fatal(err)
 	}
@@ -604,9 +600,7 @@ func TestOwn_ABusyMachine(t *testing.T) {
 	src := newOwnSource(t, map[string]string{"1.0.0": kiro("1.0.0"), "2.0.0": kiro("2.0.0")})
 	src.installed(t, "1.0.0")
 	e := src.installed(t, "2.0.0")
-	if err := os.WriteFile(wantOwn(t, e, "2.0.0").Path, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, wantOwn(t, e, "2.0.0").Path, "#!/bin/sh\nexec sleep 60\n")
 	jobs := len(allJobs(e))
 	if err := e.EnsureInstalled(t.Context(), "kiro"); err == nil || !strings.Contains(err.Error(), errProbeTimeout.Error()) || len(allJobs(e)) != jobs {
 		t.Errorf("EnsureInstalled = %v after %d jobs, want the answer that did not come and no job", err, len(allJobs(e))-jobs)
