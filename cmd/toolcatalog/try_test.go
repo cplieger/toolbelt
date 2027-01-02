@@ -43,6 +43,21 @@ func TestPartOf(t *testing.T) {
 	}
 }
 
+// An older version that installs does not hide that the newest release lacks the file:
+// its maker may have renamed it, and then the catalog has to follow.
+func TestTryAll_AnIncompleteRelease(t *testing.T) {
+	prev := stdout
+	t.Cleanup(func() { stdout = prev })
+	stdout = io.Discard
+	c := &toolbelt.Catalog{Entries: map[string]toolbelt.CatalogEntry{"a": {Source: "aqua:o/a"}}}
+	got := tryAll(c, []string{"a"}, time.Now().Add(time.Hour), func(string) (toolbelt.ToolInfo, error) {
+		return toolbelt.ToolInfo{Version: "v1.0.0", IncompleteVersion: "v2.0.0"}, nil
+	})
+	if want := (tried{Name: "a", Source: "aqua:o/a", Version: "v1.0.0", Error: "v2.0.0 has no file for this machine"}); len(got.Tools) != 1 || got.Tools[0] != want {
+		t.Errorf("tryAll = %+v, want %+v", got.Tools, want)
+	}
+}
+
 // A tool that fails stops nobody, and one whose turn did not come is a failure, so
 // that the next run tries it.
 func TestTryAll(t *testing.T) {

@@ -2924,7 +2924,8 @@ func gatedUpdateFixture(t *testing.T, latestTag, gated string, names ...string) 
 		case strings.Contains(r.URL.Path, "/o/broken/"):
 			http.NotFound(w, r)
 		case base == "latest":
-			fmt.Fprintf(w, `{"tag_name":%q}`, latestTag)
+			repo := filepath.Base(strings.TrimSuffix(r.URL.Path, "/releases/latest"))
+			fmt.Fprintf(w, `{"tag_name":%q,"assets":[{"name":%q}]}`, latestTag, repo+"_"+strings.TrimPrefix(latestTag, "v")+".raw")
 		case strings.HasSuffix(base, ".txt"):
 			tool, ver, _ := strings.Cut(strings.TrimSuffix(base, ".txt"), "_")
 			sum := sha256.Sum256([]byte(updatePayload(tool, ver)))
@@ -3079,7 +3080,7 @@ func gatedLatestServer(t *testing.T, tag string) (client *http.Client, hit <-cha
 		case <-r.Context().Done():
 			return
 		}
-		fmt.Fprintf(w, `{"tag_name":%q}`, tag)
+		fmt.Fprintf(w, `{"tag_name":%q,"assets":[{"name":%q}]}`, tag, "tool_"+strings.TrimPrefix(tag, "v")+".raw")
 	}))
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
@@ -5339,7 +5340,7 @@ func TestAdd_AquaTagWithSlashOrAt(t *testing.T) {
 		asked = append(asked, r.URL.Path)
 		switch r.URL.Path {
 		case "/repos/kubernetes-sigs/kustomize/releases/latest":
-			fmt.Fprint(w, `{"tag_name":"kustomize/v5.8.3"}`)
+			fmt.Fprintf(w, `{"tag_name":"kustomize/v5.8.3","assets":[{"name":"kustomize_v5.8.3_linux_%s.tar.gz"}]}`, runtime.GOARCH)
 		case "/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_" + runtime.GOARCH + ".tar.gz":
 			_, _ = w.Write(tarGz(t, map[string]string{"kustomize": payload}))
 		case "/biomejs/biome/releases/download/@biomejs/biome@2.6.10/biome-linux-" + biomeArch:

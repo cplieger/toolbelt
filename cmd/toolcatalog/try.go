@@ -133,6 +133,8 @@ func tryAll(catalog *toolbelt.Catalog, names []string, until time.Time, try func
 				stopped = atLimit
 			} else if err != nil {
 				got.Error = strings.ReplaceAll(err.Error(), "toolbelt: ", "")
+			} else if row.IncompleteVersion != "" {
+				got.Error = row.IncompleteVersion + " has no file for this machine"
 			}
 		}
 		got.Error = cmp.Or(got.Error, stopped)

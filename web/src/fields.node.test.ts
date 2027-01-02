@@ -28,6 +28,7 @@ type Package = Inventory["apt_packages"][number];
 const LEFT = {
   tool: {
     updated_at: "the state and its error say what changed",
+    incomplete_version: "the job's output and the log say it, and the page has no line for it yet",
   } satisfies Left<Go.ToolInfo, ToolInfo>,
   own: {} satisfies Left<Go.OwnToolInfo, OwnTool>,
   job: {
