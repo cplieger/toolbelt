@@ -182,7 +182,11 @@ func (f *forge) releases(ctx context.Context, path string) ([]forgeapi.Release, 
 // forgeapi's limit for one answer where a release has hundreds of files. It
 // ends after pages; drafts the reader may see are included.
 func (f *forge) newestReleases(ctx context.Context, path string, pages int, visit func([]forgeapi.Release) (enough bool)) error {
+	visited := false
 	_, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) (struct{}, *forgeapi.Move, error) {
+		if visited {
+			return struct{}{}, nil, errHalfRead
+		}
 		var after forgeapi.Cursor
 		for range pages {
 			page, err := r.ListReleases(ctx, repo, forgeapi.WithPageBound(newestReleasePageSize), forgeapi.WithAfter(after))
@@ -194,6 +198,7 @@ func (f *forge) newestReleases(ctx context.Context, path string, pages int, visi
 			case page.Partial != nil && page.Partial.Reason != forgeapi.PartialPaginationCap:
 				return struct{}{}, nil, partialList(page.Partial.Reason)
 			}
+			visited = true
 			if visit(page.Items) || page.Next == "" || page.Next == after {
 				break
 			}
@@ -240,17 +245,23 @@ func onRepo[T any](ctx context.Context, f *forge, path string, read func(context
 		return v, "", err
 	}
 	v, home, err = readRepo(ctx, f, r, path, read)
-	if failed, ok := verdict.AsType[*forgeReadError](err); !ok || !failed.signInRefused {
+	failed, ok := verdict.AsType[*forgeReadError](err)
+	if !ok || !failed.signInRefused {
 		return v, home, err
 	}
+	var public T
 	anon, aerr := f.anonymous(ctx)
-	if aerr != nil {
-		return v, home, err
+	if aerr == nil {
+		public, home, aerr = readRepo(ctx, f, anon, path, read)
 	}
-	if public, at, aerr := readRepo(ctx, f, anon, path, read); aerr == nil {
-		return public, at, nil
+	if aerr == nil || ctx.Err() != nil {
+		return public, home, aerr
 	}
-	return v, home, err
+	// A caller goes on from a missing release to the tags, which can be public.
+	if hidden, ok := verdict.AsType[*forgeReadError](aerr); ok {
+		failed.missing = hidden.missing
+	}
+	return v, "", err
 }
 
 // readRepo is onRepo's read through r.
@@ -371,6 +382,9 @@ type incompleteListError string
 
 func (e incompleteListError) Error() string { return string(e) }
 
+// errHalfRead keeps a second read of a list from giving visit its first rows again.
+const errHalfRead incompleteListError = "the version list was read in part before"
+
 // errListPastCap is a list still going after listPageCap pages.
 const errListPastCap incompleteListError = "the version list runs past the page cap"
 
@@ -433,7 +447,7 @@ func (f *forge) render(err error, fault readFault) error {
 	fe := fault.fe
 	failed := &forgeReadError{
 		msg: op + ": " + fe.Error(), cause: err, missing: fe.Status == http.StatusNotFound,
-		signInRefused: fe.Kind == forgeapi.KindForbidden && !fe.Anonymous,
+		signInRefused: fe.Kind == forgeapi.KindForbidden && fe.Status == http.StatusForbidden && !fe.Anonymous && !fe.Source,
 	}
 	unread := fe.Code == forgeapi.CodeValidation && fe.Status >= 200 && fe.Status < 300
 	switch {

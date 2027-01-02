@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -220,10 +221,10 @@ func TestForge_ARefusedSignInIsReadWithoutOne(t *testing.T) {
 		want    string
 		asked   int
 	}{
-		"a public repository":        {key: "made-up", status: http.StatusForbidden, want: "v2.0.0", asked: 1},
-		"a private one":              {key: "made-up", status: http.StatusForbidden, private: true, asked: 1},
-		"GitHub itself is at fault":  {key: "made-up", status: http.StatusInternalServerError},
-		"there was no sign-in to it": {status: http.StatusForbidden},
+		"a public repository":          {key: "made-up", status: http.StatusForbidden, want: "v2.0.0", asked: 1},
+		"a private one, or no release": {key: "made-up", status: http.StatusForbidden, private: true, asked: 1},
+		"GitHub itself is at fault":    {key: "made-up", status: http.StatusInternalServerError},
+		"there was no sign-in to it":   {status: http.StatusForbidden},
 	} {
 		t.Run(name, func(t *testing.T) {
 			signedIn, public := githubFake(t, 0), githubFake(t, 0)
@@ -237,18 +238,55 @@ func TestForge_ARefusedSignInIsReadWithoutOne(t *testing.T) {
 			if rel.TagName != tc.want || (err == nil) != (tc.want != "") || public.Sent(route) != tc.asked {
 				t.Errorf("latest release = %q, %v after %d reads without the sign-in, want %q after %d", rel.TagName, err, public.Sent(route), tc.want, tc.asked)
 			}
-			if err != nil && !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
-				t.Errorf("error = %v, want the first answer, %d", err, tc.status)
+			if failed, ok := errors.AsType[*forgeReadError](err); ok && (!strings.Contains(err.Error(), strconv.Itoa(tc.status)) || failed.missing != tc.private) {
+				t.Errorf("error = %v, missing %v; want the first answer, %d, and missing %v, so that the tags are asked next", err, failed.missing, tc.status, tc.private)
 			}
 		})
 	}
 	t.Run("who built a file", func(t *testing.T) {
 		signedIn, public := githubFake(t, 0), githubFake(t, 0)
-		refuse(signedIn, "GET /repos/o/r/attestations/"+sum, http.StatusForbidden)
-		f := newForge(forgeapi.FamilyGitHub, signedIn.Client(t, "made-up"), nil, slog.New(slog.DiscardHandler))
+		ask := "GET /repos/o/r/attestations/" + sum
+		refuse(signedIn, ask, http.StatusForbidden)
+		public.Attestations.Add("o/r", sum, "provenance", []byte(`{}`))
+		f := newForge(forgeapi.FamilyGitHub, &signedReader{ForgeReader: &fakeForge{t: t}, c: signedIn.Client(t, "made-up")}, nil, slog.New(slog.DiscardHandler))
 		f.anon = public.Client(t, "")
-		if _, err := f.attestations(t.Context(), "o/r", [32]byte{}); err != nil {
-			t.Errorf("attestations = %v, want GitHub's answer to everybody, that there are none", err)
+		held, err := f.attestations(t.Context(), "o/r", [32]byte{})
+		if err != nil || len(held) != 1 || signedIn.Sent(ask) != 1 || public.Sent(ask) != 1 {
+			t.Errorf("attestations = %d, %v after %d and %d requests, want the one GitHub shows to everybody after one each", len(held), err, signedIn.Sent(ask), public.Sent(ask))
+		}
+	})
+	t.Run("a list refused at its second page", func(t *testing.T) {
+		page := 0
+		signedIn := &fakeForge{t: t, releases: func(forgeapi.RepoRef) (forgeapi.Page[forgeapi.Release], error) {
+			if page++; page > 1 {
+				return forgeapi.Page[forgeapi.Release]{}, &forgeapi.Error{Op: "ListReleases", Family: forgeapi.FamilyGitHub, Status: http.StatusForbidden, Kind: forgeapi.KindForbidden}
+			}
+			return forgeapi.Page[forgeapi.Release]{Items: []forgeapi.Release{{TagName: "v3.0.0-rc.1"}}, Next: "2"}, nil
+		}}
+		f := newForge(forgeapi.FamilyGitHub, signedIn, nil, slog.New(slog.DiscardHandler))
+		f.anon = githubFake(t, 0).Client(t, "")
+		var seen []string
+		err := f.newestReleases(t.Context(), "o/r", 3, func(rels []forgeapi.Release) bool {
+			for i := range rels {
+				seen = append(seen, rels[i].TagName)
+			}
+			return false
+		})
+		if err == nil || !slices.Equal(seen, []string{"v3.0.0-rc.1"}) {
+			t.Errorf("newest releases = %v, %v, want the first page once and the refusal", seen, err)
+		}
+	})
+	t.Run("the caller gives up meanwhile", func(t *testing.T) {
+		signedIn := githubFake(t, 0)
+		refuse(signedIn, route, http.StatusForbidden)
+		ctx, cancel := context.WithCancel(t.Context())
+		giveUp := func(*http.Request) (*url.URL, error) {
+			cancel()
+			return nil, errors.New("no proxy")
+		}
+		f := newForge(forgeapi.FamilyGitHub, signedIn.Client(t, "made-up"), giveUp, slog.New(slog.DiscardHandler))
+		if _, err := f.latestRelease(ctx, "o/r"); !errors.Is(err, context.Canceled) {
+			t.Errorf("latest release = %v, want that the read was canceled", err)
 		}
 	})
 }

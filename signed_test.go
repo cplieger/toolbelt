@@ -244,7 +244,7 @@ func TestForge_Client(t *testing.T) {
 		"another reader":         {struct{ ForgeReader }{&restForge{}}, nil},
 		"nothing":                {nil, nil},
 	} {
-		got, err := newForge(forgeapi.FamilyGitHub, tc.passed, nil, slog.Default()).client(t.Context(), tc.passed)
+		got, err := newForge(forgeapi.FamilyGitHub, tc.passed, nil, slog.Default()).client(t.Context())
 		if err != nil || got == nil || tc.want != nil && got != tc.want || tc.want == nil && got == c {
 			t.Errorf("%s: client = %p, %v; want %p or one of the engine's own", name, got, err, tc.want)
 		}
