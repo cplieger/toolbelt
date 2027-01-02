@@ -112,11 +112,11 @@ func anyFits(statements []attestations.Attestation, digest string) (by int64, mi
 // attestations is what GitHub holds of builds about the file whose SHA-256 is sum
 // in the repository at path.
 func (f *forge) attestations(ctx context.Context, path string, sum [sha256.Size]byte) ([]attestations.Attestation, error) {
-	c, err := f.client(ctx)
-	if err != nil {
-		return nil, err
-	}
-	held, _, err := onRepo(ctx, f, path, func(ctx context.Context, _ ForgeReader, repo forgeapi.RepoRef) ([]attestations.Attestation, *forgeapi.Move, error) {
+	held, _, err := onRepo(ctx, f, path, func(ctx context.Context, r ForgeReader, repo forgeapi.RepoRef) ([]attestations.Attestation, *forgeapi.Move, error) {
+		c, err := f.client(ctx, r)
+		if err != nil {
+			return nil, nil, err
+		}
 		page, lerr := attestations.List(ctx, c, repo, sum, attestations.PredicateProvenance)
 		if lerr == nil && page.Next != "" {
 			return nil, nil, errors.New("GitHub holds more than a hundred statements about this file")
@@ -126,10 +126,10 @@ func (f *forge) attestations(ctx context.Context, path string, sum [sha256.Size]
 	return held, err
 }
 
-// client is the *forgeapi.Client behind f's reader, or the engine's own anonymous
-// one where the app's reader has none to show (ForgeReader).
-func (f *forge) client(ctx context.Context) (*forgeapi.Client, error) {
-	switch r := f.passed.(type) {
+// client is the *forgeapi.Client behind r, or the engine's own anonymous one where
+// r has none to show (ForgeReader).
+func (f *forge) client(ctx context.Context, r ForgeReader) (*forgeapi.Client, error) {
+	switch r := r.(type) {
 	case *forgeapi.Client:
 		return r, nil
 	case interface{ ForgeClient() *forgeapi.Client }:

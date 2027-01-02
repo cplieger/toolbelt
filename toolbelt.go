@@ -84,7 +84,8 @@ type Config struct {
 	// GitHub and GitLab answer the engine's github.com and gitlab.com API
 	// reads (release sources, an aqua package's latest version): a
 	// *forgeapi.Client that carries your credential, or an adapter of your
-	// own; Proxy does not reach them. Nil means the engine opens one anonymous
+	// own; Proxy does not reach them. A read whose credential the forge refuses is
+	// made once more on the engine's anonymous client. Nil means the engine opens one anonymous
 	// forgeapi client for that instance itself, on its first read. errors.As
 	// reaches the reader errors the engine keeps under its own;
 	// docs/http-api.md says which, and what their text shows.

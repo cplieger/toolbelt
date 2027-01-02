@@ -205,6 +205,54 @@ func githubFake(t *testing.T, tags int) *githubtest.Fake {
 	return fake
 }
 
+// An organization can refuse the app's sign-in and still show its public repositories to
+// everybody, as GitHub does for a key that has no single sign-on or comes from an address
+// outside its list.
+func TestForge_ARefusedSignInIsReadWithoutOne(t *testing.T) {
+	const route, sum = "GET /repos/o/r/releases/latest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	refuse := func(f *githubtest.Fake, route string, status int) {
+		f.Answer(route, status, nil, `{"message":"Although you appear to have the correct authorization credentials, the o organization has an IP allow list enabled"}`)
+	}
+	for name, tc := range map[string]struct {
+		key     string
+		status  int
+		private bool
+		want    string
+		asked   int
+	}{
+		"a public repository":        {key: "made-up", status: http.StatusForbidden, want: "v2.0.0", asked: 1},
+		"a private one":              {key: "made-up", status: http.StatusForbidden, private: true, asked: 1},
+		"GitHub itself is at fault":  {key: "made-up", status: http.StatusInternalServerError},
+		"there was no sign-in to it": {status: http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signedIn, public := githubFake(t, 0), githubFake(t, 0)
+			refuse(signedIn, route, tc.status)
+			if tc.private {
+				refuse(public, route, http.StatusNotFound)
+			}
+			f := newForge(forgeapi.FamilyGitHub, signedIn.Client(t, tc.key), nil, slog.New(slog.DiscardHandler))
+			f.anon = public.Client(t, "")
+			rel, err := f.latestRelease(t.Context(), "o/r")
+			if rel.TagName != tc.want || (err == nil) != (tc.want != "") || public.Sent(route) != tc.asked {
+				t.Errorf("latest release = %q, %v after %d reads without the sign-in, want %q after %d", rel.TagName, err, public.Sent(route), tc.want, tc.asked)
+			}
+			if err != nil && !strings.Contains(err.Error(), strconv.Itoa(tc.status)) {
+				t.Errorf("error = %v, want the first answer, %d", err, tc.status)
+			}
+		})
+	}
+	t.Run("who built a file", func(t *testing.T) {
+		signedIn, public := githubFake(t, 0), githubFake(t, 0)
+		refuse(signedIn, "GET /repos/o/r/attestations/"+sum, http.StatusForbidden)
+		f := newForge(forgeapi.FamilyGitHub, signedIn.Client(t, "made-up"), nil, slog.New(slog.DiscardHandler))
+		f.anon = public.Client(t, "")
+		if _, err := f.attestations(t.Context(), "o/r", [32]byte{}); err != nil {
+			t.Errorf("attestations = %v, want GitHub's answer to everybody, that there are none", err)
+		}
+	})
+}
+
 // pastTheBudget is a list of five pages of 100, longer than forgeapi's
 // default budget of three, so a walk of it reads on past the page that budget
 // marks.
