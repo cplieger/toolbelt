@@ -85,7 +85,9 @@ type Config struct {
 	// reads (release sources, an aqua package's latest version): a
 	// *forgeapi.Client that carries your credential, or an adapter of your
 	// own; Proxy does not reach them. Nil means the engine opens one anonymous
-	// forgeapi client for that instance itself, on its first read. errors.As
+	// forgeapi client for that instance itself, on its first read. That client,
+	// which Proxy does reach, also reads once more what the forge refused to the
+	// credential with a 403. errors.As
 	// reaches the reader errors the engine keeps under its own;
 	// docs/http-api.md says which, and what their text shows.
 	GitHub ForgeReader
