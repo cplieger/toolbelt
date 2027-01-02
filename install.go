@@ -1496,13 +1496,18 @@ func loggedReason(err error) any {
 	return verdict.Reason(err)
 }
 
-// loggedCause is the word for the failed request of the engine's own in err,
-// "" for none. As in loggedReason, nothing under an engine verdict is read.
-func loggedCause(err error) string {
-	if e, ok := verdict.AsType[*weburl.Error](err); ok {
-		return httpclient.CauseWord(e)
+// loggedCall says why the engine's own request in err failed, by httpclient's word for
+// it and its sentence, "" where that is not known. As in loggedReason, nothing under an
+// engine verdict is read.
+func loggedCall(err error) (cause, sentence string) {
+	e, ok := verdict.AsType[*weburl.Error](err)
+	if !ok {
+		return "", ""
 	}
-	return ""
+	if sentence = httpclient.Describe(e); sentence == httpclient.CauseUnknown.Describe() {
+		sentence = ""
+	}
+	return httpclient.CauseWord(e), strings.TrimSuffix(sentence, ".")
 }
 
 // binDiff snapshots dir before fn and returns entries added by fn.

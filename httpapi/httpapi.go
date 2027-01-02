@@ -9,6 +9,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -660,13 +661,19 @@ func postCatalogRefresh(s *server, w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSONStatus(w, http.StatusAccepted, JobResponse{Job: job})
 }
 
+// addWait is how long an add asks for the newest version. A proxy such as nginx, and
+// httpserver itself, give up after 60 seconds, and then nobody reads the answer.
+const addWait = 45 * time.Second
+
 func postAdd(s *server, w http.ResponseWriter, r *http.Request) {
 	e := s.e
 	var req toolbelt.AddRequest
 	if !s.decodeBody(w, r, &req) {
 		return
 	}
-	job, err := e.Add(r.Context(), &req)
+	ctx, cancel := context.WithTimeout(r.Context(), addWait)
+	defer cancel()
+	job, err := e.Add(ctx, &req)
 	if err != nil {
 		s.writeEngineError(w, r, err)
 		return

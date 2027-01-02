@@ -4232,9 +4232,7 @@ func stubApt(t *testing.T, gated ...string) *aptStub {
 			"--unpack) echo \"dpkg-unpack pgid=$(cut -d' ' -f5 /proc/$$/stat) apt-get=$PPID\" >> " + s.log + ";; esac\n",
 	}
 	for name, body := range scripts {
-		if err := os.WriteFile(filepath.Join(s.dir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
-			t.Fatalf("Setup: %v", err)
-		}
+		writeExecutable(t, filepath.Join(s.dir, name), "#!/bin/sh\n"+body)
 	}
 	useSystemBins(t, s.dir, systembin.Path)
 	return s

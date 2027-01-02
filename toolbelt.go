@@ -375,6 +375,7 @@ func New(cfg *Config) (*Engine, error) {
 	// One index for the search corpus, the installer's name oracle and the
 	// version resolver, built before both so neither holds a nil one.
 	e.aptIdx = newAptIndex(log)
+	e.aptIdx.life = e.life
 	logAptSupport(log)
 	e.aptSeen = &aptDiscovery{}
 	e.versions = newVersionResolver(client, reads, e.aptIdx, log)

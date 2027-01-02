@@ -11,7 +11,7 @@ These fields stand in more than one line:
 | `tool` | The name of the tool in `tools.json` |
 | `version` | The version the line is about |
 | `job_id` | The job, as `GET {prefix}/jobs` names it |
-| `reason` | Why it failed. It never holds an address, a full path or what an installer printed |
+| `reason` | Why it failed. It never holds an address, a full path or what an installer printed. Where the log may not say it, or nobody knows it, `tools.job.failed` has "not shown in the log, the job's entry has it" |
 | `cause` | In `tools.job.failed` and `pin.install.failed`, one word for why a download or a lookup failed, such as `refused` or `dns`. In `tools.job.cancelled`, who stopped the job |
 | `what` | In `tools.failure.not_recorded`, the step that failed: `plan`, `dependency`, `version`, `hold`, `lookup`, `check` or `install` |
 | `package` | The name of the program that `pin` installs |
@@ -26,7 +26,7 @@ A tool that fails can write a line of its own, such as `tools.version.refused`, 
 | `tools.apt_index.loaded` | INFO | The list of Debian packages is loaded. |
 | `tools.apt_index.refresh_failed` | WARN | The list of Debian packages could not be loaded, so a search uses the one from before, if there is one. |
 | `tools.apt_index.unavailable` | WARN | The list of Debian packages could not be renewed, so a package's name is checked against the one from before or, without one, by its form alone. |
-| `tools.apt_index.update_failed` | WARN | apt-get update failed, so the list of packages on the disk is read as it is. |
+| `tools.apt_index.update_failed` | WARN | apt-get update failed, so the list of packages on the disk is read as it is, and a later search or install tries again. |
 | `tools.artifact.refused` | ERROR | A tool is not installed, because its download does not have the checksum it should have, or that checksum could not be had. |
 | `tools.artifact.unverified` | WARN | No checksum was found for a download, so its installation goes on without that check. |
 | `tools.callback.panicked` | ERROR | A function of the app failed while the tools called it, and the tools go on. `callback` is its name. |

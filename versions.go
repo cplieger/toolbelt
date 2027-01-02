@@ -437,7 +437,16 @@ func (v *versionResolver) latestApt(ctx context.Context, pkg string) (string, er
 	if err := aptUnavailable(); err != nil {
 		return "", err
 	}
-	return aptPolicyCandidate(ctx, v.aptIdx, pkg)
+	version, err := aptPolicyCandidate(ctx, v.aptIdx, pkg)
+	switch {
+	case err == nil:
+		return version, nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return "", weburl.Fixed("the list of Debian packages was not ready in time", ErrUpstream)
+	case v.aptIdx.ensureLists(ctx) != nil: // apt-cache knows no package then
+		return "", weburl.Fixed("the list of Debian packages could not be fetched", ErrUpstream)
+	}
+	return "", err
 }
 
 // latestAqua resolves a package's latest version: the runtime's own

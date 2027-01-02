@@ -15,13 +15,7 @@ import (
 func writeStub(t *testing.T, e *Engine, name, body string) {
 	t.Helper()
 	p := filepath.Join(e.binDir(), name)
-	// A program that another test starts meanwhile would hold the file open for
-	// writing, and then it cannot run (https://go.dev/issue/22315).
-	syscall.ForkLock.RLock()
-	defer syscall.ForkLock.RUnlock()
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, p, "#!/bin/sh\n"+body+"\n")
 }
 
 func writeNpmPackage(t *testing.T, e *Engine, pkg, manifest string) {
@@ -128,9 +122,7 @@ func TestProbeInstalled_ExecutesTheTool(t *testing.T) {
 			name: "present but not a program",
 			setup: func(t *testing.T, e *Engine) (Tool, ToolStatus) {
 				p := filepath.Join(e.binDir(), "tool")
-				if err := os.WriteFile(p, []byte("truncated download"), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				writeExecutable(t, p, "truncated download")
 				return Tool{Source: SourceManual}, ToolStatus{InstalledVersion: "1.2.3", Bins: []string{"tool"}}
 			},
 			want: false, wantMode: probeModeExec, wantWarning: "tools.check.failed",
@@ -840,9 +832,7 @@ func interpreterHomeAt(t *testing.T, dir, name string) string {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "python3"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, filepath.Join(home, "python3"), "#!/bin/sh\n")
 	return home
 }
 
@@ -922,9 +912,7 @@ func TestProbeInstalled_PipVenvInterpreter(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(venv, "pyvenv.cfg"), []byte(cfg), 0o644); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(venv, "bin", "python"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				writeExecutable(t, filepath.Join(venv, "bin", "python"), "#!/bin/sh\n")
 			},
 			want: false, wantReason: "venv interpreter home named in python/tools/x/pyvenv.cfg is missing",
 		},
@@ -1118,9 +1106,7 @@ func TestProbeInstalled_CachedVerdictFollowsTheInterpreter(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(python, []byte("#!/bin/sh\necho x 2.0.0\n"), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				writeExecutable(t, python, "#!/bin/sh\necho x 2.0.0\n")
 				later := fi.ModTime().Add(time.Second)
 				if err := os.Chtimes(python, later, later); err != nil {
 					t.Fatal(err)
@@ -1149,14 +1135,10 @@ func TestProbeInstalled_CachedVerdictFollowsTheInterpreter(t *testing.T) {
 			captureLogs(e)
 			home := newInterpreterHome(t, pythonInterpreterDir(e.toolsDir))
 			python := filepath.Join(home, "python3")
-			if err := os.WriteFile(python, []byte("#!/bin/sh\necho x 1.0.0\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			writeExecutable(t, python, "#!/bin/sh\necho x 1.0.0\n")
 			writeVenv(t, e, "x", home)
 			venvPython := filepath.Join(e.toolsDir, "python", "tools", "x", "bin", "python")
-			if err := os.WriteFile(filepath.Join(e.binDir(), "x"), []byte("#!"+venvPython+"\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			writeExecutable(t, filepath.Join(e.binDir(), "x"), "#!"+venvPython+"\n")
 			tool := Tool{Source: "pip:x", VersionArgs: []string{"--version"}}
 			status := ToolStatus{InstalledVersion: "1.0.0", PMBins: []string{"x"}}
 			if v := e.probeTool(t.Context(), "x", &tool, &status); !v.OK || v.Mode != probeModeVersion {
@@ -1348,9 +1330,7 @@ func writePipStub(t *testing.T, e *Engine) {
 	if err := os.MkdirAll(filepath.Dir(launcher), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(launcher, []byte("#!/bin/sh\necho x 1.0.0\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeExecutable(t, launcher, "#!/bin/sh\necho x 1.0.0\n")
 	if err := os.Symlink(launcher, filepath.Join(e.binDir(), "x")); err != nil {
 		t.Fatal(err)
 	}

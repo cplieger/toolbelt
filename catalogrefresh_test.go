@@ -1066,6 +1066,9 @@ func TestSetRefresh_Refuses(t *testing.T) {
 		"another port": "https://example.com:8443/c.json", "no address at all": "https://user:sentinel@exa mple.com/%zz",
 	} {
 		t.Run(name, func(t *testing.T) {
+			if err := CheckCatalogURL(bad); !errors.Is(err, ErrConfig) {
+				t.Errorf("CheckCatalogURL(%q) = %v, want ErrConfig", bad, err)
+			}
 			if err := e.SetRefresh(bad, time.Hour); !errors.Is(err, ErrConfig) {
 				t.Errorf("SetRefresh(%q) = %v, want ErrConfig", bad, err)
 			} else if strings.Contains(err.Error(), "sentinel") {
@@ -1087,6 +1090,31 @@ func TestSetRefresh_Refuses(t *testing.T) {
 	if err := newRefreshEngine(t, &Config{ConfigDir: other}).SetRefresh(at, 0); !errors.Is(err, ErrRefreshNotConfigured) {
 		t.Errorf("SetRefresh without Config.Refresh = %v, want ErrRefreshNotConfigured", err)
 	}
+}
+
+func TestCheckCatalogURL_TakesThePublishedAddress(t *testing.T) {
+	for _, good := range []string{DefaultCatalogURL, "https://example.com:443/c.json"} {
+		if err := CheckCatalogURL(good); err != nil {
+			t.Errorf("CheckCatalogURL(%q) = %v, want nil", good, err)
+		}
+	}
+}
+
+// What went wrong here is no failed call, and its text can hold a path. An empty field
+// would look as if nobody knew why.
+func TestJobFailed_SaysWhereAReasonStandsThatTheLogMayNotHave(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"entries": {}}`)
+	}))
+	defer srv.Close()
+	var log lockedBuffer
+	e := newRefreshEngine(t, &Config{
+		ConfigDir: t.TempDir(), Refresh: &CatalogRefresh{URL: srv.URL}, Logger: slog.New(slog.NewTextHandler(&log, nil)),
+	})
+	if j := refreshAndWait(t, e); j.State != JobFailed || j.Error == "" {
+		t.Fatalf("refresh to a list with no tools = %s, %q, want failed with its reason", j.State, j.Error)
+	}
+	wantLogged(t, &log, `kind=catalog-refresh reason="not shown in the log, the job's entry has it"`)
 }
 
 func TestCatalogSwapIsRaceSafe(t *testing.T) {
